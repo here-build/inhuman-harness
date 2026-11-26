@@ -1,0 +1,245 @@
+import { spawn } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
+import { PassThrough } from "node:stream";
+import { fileURLToPath } from "node:url";
+
+const KERNEL_PACKAGE = {
+  name: "harness-kernel",
+  private: true,
+  dependencies: {},
+};
+
+export interface InstallStreams {
+  readonly stdout: NodeJS.WritableStream;
+  readonly stderr: NodeJS.WritableStream;
+  readonly writeErr: (error: unknown) => void;
+}
+
+export interface SeedPackageInfo {
+  readonly root: string;
+  readonly range: string;
+}
+
+export type ResolveSeedPackageFn = (npmName: string) => SeedPackageInfo | null;
+
+export type InstallNpmFn = (options: {
+  readonly kernel: string;
+  readonly pkg: string;
+  readonly stdout: NodeJS.WritableStream;
+  readonly stderr: NodeJS.WritableStream;
+  readonly resolveSeedPackage?: ResolveSeedPackageFn;
+}) => Promise<number>;
+
+/** Atomic read-modify-write for JSON config and manifest files. */
+export function adjustJson<T>(path: string, transformer: (value: unknown) => T): T {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, "")) as unknown;
+  } catch {
+    raw = undefined;
+  }
+  const next = transformer(raw);
+  writeFileSync(path, `${JSON.stringify(next, null, 2)}\n`);
+  return next;
+}
+
+export function installedNpmName(spec: string): string | null {
+  try {
+    const dir = spec.startsWith("file:") ? fileURLToPath(spec) : spec;
+    const raw = readFileSync(join(dir, "package.json"), "utf8");
+    const parsed = JSON.parse(raw) as { name?: unknown };
+    return typeof parsed.name === "string" && parsed.name !== "" ? parsed.name : null;
+  } catch {
+    return null;
+  }
+}
+
+export function packageNameOf(spec: string): string {
+  const withoutVersion = spec.startsWith("@")
+    ? spec.slice(0, !spec.includes("@", 1) ? spec.length : spec.indexOf("@", 1))
+    : spec.split("@")[0]!;
+  return withoutVersion;
+}
+
+function linkSeedPackage(kernelRoot: string, npmName: string, packageRoot: string): void {
+  const dest = join(kernelRoot, "node_modules", npmName);
+  mkdirSync(dirname(dest), { recursive: true });
+  try {
+    if (readlinkSync(dest) === packageRoot) return;
+    unlinkSync(dest);
+  } catch (error) {
+    const code = error instanceof Error && "code" in error ? error.code : undefined;
+    if (code === "EINVAL") return;
+    if (code !== "ENOENT") throw error;
+  }
+  symlinkSync(packageRoot, dest);
+}
+
+function readInstalledPlugin(kernel: string, npmName: string): { pluginName: string; npmName: string } | null {
+  try {
+    const parsed = JSON.parse(readFileSync(join(kernel, "node_modules", npmName, "plugin.json"), "utf8")) as {
+      name?: unknown;
+    };
+    if (typeof parsed.name !== "string" || parsed.name.trim() === "") return null;
+    return { pluginName: parsed.name.trim(), npmName };
+  } catch {
+    return null;
+  }
+}
+
+function enablePlugin(raw: unknown, pluginName: string): Record<string, unknown> {
+  const doc =
+    raw != null && typeof raw === "object" && !Array.isArray(raw) ? { ...(raw as Record<string, unknown>) } : {};
+  const plugins =
+    doc.plugins != null && typeof doc.plugins === "object" && !Array.isArray(doc.plugins)
+      ? { ...(doc.plugins as Record<string, unknown>) }
+      : {};
+  const current = plugins[pluginName];
+  if (current != null && typeof current === "object" && !Array.isArray(current)) {
+    const rest = { ...(current as Record<string, unknown>) };
+    delete rest.enabled;
+    plugins[pluginName] = rest;
+  } else {
+    plugins[pluginName] = {};
+  }
+  doc.plugins = plugins;
+  return doc;
+}
+
+export function withoutPackageDependency(raw: unknown, npmName: string): Record<string, unknown> {
+  const pkg =
+    raw != null && typeof raw === "object" && !Array.isArray(raw)
+      ? { ...(raw as Record<string, unknown>) }
+      : { ...KERNEL_PACKAGE };
+  const deps =
+    pkg.dependencies != null && typeof pkg.dependencies === "object" && !Array.isArray(pkg.dependencies)
+      ? { ...(pkg.dependencies as Record<string, unknown>) }
+      : {};
+  delete deps[npmName];
+  pkg.dependencies = deps;
+  return pkg;
+}
+
+export function streamNpmInstall(options: {
+  readonly kernel: string;
+  readonly pkg: string;
+  readonly stdout: NodeJS.WritableStream;
+  readonly stderr: NodeJS.WritableStream;
+  readonly resolveSeedPackage?: ResolveSeedPackageFn;
+}): Promise<number> {
+  if (installedNpmName(options.pkg) === null) {
+    const npmName = packageNameOf(options.pkg);
+    const seed = options.resolveSeedPackage?.(npmName) ?? null;
+    if (seed !== null) {
+      adjustJson(join(options.kernel, "package.json"), (raw) => {
+        const pkg =
+          raw != null && typeof raw === "object" && !Array.isArray(raw)
+            ? { ...(raw as Record<string, unknown>) }
+            : { ...KERNEL_PACKAGE };
+        const deps =
+          pkg.dependencies != null && typeof pkg.dependencies === "object" && !Array.isArray(pkg.dependencies)
+            ? { ...(pkg.dependencies as Record<string, unknown>) }
+            : {};
+        deps[npmName] = seed.range;
+        pkg.dependencies = deps;
+        return pkg;
+      });
+      linkSeedPackage(options.kernel, npmName, seed.root);
+      return Promise.resolve(0);
+    }
+  }
+  const npm = process.platform === "win32" ? "npm.cmd" : "npm";
+  return new Promise((resolve) => {
+    const child = spawn(npm, ["install", "--save", "--ignore-scripts", options.pkg], {
+      cwd: options.kernel,
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    child.stdout?.pipe(options.stdout, { end: false });
+    child.stderr?.pipe(options.stderr, { end: false });
+    child.on("error", (error) => {
+      options.stderr.write(`${error.message}\n`);
+      resolve(1);
+    });
+    child.on("close", (code) => resolve(code ?? 1));
+  });
+}
+
+/**
+ * Install an npm plugin (or local path / seed package) into `kernelRoot` and enable it in `config.json`.
+ */
+export async function installLocalPlugin(
+  streams: InstallStreams,
+  kernel: string,
+  pkg: string,
+  options?: {
+    readonly npm?: InstallNpmFn;
+    readonly resolveSeedPackage?: ResolveSeedPackageFn;
+  },
+): Promise<{ readonly code: number; readonly plugin?: string; readonly npmName?: string }> {
+  const spec = pkg.trim();
+  if (spec === "") {
+    streams.writeErr("inhuman install requires a package");
+    return { code: 2 };
+  }
+  mkdirSync(kernel, { recursive: true });
+  const manifest = join(kernel, "package.json");
+  if (!existsSync(manifest)) {
+    writeFileSync(manifest, `${JSON.stringify(KERNEL_PACKAGE, null, 2)}\n`);
+  }
+  const runNpm = options?.npm ?? streamNpmInstall;
+  const code = await runNpm({
+    kernel,
+    pkg: spec,
+    stdout: streams.stdout,
+    stderr: streams.stderr,
+    resolveSeedPackage: options?.resolveSeedPackage,
+  });
+  if (code !== 0) return { code: code || 1 };
+
+  const wanted = installedNpmName(spec) ?? packageNameOf(spec);
+  const installed = readInstalledPlugin(kernel, wanted);
+  if (installed === null) {
+    streams.writeErr(`installed ${spec} but it has no plugin.json`);
+    return { code: 1 };
+  }
+  adjustJson(join(kernel, "config.json"), (raw) => enablePlugin(raw, installed.pluginName));
+  streams.stdout.write(`enabled plugin \`${installed.pluginName}\` from \`${installed.npmName}\`\n`);
+  return { code: 0, plugin: installed.pluginName, npmName: installed.npmName };
+}
+
+/** Uninstall a third-party plugin's files and package.json dependency from `kernelRoot`. */
+export function removeLocalPluginFiles(kernelRoot: string, npmName: string): void {
+  adjustJson(join(kernelRoot, "package.json"), (raw) => withoutPackageDependency(raw, npmName));
+  if (npmName !== "") {
+    rmSync(join(kernelRoot, "node_modules", ...npmName.split("/")), { recursive: true, force: true });
+  }
+}
+
+export function captureInstallStreams(): { readonly streams: InstallStreams; stderr(): string } {
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  stdout.resume();
+  const chunks: Buffer[] = [];
+  stderr.on("data", (chunk: Buffer) => chunks.push(chunk));
+  return {
+    streams: {
+      stdout,
+      stderr,
+      writeErr: (error: unknown) => {
+        stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+      },
+    },
+    stderr: () => Buffer.concat(chunks).toString("utf8"),
+  };
+}
