@@ -1,3 +1,4 @@
+import { DisposableClass, disposableGuard } from "@inhuman.tools/harness-commons";
 import type { EncryptedSecretRecord, SecretsStoreBackend } from "@inhuman.tools/scope-plane";
 
 import { openSqliteDriver, type SqliteDriverOptions, type SqliteStatement, type SqliteSyncDriver } from "./driver.js";
@@ -13,15 +14,15 @@ type SqliteSecretRow = {
   readonly updated_at_ms: number;
 };
 
-export class SqliteSecretsBackend implements SecretsStoreBackend {
+export class SqliteSecretsBackend extends DisposableClass implements SecretsStoreBackend {
   readonly #driver: SqliteSyncDriver;
   readonly #getStmt: SqliteStatement;
   readonly #putStmt: SqliteStatement;
   readonly #deleteStmt: SqliteStatement;
   readonly #listStmt: SqliteStatement;
-  #disposed = false;
 
   constructor(dbPath = ":memory:", options?: SqliteDriverOptions) {
+    super();
     this.#driver = openSqliteDriver(dbPath, options);
     if (options?.readonly !== true) {
       this.#driver.exec(`
@@ -67,8 +68,8 @@ export class SqliteSecretsBackend implements SecretsStoreBackend {
     return this.#driver;
   }
 
+  @disposableGuard
   getRecord(tenantId: string, kernelId: string, connectionId: string): EncryptedSecretRecord | undefined {
-    if (this.#disposed) throw new Error("SqliteSecretsBackend: disposed");
     const row = this.#getStmt.get(tenantId, kernelId, connectionId) as SqliteSecretRow | undefined;
     if (row === undefined) return undefined;
     return {
@@ -83,8 +84,8 @@ export class SqliteSecretsBackend implements SecretsStoreBackend {
     };
   }
 
+  @disposableGuard
   putRecord(record: EncryptedSecretRecord): void {
-    if (this.#disposed) throw new Error("SqliteSecretsBackend: disposed");
     this.#putStmt.run(
       record.tenantId,
       record.kernelId,
@@ -97,25 +98,23 @@ export class SqliteSecretsBackend implements SecretsStoreBackend {
     );
   }
 
+  @disposableGuard
   deleteRecord(tenantId: string, kernelId: string, connectionId: string): void {
-    if (this.#disposed) throw new Error("SqliteSecretsBackend: disposed");
     this.#deleteStmt.run(tenantId, kernelId, connectionId);
   }
 
+  @disposableGuard
   listConnectionIds(tenantId: string, kernelId: string): string[] {
-    if (this.#disposed) throw new Error("SqliteSecretsBackend: disposed");
     return this.#listStmt
       .all(tenantId, kernelId)
       .map((row) => String((row as { readonly connection_id: unknown }).connection_id));
   }
 
   close(): void {
-    if (this.#disposed) return;
-    this.#disposed = true;
-    this.#driver.close();
+    this[Symbol.dispose]();
   }
 
-  [Symbol.dispose](): void {
-    this.close();
+  protected override dispose(): void {
+    this.#driver.close();
   }
 }

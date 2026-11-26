@@ -35,6 +35,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@inhuman.tools/harness-commons": "workspace:^",
     "@inhuman.tools/harness-contract": "workspace:^",
     "@inhuman.tools/model": "workspace:^",
     "mobx": "6.16.1"

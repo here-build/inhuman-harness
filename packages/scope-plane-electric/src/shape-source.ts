@@ -1,4 +1,5 @@
 import { ShapeStream } from "@electric-sql/client";
+import { DisposableClass, disposableGuard } from "@inhuman.tools/harness-commons";
 import {
   shapeSubscribeFrameSchema,
   tables,
@@ -7,17 +8,41 @@ import {
   type TableName,
 } from "@inhuman.tools/harness-contract/schema";
 import {
+  LANE_PRIMARY_KEYS,
+  compareOrder,
   mintInitialCommitOffset,
-  type ElectricShapeMessage,
   type HarnessKvStore,
+  type ScanOrder,
   type ShapeSource,
 } from "@inhuman.tools/scope-plane";
+
+/**
+ * Transport-agnostic ElectricSQL `/v1/shape` message shape (`@electric-sql/client` compatible).
+ */
+export type ElectricShapeMessage<TRow extends Record<string, unknown> = Record<string, unknown>> = {
+  readonly headers: {
+    readonly operation?: "insert" | "update" | "delete";
+    readonly control?: "up-to-date" | "must-refetch" | "snapshot-end";
+    readonly [key: string]: unknown;
+  };
+  readonly key?: string;
+  readonly value?: Partial<TRow>;
+  readonly offset?: string;
+};
+
+export type ElectricLaneOrderBy = {
+  readonly column: string;
+  readonly direction: "asc" | "desc";
+};
 
 export type ElectricLaneQuerySpec = {
   readonly table: TableName;
   readonly where: string;
   readonly params: readonly string[];
   readonly schema?: string;
+  readonly orderBy?: readonly ElectricLaneOrderBy[];
+  readonly limit?: number;
+  readonly companion?: ElectricLaneQuerySpec;
 };
 
 export type ElectricShapeStreamLike = {
@@ -50,17 +75,26 @@ export type ElectricShapeSourceOptions = {
   readonly streamFactory?: ElectricShapeStreamFactory;
 };
 
+type StreamState = {
+  readonly spec: ElectricLaneQuerySpec;
+  materialized: Map<string, Record<string, unknown>>;
+  refetchBuffer: Map<string, Record<string, unknown>> | null;
+  initialized: boolean;
+  refetching: boolean;
+  unsub: (() => void) | null;
+};
+
 type ActiveSubscription = {
   readonly key: string;
   readonly subscriptionId: string;
   readonly frame: ShapeSubscribeFrame;
+  readonly spec: ElectricLaneQuerySpec;
   readonly sink: (delta: ShapeDeltaFrame) => void;
   readonly abortController: AbortController;
-  readonly pendingUpserts: Map<string, Record<string, unknown>>;
-  readonly pendingDeletes: Set<string>;
-  unsubStream: (() => void) | null;
-  initialized: boolean;
-  refetching: boolean;
+  readonly primary: StreamState;
+  readonly companion: StreamState | null;
+  emittedRows: Map<string, Record<string, unknown>>;
+  hasEmittedInitial: boolean;
   disposed: boolean;
 };
 
@@ -79,6 +113,24 @@ export function compileElectricLaneQuery(
     case "kernel_meta":
       return { table: "kernel_state", where: "kernel_id = $1", params: [kernelId], schema };
 
+    case "projects":
+      return {
+        table: "projects",
+        where: "kernel_id = $1",
+        params: [kernelId],
+        schema,
+        orderBy: [{ column: "updatedAtMs", direction: "desc" }],
+      };
+
+    case "connections":
+      return {
+        table: "connections",
+        where: "kernel_id = $1",
+        params: [kernelId],
+        schema,
+        orderBy: [{ column: "connectionId", direction: "asc" }],
+      };
+
     case "scope_nodes":
       return {
         table: "scope_nodes",
@@ -96,7 +148,7 @@ export function compileElectricLaneQuery(
       };
 
     case "active_sessions": {
-      const clauses = ["kernel_id = $1", "running = TRUE"];
+      const clauses = ["kernel_id = $1"];
       const params: string[] = [kernelId];
       if (frame.params.projectId) {
         params.push(frame.params.projectId);
@@ -106,7 +158,19 @@ export function compileElectricLaneQuery(
         params.push(frame.params.workspacePath);
         clauses.push(`workspace_path = $${params.length}`);
       }
-      return { table: "sessions", where: clauses.join(" AND "), params, schema };
+      return {
+        table: "sessions",
+        where: clauses.join(" AND "),
+        params,
+        schema,
+        orderBy: [{ column: "lastActiveAtMs", direction: "desc" }],
+        companion: {
+          table: "pending_approvals",
+          where: "kernel_id = $1",
+          params: [kernelId],
+          schema,
+        },
+      };
     }
 
     case "recent_sessions": {
@@ -124,7 +188,14 @@ export function compileElectricLaneQuery(
         params.push(String(frame.params.beforeMs));
         clauses.push(`last_active_at_ms < $${params.length}`);
       }
-      return { table: "sessions", where: clauses.join(" AND "), params, schema };
+      return {
+        table: "sessions",
+        where: clauses.join(" AND "),
+        params,
+        schema,
+        orderBy: [{ column: "lastActiveAtMs", direction: "desc" }],
+        limit: frame.params.limit,
+      };
     }
 
     case "child_sessions":
@@ -133,18 +204,78 @@ export function compileElectricLaneQuery(
         where: "kernel_id = $1 AND parent_session_id = $2",
         params: [kernelId, frame.params.parentSessionId],
         schema,
+        orderBy: [{ column: "createdAtMs", direction: "asc" }],
       };
 
-    case "pending_asks": {
+    case "pending_approvals": {
       if (frame.params.sessionId) {
         return {
-          table: "pending_asks",
+          table: "pending_approvals",
           where: "kernel_id = $1 AND session_id = $2",
           params: [kernelId, frame.params.sessionId],
           schema,
+          orderBy: [{ column: "createdAtMs", direction: "asc" }],
         };
       }
-      return { table: "pending_asks", where: "kernel_id = $1", params: [kernelId], schema };
+      return {
+        table: "pending_approvals",
+        where: "kernel_id = $1",
+        params: [kernelId],
+        schema,
+        orderBy: [{ column: "createdAtMs", direction: "asc" }],
+      };
+    }
+
+    case "grants": {
+      const clauses = ["kernel_id = $1"];
+      const params: string[] = [kernelId];
+      if (frame.params.kind) {
+        params.push(frame.params.kind);
+        clauses.push(`kind = $${params.length}`);
+      }
+      if (frame.params.scope) {
+        params.push(frame.params.scope);
+        clauses.push(`scope = $${params.length}`);
+      }
+      if (frame.params.scopeKey !== undefined) {
+        params.push(frame.params.scopeKey);
+        clauses.push(`scope_key = $${params.length}`);
+      }
+      if (frame.params.sessionId) {
+        params.push(frame.params.sessionId);
+        clauses.push(`session_id = $${params.length}`);
+      }
+      return {
+        table: "grants",
+        where: clauses.join(" AND "),
+        params,
+        schema,
+        orderBy: [{ column: "createdAtMs", direction: "desc" }],
+      };
+    }
+
+    case "scm_resources": {
+      const clauses = ["kernel_id = $1"];
+      const params: string[] = [kernelId];
+      if (frame.params.scope) {
+        params.push(frame.params.scope);
+        clauses.push(`scope = $${params.length}`);
+      }
+      if (frame.params.scopeId) {
+        params.push(frame.params.scopeId);
+        clauses.push(`scope_id = $${params.length}`);
+      }
+      if (frame.params.kind) {
+        params.push(frame.params.kind);
+        clauses.push(`kind = $${params.length}`);
+      }
+      return {
+        table: "scm_resources",
+        where: clauses.join(" AND "),
+        params,
+        schema,
+        orderBy: [{ column: "name", direction: "asc" }],
+      };
     }
   }
 }
@@ -153,16 +284,20 @@ function normalizeElectricRow(
   table: TableName,
   raw: Record<string, unknown>,
   keyFallback?: string,
+  existing?: Record<string, unknown>,
 ): { readonly pk: string; readonly row: Record<string, unknown> } {
   const def = tables[table];
-  const rawPk = raw[def.keySql] ?? raw[def.key] ?? keyFallback ?? "";
+  const rawPk = raw[def.keySql] ?? raw[def.key] ?? existing?.[def.key] ?? keyFallback ?? "";
   const pk = String(rawPk);
-  const out: Record<string, unknown> = {
-    [def.key]: pk,
-  };
+  const out: Record<string, unknown> = existing !== undefined ? { ...existing, [def.key]: pk } : { [def.key]: pk };
 
   for (const col of def.columns) {
-    const rawVal = Object.hasOwn(raw, col.sql) ? raw[col.sql] : raw[col.name];
+    const hasSql = Object.hasOwn(raw, col.sql);
+    const hasName = Object.hasOwn(raw, col.name);
+    if (existing !== undefined && !hasSql && !hasName) {
+      continue;
+    }
+    const rawVal = hasSql ? raw[col.sql] : raw[col.name];
     if (rawVal === undefined || rawVal === null) {
       out[col.name] = null;
     } else if (col.kind === "boolean") {
@@ -192,6 +327,50 @@ function extractElectricPrimaryKey(table: TableName, msg: ElectricShapeMessage<R
   return rawSegment.replaceAll(/^"+|"+$/g, "");
 }
 
+function rowsEqual(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (!Object.hasOwn(b, key) || !Object.is(a[key], b[key])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sortRows(
+  rows: Record<string, unknown>[],
+  orderBy: readonly ElectricLaneOrderBy[] | undefined,
+  pkField: string,
+): Record<string, unknown>[] {
+  if (orderBy === undefined || orderBy.length === 0) {
+    return rows;
+  }
+  const scanOrder = orderBy as ScanOrder<Record<string, unknown>>;
+  rows.sort((a, b) => {
+    const ordered = compareOrder(a, b, scanOrder);
+    if (ordered !== 0) return ordered;
+    const pkA = String(a[pkField] ?? "");
+    const pkB = String(b[pkField] ?? "");
+    if (pkA < pkB) return -1;
+    if (pkA > pkB) return 1;
+    return 0;
+  });
+  return rows;
+}
+
+function createStreamState(spec: ElectricLaneQuerySpec): StreamState {
+  return {
+    spec,
+    materialized: new Map(),
+    refetchBuffer: null,
+    initialized: false,
+    refetching: false,
+    unsub: null,
+  };
+}
+
 function defaultStreamFactory(spec: {
   readonly table: TableName;
   readonly where: string;
@@ -202,14 +381,15 @@ function defaultStreamFactory(spec: {
   readonly signal: AbortSignal;
   readonly onError: (error: unknown) => void;
 }): ElectricShapeStreamLike {
-  const root = spec.shapeUrl.replace(/\/$/, "");
+  const root = spec.shapeUrl.replace(/\/+$/, "");
+  const endpoint = root.endsWith("/v1/shape") ? root : `${root}/v1/shape`;
   const qualifiedTable =
     spec.schema !== undefined && spec.schema !== "public"
       ? `${spec.schema}.${tables[spec.table].sql}`
       : tables[spec.table].sql;
 
   return new ShapeStream<Record<string, unknown>>({
-    url: `${root}/v1/shape`,
+    url: endpoint,
     params: {
       table: qualifiedTable,
       where: spec.where,
@@ -226,25 +406,23 @@ function defaultStreamFactory(spec: {
 /**
  * `ShapeSource` implementation backed by ElectricSQL `/v1/shape` streams.
  * Converts Electric control/change batches into canonical harness `ShapeDeltaFrame`s
- * matching `CommitDiffShapeSource`.
+ * matching `CommitDiffShapeSource`, preserving partial updates (`REPLICA IDENTITY DEFAULT`),
+ * ordered top-N `recent_sessions` windows, and `active_sessions` dual-stream `pending_approvals` unions.
  */
-export class ElectricShapeSource implements ShapeSource {
+export class ElectricShapeSource extends DisposableClass implements ShapeSource {
   readonly #options: ElectricShapeSourceOptions;
   readonly #streamFactory: ElectricShapeStreamFactory;
   readonly #subscriptions = new Map<string, ActiveSubscription>();
   #offset = mintInitialCommitOffset();
-  #disposed = false;
 
   constructor(options: ElectricShapeSourceOptions) {
+    super();
     this.#options = options;
     this.#streamFactory = options.streamFactory ?? defaultStreamFactory;
   }
 
+  @disposableGuard
   subscribe(rawFrame: unknown, sink: (delta: ShapeDeltaFrame) => void, clientId = "local"): () => void {
-    if (this.#disposed) {
-      throw new Error("ElectricShapeSource is disposed");
-    }
-
     const frame = shapeSubscribeFrameSchema.parse(rawFrame);
     const key = subscriptionKey(clientId, frame.subscriptionId);
 
@@ -258,90 +436,184 @@ export class ElectricShapeSource implements ShapeSource {
       schema: this.#options.schema,
     });
     const abortController = new AbortController();
+    const primary = createStreamState(spec);
+    const companion = spec.companion !== undefined ? createStreamState(spec.companion) : null;
     const sub: ActiveSubscription = {
       key,
       subscriptionId: frame.subscriptionId,
       frame,
+      spec,
       sink,
       abortController,
-      pendingUpserts: new Map(),
-      pendingDeletes: new Set(),
-      unsubStream: null,
-      initialized: false,
-      refetching: false,
+      primary,
+      companion,
+      emittedRows: new Map(),
+      hasEmittedInitial: false,
       disposed: false,
     };
     this.#subscriptions.set(key, sub);
 
-    const stream = this.#streamFactory({
-      ...spec,
-      shapeUrl: this.#options.shapeUrl,
-      headers: this.#options.headers,
-      signal: abortController.signal,
-      onError: (err) => {
-        this.#options.onError?.(err, sub.subscriptionId);
-      },
-    });
-
-    sub.unsubStream = stream.subscribe((messages) => {
-      if (sub.disposed || this.#disposed) return;
-      this.#handleMessages(sub, spec.table, messages);
-    });
+    this.#bindStream(sub, primary);
+    if (companion !== null) {
+      this.#bindStream(sub, companion);
+    }
 
     return () => {
       this.unsubscribe(frame.subscriptionId, clientId);
     };
   }
 
-  #handleMessages(
+  #bindStream(sub: ActiveSubscription, state: StreamState): void {
+    const stream = this.#streamFactory({
+      ...state.spec,
+      shapeUrl: this.#options.shapeUrl,
+      headers: this.#options.headers,
+      signal: sub.abortController.signal,
+      onError: (err) => {
+        this.#options.onError?.(err, sub.subscriptionId);
+      },
+    });
+
+    state.unsub = stream.subscribe((messages) => {
+      if (sub.disposed || this.disposed) return;
+      this.#handleStreamMessages(sub, state, messages);
+    });
+  }
+
+  #handleStreamMessages(
     sub: ActiveSubscription,
-    table: TableName,
+    state: StreamState,
     messages: readonly ElectricShapeMessage<Record<string, unknown>>[],
   ): void {
+    let sawReset = false;
+    let mutated = false;
+
     for (const msg of messages) {
       if ("headers" in msg && msg.headers.control !== undefined) {
         const control = msg.headers.control;
         if (control === "must-refetch") {
-          sub.pendingUpserts.clear();
-          sub.pendingDeletes.clear();
-          sub.refetching = true;
+          state.refetchBuffer = new Map();
+          state.refetching = true;
           continue;
         }
         if (control === "up-to-date") {
-          this.#flushPending(sub, !sub.initialized || sub.refetching);
-          sub.initialized = true;
-          sub.refetching = false;
+          if (state.refetchBuffer !== null) {
+            state.materialized = state.refetchBuffer;
+            state.refetchBuffer = null;
+            state.refetching = false;
+            sawReset = true;
+          }
+          if (!state.initialized) {
+            state.initialized = true;
+            sawReset = true;
+          }
         }
         continue;
       }
 
       const op = msg.headers.operation;
+      const target = state.refetchBuffer ?? state.materialized;
       if (op === "insert" || op === "update") {
         if (msg.value === undefined) continue;
-        const { pk, row } = normalizeElectricRow(table, msg.value, extractElectricPrimaryKey(table, msg));
-        sub.pendingDeletes.delete(pk);
-        sub.pendingUpserts.set(pk, row);
-      } else if (op === "delete") {
-        const pk = extractElectricPrimaryKey(table, msg);
+        const keyFallback = extractElectricPrimaryKey(state.spec.table, msg);
+        const existing = op === "update" ? target.get(keyFallback) : undefined;
+        const { pk, row } = normalizeElectricRow(state.spec.table, msg.value, keyFallback, existing);
         if (pk !== "") {
-          sub.pendingUpserts.delete(pk);
-          sub.pendingDeletes.add(pk);
+          target.set(pk, row);
+          mutated = true;
+        }
+      } else if (op === "delete") {
+        const pk = extractElectricPrimaryKey(state.spec.table, msg);
+        if (pk !== "" && target.delete(pk)) {
+          mutated = true;
         }
       }
     }
 
-    if (sub.initialized && !sub.refetching && (sub.pendingUpserts.size > 0 || sub.pendingDeletes.size > 0)) {
-      this.#flushPending(sub, false);
+    const ready =
+      sub.primary.initialized &&
+      !sub.primary.refetching &&
+      (sub.companion === null || (sub.companion.initialized && !sub.companion.refetching));
+
+    if (!ready) {
+      return;
+    }
+
+    if (!sub.hasEmittedInitial || sawReset || mutated) {
+      this.#reconcile(sub, sawReset || !sub.hasEmittedInitial);
     }
   }
 
-  #flushPending(sub: ActiveSubscription, reset: boolean): void {
-    const upserts = [...sub.pendingUpserts.values()];
-    const deletes = [...sub.pendingDeletes];
-    sub.pendingUpserts.clear();
-    sub.pendingDeletes.clear();
+  #projectVisibleRows(sub: ActiveSubscription): Record<string, unknown>[] {
+    const pkField = LANE_PRIMARY_KEYS[sub.frame.lane];
+    let rows: Record<string, unknown>[];
 
-    if (!reset && upserts.length === 0 && deletes.length === 0) {
+    if (sub.frame.lane === "active_sessions") {
+      const askSessionIds = new Set<string>();
+      if (sub.companion !== null) {
+        for (const ask of sub.companion.materialized.values()) {
+          if (typeof ask.sessionId === "string" && ask.sessionId !== "") {
+            askSessionIds.add(ask.sessionId);
+          }
+        }
+      }
+      rows = [];
+      for (const session of sub.primary.materialized.values()) {
+        if (session.running === true || askSessionIds.has(String(session.sessionId))) {
+          rows.push(session);
+        }
+      }
+    } else {
+      rows = [...sub.primary.materialized.values()];
+    }
+
+    sortRows(rows, sub.spec.orderBy, pkField);
+    if (sub.spec.limit !== undefined) {
+      return rows.slice(0, sub.spec.limit);
+    }
+    return rows;
+  }
+
+  #reconcile(sub: ActiveSubscription, forceReset: boolean): void {
+    const pkField = LANE_PRIMARY_KEYS[sub.frame.lane];
+    const visible = this.#projectVisibleRows(sub);
+    const nextMap = new Map<string, Record<string, unknown>>();
+    for (const row of visible) {
+      nextMap.set(String(row[pkField]), row);
+    }
+
+    if (forceReset) {
+      sub.hasEmittedInitial = true;
+      sub.emittedRows = nextMap;
+      this.#offset += 1;
+      sub.sink({
+        kind: "shape/delta",
+        subscriptionId: sub.subscriptionId,
+        offset: this.#offset,
+        upserts: visible,
+        deletes: [],
+        reset: true,
+      });
+      return;
+    }
+
+    const deletes: string[] = [];
+    for (const oldPk of sub.emittedRows.keys()) {
+      if (!nextMap.has(oldPk)) {
+        deletes.push(oldPk);
+      }
+    }
+
+    const upserts: Record<string, unknown>[] = [];
+    for (const [pk, row] of nextMap.entries()) {
+      const prevRow = sub.emittedRows.get(pk);
+      if (prevRow === undefined || !rowsEqual(prevRow, row)) {
+        upserts.push(row);
+      }
+    }
+
+    sub.emittedRows = nextMap;
+    if (upserts.length === 0 && deletes.length === 0) {
       return;
     }
 
@@ -352,7 +624,6 @@ export class ElectricShapeSource implements ShapeSource {
       offset: this.#offset,
       upserts,
       deletes,
-      ...(reset ? { reset: true } : {}),
     });
   }
 
@@ -386,6 +657,20 @@ export class ElectricShapeSource implements ShapeSource {
     switch (frame.lane) {
       case "kernel_meta":
         return [...(await this.#options.store.scan("kernel_state", { where: { kernelId: targetKernelId } }))];
+      case "projects":
+        return [
+          ...(await this.#options.store.scan("projects", {
+            where: { kernelId: targetKernelId },
+            orderBy: [{ column: "updatedAtMs", direction: "desc" }],
+          })),
+        ];
+      case "connections":
+        return [
+          ...(await this.#options.store.scan("connections", {
+            where: { kernelId: targetKernelId },
+            orderBy: [{ column: "connectionId", direction: "asc" }],
+          })),
+        ];
       case "scope_nodes":
         return [
           ...(await this.#options.store.scan("scope_nodes", {
@@ -419,14 +704,39 @@ export class ElectricShapeSource implements ShapeSource {
             orderBy: [{ column: "createdAtMs", direction: "asc" }],
           })),
         ];
-      case "pending_asks":
+      case "pending_approvals":
         return [
-          ...(await this.#options.store.scan("pending_asks", {
+          ...(await this.#options.store.scan("pending_approvals", {
             where: {
               kernelId: targetKernelId,
               ...(frame.params.sessionId ? { sessionId: frame.params.sessionId } : {}),
             },
             orderBy: [{ column: "createdAtMs", direction: "asc" }],
+          })),
+        ];
+      case "grants":
+        return [
+          ...(await this.#options.store.scan("grants", {
+            where: {
+              kernelId: targetKernelId,
+              ...(frame.params.kind ? { kind: frame.params.kind } : {}),
+              ...(frame.params.scope ? { scope: frame.params.scope } : {}),
+              ...(frame.params.scopeKey !== undefined ? { scopeKey: frame.params.scopeKey } : {}),
+              ...(frame.params.sessionId ? { sessionId: frame.params.sessionId } : {}),
+            },
+            orderBy: [{ column: "createdAtMs", direction: "desc" }],
+          })),
+        ];
+      case "scm_resources":
+        return [
+          ...(await this.#options.store.scan("scm_resources", {
+            where: {
+              kernelId: targetKernelId,
+              ...(frame.params.scope ? { scope: frame.params.scope } : {}),
+              ...(frame.params.scopeId ? { scopeId: frame.params.scopeId } : {}),
+              ...(frame.params.kind ? { kind: frame.params.kind } : {}),
+            },
+            orderBy: [{ column: "name", direction: "asc" }],
           })),
         ];
       case "active_sessions": {
@@ -435,44 +745,45 @@ export class ElectricShapeSource implements ShapeSource {
           ...(frame.params.projectId ? { projectId: frame.params.projectId } : {}),
           ...(frame.params.workspacePath ? { workspacePath: frame.params.workspacePath } : {}),
         };
-        const [runningRows, askRows] = await Promise.all([
+        const [runningRows, approvalRows] = await Promise.all([
           this.#options.store.scan("sessions", {
             where: { ...baseWhere, running: true },
             orderBy: [{ column: "lastActiveAtMs", direction: "desc" }],
           }),
-          this.#options.store.scan("pending_asks", {
+          this.#options.store.scan("pending_approvals", {
             where: { kernelId: targetKernelId },
           }),
         ]);
         const runningIds = new Set(runningRows.map((row) => row.sessionId));
-        const extraIds = [...new Set(askRows.map((row) => row.sessionId).filter((id) => !runningIds.has(id)))];
+        const extraIds = [...new Set(approvalRows.map((row) => row.sessionId).filter((id) => !runningIds.has(id)))];
         if (extraIds.length === 0) {
           return [...runningRows];
         }
-        const askSessionRows = await this.#options.store.scan("sessions", {
+        const approvalSessionRows = await this.#options.store.scan("sessions", {
           where: { ...baseWhere, sessionId: { in: extraIds } },
         });
-        return [...runningRows, ...askSessionRows].sort((a, b) => Number(b.lastActiveAtMs) - Number(a.lastActiveAtMs));
+        return [...runningRows, ...approvalSessionRows].sort(
+          (a, b) => Number(b.lastActiveAtMs) - Number(a.lastActiveAtMs),
+        );
       }
     }
   }
 
   #disposeSubscription(sub: ActiveSubscription): void {
     sub.disposed = true;
-    sub.unsubStream?.();
-    sub.unsubStream = null;
+    sub.primary.unsub?.();
+    sub.primary.unsub = null;
+    if (sub.companion !== null) {
+      sub.companion.unsub?.();
+      sub.companion.unsub = null;
+    }
     sub.abortController.abort();
   }
 
-  dispose(): void {
-    this.#disposed = true;
+  protected override dispose(): void {
     for (const sub of this.#subscriptions.values()) {
       this.#disposeSubscription(sub);
     }
     this.#subscriptions.clear();
-  }
-
-  [Symbol.dispose](): void {
-    this.dispose();
   }
 }

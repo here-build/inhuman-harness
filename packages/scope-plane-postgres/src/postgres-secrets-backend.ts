@@ -1,3 +1,4 @@
+import { AsyncDisposableClass, disposableGuard } from "@inhuman.tools/harness-commons";
 import type { AsyncSecretsStoreBackend, EncryptedSecretRecord } from "@inhuman.tools/scope-plane";
 
 import { assertPgIdentifier, quotePgIdent, type PgDriverPort } from "./driver.js";
@@ -35,16 +36,16 @@ function rowToRecord(row: PgSecretRow): EncryptedSecretRecord {
   };
 }
 
-export class PostgresSecretsBackend implements AsyncSecretsStoreBackend {
+export class PostgresSecretsBackend extends AsyncDisposableClass implements AsyncSecretsStoreBackend {
   readonly #driver: PgDriverPort;
   readonly #schema: string;
   readonly #table: string;
   readonly #schemaIdent: string;
   readonly #qualTable: string;
   readonly #ownsDriver: boolean;
-  #disposed = false;
 
   constructor(driver: PgDriverPort, options?: PostgresSecretsBackendOptions) {
+    super();
     this.#driver = driver;
     this.#schema = assertPgIdentifier(options?.schema ?? "public", "PostgreSQL schema");
     this.#table = assertPgIdentifier(options?.table ?? "harness_connection_secrets", "PostgreSQL secrets table");
@@ -61,15 +62,12 @@ export class PostgresSecretsBackend implements AsyncSecretsStoreBackend {
     return this.#table;
   }
 
-  #assertOpen(): void {
-    if (this.#disposed) {
-      throw new Error("PostgresSecretsBackend: disposed");
-    }
-  }
-
+  @disposableGuard
   async bootstrap(): Promise<void> {
-    this.#assertOpen();
     await this.#driver.transaction(async (tx) => {
+      await tx.query(`SELECT pg_advisory_xact_lock(hashtext('harness_pg_secrets_bootstrap'), hashtext($1))`, [
+        this.#schema,
+      ]);
       if (this.#schema !== "public") {
         await tx.query(`CREATE SCHEMA IF NOT EXISTS ${this.#schemaIdent}`);
       }
@@ -89,12 +87,12 @@ export class PostgresSecretsBackend implements AsyncSecretsStoreBackend {
     });
   }
 
+  @disposableGuard
   async getRecord(
     tenantId: string,
     kernelId: string,
     connectionId: string,
   ): Promise<EncryptedSecretRecord | undefined> {
-    this.#assertOpen();
     const res = await this.#driver.query<PgSecretRow>(
       `SELECT tenant_id, kernel_id, connection_id, kid, iv, auth_tag, ciphertext, updated_at_ms
        FROM ${this.#qualTable}
@@ -106,8 +104,8 @@ export class PostgresSecretsBackend implements AsyncSecretsStoreBackend {
     return row !== undefined ? rowToRecord(row) : undefined;
   }
 
+  @disposableGuard
   async listRecords(tenantId: string, kernelId: string): Promise<readonly EncryptedSecretRecord[]> {
-    this.#assertOpen();
     const res = await this.#driver.query<PgSecretRow>(
       `SELECT tenant_id, kernel_id, connection_id, kid, iv, auth_tag, ciphertext, updated_at_ms
        FROM ${this.#qualTable}
@@ -118,8 +116,8 @@ export class PostgresSecretsBackend implements AsyncSecretsStoreBackend {
     return res.rows.map(rowToRecord);
   }
 
+  @disposableGuard
   async putRecord(record: EncryptedSecretRecord): Promise<void> {
-    this.#assertOpen();
     await this.#driver.query(
       `INSERT INTO ${this.#qualTable}
          (tenant_id, kernel_id, connection_id, kid, iv, auth_tag, ciphertext, updated_at_ms)
@@ -143,16 +141,16 @@ export class PostgresSecretsBackend implements AsyncSecretsStoreBackend {
     );
   }
 
+  @disposableGuard
   async deleteRecord(tenantId: string, kernelId: string, connectionId: string): Promise<void> {
-    this.#assertOpen();
     await this.#driver.query(
       `DELETE FROM ${this.#qualTable} WHERE tenant_id = $1 AND kernel_id = $2 AND connection_id = $3`,
       [tenantId, kernelId, connectionId],
     );
   }
 
+  @disposableGuard
   async listConnectionIds(tenantId: string, kernelId: string): Promise<string[]> {
-    this.#assertOpen();
     const res = await this.#driver.query<{ readonly connection_id: string }>(
       `SELECT connection_id FROM ${this.#qualTable}
        WHERE tenant_id = $1 AND kernel_id = $2
@@ -162,15 +160,13 @@ export class PostgresSecretsBackend implements AsyncSecretsStoreBackend {
     return res.rows.map((row) => String(row.connection_id));
   }
 
-  async close(): Promise<void> {
-    if (this.#disposed) return;
-    this.#disposed = true;
+  close(): Promise<void> {
+    return this[Symbol.asyncDispose]();
+  }
+
+  protected override async disposeAsync(): Promise<void> {
     if (this.#ownsDriver && this.#driver.close !== undefined) {
       await this.#driver.close();
     }
-  }
-
-  async [Symbol.asyncDispose](): Promise<void> {
-    await this.close();
   }
 }

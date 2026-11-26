@@ -168,11 +168,11 @@ describe("normalized KV documents, Electric folding, and CommitDiffShapeSource",
     replica.destroy();
     kernelDoc.destroy();
     doc.destroy();
-    hub.dispose();
+    hub[Symbol.dispose]();
     await store.close();
   });
 
-  it("folds ElectricSQL /v1/shape snake_case messages with must-refetch double-buffering into LiveShape & DocumentContainer", async () => {
+  it("applies canonical shape/delta reset and incremental frames into LiveShape & DocumentContainer", async () => {
     const source = new DocumentContainer(new Node({ text: "electric-v1", tail: new Node({ text: "child-v1" }) }));
     const initial = source.takeNodeDelta();
 
@@ -184,22 +184,22 @@ describe("normalized KV documents, Electric folding, and CommitDiffShapeSource",
     const readyPromise = shape.ready();
     expect(shape.upToDate).toBe(false);
 
-    shape.applyElectricMessages([
-      ...initial.upserts.map((row) => ({
-        headers: { operation: "insert" as const },
-        key: rowPairId("sess-e", row.uuid),
-        value: {
-          id: rowPairId("sess-e", row.uuid),
-          session_id: "sess-e",
-          node_id: row.uuid,
-          tag: row.tag,
-          is_root: row.uuid === initial.rootId,
-          revision: initial.revision,
-          row_json: JSON.stringify(row),
-        },
+    shape.applyFrame({
+      kind: "shape/delta",
+      subscriptionId: shape.subscriptionId,
+      offset: 1,
+      reset: true,
+      upserts: initial.upserts.map((row) => ({
+        id: rowPairId("sess-e", row.uuid),
+        sessionId: "sess-e",
+        nodeId: row.uuid,
+        tag: row.tag,
+        isRoot: row.uuid === initial.rootId,
+        revision: initial.revision,
+        rowJson: JSON.stringify(row),
       })),
-      { headers: { control: "up-to-date" as const } },
-    ]);
+      deletes: [],
+    });
 
     await readyPromise;
     expect(shape.upToDate).toBe(true);
@@ -210,25 +210,24 @@ describe("normalized KV documents, Electric folding, and CommitDiffShapeSource",
     source.root.text = "electric-v2";
     const updated = source.takeNodeDelta();
 
-    shape.applyElectricMessages([{ headers: { control: "must-refetch" } }]);
-    expect(shape.rows.size).toBe(2);
-
-    shape.applyElectricMessages([
-      {
-        headers: { operation: "insert" },
-        key: rowPairId("sess-e", updated.upserts[0]!.uuid),
-        value: {
+    shape.applyFrame({
+      kind: "shape/delta",
+      subscriptionId: shape.subscriptionId,
+      offset: 2,
+      reset: true,
+      upserts: [
+        {
           id: rowPairId("sess-e", updated.upserts[0]!.uuid),
-          session_id: "sess-e",
-          node_id: updated.upserts[0]!.uuid,
+          sessionId: "sess-e",
+          nodeId: updated.upserts[0]!.uuid,
           tag: updated.upserts[0]!.tag,
-          is_root: true,
+          isRoot: true,
           revision: updated.revision,
-          row_json: JSON.stringify(updated.upserts[0]!),
+          rowJson: JSON.stringify(updated.upserts[0]!),
         },
-      },
-      { headers: { control: "up-to-date" } },
-    ]);
+      ],
+      deletes: [],
+    });
 
     expect(shape.rows.size).toBe(1);
     expect(replica.root.text).toBe("electric-v2");
@@ -308,8 +307,8 @@ describe("normalized KV documents, Electric folding, and CommitDiffShapeSource",
       createdAtMs: 2,
       lastActiveAtMs: 200,
     });
-    await store.set("pending_asks", {
-      jobId: "ask-1",
+    await store.set("pending_approvals", {
+      approvalId: "ask-1",
       kernelId: "tenant-a",
       sessionId: "ta-p1-ask",
       turnId: "t1",
@@ -326,7 +325,7 @@ describe("normalized KV documents, Electric folding, and CommitDiffShapeSource",
 
     stop();
     shape.dispose();
-    hub.dispose();
+    hub[Symbol.dispose]();
     await store.close();
   });
 });

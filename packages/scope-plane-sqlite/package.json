@@ -29,8 +29,10 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@inhuman.tools/harness-commons": "workspace:^",
     "@inhuman.tools/harness-contract": "workspace:^",
-    "@inhuman.tools/scope-plane": "workspace:^"
+    "@inhuman.tools/scope-plane": "workspace:^",
+    "drizzle-orm": "0.44.5"
   },
   "devDependencies": {
     "@-internal-/eslint-configs": "workspace:*",

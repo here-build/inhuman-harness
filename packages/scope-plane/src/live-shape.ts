@@ -31,19 +31,6 @@ export function createLocalShapeTransport(hub: Pick<ShapeSource, "subscribe">, c
   };
 }
 
-/**
- * Transport-agnostic ElectricSQL `/v1/shape` message shape (`@electric-sql/client` compatible).
- */
-export type ElectricShapeMessage<TRow extends Record<string, unknown> = Record<string, unknown>> = {
-  readonly headers: {
-    readonly operation?: "insert" | "update" | "delete";
-    readonly control?: "up-to-date" | "must-refetch" | "snapshot-end";
-  };
-  readonly key?: string;
-  readonly value?: Partial<TRow>;
-  readonly offset?: string;
-};
-
 export interface LiveShapeOptions {
   readonly graceMs?: number;
   readonly onDelta?: (delta: ShapeDeltaFrame) => void;
@@ -60,8 +47,6 @@ export class LiveShape<TKey = string, TRow extends Record<string, unknown> = Rec
   readonly #onDelta?: (delta: ShapeDeltaFrame) => void;
   readonly #atom: IAtom;
   readonly #items: ObservableMap<string, TModel>;
-  readonly #rawRows = new Map<string, TRow>();
-  #refetchBuffer: Map<string, TRow> | null = null;
   readonly #synced = observable.box(false);
   readonly #error = observable.box<Error | null>(null, { deep: false });
   #offset = 0;
@@ -183,16 +168,32 @@ export class LiveShape<TKey = string, TRow extends Record<string, unknown> = Rec
     }
   }
 
-  #resolveKey(row: TRow, fallbackKey?: string): string {
+  /** Resolve the canonical row key for a raw row record. */
+  rowKey(row: TRow): string {
+    return this.#resolveKey(row);
+  }
+
+  #resolveKey(row: TRow): string {
     if (this.#keyFn) return String(this.#keyFn(row));
     if (this.#keyField && row[this.#keyField] !== undefined) return String(row[this.#keyField]);
     const rec = row as Record<string, unknown>;
-    const candidate = rec.id ?? rec.sessionId ?? rec.session_id ?? rec.jobId ?? rec.job_id ?? fallbackKey ?? "";
+    const candidate =
+      rec.id ??
+      rec.sessionId ??
+      rec.session_id ??
+      rec.approvalId ??
+      rec.approval_id ??
+      rec.projectId ??
+      rec.project_id ??
+      rec.connectionId ??
+      rec.connection_id ??
+      rec.jobId ??
+      rec.job_id ??
+      "";
     return String(candidate);
   }
 
   #upsertModelRow(id: string, row: TRow): void {
-    this.#rawRows.set(id, row);
     const existing = this.#items.get(id);
     if (hasApplyRow<TRow>(existing)) {
       existing.applyRow(row);
@@ -213,7 +214,6 @@ export class LiveShape<TKey = string, TRow extends Record<string, unknown> = Rec
       const isReset = obj.reset === true;
       if (isReset) {
         this.#items.clear();
-        this.#rawRows.clear();
       }
       const deletedIds: string[] = [];
       if (Array.isArray(obj.deletes)) {
@@ -221,7 +221,6 @@ export class LiveShape<TKey = string, TRow extends Record<string, unknown> = Rec
           const strId = String(id);
           deletedIds.push(strId);
           this.#items.delete(strId);
-          this.#rawRows.delete(strId);
         }
       }
       const rawUpserts = Array.isArray(obj.upserts)
@@ -267,108 +266,6 @@ export class LiveShape<TKey = string, TRow extends Record<string, unknown> = Rec
     this.applyFrame(frame);
   }
 
-  /**
-   * Fold a batch of ElectricSQL `/v1/shape` messages into this `LiveShape`.
-   * Double-buffers during `must-refetch` until `up-to-date` arrives so UI observers
-   * never flash empty during Electric log compaction or shape handle rotation.
-   */
-  applyElectricMessages(messages: readonly ElectricShapeMessage<TRow>[]): void {
-    if (messages.length === 0) return;
-
-    runInAction(() => {
-      const batchUpserts = new Map<string, TRow>();
-      const batchDeletes = new Set<string>();
-      let completedRefetch = false;
-      let sawUpToDate = false;
-
-      for (const msg of messages) {
-        const control = msg.headers.control;
-        if (control === "must-refetch") {
-          this.#refetchBuffer = new Map<string, TRow>();
-          batchUpserts.clear();
-          batchDeletes.clear();
-          continue;
-        }
-        if (control === "up-to-date") {
-          sawUpToDate = true;
-          if (this.#refetchBuffer !== null) {
-            const nextRows = this.#refetchBuffer;
-            this.#refetchBuffer = null;
-            completedRefetch = true;
-
-            for (const existingKey of [...this.#items.keys()]) {
-              if (!nextRows.has(existingKey)) {
-                this.#items.delete(existingKey);
-                this.#rawRows.delete(existingKey);
-                batchDeletes.add(existingKey);
-              }
-            }
-            for (const [id, row] of nextRows.entries()) {
-              this.#upsertModelRow(id, row);
-              batchUpserts.set(id, row);
-            }
-          }
-          continue;
-        }
-
-        const op = msg.headers.operation;
-        if (!op) continue;
-
-        if (this.#refetchBuffer !== null) {
-          if (op === "delete") {
-            if (msg.key !== undefined) this.#refetchBuffer.delete(msg.key);
-          } else if (msg.value) {
-            const prev = msg.key !== undefined ? this.#refetchBuffer.get(msg.key) : undefined;
-            const merged = (prev ? { ...prev, ...msg.value } : { ...msg.value }) as TRow;
-            const id = this.#resolveKey(merged, msg.key);
-            this.#refetchBuffer.set(id, merged);
-          }
-          continue;
-        }
-
-        if (op === "delete") {
-          const fallbackId = msg.value ? this.#resolveKey(msg.value as TRow, msg.key) : msg.key;
-          if (fallbackId !== undefined) {
-            const strId = String(fallbackId);
-            this.#items.delete(strId);
-            this.#rawRows.delete(strId);
-            batchUpserts.delete(strId);
-            batchDeletes.add(strId);
-          }
-        } else if (msg.value) {
-          const prevKey = msg.value ? this.#resolveKey(msg.value as TRow, msg.key) : msg.key;
-          const prev = prevKey !== undefined ? this.#rawRows.get(String(prevKey)) : undefined;
-          const merged = (prev ? { ...prev, ...msg.value } : { ...msg.value }) as TRow;
-          const id = this.#resolveKey(merged, msg.key);
-          this.#upsertModelRow(id, merged);
-          batchDeletes.delete(id);
-          batchUpserts.set(id, merged);
-        }
-      }
-
-      if (sawUpToDate) {
-        this.#offset += 1;
-        this.#error.set(null);
-        this.#synced.set(true);
-      }
-
-      if (sawUpToDate || batchUpserts.size > 0 || batchDeletes.size > 0) {
-        this.#atom.reportChanged();
-      }
-
-      if (this.#onDelta && (completedRefetch || batchUpserts.size > 0 || batchDeletes.size > 0)) {
-        this.#onDelta({
-          kind: "shape/delta",
-          subscriptionId: this.#subscriptionId,
-          offset: this.#offset,
-          upserts: [...batchUpserts.values()],
-          deletes: [...batchDeletes],
-          reset: completedRefetch,
-        });
-      }
-    });
-  }
-
   dispose(): void {
     if (this.#stopTimer != null) {
       clearTimeout(this.#stopTimer);
@@ -377,8 +274,6 @@ export class LiveShape<TKey = string, TRow extends Record<string, unknown> = Rec
     this.#disconnect();
     runInAction(() => {
       this.#items.clear();
-      this.#rawRows.clear();
-      this.#refetchBuffer = null;
       this.#synced.set(false);
       this.#atom.reportChanged();
     });

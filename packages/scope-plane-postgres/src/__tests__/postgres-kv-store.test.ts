@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 
+import { HARNESS_PG_MIGRATIONS_DIR } from "@inhuman.tools/harness-contract/migrations";
+import { HARNESS_POSTGRES_DDL, HARNESS_TABLE_NAMES } from "@inhuman.tools/harness-contract/schema";
 import { runHarnessKvComplianceSuite } from "@inhuman.tools/scope-plane/testing";
 import { Pool } from "pg";
 import { afterAll, describe, expect, it } from "vitest";
@@ -9,7 +13,10 @@ import { PostgresKvStore } from "../postgres-kv-store.js";
 import { PostgresSecretsBackend } from "../postgres-secrets-backend.js";
 
 const POSTGRES_URL =
-  process.env.INHUMAN_TEST_POSTGRES_URL ?? process.env.DATABASE_URL ?? "postgres://kley:kley@127.0.0.1:5432/postgres";
+  process.env.HARNESS_TEST_POSTGRES_URL ??
+  process.env.INHUMAN_TEST_POSTGRES_URL ??
+  process.env.DATABASE_URL ??
+  "postgres://kley:kley@127.0.0.1:5432/postgres";
 
 const sharedPool = new Pool({ connectionString: POSTGRES_URL, max: 6 });
 
@@ -105,6 +112,385 @@ describe("PostgresSecretsBackend", () => {
       expect(await backend.listConnectionIds("t1", "k1")).toEqual(["anthropic"]);
     } finally {
       await backend.close();
+      await sharedPool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+    }
+  });
+});
+
+describe("PostgresKvStore bootstrap & ElectricSQL REPLICA IDENTITY FULL", () => {
+  it("runs versioned Drizzle migrations, creates __drizzle_migrations, and sets REPLICA IDENTITY FULL on all 13 tables", async () => {
+    const schema = `replica_test_${randomUUID().replaceAll("-", "_")}`;
+    const store = new PostgresKvStore(pgPoolDriver(sharedPool), { schema });
+    try {
+      await store.bootstrap();
+      const res = await sharedPool.query<{ readonly relname: string; readonly relreplident: string }>(
+        `SELECT c.relname, c.relreplident::text
+         FROM pg_class c
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = $1 AND c.relkind = 'r'
+         ORDER BY c.relname`,
+        [schema],
+      );
+      const tableNames = res.rows.map((r) => r.relname);
+      expect(tableNames).toContain("__drizzle_migrations");
+      const harnessTables = res.rows.filter((r) => r.relname !== "__drizzle_migrations");
+      expect(harnessTables.map((r) => r.relname)).toEqual([...HARNESS_TABLE_NAMES].sort());
+      for (const row of harnessTables) {
+        expect(row.relreplident, `REPLICA IDENTITY FULL for ${row.relname}`).toBe("f");
+      }
+
+      const migRes = await sharedPool.query<{ readonly hash: string; readonly created_at: string }>(
+        `SELECT hash, created_at FROM "${schema}"."__drizzle_migrations" ORDER BY id`,
+      );
+      expect(migRes.rows.length).toBeGreaterThanOrEqual(2);
+
+      // Re-running bootstrap() is strictly idempotent.
+      await store.bootstrap();
+      const migResAfter = await sharedPool.query<{ readonly hash: string }>(
+        `SELECT hash FROM "${schema}"."__drizzle_migrations" ORDER BY id`,
+      );
+      expect(migResAfter.rows).toEqual(migRes.rows.map((r) => ({ hash: r.hash })));
+    } finally {
+      await store.close();
+      await sharedPool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+    }
+  });
+
+  it("adopts real legacy 11-table 0000_initial.sql schemas and migrates cleanly without data loss", async () => {
+    const schema = `legacy_0000_test_${randomUUID().replaceAll("-", "_")}`;
+    const store = new PostgresKvStore(pgPoolDriver(sharedPool), { schema });
+    try {
+      const legacySql = readFileSync(join(HARNESS_PG_MIGRATIONS_DIR, "0000_initial.sql"), "utf8");
+      const statements = legacySql
+        .split("--> statement-breakpoint")
+        .map((stmt) => stmt.trim())
+        .filter((stmt) => stmt.length > 0);
+
+      const client = await sharedPool.connect();
+      try {
+        await client.query(`CREATE SCHEMA "${schema}"`);
+        await client.query(`SET search_path TO "${schema}"`);
+        for (const stmt of statements) {
+          await client.query(stmt);
+        }
+        await client.query(
+          `INSERT INTO "${schema}"."projects" (project_id, kernel_id, title, kind, workspace_path, updated_at_ms)
+           VALUES ($1, $2, $3, $4, $5, $6)`,
+          ["proj-legacy-0000", "k-1", "Pre-v2 Project", "virtual", "/ws/legacy", 1_700_000_000_000],
+        );
+        await client.query(
+          `INSERT INTO "${schema}"."sessions" (session_id, kernel_id, project_id, title, running, created_at_ms, last_active_at_ms)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+          ["sess-legacy-0000", "k-1", "proj-legacy-0000", "Pre-v2 Session", true, 100, 200],
+        );
+        await client.query(
+          `INSERT INTO "${schema}"."pending_asks" (job_id, kernel_id, session_id, turn_id, kind, object, summary, created_at_ms)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+          ["ask-legacy", "k-1", "sess-legacy-0000", "turn-1", "ask", "shell", "old ask", 201],
+        );
+      } finally {
+        client.release();
+      }
+
+      await store.bootstrap();
+
+      const tableRes = await sharedPool.query<{ readonly relname: string; readonly relreplident: string }>(
+        `SELECT c.relname, c.relreplident::text
+         FROM pg_class c
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = $1 AND c.relkind = 'r'
+         ORDER BY c.relname`,
+        [schema],
+      );
+      const harnessTables = tableRes.rows.filter((r) => r.relname !== "__drizzle_migrations");
+      const migRes = await sharedPool.query<{ readonly id: number }>(
+        `SELECT id FROM "${schema}"."__drizzle_migrations" ORDER BY id`,
+      );
+      const survivingProject = await store.get("projects", "proj-legacy-0000");
+      const activeView = await sharedPool.query<{ readonly session_id: string }>(
+        `SELECT session_id FROM "${schema}"."active_sessions_view"`,
+      );
+
+      expect({
+        tables: harnessTables.map((r) => r.relname),
+        nonFullReplica: harnessTables.filter((r) => r.relreplident !== "f").map((r) => r.relname),
+        migrationCount: migRes.rows.length,
+        survivingProject: {
+          projectId: survivingProject?.projectId,
+          title: survivingProject?.title,
+          repoAuthorizationJson: survivingProject?.repoAuthorizationJson,
+          policyWarningsJson: survivingProject?.policyWarningsJson,
+        },
+        activeSessions: activeView.rows.map((r) => r.session_id),
+      }).toEqual({
+        tables: [...HARNESS_TABLE_NAMES].sort(),
+        nonFullReplica: [],
+        migrationCount: 4,
+        survivingProject: {
+          projectId: "proj-legacy-0000",
+          title: "Pre-v2 Project",
+          repoAuthorizationJson: "",
+          policyWarningsJson: "[]",
+        },
+        activeSessions: ["sess-legacy-0000"],
+      });
+    } finally {
+      await store.close();
+      await sharedPool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+    }
+  });
+
+  it("adopts current HARNESS_POSTGRES_DDL schemas into __drizzle_migrations without failing", async () => {
+    const schema = `legacy_test_${randomUUID().replaceAll("-", "_")}`;
+    const store = new PostgresKvStore(pgPoolDriver(sharedPool), { schema });
+    try {
+      const client = await sharedPool.connect();
+      try {
+        await client.query(`CREATE SCHEMA "${schema}"`);
+        await client.query(`SET search_path TO "${schema}"`);
+        for (const stmt of HARNESS_POSTGRES_DDL) {
+          await client.query(stmt);
+        }
+      } finally {
+        client.release();
+      }
+
+      await store.bootstrap();
+      const migRes = await sharedPool.query<{ readonly id: number }>(
+        `SELECT id FROM "${schema}"."__drizzle_migrations" ORDER BY id`,
+      );
+      expect(migRes.rows.length).toBe(4);
+
+      // Subsequent reads/writes work seamlessly against the adopted schema.
+      await store.set("projects", {
+        projectId: "proj-legacy",
+        title: "Legacy Adopted",
+        updatedAtMs: 1_700_000_000_000,
+      });
+      expect((await store.get("projects", "proj-legacy"))?.title).toBe("Legacy Adopted");
+    } finally {
+      await store.close();
+      await sharedPool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+    }
+  });
+
+  it("rolls back atomic batch() on mid-batch constraint violation and emits 0 commit events", async () => {
+    const schema = `batch_rollback_test_${randomUUID().replaceAll("-", "_")}`;
+    const store = new PostgresKvStore(pgPoolDriver(sharedPool), { schema });
+    try {
+      await store.bootstrap();
+      await store.set("projects", {
+        projectId: "p-existing",
+        kernelId: "k-1",
+        title: "Existing",
+        kind: "virtual",
+        workspacePath: "/ws/conflict",
+        updatedAtMs: 1000,
+      });
+
+      const commits: number[] = [];
+      const unsub = store.onCommit((batch) => {
+        commits.push(batch.offset);
+      });
+
+      await expect(
+        store.batch((tx) => {
+          tx.set("projects", {
+            projectId: "p-should-rollback",
+            kernelId: "k-1",
+            title: "Must Not Persist",
+            kind: "virtual",
+            workspacePath: "/ws/ok",
+            updatedAtMs: 1001,
+          });
+          tx.set("projects", {
+            projectId: "p-conflict",
+            kernelId: "k-1",
+            title: "Conflicts Unique Workspace",
+            kind: "virtual",
+            workspacePath: "/ws/conflict",
+            updatedAtMs: 1002,
+          });
+        }),
+      ).rejects.toThrow(/idx_projects_kernel_workspace|duplicate key|unique/i);
+      unsub();
+
+      expect({
+        rolledBackRow: await store.get("projects", "p-should-rollback"),
+        conflictRow: await store.get("projects", "p-conflict"),
+        commitsEmitted: commits.length,
+      }).toEqual({
+        rolledBackRow: undefined,
+        conflictRow: undefined,
+        commitsEmitted: 0,
+      });
+    } finally {
+      await store.close();
+      await sharedPool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+    }
+  });
+
+  it("serializes concurrent bootstrap() calls on fresh KV and secrets schemas via advisory locks", async () => {
+    const kvSchema = `concurrent_kv_${randomUUID().replaceAll("-", "_")}`;
+    const vaultSchema = `concurrent_vault_${randomUUID().replaceAll("-", "_")}`;
+    const stores = [
+      new PostgresKvStore(pgPoolDriver(sharedPool), { schema: kvSchema }),
+      new PostgresKvStore(pgPoolDriver(sharedPool), { schema: kvSchema }),
+      new PostgresKvStore(pgPoolDriver(sharedPool), { schema: kvSchema }),
+    ];
+    const secrets = [
+      new PostgresSecretsBackend(pgPoolDriver(sharedPool), { schema: vaultSchema }),
+      new PostgresSecretsBackend(pgPoolDriver(sharedPool), { schema: vaultSchema }),
+      new PostgresSecretsBackend(pgPoolDriver(sharedPool), { schema: vaultSchema }),
+    ];
+    try {
+      await Promise.all([...stores.map((s) => s.bootstrap()), ...secrets.map((s) => s.bootstrap())]);
+      const migRes = await sharedPool.query<{ readonly id: number }>(
+        `SELECT id FROM "${kvSchema}"."__drizzle_migrations" ORDER BY id`,
+      );
+      await secrets[0]!.putRecord({
+        tenantId: "t1",
+        kernelId: "k1",
+        connectionId: "c1",
+        kid: "k1",
+        iv: new Uint8Array([1, 2]),
+        authTag: new Uint8Array([3, 4]),
+        ciphertext: new Uint8Array([5, 6]),
+        updatedAtMs: 123,
+      });
+      expect({
+        migrationCount: migRes.rows.length,
+        secretKid: (await secrets[1]!.getRecord("t1", "k1", "c1"))?.kid,
+      }).toEqual({
+        migrationCount: 4,
+        secretKid: "k1",
+      });
+    } finally {
+      await Promise.all([...stores.map((s) => s.close()), ...secrets.map((s) => s.close())]);
+      await sharedPool.query(`DROP SCHEMA IF EXISTS "${kvSchema}" CASCADE`);
+      await sharedPool.query(`DROP SCHEMA IF EXISTS "${vaultSchema}" CASCADE`);
+    }
+  });
+
+  it("enforces UNIQUE(kernel_id, workspace_path) and populates active_sessions_view + project_summary_view", async () => {
+    const schema = `views_test_${randomUUID().replaceAll("-", "_")}`;
+    const store = new PostgresKvStore(pgPoolDriver(sharedPool), { schema });
+    try {
+      await store.bootstrap();
+
+      await store.set("projects", {
+        projectId: "p-1",
+        kernelId: "k-1",
+        title: "Alpha",
+        kind: "virtual",
+        workspacePath: "/ws/alpha",
+        updatedAtMs: 1000,
+      });
+      await store.set("projects", {
+        projectId: "p-null-1",
+        kernelId: "k-1",
+        title: "Null 1",
+        kind: "virtual",
+        workspacePath: null,
+        updatedAtMs: 1001,
+      });
+      await store.set("projects", {
+        projectId: "p-null-2",
+        kernelId: "k-1",
+        title: "Null 2",
+        kind: "virtual",
+        workspacePath: null,
+        updatedAtMs: 1002,
+      });
+      await store.set("projects", {
+        projectId: "p-k2",
+        kernelId: "k-2",
+        title: "K2 Alpha",
+        kind: "virtual",
+        workspacePath: "/ws/alpha",
+        updatedAtMs: 1003,
+      });
+      await expect(
+        store.set("projects", {
+          projectId: "p-dup",
+          kernelId: "k-1",
+          title: "Dup",
+          kind: "virtual",
+          workspacePath: "/ws/alpha",
+          updatedAtMs: 1004,
+        }),
+      ).rejects.toThrow(/idx_projects_kernel_workspace|duplicate key|unique/i);
+
+      await store.set("sessions", {
+        sessionId: "s-run",
+        kernelId: "k-1",
+        projectId: "p-1",
+        title: "Running",
+        workspacePath: "/ws/alpha",
+        running: true,
+        createdAtMs: 100,
+        lastActiveAtMs: 500,
+      });
+      await store.set("sessions", {
+        sessionId: "s-ask",
+        kernelId: "k-1",
+        projectId: "p-1",
+        title: "Ask",
+        workspacePath: "/ws/alpha",
+        running: false,
+        createdAtMs: 100,
+        lastActiveAtMs: 600,
+      });
+      await store.set("sessions", {
+        sessionId: "s-idle",
+        kernelId: "k-1",
+        projectId: "p-1",
+        title: "Idle",
+        workspacePath: "/ws/alpha",
+        running: false,
+        createdAtMs: 100,
+        lastActiveAtMs: 700,
+      });
+      await store.set("pending_approvals", {
+        approvalId: "job-1",
+        kernelId: "k-1",
+        sessionId: "s-ask",
+        turnId: "turn-1",
+        kind: "ask",
+        object: "shell",
+        summary: "Run ls",
+        createdAtMs: 601,
+      });
+
+      const activeRes = await sharedPool.query<{
+        readonly session_id: string;
+        readonly pending_approval_count: number;
+      }>(
+        `SELECT session_id, pending_approval_count FROM "${schema}"."active_sessions_view" ORDER BY last_active_at_ms DESC`,
+      );
+      expect(activeRes.rows).toEqual([
+        { session_id: "s-ask", pending_approval_count: 1 },
+        { session_id: "s-run", pending_approval_count: 0 },
+      ]);
+
+      const summaryRes = await sharedPool.query<{
+        readonly project_id: string;
+        readonly session_count: number;
+        readonly active_session_count: number;
+        readonly last_active_at_ms: string | null;
+      }>(
+        `SELECT project_id, session_count, active_session_count, last_active_at_ms
+         FROM "${schema}"."project_summary_view"
+         WHERE kernel_id = 'k-1'
+         ORDER BY project_id`,
+      );
+      expect(summaryRes.rows).toEqual([
+        { project_id: "p-1", session_count: 3, active_session_count: 2, last_active_at_ms: "700" },
+        { project_id: "p-null-1", session_count: 0, active_session_count: 0, last_active_at_ms: null },
+        { project_id: "p-null-2", session_count: 0, active_session_count: 0, last_active_at_ms: null },
+      ]);
+    } finally {
+      await store.close();
       await sharedPool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
     }
   });

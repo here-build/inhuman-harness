@@ -261,9 +261,7 @@ describe("SqliteKvStore legacy SQLite migration", () => {
         await store.close();
 
         const reopened = new SqliteKvStore(dbPath, { preferNodeSqlite });
-        expect((await reopened.get("scope_nodes", "kernel:drv-1"))?.tag).toBe(
-          "@inhuman.tools/expectations:DriverSpec",
-        );
+        expect((await reopened.get("scope_nodes", "kernel:drv-1"))?.tag).toBe("@inhuman.tools/expectations:DriverSpec");
         expect(await reopened.get("sessions", "s1")).toMatchObject({ kernelId: "local", projectId: "" });
         await reopened.close();
       } finally {
@@ -356,18 +354,12 @@ describe("SqliteKvStore legacy SQLite migration", () => {
             created_at_ms INTEGER NOT NULL
           );
         `);
+        seed.prepare("INSERT INTO kernel_state (id, updated_at_ms) VALUES (?, ?)").run("singleton", 500);
         seed
-          .prepare("INSERT INTO kernel_state (id, updated_at_ms) VALUES (?, ?)")
-          .run("singleton", 500);
-        seed
-          .prepare(
-            "INSERT INTO sessions (session_id, title, created_at_ms, last_active_at_ms) VALUES (?, ?, ?, ?)",
-          )
+          .prepare("INSERT INTO sessions (session_id, title, created_at_ms, last_active_at_ms) VALUES (?, ?, ?, ?)")
           .run("s-keep", "Kept session", 100, 200);
         seed
-          .prepare(
-            "INSERT INTO sessions (session_id, title, created_at_ms, last_active_at_ms) VALUES (?, ?, ?, ?)",
-          )
+          .prepare("INSERT INTO sessions (session_id, title, created_at_ms, last_active_at_ms) VALUES (?, ?, ?, ?)")
           .run("s-orphan", "Orphan session", 100, 200);
         seed
           .prepare("INSERT INTO shared_payloads (hash, body) VALUES (?, ?)")
@@ -389,18 +381,16 @@ describe("SqliteKvStore legacy SQLite migration", () => {
         seed
           .prepare("INSERT INTO session_nodes (session_id, node_id, revision, row_json) VALUES (?, ?, ?, ?)")
           .run("s-keep", "root-node", 1, JSON.stringify({ tag: "custom:root", state: {} }));
-        seed
-          .prepare("INSERT INTO session_nodes (session_id, node_id, revision, row_json) VALUES (?, ?, ?, ?)")
-          .run(
-            "s-keep",
-            "m1",
-            2,
-            JSON.stringify({
-              format: "content-v1",
-              value: { tag: "harness:message", state: { text: "" } },
-              texts: [{ path: ["state", "text"], hash: "h1" }],
-            }),
-          );
+        seed.prepare("INSERT INTO session_nodes (session_id, node_id, revision, row_json) VALUES (?, ?, ?, ?)").run(
+          "s-keep",
+          "m1",
+          2,
+          JSON.stringify({
+            format: "content-v1",
+            value: { tag: "harness:message", state: { text: "" } },
+            texts: [{ path: ["state", "text"], hash: "h1" }],
+          }),
+        );
         seed
           .prepare(
             "INSERT INTO session_turns (turn_id, session_id, ordinal, prompt, status, started_at_ms, snapshot_json) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -468,6 +458,132 @@ describe("SqliteKvStore legacy SQLite migration", () => {
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
+    }
+  });
+
+  it("creates SQL views (active_sessions_view, project_summary_view) and enforces UNIQUE(kernel_id, workspace_path)", async () => {
+    const store = new SqliteKvStore(":memory:");
+    try {
+      await store.set("projects", {
+        projectId: "p-1",
+        kernelId: "k-1",
+        title: "Alpha",
+        kind: "virtual",
+        workspacePath: "/ws/alpha",
+        updatedAtMs: 1000,
+      });
+      await store.set("projects", {
+        projectId: "p-null-1",
+        kernelId: "k-1",
+        title: "Virtual Null 1",
+        kind: "virtual",
+        workspacePath: null,
+        updatedAtMs: 1001,
+      });
+      await store.set("projects", {
+        projectId: "p-null-2",
+        kernelId: "k-1",
+        title: "Virtual Null 2",
+        kind: "virtual",
+        workspacePath: null,
+        updatedAtMs: 1002,
+      });
+      await store.set("projects", {
+        projectId: "p-other-kernel",
+        kernelId: "k-2",
+        title: "Other Tenant",
+        kind: "virtual",
+        workspacePath: "/ws/alpha",
+        updatedAtMs: 1003,
+      });
+      await expect(
+        store.set("projects", {
+          projectId: "p-dup",
+          kernelId: "k-1",
+          title: "Duplicate Workspace",
+          kind: "virtual",
+          workspacePath: "/ws/alpha",
+          updatedAtMs: 1004,
+        }),
+      ).rejects.toThrow(/UNIQUE/i);
+
+      await store.set("sessions", {
+        sessionId: "s-run",
+        kernelId: "k-1",
+        projectId: "p-1",
+        title: "Running",
+        workspacePath: "/ws/alpha",
+        running: true,
+        createdAtMs: 100,
+        lastActiveAtMs: 500,
+      });
+      await store.set("sessions", {
+        sessionId: "s-ask",
+        kernelId: "k-1",
+        projectId: "p-1",
+        title: "Waiting Ask",
+        workspacePath: "/ws/alpha",
+        running: false,
+        createdAtMs: 100,
+        lastActiveAtMs: 600,
+      });
+      await store.set("sessions", {
+        sessionId: "s-idle",
+        kernelId: "k-1",
+        projectId: "p-1",
+        title: "Idle",
+        workspacePath: "/ws/alpha",
+        running: false,
+        createdAtMs: 100,
+        lastActiveAtMs: 700,
+      });
+      await store.set("sessions", {
+        sessionId: "s-archived",
+        kernelId: "k-1",
+        projectId: "p-1",
+        title: "Archived",
+        workspacePath: "/ws/alpha",
+        running: true,
+        createdAtMs: 100,
+        lastActiveAtMs: 800,
+        archivedAtMs: 900,
+      });
+      await store.set("pending_approvals", {
+        approvalId: "job-1",
+        kernelId: "k-1",
+        sessionId: "s-ask",
+        turnId: "turn-1",
+        kind: "ask",
+        object: "shell",
+        summary: "Run ls",
+        createdAtMs: 601,
+      });
+
+      const activeRows = store.driver
+        .prepare("SELECT session_id, pending_approval_count FROM active_sessions_view ORDER BY last_active_at_ms DESC")
+        .all() as Array<{ session_id: string; pending_approval_count: number }>;
+      expect(activeRows).toEqual([
+        { session_id: "s-ask", pending_approval_count: 1 },
+        { session_id: "s-run", pending_approval_count: 0 },
+      ]);
+
+      const summaryRows = store.driver
+        .prepare(
+          "SELECT project_id, session_count, active_session_count, last_active_at_ms FROM project_summary_view WHERE kernel_id = 'k-1' ORDER BY project_id",
+        )
+        .all() as Array<{
+        project_id: string;
+        session_count: number;
+        active_session_count: number;
+        last_active_at_ms: number | null;
+      }>;
+      expect(summaryRows).toEqual([
+        { project_id: "p-1", session_count: 4, active_session_count: 2, last_active_at_ms: 800 },
+        { project_id: "p-null-1", session_count: 0, active_session_count: 0, last_active_at_ms: null },
+        { project_id: "p-null-2", session_count: 0, active_session_count: 0, last_active_at_ms: null },
+      ]);
+    } finally {
+      await store.close();
     }
   });
 });

@@ -4,10 +4,23 @@ import { dirname } from "node:path";
 
 export type SqliteDriverKind = "better-sqlite3" | "node:sqlite";
 
+export interface SqliteRawStatement {
+  get(...params: unknown[]): unknown[] | undefined;
+  all(...params: unknown[]): unknown[][];
+}
+
 export interface SqliteStatement {
   run(...params: unknown[]): { readonly changes: number };
   get(...params: unknown[]): Record<string, unknown> | undefined;
   all(...params: unknown[]): Record<string, unknown>[];
+  raw?(): SqliteRawStatement;
+}
+
+export interface SqliteTransactionFn<T, A extends unknown[] = []> {
+  (...args: A): T;
+  deferred(...args: A): T;
+  immediate(...args: A): T;
+  exclusive(...args: A): T;
 }
 
 export interface SqliteSyncDriver extends Disposable {
@@ -15,7 +28,7 @@ export interface SqliteSyncDriver extends Disposable {
   exec(sql: string): void;
   pragma(statement: string): unknown;
   prepare(sql: string): SqliteStatement;
-  transaction<T>(fn: () => T): () => T;
+  transaction<T, A extends unknown[] = []>(fn: (...args: A) => T): SqliteTransactionFn<T, A>;
   close(): void;
 }
 
@@ -25,15 +38,18 @@ export type SqliteDriverOptions = {
   readonly preferNodeSqlite?: boolean;
 };
 
+type BetterSqliteStatement = {
+  run(...params: unknown[]): { readonly changes: number };
+  get(...params: unknown[]): unknown;
+  all(...params: unknown[]): unknown[];
+  raw(raw?: boolean): BetterSqliteStatement;
+};
+
 type BetterSqliteInstance = {
   exec(sql: string): unknown;
   pragma(statement: string): unknown;
-  prepare(sql: string): {
-    run(...params: unknown[]): { readonly changes: number };
-    get(...params: unknown[]): unknown;
-    all(...params: unknown[]): unknown[];
-  };
-  transaction<T>(fn: () => T): () => T;
+  prepare(sql: string): BetterSqliteStatement;
+  transaction<T, A extends unknown[]>(fn: (...args: A) => T): SqliteTransactionFn<T, A>;
   close(): void;
 };
 
@@ -41,6 +57,8 @@ type NodeSqliteStatement = {
   run(...params: unknown[]): { readonly changes: number | bigint };
   get(...params: unknown[]): Record<string, unknown> | undefined;
   all(...params: unknown[]): Record<string, unknown>[];
+  columns?(): readonly { readonly name: string }[];
+  setReturnArrays?(enabled: boolean): void;
 };
 
 type NodeSqliteInstance = {
@@ -79,10 +97,33 @@ function tryOpenBetterSqlite(path: string, options?: SqliteDriverOptions): Sqlit
       },
       prepare(sql) {
         const stmt = db.prepare(sql);
+        let isRaw = false;
         return {
           run: (...params) => stmt.run(...params),
-          get: (...params) => stmt.get(...params) as Record<string, unknown> | undefined,
-          all: (...params) => stmt.all(...params) as Record<string, unknown>[],
+          get: (...params) => {
+            if (isRaw) {
+              stmt.raw(false);
+              isRaw = false;
+            }
+            return stmt.get(...params) as Record<string, unknown> | undefined;
+          },
+          all: (...params) => {
+            if (isRaw) {
+              stmt.raw(false);
+              isRaw = false;
+            }
+            return stmt.all(...params) as Record<string, unknown>[];
+          },
+          raw: () => {
+            if (!isRaw) {
+              stmt.raw(true);
+              isRaw = true;
+            }
+            return {
+              get: (...params) => stmt.get(...params) as unknown as unknown[] | undefined,
+              all: (...params) => stmt.all(...params) as unknown as unknown[][],
+            };
+          },
         };
       },
       transaction(fn) {
@@ -143,42 +184,82 @@ function openNodeSqlite(path: string, options?: SqliteDriverOptions): SqliteSync
     },
     prepare(sql) {
       const stmt = db.prepare(sql);
+      let isRaw = false;
       return {
         run: (...params) => {
           const res = stmt.run(...params);
           return { changes: Number(res.changes) };
         },
         get: (...params) => {
+          if (isRaw && typeof stmt.setReturnArrays === "function") {
+            stmt.setReturnArrays(false);
+            isRaw = false;
+          }
           const row = stmt.get(...params);
           return row !== undefined ? normalizeRowPrototype(row) : undefined;
         },
-        all: (...params) => stmt.all(...params).map((row) => normalizeRowPrototype(row)),
+        all: (...params) => {
+          if (isRaw && typeof stmt.setReturnArrays === "function") {
+            stmt.setReturnArrays(false);
+            isRaw = false;
+          }
+          return stmt.all(...params).map((row) => normalizeRowPrototype(row));
+        },
+        raw: () => {
+          if (typeof stmt.setReturnArrays === "function") {
+            if (!isRaw) {
+              stmt.setReturnArrays(true);
+              isRaw = true;
+            }
+            return {
+              get: (...params) => stmt.get(...params) as unknown as unknown[] | undefined,
+              all: (...params) => stmt.all(...params) as unknown as unknown[][],
+            };
+          }
+          const cols = typeof stmt.columns === "function" ? stmt.columns().map((c) => c.name) : undefined;
+          const toRowArray = (row: Record<string, unknown>): unknown[] =>
+            cols !== undefined ? cols.map((name) => row[name]) : Object.values(row);
+          return {
+            get: (...params) => {
+              const row = stmt.get(...params);
+              return row !== undefined ? toRowArray(row) : undefined;
+            },
+            all: (...params) => stmt.all(...params).map(toRowArray),
+          };
+        },
       };
     },
-    transaction(fn) {
-      return () => {
-        const isOuter = txDepth === 0;
-        const spName = isOuter ? "" : `sp_${++savepointSeq}`;
-        db.exec(isOuter ? "BEGIN IMMEDIATE" : `SAVEPOINT ${spName}`);
-        txDepth += 1;
-        try {
-          const result = fn();
-          txDepth -= 1;
-          db.exec(isOuter ? "COMMIT" : `RELEASE SAVEPOINT ${spName}`);
-          return result;
-        } catch (error) {
-          txDepth -= 1;
+    transaction<T, A extends unknown[] = []>(fn: (...args: A) => T): SqliteTransactionFn<T, A> {
+      const runWithBehavior =
+        (behavior: "DEFERRED" | "IMMEDIATE" | "EXCLUSIVE") =>
+        (...args: A): T => {
+          const isOuter = txDepth === 0;
+          const spName = isOuter ? "" : `sp_${++savepointSeq}`;
+          db.exec(isOuter ? `BEGIN ${behavior}` : `SAVEPOINT ${spName}`);
+          txDepth += 1;
           try {
-            db.exec(isOuter ? "ROLLBACK" : `ROLLBACK TO SAVEPOINT ${spName}`);
-            if (!isOuter) {
-              db.exec(`RELEASE SAVEPOINT ${spName}`);
+            const result = fn(...args);
+            txDepth -= 1;
+            db.exec(isOuter ? "COMMIT" : `RELEASE SAVEPOINT ${spName}`);
+            return result;
+          } catch (error) {
+            txDepth -= 1;
+            try {
+              db.exec(isOuter ? "ROLLBACK" : `ROLLBACK TO SAVEPOINT ${spName}`);
+              if (!isOuter) {
+                db.exec(`RELEASE SAVEPOINT ${spName}`);
+              }
+            } catch {
+              // Ignore rollback failures when transaction already aborted.
             }
-          } catch {
-            // Ignore rollback failures when transaction already aborted.
+            throw error;
           }
-          throw error;
-        }
-      };
+        };
+      const defaultFn = runWithBehavior("IMMEDIATE") as SqliteTransactionFn<T, A>;
+      defaultFn.deferred = runWithBehavior("DEFERRED");
+      defaultFn.immediate = runWithBehavior("IMMEDIATE");
+      defaultFn.exclusive = runWithBehavior("EXCLUSIVE");
+      return defaultFn;
     },
     close() {
       db.close();

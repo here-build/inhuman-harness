@@ -1,3 +1,4 @@
+import { DisposableClass } from "@inhuman.tools/harness-commons";
 import {
   shapeSubscribeFrameSchema,
   splitRowPairId,
@@ -11,22 +12,30 @@ import { compareOrder, type CommitDiff, type HarnessKvStore, type SpaceDiff } fr
 
 export const LANE_SOURCE_TABLES: Record<UpdateLaneName, readonly TableName[]> = {
   kernel_meta: ["kernel_state"],
+  projects: ["projects"],
+  connections: ["connections"],
   scope_nodes: ["scope_nodes"],
   session_nodes: ["session_nodes"],
-  active_sessions: ["sessions", "pending_asks"],
+  active_sessions: ["sessions", "pending_approvals"],
   recent_sessions: ["sessions"],
   child_sessions: ["sessions"],
-  pending_asks: ["pending_asks"],
+  pending_approvals: ["pending_approvals"],
+  grants: ["grants"],
+  scm_resources: ["scm_resources"],
 };
 
 export const LANE_PRIMARY_KEYS: Record<UpdateLaneName, string> = {
   kernel_meta: "id",
+  projects: "projectId",
+  connections: "id",
   scope_nodes: "id",
   session_nodes: "id",
   active_sessions: "sessionId",
   recent_sessions: "sessionId",
   child_sessions: "sessionId",
-  pending_asks: "jobId",
+  pending_approvals: "approvalId",
+  grants: "id",
+  scm_resources: "id",
 };
 
 export interface ShapeSource extends Disposable {
@@ -34,7 +43,6 @@ export interface ShapeSource extends Disposable {
   unsubscribe(subscriptionId: string, clientId?: string): void;
   unsubscribeClient(clientId: string): void;
   evaluateLane?(frame: ShapeSubscribeFrame): Promise<Record<string, unknown>[]>;
-  dispose(): void;
 }
 
 export type CommitDiffShapeSourceOptions = {
@@ -118,15 +126,15 @@ function extractDirectNodeDelta(
   return { byRoute, unknownDeleteIds };
 }
 
-export class CommitDiffShapeSource implements ShapeSource {
+export class CommitDiffShapeSource extends DisposableClass implements ShapeSource {
   readonly #store: HarnessKvStore;
   readonly #defaultKernelId: string;
   readonly #onError?: (error: unknown, subscriptionId: string) => void;
   readonly #subscriptions = new Map<string, ActiveSubscription>();
   readonly #unsubscribeCommit: () => void;
-  #disposed = false;
 
   constructor(store: HarnessKvStore, options?: CommitDiffShapeSourceOptions) {
+    super();
     this.#store = store;
     this.#defaultKernelId = options?.defaultKernelId ?? "local";
     this.#onError = options?.onError;
@@ -209,6 +217,22 @@ export class CommitDiffShapeSource implements ShapeSource {
         return [...rows];
       }
 
+      case "projects": {
+        const rows = await this.#store.scan("projects", {
+          where: { kernelId: targetKernelId },
+          orderBy: [{ column: "updatedAtMs", direction: "desc" }],
+        });
+        return [...rows];
+      }
+
+      case "connections": {
+        const rows = await this.#store.scan("connections", {
+          where: { kernelId: targetKernelId },
+          orderBy: [{ column: "connectionId", direction: "asc" }],
+        });
+        return [...rows];
+      }
+
       case "scope_nodes": {
         const rows = await this.#store.scan("scope_nodes", {
           where: {
@@ -237,24 +261,24 @@ export class CommitDiffShapeSource implements ShapeSource {
           ...(projectId ? { projectId } : {}),
           ...(workspacePath ? { workspacePath } : {}),
         };
-        const [runningRows, askRows] = await Promise.all([
+        const [runningRows, approvalRows] = await Promise.all([
           this.#store.scan("sessions", {
             where: { ...baseWhere, running: true },
             orderBy: [{ column: "lastActiveAtMs", direction: "desc" }],
           }),
-          this.#store.scan("pending_asks", {
+          this.#store.scan("pending_approvals", {
             where: { kernelId: targetKernelId },
           }),
         ]);
         const runningIds = new Set(runningRows.map((row) => row.sessionId));
-        const extraIds = [...new Set(askRows.map((row) => row.sessionId).filter((id) => !runningIds.has(id)))];
+        const extraIds = [...new Set(approvalRows.map((row) => row.sessionId).filter((id) => !runningIds.has(id)))];
         if (extraIds.length === 0) {
           return [...runningRows];
         }
-        const askSessionRows = await this.#store.scan("sessions", {
+        const approvalSessionRows = await this.#store.scan("sessions", {
           where: { ...baseWhere, sessionId: { in: extraIds } },
         });
-        const combined = [...runningRows, ...askSessionRows];
+        const combined = [...runningRows, ...approvalSessionRows];
         combined.sort((a, b) => compareOrder(a, b, [{ column: "lastActiveAtMs", direction: "desc" }]));
         return combined;
       }
@@ -288,13 +312,40 @@ export class CommitDiffShapeSource implements ShapeSource {
         return [...rows];
       }
 
-      case "pending_asks": {
-        const rows = await this.#store.scan("pending_asks", {
+      case "pending_approvals": {
+        const rows = await this.#store.scan("pending_approvals", {
           where: {
             kernelId: targetKernelId,
             ...(frame.params.sessionId ? { sessionId: frame.params.sessionId } : {}),
           },
           orderBy: [{ column: "createdAtMs", direction: "asc" }],
+        });
+        return [...rows];
+      }
+
+      case "grants": {
+        const rows = await this.#store.scan("grants", {
+          where: {
+            kernelId: targetKernelId,
+            ...(frame.params.kind ? { kind: frame.params.kind } : {}),
+            ...(frame.params.scope ? { scope: frame.params.scope } : {}),
+            ...(frame.params.scopeKey !== undefined ? { scopeKey: frame.params.scopeKey } : {}),
+            ...(frame.params.sessionId ? { sessionId: frame.params.sessionId } : {}),
+          },
+          orderBy: [{ column: "createdAtMs", direction: "desc" }],
+        });
+        return [...rows];
+      }
+
+      case "scm_resources": {
+        const rows = await this.#store.scan("scm_resources", {
+          where: {
+            kernelId: targetKernelId,
+            ...(frame.params.scope ? { scope: frame.params.scope } : {}),
+            ...(frame.params.scopeId ? { scopeId: frame.params.scopeId } : {}),
+            ...(frame.params.kind ? { kind: frame.params.kind } : {}),
+          },
+          orderBy: [{ column: "name", direction: "asc" }],
         });
         return [...rows];
       }
@@ -306,8 +357,7 @@ export class CommitDiffShapeSource implements ShapeSource {
     }
   }
 
-  dispose(): void {
-    this.#disposed = true;
+  protected override dispose(): void {
     this.#unsubscribeCommit();
     for (const sub of this.#subscriptions.values()) {
       sub.disposed = true;
@@ -315,15 +365,11 @@ export class CommitDiffShapeSource implements ShapeSource {
     this.#subscriptions.clear();
   }
 
-  [Symbol.dispose](): void {
-    this.dispose();
-  }
-
   async #initializeSubscription(sub: ActiveSubscription): Promise<void> {
     try {
       const startOffset = this.#store.currentOffset;
       const rows = await this.evaluateLane(sub.frame);
-      if (sub.disposed || this.#disposed) return;
+      if (sub.disposed || this.disposed) return;
 
       const isDirectNodeLane = sub.frame.lane === "scope_nodes" || sub.frame.lane === "session_nodes";
       if (!isDirectNodeLane) {
@@ -351,7 +397,7 @@ export class CommitDiffShapeSource implements ShapeSource {
 
       if (isDirectNodeLane) {
         for (const diff of buffered) {
-          if (sub.disposed || this.#disposed) return;
+          if (sub.disposed || this.disposed) return;
           this.#applyDirectNodeDiff(sub, diff);
         }
       } else {
@@ -362,7 +408,7 @@ export class CommitDiffShapeSource implements ShapeSource {
         }
       }
     } catch (error) {
-      if (!sub.disposed && !this.#disposed) {
+      if (!sub.disposed && !this.disposed) {
         this.#onError?.(error, sub.subscriptionId);
       }
     }
@@ -383,7 +429,7 @@ export class CommitDiffShapeSource implements ShapeSource {
     const sessionDelta = sessionSpace !== undefined ? extractDirectNodeDelta(sessionSpace, "sessionId") : undefined;
 
     for (const sub of this.#subscriptions.values()) {
-      if (sub.disposed || this.#disposed) continue;
+      if (sub.disposed || this.disposed) continue;
       if (!sub.initialized) {
         sub.bufferedDiffs.push(diff);
         continue;
@@ -490,10 +536,10 @@ export class CommitDiffShapeSource implements ShapeSource {
     sub.refreshing = true;
     void (async () => {
       let currentOffset = offset;
-      while (!sub.disposed && !this.#disposed) {
+      while (!sub.disposed && !this.disposed) {
         try {
           const rows = await this.evaluateLane(sub.frame);
-          if (sub.disposed || this.#disposed) return;
+          if (sub.disposed || this.disposed) return;
           sub.sink({
             kind: "shape/delta",
             subscriptionId: sub.subscriptionId,
@@ -503,7 +549,7 @@ export class CommitDiffShapeSource implements ShapeSource {
             reset: true,
           });
         } catch (error) {
-          if (!sub.disposed && !this.#disposed) {
+          if (!sub.disposed && !this.disposed) {
             this.#onError?.(error, sub.subscriptionId);
           }
         }
@@ -537,7 +583,7 @@ export class CommitDiffShapeSource implements ShapeSource {
         memoMap?.set(cacheKey, evalPromise);
       }
       const newRowMap = await evalPromise;
-      if (sub.disposed || this.#disposed) return;
+      if (sub.disposed || this.disposed) return;
 
       const upserts: Record<string, unknown>[] = [];
       const deletes: string[] = [];
@@ -574,11 +620,11 @@ export class CommitDiffShapeSource implements ShapeSource {
     void (async () => {
       let currentOffset = offset;
       let currentMemo = sharedEval;
-      while (!sub.disposed && !this.#disposed) {
+      while (!sub.disposed && !this.disposed) {
         try {
           await runOne(currentOffset, currentMemo);
         } catch (error) {
-          if (!sub.disposed && !this.#disposed) {
+          if (!sub.disposed && !this.disposed) {
             this.#onError?.(error, sub.subscriptionId);
           }
         }

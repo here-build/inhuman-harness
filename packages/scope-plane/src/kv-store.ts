@@ -1,10 +1,14 @@
+import { AsyncDisposableClass, disposableGuard } from "@inhuman.tools/harness-commons";
 import {
+  HARNESS_ROW_DEFAULTS,
   HARNESS_TABLE_NAMES,
   tables,
+  type ConnectionRow,
+  type ConnectionRowInsert,
   type KernelStateRow,
   type KernelStateRowInsert,
-  type PendingAskRow,
-  type PendingAskRowInsert,
+  type PendingApprovalRow,
+  type PendingApprovalRowInsert,
   type PluginStateLogRow,
   type PluginStateLogRowInsert,
   type ProjectRow,
@@ -23,6 +27,8 @@ import {
   type SessionRowInsert,
   type SessionTurnRow,
   type SessionTurnRowInsert,
+  type StoredGrantRow,
+  type StoredGrantRowInsert,
   type TableDef,
   type TableName,
 } from "@inhuman.tools/harness-contract/schema";
@@ -30,9 +36,11 @@ import {
 export type HarnessRowMap = {
   readonly kernel_state: KernelStateRow;
   readonly projects: ProjectRow;
+  readonly connections: ConnectionRow;
   readonly scope_nodes: ScopeNodeRow;
   readonly sessions: SessionRow;
-  readonly pending_asks: PendingAskRow;
+  readonly pending_approvals: PendingApprovalRow;
+  readonly grants: StoredGrantRow;
   readonly session_turns: SessionTurnRow;
   readonly session_nodes: SessionNodeRow;
   readonly session_effects: SessionEffectRow;
@@ -44,9 +52,11 @@ export type HarnessRowMap = {
 export type HarnessRowInsertMap = {
   readonly kernel_state: KernelStateRowInsert;
   readonly projects: ProjectRowInsert;
+  readonly connections: ConnectionRowInsert;
   readonly scope_nodes: ScopeNodeRowInsert;
   readonly sessions: SessionRowInsert;
-  readonly pending_asks: PendingAskRowInsert;
+  readonly pending_approvals: PendingApprovalRowInsert;
+  readonly grants: StoredGrantRowInsert;
   readonly session_turns: SessionTurnRowInsert;
   readonly session_nodes: SessionNodeRowInsert;
   readonly session_effects: SessionEffectRowInsert;
@@ -133,7 +143,8 @@ export interface HarnessKvStore extends ReadonlyKeySpace, AsyncDisposable {
 }
 
 export const SESSION_CASCADE_TABLES = [
-  "pending_asks",
+  "pending_approvals",
+  "grants",
   "session_turns",
   "session_nodes",
   "session_effects",
@@ -147,81 +158,6 @@ export function mintInitialCommitOffset(): number {
   lastInitialCommitOffset = candidate > lastInitialCommitOffset ? candidate : lastInitialCommitOffset + 1;
   return lastInitialCommitOffset;
 }
-
-const HARNESS_ROW_DEFAULTS: Record<TableName, Readonly<Record<string, unknown>>> = {
-  kernel_state: {
-    id: "local",
-    kernelId: "local",
-    defaultModel: "",
-    permissionMode: "manual",
-    enabledPluginsJson: "[]",
-    kvsJson: "{}",
-  },
-  projects: {
-    kernelId: "local",
-    title: "",
-    kind: "local",
-    workspacePath: null,
-    defaultPermissionMode: "manual",
-    authorizationJson: "{}",
-    kvsJson: "{}",
-    lastUsedModelJson: "{}",
-    enabledPluginsJson: "[]",
-    pluginConfigsJson: "{}",
-    botsRosterJson: "{}",
-    trusted: false,
-    contentHash: null,
-    revision: 0,
-  },
-  scope_nodes: {
-    kernelId: "local",
-    isRoot: false,
-  },
-  sessions: {
-    kernelId: "local",
-    projectId: "",
-    title: "",
-    workspacePath: "",
-    mode: "assistant",
-    permissionMode: "manual",
-    running: false,
-    headTurnId: null,
-    parentSessionId: null,
-    parentCallId: null,
-    depth: 0,
-    revision: 0,
-    archivedAtMs: null,
-  },
-  pending_asks: {
-    kernelId: "local",
-  },
-  session_turns: {
-    kernelId: "local",
-    cancelRequested: false,
-    reducerExited: false,
-    endedAtMs: null,
-  },
-  session_nodes: {
-    kernelId: "local",
-    isRoot: false,
-  },
-  session_effects: {
-    kernelId: "local",
-    phase: "committed",
-  },
-  session_blobs: {
-    kernelId: "local",
-    turnId: null,
-  },
-  scm_resources: {
-    kernelId: "local",
-  },
-  plugin_state_logs: {
-    kernelId: "local",
-    namespace: "default",
-    logJson: "[]",
-  },
-};
 
 export function normalizeHarnessRow<T extends TableName>(table: T, input: HarnessRowInsertMap[T]): HarnessRowMap[T] {
   const def: TableDef = tables[table];
@@ -493,14 +429,14 @@ export type MemoryKvStoreOptions = {
   readonly readOnly?: boolean;
 };
 
-export class MemoryKvStore implements HarnessKvStore {
+export class MemoryKvStore extends AsyncDisposableClass implements HarnessKvStore {
   readonly #tables = new Map<TableName, Map<string, Record<string, unknown>>>();
   readonly #listeners = new Set<(diff: CommitDiff) => void>();
   #offset = mintInitialCommitOffset();
   #readOnly: boolean;
-  #closed = false;
 
   constructor(options?: MemoryKvStoreOptions) {
+    super();
     this.#readOnly = options?.readOnly ?? false;
     for (const table of HARNESS_TABLE_NAMES) {
       this.#tables.set(table, new Map());
@@ -519,14 +455,7 @@ export class MemoryKvStore implements HarnessKvStore {
     this.#readOnly = readOnly;
   }
 
-  #assertOpen(): void {
-    if (this.#closed) {
-      throw new Error("MemoryKvStore is closed");
-    }
-  }
-
   #assertWritable(): void {
-    this.#assertOpen();
     if (this.#readOnly) {
       throw new Error("MemoryKvStore is read-only");
     }
@@ -540,14 +469,14 @@ export class MemoryKvStore implements HarnessKvStore {
     return map;
   }
 
+  @disposableGuard
   async get<T extends TableName>(table: T, key: string): Promise<HarnessRowMap[T] | undefined> {
-    this.#assertOpen();
     const row = this.#tableMap(table).get(key);
     return row !== undefined ? ({ ...row } as HarnessRowMap[T]) : undefined;
   }
 
+  @disposableGuard
   async scan<T extends TableName>(table: T, query?: ScanQuery<HarnessRowMap[T]>): Promise<readonly HarnessRowMap[T][]> {
-    this.#assertOpen();
     const rows: HarnessRowMap[T][] = [];
     for (const raw of this.#tableMap(table).values()) {
       const row = raw as HarnessRowMap[T];
@@ -564,8 +493,8 @@ export class MemoryKvStore implements HarnessKvStore {
     return rows;
   }
 
+  @disposableGuard
   async keys<T extends TableName>(table: T, where?: ScanWhere<HarnessRowMap[T]>): Promise<readonly string[]> {
-    this.#assertOpen();
     const out: string[] = [];
     for (const [key, raw] of this.#tableMap(table)) {
       if (matchesWhere(raw as HarnessRowMap[T], where)) {
@@ -575,8 +504,8 @@ export class MemoryKvStore implements HarnessKvStore {
     return out;
   }
 
+  @disposableGuard
   async count<T extends TableName>(table: T, where?: ScanWhere<HarnessRowMap[T]>): Promise<number> {
-    this.#assertOpen();
     if (where === undefined) {
       return this.#tableMap(table).size;
     }
@@ -609,6 +538,7 @@ export class MemoryKvStore implements HarnessKvStore {
     return this.batch((tx) => tx.deleteWhere(table, where));
   }
 
+  @disposableGuard
   async batch(fn: (tx: BatchKeySpace) => void): Promise<CommitDiff> {
     this.#assertWritable();
     const ops = collectBatchOps(fn);
@@ -731,20 +661,19 @@ export class MemoryKvStore implements HarnessKvStore {
     }
   }
 
+  @disposableGuard
   onCommit(listener: (diff: CommitDiff) => void): () => void {
-    this.#assertOpen();
     this.#listeners.add(listener);
     return () => {
       this.#listeners.delete(listener);
     };
   }
 
-  async close(): Promise<void> {
-    this.#closed = true;
-    this.#listeners.clear();
+  close(): Promise<void> {
+    return this[Symbol.asyncDispose]();
   }
 
-  async [Symbol.asyncDispose](): Promise<void> {
-    await this.close();
+  protected override async disposeAsync(): Promise<void> {
+    this.#listeners.clear();
   }
 }

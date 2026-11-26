@@ -1,9 +1,11 @@
+import { AsyncDisposableClass, disposableGuard } from "@inhuman.tools/harness-commons";
 import {
   bootstrapHarnessSqliteSql,
   HARNESS_TABLE_NAMES,
-  tables,
-  type CellKind,
-  type TableDef,
+  harnessSqliteSchema,
+  sessionNodesTable,
+  sessionsTable,
+  type HarnessSqliteSchema,
   type TableName,
 } from "@inhuman.tools/harness-contract/schema";
 import {
@@ -23,84 +25,88 @@ import {
   type ScanWhere,
   type SetOptions,
 } from "@inhuman.tools/scope-plane";
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  exists,
+  getTableColumns,
+  gt,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  lte,
+  not,
+  notInArray,
+  sql,
+  type SQL,
+} from "drizzle-orm";
+import type { BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
+import { BetterSQLiteSession } from "drizzle-orm/better-sqlite3/session";
+import { createTableRelationsHelpers, extractTablesRelationalConfig } from "drizzle-orm/relations";
+import {
+  BaseSQLiteDatabase,
+  SQLiteSyncDialect,
+  type AnySQLiteColumn,
+  type AnySQLiteTable,
+} from "drizzle-orm/sqlite-core";
 
-import { openSqliteDriver, type SqliteDriverOptions, type SqliteStatement, type SqliteSyncDriver } from "./driver.js";
+import { openSqliteDriver, type SqliteDriverOptions, type SqliteSyncDriver } from "./driver.js";
 import { migrateLegacySqliteSchema } from "./sqlite-migration.js";
 
 const SQLITE_PARAM_CHUNK = 400;
 
-type FieldSpec = {
-  readonly jsName: string;
-  readonly sqlName: string;
-  readonly kind: CellKind;
-};
+type RunResult = { readonly changes: number };
+type SqliteDrizzleDb = BaseSQLiteDatabase<"sync", RunResult, HarnessSqliteSchema>;
+type SqliteDrizzleTx = Parameters<Parameters<SqliteDrizzleDb["transaction"]>[0]>[0];
 
-type TableMeta = {
-  readonly def: TableDef;
+type SqliteTableMeta = {
+  readonly table: AnySQLiteTable;
   readonly pkJs: string;
-  readonly pkSql: string;
-  readonly fields: readonly FieldSpec[];
-  readonly byJs: ReadonlyMap<string, FieldSpec>;
-  readonly hasRevision: boolean;
+  readonly pkCol: AnySQLiteColumn;
+  readonly revCol: AnySQLiteColumn | undefined;
+  readonly cols: ReadonlyMap<string, AnySQLiteColumn>;
+  readonly excludedSet: Readonly<Record<string, SQL>>;
+  readonly insertChunkSize: number;
 };
 
-const TABLE_META = new Map<TableName, TableMeta>();
+const TABLE_META = new Map<TableName, SqliteTableMeta>();
 for (const name of HARNESS_TABLE_NAMES) {
-  const def = tables[name];
-  const fields: FieldSpec[] = [
-    { jsName: def.key, sqlName: def.keySql, kind: "string" },
-    ...def.columns.map((col) => ({
-      jsName: col.name,
-      sqlName: col.sql,
-      kind: col.kind,
-    })),
-  ];
-  const byJs = new Map<string, FieldSpec>();
-  for (const field of fields) {
-    byJs.set(field.jsName, field);
+  const table = harnessSqliteSchema[name] as AnySQLiteTable;
+  const colEntries = Object.entries(getTableColumns(table)) as [string, AnySQLiteColumn][];
+  const pkEntry = colEntries.find(([, col]) => col.primary);
+  if (pkEntry === undefined) {
+    throw new Error(`Missing primary key on Drizzle SQLite table ${name}`);
+  }
+  const cols = new Map<string, AnySQLiteColumn>();
+  const excludedSet: Record<string, SQL> = {};
+  for (const [jsName, col] of colEntries) {
+    cols.set(jsName, col);
+    if (!col.primary) {
+      excludedSet[jsName] = sql.raw(`excluded."${col.name}"`);
+    }
   }
   TABLE_META.set(name, {
-    def,
-    pkJs: def.key,
-    pkSql: def.keySql,
-    fields,
-    byJs,
-    hasRevision: byJs.has("revision"),
+    table,
+    pkJs: pkEntry[0],
+    pkCol: pkEntry[1],
+    revCol: cols.get("revision"),
+    cols,
+    excludedSet,
+    insertChunkSize: Math.max(1, Math.floor(SQLITE_PARAM_CHUNK / colEntries.length)),
   });
 }
 
-function metaOf(table: TableName): TableMeta {
+function metaOf(table: TableName): SqliteTableMeta {
   const meta = TABLE_META.get(table);
   if (meta === undefined) {
     throw new Error(`Unknown harness table: ${table}`);
   }
   return meta;
-}
-
-function toSqliteParam(value: unknown): string | number | Uint8Array | null {
-  if (value === undefined || value === null) return null;
-  if (typeof value === "boolean") return value ? 1 : 0;
-  if (typeof value === "number" || typeof value === "string" || value instanceof Uint8Array) {
-    return value;
-  }
-  return String(value);
-}
-
-function sqliteRowToJs<T extends TableName>(meta: TableMeta, raw: Record<string, unknown>): HarnessRowMap[T] {
-  const out: Record<string, unknown> = {};
-  for (const field of meta.fields) {
-    const val = raw[field.sqlName];
-    if (val === undefined || val === null) {
-      out[field.jsName] = null;
-    } else if (field.kind === "boolean") {
-      out[field.jsName] = val === true || val === 1;
-    } else if (field.kind === "number") {
-      out[field.jsName] = Number(val);
-    } else {
-      out[field.jsName] = String(val);
-    }
-  }
-  return out as HarnessRowMap[T];
 }
 
 function isFilterObject(value: unknown): value is {
@@ -115,112 +121,101 @@ function isFilterObject(value: unknown): value is {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function buildWhereClause(
-  meta: TableMeta,
+function buildSqliteWhere(
+  table: TableName,
+  meta: SqliteTableMeta,
   where: ScanWhere<Record<string, unknown>> | undefined,
-  params: unknown[],
-): string {
-  if (where === undefined) return "";
-  const clauses: string[] = [];
+): SQL | undefined {
+  if (where === undefined) return undefined;
+  const clauses: SQL[] = [];
 
   for (const [jsName, filter] of Object.entries(where)) {
     if (filter === undefined) continue;
-    const field = meta.byJs.get(jsName);
-    if (field === undefined) {
-      throw new Error(`Unknown column ${meta.def.sql}.${jsName}`);
+    const col = meta.cols.get(jsName);
+    if (col === undefined) {
+      throw new Error(`Unknown column ${table}.${jsName}`);
     }
-    const colSql = `"${field.sqlName}"`;
 
     if (!isFilterObject(filter)) {
-      if (filter === null) {
-        clauses.push(`${colSql} IS NULL`);
-      } else {
-        clauses.push(`${colSql} = ?`);
-        params.push(toSqliteParam(filter));
-      }
+      clauses.push(filter === null ? isNull(col) : eq(col, filter));
       continue;
     }
 
     if (filter.isNull === true) {
-      clauses.push(`${colSql} IS NULL`);
+      clauses.push(isNull(col));
     } else if (filter.isNull === false) {
-      clauses.push(`${colSql} IS NOT NULL`);
+      clauses.push(isNotNull(col));
     }
 
     if (filter.eq !== undefined) {
-      if (filter.eq === null) {
-        clauses.push(`${colSql} IS NULL`);
-      } else {
-        clauses.push(`${colSql} = ?`);
-        params.push(toSqliteParam(filter.eq));
-      }
+      clauses.push(filter.eq === null ? isNull(col) : eq(col, filter.eq));
     }
 
     if (filter.in !== undefined) {
-      if (filter.in.length === 0) {
-        clauses.push("1 = 0");
-      } else {
-        const placeholders = filter.in.map(() => "?").join(", ");
-        clauses.push(`${colSql} IN (${placeholders})`);
-        for (const item of filter.in) {
-          params.push(toSqliteParam(item));
-        }
-      }
+      clauses.push(filter.in.length === 0 ? sql`1 = 0` : inArray(col, [...filter.in]));
     }
 
-    if (filter.lt !== undefined) {
-      clauses.push(`${colSql} < ?`);
-      params.push(toSqliteParam(filter.lt));
-    }
-    if (filter.lte !== undefined) {
-      clauses.push(`${colSql} <= ?`);
-      params.push(toSqliteParam(filter.lte));
-    }
-    if (filter.gt !== undefined) {
-      clauses.push(`${colSql} > ?`);
-      params.push(toSqliteParam(filter.gt));
-    }
-    if (filter.gte !== undefined) {
-      clauses.push(`${colSql} >= ?`);
-      params.push(toSqliteParam(filter.gte));
-    }
+    if (filter.lt !== undefined) clauses.push(lt(col, filter.lt));
+    if (filter.lte !== undefined) clauses.push(lte(col, filter.lte));
+    if (filter.gt !== undefined) clauses.push(gt(col, filter.gt));
+    if (filter.gte !== undefined) clauses.push(gte(col, filter.gte));
   }
 
-  return clauses.length > 0 ? ` WHERE ${clauses.join(" AND ")}` : "";
+  return clauses.length > 0 ? and(...clauses) : undefined;
 }
 
-function buildOrderClause(meta: TableMeta, orderBy: ScanOrder<Record<string, unknown>> | undefined): string {
-  if (orderBy === undefined || orderBy.length === 0) return "";
-  const parts = orderBy.map((clause) => {
-    const field = meta.byJs.get(clause.column);
-    if (field === undefined) {
-      throw new Error(`Unknown order column ${meta.def.sql}.${clause.column}`);
+function buildSqliteOrder(
+  table: TableName,
+  meta: SqliteTableMeta,
+  orderBy: ScanOrder<Record<string, unknown>> | undefined,
+): SQL[] {
+  if (orderBy === undefined || orderBy.length === 0) return [];
+  return orderBy.map((clause) => {
+    const col = meta.cols.get(clause.column);
+    if (col === undefined) {
+      throw new Error(`Unknown order column ${table}.${clause.column}`);
     }
-    const dir = clause.direction === "desc" ? "DESC" : "ASC";
-    return `"${field.sqlName}" ${dir}`;
+    return clause.direction === "desc" ? desc(col) : asc(col);
   });
-  return ` ORDER BY ${parts.join(", ")}`;
+}
+
+function createSqliteDrizzleDb(driver: SqliteSyncDriver): SqliteDrizzleDb {
+  const dialect = new SQLiteSyncDialect();
+  const tablesConfig = extractTablesRelationalConfig(harnessSqliteSchema, createTableRelationsHelpers);
+  const relationalSchema = {
+    fullSchema: harnessSqliteSchema,
+    schema: tablesConfig.tables,
+    tableNamesMap: tablesConfig.tableNamesMap,
+  };
+  type BetterSqliteClient = ConstructorParameters<typeof BetterSQLiteSession>[0];
+  const session = new BetterSQLiteSession(driver as unknown as BetterSqliteClient, dialect, relationalSchema);
+  return new BaseSQLiteDatabase("sync", dialect, session, relationalSchema) as unknown as SqliteDrizzleDb;
 }
 
 export type SqliteKvStoreOptions = SqliteDriverOptions;
 
-export class SqliteKvStore implements HarnessKvStore {
+export class SqliteKvStore extends AsyncDisposableClass implements HarnessKvStore {
   readonly #driver: SqliteSyncDriver;
+  readonly #db: SqliteDrizzleDb;
   readonly #listeners = new Set<(diff: CommitDiff) => void>();
-  readonly #upsertStmtCache = new Map<string, SqliteStatement>();
   #offset = mintInitialCommitOffset();
-  #closed = false;
 
   constructor(path = ":memory:", options?: SqliteKvStoreOptions) {
+    super();
     this.#driver = openSqliteDriver(path, options);
+    this.#db = createSqliteDrizzleDb(this.#driver);
     if (options?.readonly !== true) {
       const migratedLegacy = migrateLegacySqliteSchema(this.#driver);
+      this.#driver.exec("DROP INDEX IF EXISTS idx_projects_workspace;");
       this.#driver.exec(bootstrapHarnessSqliteSql);
       if (migratedLegacy) {
-        this.#driver
-          .prepare(
-            "DELETE FROM sessions WHERE NOT EXISTS (SELECT 1 FROM session_nodes WHERE session_nodes.session_id = sessions.session_id)",
-          )
+        const hasNodes = this.#db
+          .select({ id: sessionNodesTable.id })
+          .from(sessionNodesTable)
+          .where(eq(sessionNodesTable.sessionId, sessionsTable.sessionId));
+        this.#db
+          .delete(sessionsTable)
+          .where(not(exists(hasNodes)))
           .run();
       }
     }
@@ -230,56 +225,54 @@ export class SqliteKvStore implements HarnessKvStore {
     return this.#driver;
   }
 
+  get db(): BetterSQLite3Database<HarnessSqliteSchema> {
+    return this.#db as unknown as BetterSQLite3Database<HarnessSqliteSchema>;
+  }
+
   get currentOffset(): number {
     return this.#offset;
   }
 
+  @disposableGuard
   setReadOnly(readOnly: boolean): void {
-    this.#assertOpen();
     this.#driver.pragma(`query_only = ${readOnly ? "ON" : "OFF"}`);
   }
 
-  #assertOpen(): void {
-    if (this.#closed) {
-      throw new Error("SqliteKvStore is closed");
-    }
-  }
-
+  @disposableGuard
   async get<T extends TableName>(table: T, key: string): Promise<HarnessRowMap[T] | undefined> {
-    this.#assertOpen();
     const meta = metaOf(table);
-    const raw = this.#driver.prepare(`SELECT * FROM "${meta.def.sql}" WHERE "${meta.pkSql}" = ? LIMIT 1`).get(key);
-    return raw !== undefined ? sqliteRowToJs<T>(meta, raw) : undefined;
+    const rows = this.#db.select().from(meta.table).where(eq(meta.pkCol, key)).limit(1).all();
+    return rows[0] as HarnessRowMap[T] | undefined;
   }
 
+  @disposableGuard
   async scan<T extends TableName>(table: T, query?: ScanQuery<HarnessRowMap[T]>): Promise<readonly HarnessRowMap[T][]> {
-    this.#assertOpen();
     const meta = metaOf(table);
-    const params: unknown[] = [];
-    const whereSql = buildWhereClause(meta, query?.where as ScanWhere<Record<string, unknown>> | undefined, params);
-    const orderSql = buildOrderClause(meta, query?.orderBy as ScanOrder<Record<string, unknown>> | undefined);
-    const limitSql = query?.limit !== undefined ? ` LIMIT ${Math.max(0, Math.floor(query.limit))}` : "";
-    const rows = this.#driver
-      .prepare(`SELECT * FROM "${meta.def.sql}"${whereSql}${orderSql}${limitSql}`)
-      .all(...params);
-    return rows.map((raw) => sqliteRowToJs<T>(meta, raw));
+    const whereExpr = buildSqliteWhere(table, meta, query?.where as ScanWhere<Record<string, unknown>> | undefined);
+    const orderExprs = buildSqliteOrder(table, meta, query?.orderBy as ScanOrder<Record<string, unknown>> | undefined);
+    let q = this.#db.select().from(meta.table).$dynamic();
+    if (whereExpr !== undefined) q = q.where(whereExpr);
+    if (orderExprs.length > 0) q = q.orderBy(...orderExprs);
+    if (query?.limit !== undefined) q = q.limit(Math.max(0, Math.floor(query.limit)));
+    return q.all() as HarnessRowMap[T][];
   }
 
+  @disposableGuard
   async keys<T extends TableName>(table: T, where?: ScanWhere<HarnessRowMap[T]>): Promise<readonly string[]> {
-    this.#assertOpen();
     const meta = metaOf(table);
-    const params: unknown[] = [];
-    const whereSql = buildWhereClause(meta, where as ScanWhere<Record<string, unknown>> | undefined, params);
-    const rows = this.#driver.prepare(`SELECT "${meta.pkSql}" AS pk FROM "${meta.def.sql}"${whereSql}`).all(...params);
-    return rows.map((row) => String(row.pk));
+    const whereExpr = buildSqliteWhere(table, meta, where as ScanWhere<Record<string, unknown>> | undefined);
+    let q = this.#db.select({ pk: meta.pkCol }).from(meta.table).$dynamic();
+    if (whereExpr !== undefined) q = q.where(whereExpr);
+    return q.all().map((row) => String(row.pk));
   }
 
+  @disposableGuard
   async count<T extends TableName>(table: T, where?: ScanWhere<HarnessRowMap[T]>): Promise<number> {
-    this.#assertOpen();
     const meta = metaOf(table);
-    const params: unknown[] = [];
-    const whereSql = buildWhereClause(meta, where as ScanWhere<Record<string, unknown>> | undefined, params);
-    const row = this.#driver.prepare(`SELECT COUNT(*) AS cnt FROM "${meta.def.sql}"${whereSql}`).get(...params);
+    const whereExpr = buildSqliteWhere(table, meta, where as ScanWhere<Record<string, unknown>> | undefined);
+    let q = this.#db.select({ cnt: count() }).from(meta.table).$dynamic();
+    if (whereExpr !== undefined) q = q.where(whereExpr);
+    const row = q.get();
     return Number(row?.cnt ?? 0);
   }
 
@@ -303,20 +296,22 @@ export class SqliteKvStore implements HarnessKvStore {
     return this.batch((tx) => tx.deleteWhere(table, where));
   }
 
+  @disposableGuard
   async batch(fn: (tx: BatchKeySpace) => void): Promise<CommitDiff> {
-    this.#assertOpen();
     const ops = collectBatchOps(fn);
     if (ops.length === 0) {
       return { offset: this.#offset, spaces: [] };
     }
 
     const acc = new MutableCommitAccumulator();
-    const runTx = this.#driver.transaction(() => {
-      for (const op of ops) {
-        this.#applyOp(op, acc);
-      }
-    });
-    runTx();
+    this.#db.transaction(
+      (tx) => {
+        for (const op of ops) {
+          this.#applyOp(tx, op, acc);
+        }
+      },
+      { behavior: "immediate" },
+    );
 
     if (!acc.hasChanges()) {
       return { offset: this.#offset, spaces: [] };
@@ -330,178 +325,157 @@ export class SqliteKvStore implements HarnessKvStore {
     return diff;
   }
 
-  #getUpsertStatement(table: TableName, meta: TableMeta, options?: SetOptions): SqliteStatement {
-    const mode =
-      options?.ifAbsent === true
-        ? "ifAbsent"
-        : options?.monotonicRevision === true && meta.hasRevision
-          ? "monotonic"
-          : "upsert";
-    const cacheKey = `${table}:${mode}`;
-    const cached = this.#upsertStmtCache.get(cacheKey);
-    if (cached !== undefined) return cached;
-
-    const cols = meta.fields.map((f) => `"${f.sqlName}"`).join(", ");
-    const placeholders = meta.fields.map(() => "?").join(", ");
-    const updateCols = meta.fields
-      .filter((f) => f.jsName !== meta.pkJs)
-      .map((f) => `"${f.sqlName}" = excluded."${f.sqlName}"`)
-      .join(", ");
-
-    let sql: string;
-    if (mode === "ifAbsent") {
-      sql = `INSERT INTO "${meta.def.sql}" (${cols}) VALUES (${placeholders}) ON CONFLICT("${meta.pkSql}") DO NOTHING RETURNING *`;
-    } else if (mode === "monotonic") {
-      sql = `INSERT INTO "${meta.def.sql}" (${cols}) VALUES (${placeholders}) ON CONFLICT("${meta.pkSql}") DO UPDATE SET ${updateCols} WHERE "${meta.def.sql}"."revision" <= excluded."revision" RETURNING *`;
-    } else {
-      sql = `INSERT INTO "${meta.def.sql}" (${cols}) VALUES (${placeholders}) ON CONFLICT("${meta.pkSql}") DO UPDATE SET ${updateCols} RETURNING *`;
-    }
-
-    const stmt = this.#driver.prepare(sql);
-    this.#upsertStmtCache.set(cacheKey, stmt);
-    return stmt;
-  }
-
-  #applyOp(op: BatchOp, acc: MutableCommitAccumulator): void {
+  #applyOp(tx: SqliteDrizzleTx, op: BatchOp, acc: MutableCommitAccumulator): void {
     const meta = metaOf(op.table);
     switch (op.kind) {
       case "setMany": {
         const rows = deduplicateBatchUpserts(op.table, op.rows, op.options);
-        const stmt = this.#getUpsertStatement(op.table, meta, op.options);
-        for (const row of rows) {
-          const rec = row as Record<string, unknown>;
-          const params = meta.fields.map((f) => toSqliteParam(rec[f.jsName]));
-          const returned = stmt.get(...params);
-          if (returned !== undefined) {
-            acc.recordUpsert(op.table, sqliteRowToJs(meta, returned));
+        if (rows.length === 0) return;
+        for (let i = 0; i < rows.length; i += meta.insertChunkSize) {
+          const chunk = rows.slice(i, i + meta.insertChunkSize) as Record<string, unknown>[];
+          const insertQuery = tx.insert(meta.table).values(chunk);
+          const returned =
+            op.options?.ifAbsent === true
+              ? insertQuery.onConflictDoNothing({ target: meta.pkCol }).returning().all()
+              : op.options?.monotonicRevision === true && meta.revCol !== undefined
+                ? insertQuery
+                    .onConflictDoUpdate({
+                      target: meta.pkCol,
+                      set: meta.excludedSet,
+                      setWhere: lte(meta.revCol, sql.raw(`excluded."${meta.revCol.name}"`)),
+                    })
+                    .returning()
+                    .all()
+                : insertQuery
+                    .onConflictDoUpdate({
+                      target: meta.pkCol,
+                      set: meta.excludedSet,
+                    })
+                    .returning()
+                    .all();
+          for (const row of returned) {
+            acc.recordUpsert(op.table, row);
           }
         }
         return;
       }
 
       case "deleteMany": {
-        this.#deleteByKeys(op.table, meta, op.keys, acc);
+        this.#deleteByKeys(tx, op.table, meta, op.keys, acc);
         return;
       }
 
       case "deleteWhere": {
-        const params: unknown[] = [];
-        const whereSql = buildWhereClause(meta, op.where, params);
-        this.#deleteWhereSql(op.table, meta, whereSql, params, acc);
+        const whereExpr = buildSqliteWhere(op.table, meta, op.where);
+        this.#deleteWhereExpr(tx, op.table, meta, whereExpr, acc);
         return;
       }
 
       case "retainOnly": {
+        const baseWhere = buildSqliteWhere(op.table, meta, op.where);
         if (op.keepKeys.length === 0) {
-          const params: unknown[] = [];
-          const whereSql = buildWhereClause(meta, op.where, params);
-          this.#deleteWhereSql(op.table, meta, whereSql, params, acc);
+          this.#deleteWhereExpr(tx, op.table, meta, baseWhere, acc);
           return;
         }
         if (op.keepKeys.length <= SQLITE_PARAM_CHUNK) {
-          const params: unknown[] = [];
-          const whereSql = buildWhereClause(meta, op.where, params);
-          const prefix = whereSql === "" ? " WHERE " : `${whereSql} AND `;
-          const notIn = op.keepKeys.map(() => "?").join(", ");
-          this.#deleteWhereSql(
-            op.table,
-            meta,
-            `${prefix}"${meta.pkSql}" NOT IN (${notIn})`,
-            [...params, ...op.keepKeys],
-            acc,
-          );
+          const notInExpr = notInArray(meta.pkCol, [...op.keepKeys]);
+          const fullWhere = baseWhere !== undefined ? and(baseWhere, notInExpr) : notInExpr;
+          this.#deleteWhereExpr(tx, op.table, meta, fullWhere, acc);
           return;
         }
-        const params: unknown[] = [];
-        const whereSql = buildWhereClause(meta, op.where, params);
         const keepSet = new Set(op.keepKeys);
-        const toDelete = this.#driver
-          .prepare(`SELECT "${meta.pkSql}" AS pk FROM "${meta.def.sql}"${whereSql}`)
-          .all(...params)
+        let q = tx.select({ pk: meta.pkCol }).from(meta.table).$dynamic();
+        if (baseWhere !== undefined) q = q.where(baseWhere);
+        const toDelete = q
+          .all()
           .map((row) => String(row.pk))
           .filter((pk) => !keepSet.has(pk));
         if (toDelete.length > 0) {
-          this.#deleteByKeys(op.table, meta, toDelete, acc);
+          this.#deleteByKeys(tx, op.table, meta, toDelete, acc);
         }
         return;
       }
     }
   }
 
-  #deleteByKeys(table: TableName, meta: TableMeta, keys: readonly string[], acc: MutableCommitAccumulator): void {
+  #deleteByKeys(
+    tx: SqliteDrizzleTx,
+    table: TableName,
+    meta: SqliteTableMeta,
+    keys: readonly string[],
+    acc: MutableCommitAccumulator,
+  ): void {
     if (keys.length === 0) return;
     if (table === "sessions") {
-      this.#cascadeDeleteSessionsByIds(keys, acc);
+      this.#cascadeDeleteSessionsByIds(tx, keys, acc);
     }
     for (let i = 0; i < keys.length; i += SQLITE_PARAM_CHUNK) {
       const chunk = keys.slice(i, i + SQLITE_PARAM_CHUNK);
-      const placeholders = chunk.map(() => "?").join(", ");
-      const deleted = this.#driver
-        .prepare(`DELETE FROM "${meta.def.sql}" WHERE "${meta.pkSql}" IN (${placeholders}) RETURNING *`)
-        .all(...chunk);
-      for (const raw of deleted) {
-        acc.recordDelete(table, sqliteRowToJs(meta, raw));
+      const deleted = tx.delete(meta.table).where(inArray(meta.pkCol, chunk)).returning().all();
+      for (const row of deleted) {
+        acc.recordDelete(table, row);
       }
     }
   }
 
-  #deleteWhereSql(
+  #deleteWhereExpr(
+    tx: SqliteDrizzleTx,
     table: TableName,
-    meta: TableMeta,
-    whereSql: string,
-    params: readonly unknown[],
+    meta: SqliteTableMeta,
+    whereExpr: SQL | undefined,
     acc: MutableCommitAccumulator,
   ): void {
     if (table === "sessions") {
-      const sessionRows = this.#driver
-        .prepare(`SELECT "session_id" AS session_id FROM "sessions"${whereSql}`)
-        .all(...params);
+      let sq = tx.select({ sessionId: meta.pkCol }).from(meta.table).$dynamic();
+      if (whereExpr !== undefined) sq = sq.where(whereExpr);
+      const sessionRows = sq.all();
       if (sessionRows.length === 0) return;
       this.#cascadeDeleteSessionsByIds(
-        sessionRows.map((row) => String(row.session_id)),
+        tx,
+        sessionRows.map((row) => String(row.sessionId)),
         acc,
       );
     }
-    const deleted = this.#driver.prepare(`DELETE FROM "${meta.def.sql}"${whereSql} RETURNING *`).all(...params);
-    for (const raw of deleted) {
-      acc.recordDelete(table, sqliteRowToJs(meta, raw));
+    let dq = tx.delete(meta.table).$dynamic();
+    if (whereExpr !== undefined) dq = dq.where(whereExpr);
+    const deleted = dq.returning().all();
+    for (const row of deleted) {
+      acc.recordDelete(table, row);
     }
   }
 
-  #cascadeDeleteSessionsByIds(sessionIds: readonly string[], acc: MutableCommitAccumulator): void {
+  #cascadeDeleteSessionsByIds(tx: SqliteDrizzleTx, sessionIds: readonly string[], acc: MutableCommitAccumulator): void {
     if (sessionIds.length === 0) return;
     for (let i = 0; i < sessionIds.length; i += SQLITE_PARAM_CHUNK) {
       const chunk = sessionIds.slice(i, i + SQLITE_PARAM_CHUNK);
-      const placeholders = chunk.map(() => "?").join(", ");
       for (const childTable of SESSION_CASCADE_TABLES) {
         const childMeta = metaOf(childTable);
-        const deleted = this.#driver
-          .prepare(`DELETE FROM "${childMeta.def.sql}" WHERE "session_id" IN (${placeholders}) RETURNING *`)
-          .all(...chunk);
-        for (const raw of deleted) {
-          acc.recordDelete(childTable, sqliteRowToJs(childMeta, raw));
+        const sessionCol = childMeta.cols.get("sessionId");
+        if (sessionCol === undefined) {
+          throw new Error(`Missing sessionId column on ${childTable}`);
+        }
+        const deleted = tx.delete(childMeta.table).where(inArray(sessionCol, chunk)).returning().all();
+        for (const row of deleted) {
+          acc.recordDelete(childTable, row);
         }
       }
     }
   }
 
+  @disposableGuard
   onCommit(listener: (diff: CommitDiff) => void): () => void {
-    this.#assertOpen();
     this.#listeners.add(listener);
     return () => {
       this.#listeners.delete(listener);
     };
   }
 
-  async close(): Promise<void> {
-    if (this.#closed) return;
-    this.#closed = true;
-    this.#listeners.clear();
-    this.#upsertStmtCache.clear();
-    this.#driver.close();
+  close(): Promise<void> {
+    return this[Symbol.asyncDispose]();
   }
 
-  async [Symbol.asyncDispose](): Promise<void> {
-    await this.close();
+  protected override async disposeAsync(): Promise<void> {
+    this.#listeners.clear();
+    this.#driver.close();
   }
 }

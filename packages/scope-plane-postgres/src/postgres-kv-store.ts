@@ -1,9 +1,12 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { AsyncDisposableClass, disposableGuard } from "@inhuman.tools/harness-commons";
+import { HARNESS_PG_MIGRATIONS_DIR } from "@inhuman.tools/harness-contract/migrations";
 import {
-  HARNESS_POSTGRES_DDL,
+  createHarnessPgTables,
   HARNESS_TABLE_NAMES,
-  tables,
-  type CellKind,
-  type TableDef,
+  type HarnessPgSchema,
   type TableName,
 } from "@inhuman.tools/harness-contract/schema";
 import {
@@ -23,96 +26,112 @@ import {
   type ScanWhere,
   type SetOptions,
 } from "@inhuman.tools/scope-plane";
+import {
+  and,
+  asc,
+  Column,
+  count,
+  desc,
+  eq,
+  getTableColumns,
+  gt,
+  gte,
+  inArray,
+  is,
+  isNotNull,
+  isNull,
+  lt,
+  lte,
+  notInArray,
+  sql,
+  SQL,
+  type Query,
+} from "drizzle-orm";
+import { NoopCache } from "drizzle-orm/cache/core";
+import type { WithCacheConfig } from "drizzle-orm/cache/core/types";
+import { entityKind } from "drizzle-orm/entity";
+import { TransactionRollbackError } from "drizzle-orm/errors";
+import { readMigrationFiles } from "drizzle-orm/migrator";
+import type { NodePgDatabase } from "drizzle-orm/node-postgres";
+import {
+  PgDatabase,
+  PgDialect,
+  PgPreparedQuery,
+  PgSession,
+  PgTransaction,
+  type AnyPgColumn,
+  type AnyPgTable,
+  type PgQueryResultHKT,
+  type PgTransactionConfig,
+  type SelectedFieldsOrdered,
+} from "drizzle-orm/pg-core";
+import {
+  createTableRelationsHelpers,
+  extractTablesRelationalConfig,
+  type RelationalSchemaConfig,
+  type TablesRelationalConfig,
+} from "drizzle-orm/relations";
+import { fillPlaceholders } from "drizzle-orm/sql/sql";
 
-import { assertPgIdentifier, quotePgIdent, type PgDriverPort, type PgExecutor } from "./driver.js";
+import {
+  assertPgIdentifier,
+  pgPoolDriver,
+  quotePgIdent,
+  type PgDriverPort,
+  type PgExecutor,
+  type PgPoolLike,
+} from "./driver.js";
 
-type PgColumnType = "text" | "integer" | "bigint" | "boolean";
+const PG_INSERT_PARAM_BUDGET = 32_000;
+const PG_IN_CLAUSE_CHUNK = 10_000;
 
-const INTEGER_FIELDS = new Set(["revision", "depth", "ordinal"]);
+type PgDrizzleDb = PgDatabase<PgQueryResultHKT, HarnessPgSchema>;
+type PgDrizzleTx = Parameters<Parameters<PgDrizzleDb["transaction"]>[0]>[0];
 
-type FieldSpec = {
-  readonly jsName: string;
-  readonly sqlName: string;
-  readonly kind: CellKind;
-  readonly pgType: PgColumnType;
-};
-
-type TableMeta = {
-  readonly def: TableDef;
+type PgTableMeta = {
+  readonly table: AnyPgTable;
   readonly pkJs: string;
-  readonly pkSql: string;
-  readonly fields: readonly FieldSpec[];
-  readonly byJs: ReadonlyMap<string, FieldSpec>;
-  readonly hasRevision: boolean;
+  readonly pkCol: AnyPgColumn;
+  readonly revCol: AnyPgColumn | undefined;
+  readonly cols: ReadonlyMap<string, AnyPgColumn>;
+  readonly numberCols: readonly string[];
+  readonly excludedSet: Readonly<Record<string, SQL>>;
+  readonly insertChunkSize: number;
 };
 
-function pgTypeForField(jsName: string, kind: CellKind): PgColumnType {
-  if (kind === "boolean") return "boolean";
-  if (kind === "number") return INTEGER_FIELDS.has(jsName) ? "integer" : "bigint";
-  return "text";
-}
-
-const TABLE_META = new Map<TableName, TableMeta>();
-for (const name of HARNESS_TABLE_NAMES) {
-  const def = tables[name];
-  const fields: FieldSpec[] = [
-    { jsName: def.key, sqlName: def.keySql, kind: "string", pgType: "text" },
-    ...def.columns.map((col) => ({
-      jsName: col.name,
-      sqlName: col.sql,
-      kind: col.kind,
-      pgType: pgTypeForField(col.name, col.kind),
-    })),
-  ];
-  const byJs = new Map<string, FieldSpec>();
-  for (const field of fields) {
-    byJs.set(field.jsName, field);
-  }
-  TABLE_META.set(name, {
-    def,
-    pkJs: def.key,
-    pkSql: def.keySql,
-    fields,
-    byJs,
-    hasRevision: byJs.has("revision"),
-  });
-}
-
-function metaOf(table: TableName): TableMeta {
-  const meta = TABLE_META.get(table);
-  if (meta === undefined) {
-    throw new Error(`Unknown harness table: ${table}`);
-  }
-  return meta;
-}
-
-function toPgParam(field: FieldSpec, value: unknown): string | number | boolean | null {
-  if (value === undefined || value === null) return null;
-  if (field.kind === "boolean") {
-    return value === true || value === "true" || value === "t" || value === 1;
-  }
-  if (field.kind === "number") {
-    const num = Number(value);
-    return Number.isFinite(num) ? Math.trunc(num) : 0;
-  }
-  return typeof value === "string" ? value : String(value);
-}
-
-function pgRowToJs<T extends TableName>(meta: TableMeta, raw: Record<string, unknown>): HarnessRowMap[T] {
-  const out: Record<string, unknown> = {};
-  for (const field of meta.fields) {
-    const val = raw[field.sqlName];
-    if (val === undefined || val === null) {
-      out[field.jsName] = null;
-    } else if (field.kind === "boolean") {
-      out[field.jsName] = val === true || val === "true" || val === "t" || val === 1;
-    } else if (field.kind === "number") {
-      out[field.jsName] = Number(val);
-    } else {
-      out[field.jsName] = typeof val === "string" ? val : String(val);
+function buildTableMetaMap(schemaTables: HarnessPgSchema): Map<TableName, PgTableMeta> {
+  const map = new Map<TableName, PgTableMeta>();
+  for (const name of HARNESS_TABLE_NAMES) {
+    const table = schemaTables[name] as AnyPgTable;
+    const colEntries = Object.entries(getTableColumns(table)) as [string, AnyPgColumn][];
+    const pkEntry = colEntries.find(([, col]) => col.primary);
+    if (pkEntry === undefined) {
+      throw new Error(`Missing primary key on Drizzle PG table ${name}`);
     }
+    const cols = new Map<string, AnyPgColumn>();
+    const numberCols: string[] = [];
+    const excludedSet: Record<string, SQL> = {};
+    for (const [jsName, col] of colEntries) {
+      cols.set(jsName, col);
+      if (col.dataType === "number") {
+        numberCols.push(jsName);
+      }
+      if (!col.primary) {
+        excludedSet[jsName] = sql.raw(`excluded."${col.name}"`);
+      }
+    }
+    map.set(name, {
+      table,
+      pkJs: pkEntry[0],
+      pkCol: pkEntry[1],
+      revCol: cols.get("revision"),
+      cols,
+      numberCols,
+      excludedSet,
+      insertChunkSize: Math.max(1, Math.floor(PG_INSERT_PARAM_BUDGET / colEntries.length)),
+    });
   }
-  return out as HarnessRowMap[T];
+  return map;
 }
 
 function isFilterObject(value: unknown): value is {
@@ -127,88 +146,390 @@ function isFilterObject(value: unknown): value is {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function buildPgWhereClause(
-  meta: TableMeta,
+function coercePgFilterValue(col: AnyPgColumn, value: unknown): unknown {
+  if (col.dataType === "number" && typeof value === "number") {
+    return Number.isFinite(value) ? Math.trunc(value) : 0;
+  }
+  return value;
+}
+
+function buildPgWhere(
+  table: TableName,
+  meta: PgTableMeta,
   where: ScanWhere<Record<string, unknown>> | undefined,
-  params: unknown[],
-): string {
-  if (where === undefined) return "";
-  const clauses: string[] = [];
+): SQL | undefined {
+  if (where === undefined) return undefined;
+  const clauses: SQL[] = [];
 
   for (const [jsName, filter] of Object.entries(where)) {
     if (filter === undefined) continue;
-    const field = meta.byJs.get(jsName);
-    if (field === undefined) {
-      throw new Error(`Unknown column ${meta.def.sql}.${jsName}`);
+    const col = meta.cols.get(jsName);
+    if (col === undefined) {
+      throw new Error(`Unknown column ${table}.${jsName}`);
     }
-    const colSql = `"${field.sqlName}"`;
 
     if (!isFilterObject(filter)) {
-      if (filter === null) {
-        clauses.push(`${colSql} IS NULL`);
-      } else {
-        params.push(toPgParam(field, filter));
-        clauses.push(`${colSql} = $${params.length}`);
-      }
+      clauses.push(filter === null ? isNull(col) : eq(col, coercePgFilterValue(col, filter)));
       continue;
     }
 
     if (filter.isNull === true) {
-      clauses.push(`${colSql} IS NULL`);
+      clauses.push(isNull(col));
     } else if (filter.isNull === false) {
-      clauses.push(`${colSql} IS NOT NULL`);
+      clauses.push(isNotNull(col));
     }
 
     if (filter.eq !== undefined) {
-      if (filter.eq === null) {
-        clauses.push(`${colSql} IS NULL`);
-      } else {
-        params.push(toPgParam(field, filter.eq));
-        clauses.push(`${colSql} = $${params.length}`);
-      }
+      clauses.push(filter.eq === null ? isNull(col) : eq(col, coercePgFilterValue(col, filter.eq)));
     }
 
     if (filter.in !== undefined) {
-      if (filter.in.length === 0) {
-        clauses.push("FALSE");
-      } else {
-        params.push(filter.in.map((item) => toPgParam(field, item)));
-        clauses.push(`${colSql} = ANY($${params.length}::${field.pgType}[])`);
-      }
+      clauses.push(
+        filter.in.length === 0
+          ? sql`FALSE`
+          : inArray(
+              col,
+              filter.in.map((item) => coercePgFilterValue(col, item)),
+            ),
+      );
     }
 
-    if (filter.lt !== undefined) {
-      params.push(toPgParam(field, filter.lt));
-      clauses.push(`${colSql} < $${params.length}`);
-    }
-    if (filter.lte !== undefined) {
-      params.push(toPgParam(field, filter.lte));
-      clauses.push(`${colSql} <= $${params.length}`);
-    }
-    if (filter.gt !== undefined) {
-      params.push(toPgParam(field, filter.gt));
-      clauses.push(`${colSql} > $${params.length}`);
-    }
-    if (filter.gte !== undefined) {
-      params.push(toPgParam(field, filter.gte));
-      clauses.push(`${colSql} >= $${params.length}`);
-    }
+    if (filter.lt !== undefined) clauses.push(lt(col, coercePgFilterValue(col, filter.lt)));
+    if (filter.lte !== undefined) clauses.push(lte(col, coercePgFilterValue(col, filter.lte)));
+    if (filter.gt !== undefined) clauses.push(gt(col, coercePgFilterValue(col, filter.gt)));
+    if (filter.gte !== undefined) clauses.push(gte(col, coercePgFilterValue(col, filter.gte)));
   }
 
-  return clauses.length > 0 ? ` WHERE ${clauses.join(" AND ")}` : "";
+  return clauses.length > 0 ? and(...clauses) : undefined;
 }
 
-function buildPgOrderClause(meta: TableMeta, orderBy: ScanOrder<Record<string, unknown>> | undefined): string {
-  if (orderBy === undefined || orderBy.length === 0) return "";
-  const parts = orderBy.map((clause) => {
-    const field = meta.byJs.get(clause.column);
-    if (field === undefined) {
-      throw new Error(`Unknown order column ${meta.def.sql}.${clause.column}`);
+function buildPgOrder(
+  table: TableName,
+  meta: PgTableMeta,
+  orderBy: ScanOrder<Record<string, unknown>> | undefined,
+): SQL[] {
+  if (orderBy === undefined || orderBy.length === 0) return [];
+  return orderBy.map((clause) => {
+    const col = meta.cols.get(clause.column);
+    if (col === undefined) {
+      throw new Error(`Unknown order column ${table}.${clause.column}`);
     }
-    const dir = clause.direction === "desc" ? "DESC" : "ASC";
-    return `"${field.sqlName}" ${dir}`;
+    return clause.direction === "desc" ? desc(col) : asc(col);
   });
-  return ` ORDER BY ${parts.join(", ")}`;
+}
+
+function extractFieldValues(row: Record<string, unknown>, fields: SelectedFieldsOrdered): unknown[] {
+  const rowValues = Object.values(row);
+  return fields.map(({ path, field }, index) => {
+    if (is(field, Column)) {
+      return row[field.name];
+    }
+    if (is(field, SQL.Aliased)) {
+      return row[field.fieldAlias];
+    }
+    const key = path.at(-1);
+    if (key !== undefined && Object.hasOwn(row, key)) {
+      return row[key];
+    }
+    return rowValues[index];
+  });
+}
+
+type DriverDecoder = { readonly mapFromDriverValue?: (val: unknown) => unknown };
+
+function getSqlDecoder(expr: SQL): DriverDecoder | undefined {
+  return (expr as unknown as { readonly decoder?: DriverDecoder }).decoder;
+}
+
+function mapPgRow(row: Record<string, unknown>, fields: SelectedFieldsOrdered): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  const rowValues = Object.values(row);
+  for (const [index, { path, field }] of fields.entries()) {
+    let rawValue: unknown;
+    let decoder: DriverDecoder | undefined;
+    if (is(field, Column)) {
+      rawValue = row[field.name];
+      decoder = field;
+    } else if (is(field, SQL.Aliased)) {
+      rawValue = row[field.fieldAlias];
+      decoder = getSqlDecoder(field.sql);
+    } else {
+      const key = path.at(-1);
+      rawValue = key !== undefined && Object.hasOwn(row, key) ? row[key] : rowValues[index];
+      decoder = getSqlDecoder(field);
+    }
+    const decoded =
+      rawValue === null || rawValue === undefined
+        ? null
+        : decoder?.mapFromDriverValue !== undefined
+          ? decoder.mapFromDriverValue(rawValue)
+          : rawValue;
+    let cursor = out;
+    for (let i = 0; i < path.length - 1; i++) {
+      const seg = path[i]!;
+      const next = cursor[seg];
+      if (typeof next !== "object" || next === null) {
+        cursor[seg] = {};
+      }
+      cursor = cursor[seg] as Record<string, unknown>;
+    }
+    const leaf = path.at(-1);
+    if (leaf !== undefined) {
+      cursor[leaf] = decoded;
+    }
+  }
+  return out;
+}
+
+class PgPortPreparedQuery extends PgPreparedQuery<{
+  execute: unknown;
+  all: unknown;
+  values: unknown[][];
+}> {
+  static override readonly [entityKind] = "PgPortPreparedQuery";
+
+  readonly #executor: PgExecutor;
+  readonly #fields: SelectedFieldsOrdered | undefined;
+  readonly #isArrayMode: boolean;
+  readonly #customResultMapper: ((rows: unknown[][]) => unknown) | undefined;
+
+  constructor(
+    executor: PgExecutor,
+    query: Query,
+    fields: SelectedFieldsOrdered | undefined,
+    isArrayMode: boolean,
+    customResultMapper: ((rows: unknown[][]) => unknown) | undefined,
+    queryMetadata?: {
+      readonly type: "select" | "update" | "delete" | "insert";
+      readonly tables: string[];
+    },
+    cacheConfig?: WithCacheConfig,
+  ) {
+    super(query, new NoopCache(), queryMetadata, cacheConfig);
+    this.#executor = executor;
+    this.#fields = fields;
+    this.#isArrayMode = isArrayMode;
+    this.#customResultMapper = customResultMapper;
+  }
+
+  override async execute(placeholderValues: Record<string, unknown> = {}): Promise<unknown> {
+    const params = fillPlaceholders(this.query.params, placeholderValues);
+    const result = await this.#executor.query(this.query.sql, params);
+    if (!this.#fields && !this.#customResultMapper) {
+      return result.rows;
+    }
+    const orderedFields = this.#fields ?? [];
+    if (this.#customResultMapper) {
+      const arrayRows = result.rows.map((row) => extractFieldValues(row, orderedFields));
+      return this.#customResultMapper(arrayRows);
+    }
+    return result.rows.map((row) => mapPgRow(row, orderedFields));
+  }
+
+  async all(placeholderValues: Record<string, unknown> = {}): Promise<unknown> {
+    const params = fillPlaceholders(this.query.params, placeholderValues);
+    const result = await this.#executor.query(this.query.sql, params);
+    return result.rows;
+  }
+
+  isResponseInArrayMode(): boolean {
+    return this.#isArrayMode;
+  }
+}
+
+class PgPortTransaction<
+  TFullSchema extends Record<string, unknown> = HarnessPgSchema,
+  TSchema extends TablesRelationalConfig = TablesRelationalConfig,
+> extends PgTransaction<PgQueryResultHKT, TFullSchema, TSchema> {
+  static override readonly [entityKind] = "PgPortTransaction";
+
+  readonly #dialect: PgDialect;
+  readonly #session: PgSession<PgQueryResultHKT, TFullSchema, TSchema>;
+
+  constructor(
+    dialect: PgDialect,
+    session: PgSession<PgQueryResultHKT, TFullSchema, TSchema>,
+    schema: RelationalSchemaConfig<TSchema> | undefined,
+    nestedIndex = 0,
+  ) {
+    super(dialect, session, schema, nestedIndex);
+    this.#dialect = dialect;
+    this.#session = session;
+  }
+
+  override async transaction<T>(
+    transaction: (tx: PgTransaction<PgQueryResultHKT, TFullSchema, TSchema>) => Promise<T>,
+  ): Promise<T> {
+    const savepointName = `sp_${this.nestedIndex + 1}`;
+    const tx = new PgPortTransaction<TFullSchema, TSchema>(
+      this.#dialect,
+      this.#session,
+      this.schema,
+      this.nestedIndex + 1,
+    );
+    await this.#session.execute(sql.raw(`SAVEPOINT ${savepointName}`));
+    try {
+      const result = await transaction(tx);
+      await this.#session.execute(sql.raw(`RELEASE SAVEPOINT ${savepointName}`));
+      return result;
+    } catch (error) {
+      try {
+        await this.#session.execute(sql.raw(`ROLLBACK TO SAVEPOINT ${savepointName}`));
+        await this.#session.execute(sql.raw(`RELEASE SAVEPOINT ${savepointName}`));
+      } catch {
+        // Surface original transaction error.
+      }
+      throw error;
+    }
+  }
+}
+
+class PgPortSession<
+  TFullSchema extends Record<string, unknown> = HarnessPgSchema,
+  TSchema extends TablesRelationalConfig = TablesRelationalConfig,
+> extends PgSession<PgQueryResultHKT, TFullSchema, TSchema> {
+  static override readonly [entityKind] = "PgPortSession";
+
+  readonly #driver: PgDriverPort;
+  readonly #executor: PgExecutor;
+  readonly #schema: RelationalSchemaConfig<TSchema> | undefined;
+  readonly #searchPathSchema: string | undefined;
+  readonly #inTransaction: boolean;
+
+  constructor(
+    driver: PgDriverPort,
+    executor: PgExecutor,
+    dialect: PgDialect,
+    schema: RelationalSchemaConfig<TSchema> | undefined,
+    searchPathSchema?: string,
+    inTransaction = false,
+  ) {
+    super(dialect);
+    this.#driver = driver;
+    this.#executor = executor;
+    this.#schema = schema;
+    this.#searchPathSchema = searchPathSchema;
+    this.#inTransaction = inTransaction;
+  }
+
+  override prepareQuery(
+    query: Query,
+    fields: SelectedFieldsOrdered | undefined,
+    _name: string | undefined,
+    isResponseInArrayMode: boolean,
+    customResultMapper?: (rows: unknown[][]) => unknown,
+    queryMetadata?: {
+      readonly type: "select" | "update" | "delete" | "insert";
+      readonly tables: string[];
+    },
+    cacheConfig?: WithCacheConfig,
+  ): PgPreparedQuery<never> {
+    return new PgPortPreparedQuery(
+      this.#executor,
+      query,
+      fields,
+      isResponseInArrayMode,
+      customResultMapper,
+      queryMetadata,
+      cacheConfig,
+    ) as unknown as PgPreparedQuery<never>;
+  }
+
+  override async transaction<T>(
+    transaction: (tx: PgTransaction<PgQueryResultHKT, TFullSchema, TSchema>) => Promise<T>,
+    config?: PgTransactionConfig,
+  ): Promise<T> {
+    if (this.#inTransaction) {
+      const savepoint = "sp_migrate";
+      await this.#executor.query(`SAVEPOINT ${savepoint}`);
+      try {
+        if (this.#searchPathSchema !== undefined) {
+          await this.#executor.query(`SET LOCAL search_path TO ${quotePgIdent(this.#searchPathSchema)}`);
+        }
+        const tx = new PgPortTransaction<TFullSchema, TSchema>(this.dialect, this, this.#schema, 1);
+        if (config !== undefined) {
+          await tx.setTransaction(config);
+        }
+        const result = await transaction(tx);
+        await this.#executor.query(`RELEASE SAVEPOINT ${savepoint}`);
+        return result;
+      } catch (error) {
+        try {
+          await this.#executor.query(`ROLLBACK TO SAVEPOINT ${savepoint}`);
+          await this.#executor.query(`RELEASE SAVEPOINT ${savepoint}`);
+        } catch {
+          // Surface original transaction error.
+        }
+        throw error;
+      }
+    }
+    return this.#driver.transaction(async (txExecutor) => {
+      if (this.#searchPathSchema !== undefined) {
+        await txExecutor.query(`SET LOCAL search_path TO ${quotePgIdent(this.#searchPathSchema)}`);
+      }
+      const txSession = new PgPortSession<TFullSchema, TSchema>(
+        this.#driver,
+        txExecutor,
+        this.dialect,
+        this.#schema,
+        this.#searchPathSchema,
+        true,
+      );
+      const tx = new PgPortTransaction<TFullSchema, TSchema>(this.dialect, txSession, this.#schema);
+      if (config !== undefined) {
+        await tx.setTransaction(config);
+      }
+      try {
+        return await transaction(tx);
+      } catch (error) {
+        if (error instanceof TransactionRollbackError) {
+          throw error;
+        }
+        throw error;
+      }
+    });
+  }
+}
+
+function createPgDrizzleContext(
+  driver: PgDriverPort,
+  schemaTables: HarnessPgSchema,
+): {
+  readonly dialect: PgDialect;
+  readonly db: PgDrizzleDb;
+} {
+  const dialect = new PgDialect();
+  const tablesConfig = extractTablesRelationalConfig(schemaTables, createTableRelationsHelpers);
+  const relationalSchema: RelationalSchemaConfig<TablesRelationalConfig> = {
+    fullSchema: schemaTables,
+    schema: tablesConfig.tables,
+    tableNamesMap: tablesConfig.tableNamesMap,
+  };
+  const session = new PgPortSession(driver, driver, dialect, relationalSchema);
+  return {
+    dialect,
+    db: new PgDatabase(dialect, session, relationalSchema) as PgDrizzleDb,
+  };
+}
+
+function isPgDriverPort(value: PgDriverPort | PgPoolLike): value is PgDriverPort {
+  return "transaction" in value && typeof value.transaction === "function";
+}
+
+function sanitizePgInsertRows(meta: PgTableMeta, rows: readonly Record<string, unknown>[]): Record<string, unknown>[] {
+  if (meta.numberCols.length === 0) {
+    return rows as Record<string, unknown>[];
+  }
+  return rows.map((row) => {
+    const out = { ...row };
+    for (const colName of meta.numberCols) {
+      const val = out[colName];
+      if (typeof val === "number" && !Number.isInteger(val)) {
+        out[colName] = Number.isFinite(val) ? Math.trunc(val) : 0;
+      }
+    }
+    return out;
+  });
 }
 
 export type PostgresKvStoreOptions = {
@@ -216,24 +537,62 @@ export type PostgresKvStoreOptions = {
   readonly schema?: string;
   /** Call `driver.close()` when `store.close()` runs (default `false`). */
   readonly ownsDriver?: boolean;
+  /** Directory containing PostgreSQL Drizzle SQL migrations (default bundled `@inhuman.tools/harness-contract/migrations`). */
+  readonly migrationsFolder?: string;
+  /** Schema holding Drizzle's migration tracking table (default `options.schema ?? "public"`). */
+  readonly migrationsSchema?: string;
+  /** Migration tracking table name (default `"__drizzle_migrations"`). */
+  readonly migrationsTable?: string;
 };
 
-export class PostgresKvStore implements HarnessKvStore {
+const LEGACY_BASELINE_TAGS = new Set(["0000_initial", "0001_replica_identity_full"]);
+const CURRENT_DDL_BASELINE_TAGS = new Set([
+  "0000_initial",
+  "0001_replica_identity_full",
+  "0002_projects_unique_and_views",
+  "0003_cqrs_rpc_v2",
+]);
+
+export class PostgresKvStore extends AsyncDisposableClass implements HarnessKvStore {
   readonly #driver: PgDriverPort;
   readonly #schema: string;
   readonly #schemaIdent: string;
+  readonly #migrationsFolder: string;
+  readonly #migrationsSchema: string;
+  readonly #migrationsSchemaIdent: string;
+  readonly #migrationsTable: string;
+  readonly #migrationsTableIdent: string;
   readonly #ownsDriver: boolean;
+  readonly #schemaTables: HarnessPgSchema;
+  readonly #tableMeta: Map<TableName, PgTableMeta>;
+  readonly #dialect: PgDialect;
+  readonly #db: PgDrizzleDb;
   readonly #listeners = new Set<(diff: CommitDiff) => void>();
-  readonly #upsertSqlCache = new Map<string, string>();
   #offset = mintInitialCommitOffset();
   #writeChain: Promise<unknown> = Promise.resolve();
-  #closed = false;
 
-  constructor(driver: PgDriverPort, options?: PostgresKvStoreOptions) {
-    this.#driver = driver;
+  constructor(driver: PgDriverPort | PgPoolLike, options?: PostgresKvStoreOptions) {
+    super();
+    this.#driver = isPgDriverPort(driver) ? driver : pgPoolDriver(driver);
     this.#schema = assertPgIdentifier(options?.schema ?? "public", "PostgreSQL schema");
     this.#schemaIdent = quotePgIdent(this.#schema);
+    this.#migrationsFolder = options?.migrationsFolder ?? HARNESS_PG_MIGRATIONS_DIR;
+    this.#migrationsSchema = assertPgIdentifier(
+      options?.migrationsSchema ?? this.#schema,
+      "PostgreSQL migrations schema",
+    );
+    this.#migrationsSchemaIdent = quotePgIdent(this.#migrationsSchema);
+    this.#migrationsTable = assertPgIdentifier(
+      options?.migrationsTable ?? "__drizzle_migrations",
+      "PostgreSQL migrations table",
+    );
+    this.#migrationsTableIdent = quotePgIdent(this.#migrationsTable);
     this.#ownsDriver = options?.ownsDriver === true;
+    this.#schemaTables = createHarnessPgTables(this.#schema);
+    this.#tableMeta = buildTableMetaMap(this.#schemaTables);
+    const ctx = createPgDrizzleContext(this.#driver, this.#schemaTables);
+    this.#dialect = ctx.dialect;
+    this.#db = ctx.db;
   }
 
   get schema(): string {
@@ -244,85 +603,147 @@ export class PostgresKvStore implements HarnessKvStore {
     return this.#driver;
   }
 
+  get db(): NodePgDatabase<HarnessPgSchema> {
+    return this.#db as unknown as NodePgDatabase<HarnessPgSchema>;
+  }
+
   get currentOffset(): number {
     return this.#offset;
   }
 
-  #assertOpen(): void {
-    if (this.#closed) {
-      throw new Error("PostgresKvStore is closed");
+  #metaOf(table: TableName): PgTableMeta {
+    const meta = this.#tableMeta.get(table);
+    if (meta === undefined) {
+      throw new Error(`Unknown harness table: ${table}`);
     }
+    return meta;
   }
 
-  #qualTable(tableSql: string): string {
-    return `${this.#schemaIdent}.${quotePgIdent(tableSql)}`;
-  }
-
-  /** Idempotently create the target schema and all 11 canonical harness tables. */
+  /**
+   * Idempotently create the target schema and run versioned Drizzle SQL migrations
+   * (adopting pre-migration schemas that already contain `kernel_state` via baseline records).
+   */
+  @disposableGuard
   async bootstrap(): Promise<void> {
-    this.#assertOpen();
+    const migrationConfig = {
+      migrationsFolder: this.#migrationsFolder,
+      migrationsSchema: this.#migrationsSchema,
+      migrationsTable: this.#migrationsTable,
+    };
+    const migrations = readMigrationFiles(migrationConfig);
+
     await this.#driver.transaction(async (tx) => {
+      await tx.query(`SELECT pg_advisory_xact_lock(hashtext('harness_pg_bootstrap'), hashtext($1))`, [this.#schema]);
       if (this.#schema !== "public") {
         await tx.query(`CREATE SCHEMA IF NOT EXISTS ${this.#schemaIdent}`);
       }
-      await tx.query(`SET LOCAL search_path TO ${this.#schemaIdent}`);
-      for (const stmt of HARNESS_POSTGRES_DDL) {
-        await tx.query(stmt);
+      if (this.#migrationsSchema !== "public" && this.#migrationsSchema !== this.#schema) {
+        await tx.query(`CREATE SCHEMA IF NOT EXISTS ${this.#migrationsSchemaIdent}`);
       }
+      const kernelTableReg = await tx.query<{ readonly reg: string | null }>(`SELECT to_regclass($1) AS reg`, [
+        `${this.#schemaIdent}."kernel_state"`,
+      ]);
+      if (kernelTableReg.rows[0]?.reg !== null) {
+        const migTableReg = await tx.query<{ readonly reg: string | null }>(`SELECT to_regclass($1) AS reg`, [
+          `${this.#migrationsSchemaIdent}.${this.#migrationsTableIdent}`,
+        ]);
+        const hasMigTable = migTableReg.rows[0]?.reg !== null;
+        let hasMigRows = false;
+        if (hasMigTable) {
+          const migRows = await tx.query(
+            `SELECT 1 FROM ${this.#migrationsSchemaIdent}.${this.#migrationsTableIdent} LIMIT 1`,
+          );
+          hasMigRows = migRows.rows.length > 0;
+        }
+        if (!hasMigTable || !hasMigRows) {
+          // Existing schema created by raw HARNESS_POSTGRES_DDL before Drizzle tracking: record baseline migrations.
+          await tx.query(`SET LOCAL search_path TO ${this.#schemaIdent}`);
+          const existingTablesRes = await tx.query<{ readonly tablename: string }>(
+            `SELECT tablename FROM pg_tables WHERE schemaname = $1`,
+            [this.#schema],
+          );
+          const existingTables = new Set(existingTablesRes.rows.map((row) => row.tablename));
+          for (const table of [...HARNESS_TABLE_NAMES, "pending_asks"]) {
+            if (existingTables.has(table)) {
+              await tx.query(`ALTER TABLE ${quotePgIdent(table)} REPLICA IDENTITY FULL`);
+            }
+          }
+          await tx.query(
+            `CREATE TABLE IF NOT EXISTS ${this.#migrationsSchemaIdent}.${this.#migrationsTableIdent} (
+              id SERIAL PRIMARY KEY,
+              hash text NOT NULL,
+              created_at bigint
+            )`,
+          );
+          const baselineTags = existingTables.has("pending_approvals")
+            ? CURRENT_DDL_BASELINE_TAGS
+            : LEGACY_BASELINE_TAGS;
+          const journalRaw = readFileSync(join(this.#migrationsFolder, "meta/_journal.json"), "utf8");
+          const journal = JSON.parse(journalRaw) as { readonly entries?: readonly { readonly tag: string }[] };
+          const entries = journal.entries ?? [];
+          for (let i = 0; i < entries.length && i < migrations.length; i++) {
+            if (!baselineTags.has(entries[i]!.tag)) continue;
+            const migration = migrations[i]!;
+            await tx.query(
+              `INSERT INTO ${this.#migrationsSchemaIdent}.${this.#migrationsTableIdent} ("hash", "created_at") VALUES ($1, $2)`,
+              [migration.hash, migration.folderMillis],
+            );
+          }
+        }
+      }
+
+      const migrationSession = new PgPortSession<Record<string, never>, Record<string, never>>(
+        this.#driver,
+        tx,
+        this.#dialect,
+        undefined,
+        this.#schema,
+        true,
+      );
+      await this.#dialect.migrate(migrations, migrationSession, migrationConfig);
     });
   }
 
+  @disposableGuard
   async get<T extends TableName>(table: T, key: string): Promise<HarnessRowMap[T] | undefined> {
-    this.#assertOpen();
-    const meta = metaOf(table);
-    const result = await this.#driver.query(
-      `SELECT * FROM ${this.#qualTable(meta.def.sql)} WHERE "${meta.pkSql}" = $1 LIMIT 1`,
-      [key],
-    );
-    const raw = result.rows[0];
-    return raw !== undefined ? pgRowToJs<T>(meta, raw) : undefined;
+    const meta = this.#metaOf(table);
+    const rows = await this.#db.select().from(meta.table).where(eq(meta.pkCol, key)).limit(1);
+    return rows[0] as HarnessRowMap[T] | undefined;
   }
 
+  @disposableGuard
   async scan<T extends TableName>(table: T, query?: ScanQuery<HarnessRowMap[T]>): Promise<readonly HarnessRowMap[T][]> {
-    this.#assertOpen();
-    const meta = metaOf(table);
-    const params: unknown[] = [];
-    const whereSql = buildPgWhereClause(meta, query?.where as ScanWhere<Record<string, unknown>> | undefined, params);
-    const orderSql = buildPgOrderClause(meta, query?.orderBy as ScanOrder<Record<string, unknown>> | undefined);
-    let limitSql = "";
-    if (query?.limit !== undefined) {
-      params.push(Math.max(0, Math.floor(query.limit)));
-      limitSql = ` LIMIT $${params.length}`;
-    }
-    const result = await this.#driver.query(
-      `SELECT * FROM ${this.#qualTable(meta.def.sql)}${whereSql}${orderSql}${limitSql}`,
-      params,
-    );
-    return result.rows.map((raw) => pgRowToJs<T>(meta, raw));
+    const meta = this.#metaOf(table);
+    const whereExpr = buildPgWhere(table, meta, query?.where as ScanWhere<Record<string, unknown>> | undefined);
+    const orderExprs = buildPgOrder(table, meta, query?.orderBy as ScanOrder<Record<string, unknown>> | undefined);
+    let q = this.#db.select().from(meta.table).$dynamic();
+    if (whereExpr !== undefined) q = q.where(whereExpr);
+    if (orderExprs.length > 0) q = q.orderBy(...orderExprs);
+    if (query?.limit !== undefined) q = q.limit(Math.max(0, Math.floor(query.limit)));
+    return (await q) as HarnessRowMap[T][];
   }
 
+  @disposableGuard
   async keys<T extends TableName>(table: T, where?: ScanWhere<HarnessRowMap[T]>): Promise<readonly string[]> {
-    this.#assertOpen();
-    const meta = metaOf(table);
-    const params: unknown[] = [];
-    const whereSql = buildPgWhereClause(meta, where as ScanWhere<Record<string, unknown>> | undefined, params);
-    const result = await this.#driver.query<{ readonly pk: string }>(
-      `SELECT "${meta.pkSql}" AS pk FROM ${this.#qualTable(meta.def.sql)}${whereSql}`,
-      params,
-    );
-    return result.rows.map((row) => String(row.pk));
+    const meta = this.#metaOf(table);
+    const whereExpr = buildPgWhere(table, meta, where as ScanWhere<Record<string, unknown>> | undefined);
+    let q = this.#db.select({ pk: meta.pkCol }).from(meta.table).$dynamic();
+    if (whereExpr !== undefined) q = q.where(whereExpr);
+    const rows = await q;
+    return rows.map((row) => String(row.pk));
   }
 
+  @disposableGuard
   async count<T extends TableName>(table: T, where?: ScanWhere<HarnessRowMap[T]>): Promise<number> {
-    this.#assertOpen();
-    const meta = metaOf(table);
-    const params: unknown[] = [];
-    const whereSql = buildPgWhereClause(meta, where as ScanWhere<Record<string, unknown>> | undefined, params);
-    const result = await this.#driver.query<{ readonly cnt: string | number }>(
-      `SELECT COUNT(*) AS cnt FROM ${this.#qualTable(meta.def.sql)}${whereSql}`,
-      params,
-    );
-    return Number(result.rows[0]?.cnt ?? 0);
+    const meta = this.#metaOf(table);
+    const whereExpr = buildPgWhere(table, meta, where as ScanWhere<Record<string, unknown>> | undefined);
+    let q = this.#db
+      .select({ cnt: count().as("cnt") })
+      .from(meta.table)
+      .$dynamic();
+    if (whereExpr !== undefined) q = q.where(whereExpr);
+    const rows = await q;
+    return Number(rows[0]?.cnt ?? 0);
   }
 
   async set<T extends TableName>(table: T, row: HarnessRowInsertMap[T], options?: SetOptions): Promise<CommitDiff> {
@@ -345,8 +766,8 @@ export class PostgresKvStore implements HarnessKvStore {
     return this.batch((tx) => tx.deleteWhere(table, where));
   }
 
+  @disposableGuard
   async batch(fn: (tx: BatchKeySpace) => void): Promise<CommitDiff> {
-    this.#assertOpen();
     const ops = collectBatchOps(fn);
     if (ops.length === 0) {
       return { offset: this.#offset, spaces: [] };
@@ -358,9 +779,11 @@ export class PostgresKvStore implements HarnessKvStore {
   }
 
   async #executeBatch(ops: readonly BatchOp[]): Promise<CommitDiff> {
-    this.#assertOpen();
+    if (this.closed) {
+      throw new Error("batch: disposed");
+    }
     const acc = new MutableCommitAccumulator();
-    await this.#driver.transaction(async (tx) => {
+    await this.#db.transaction(async (tx) => {
       for (const op of ops) {
         await this.#applyOp(tx, op, acc);
       }
@@ -378,61 +801,36 @@ export class PostgresKvStore implements HarnessKvStore {
     return diff;
   }
 
-  #getUpsertSql(table: TableName, meta: TableMeta, options?: SetOptions): string {
-    const mode =
-      options?.ifAbsent === true
-        ? "ifAbsent"
-        : options?.monotonicRevision === true && meta.hasRevision
-          ? "monotonic"
-          : "upsert";
-    const cacheKey = `${table}:${mode}`;
-    const cached = this.#upsertSqlCache.get(cacheKey);
-    if (cached !== undefined) return cached;
-
-    const qualTable = this.#qualTable(meta.def.sql);
-    const cols = meta.fields.map((f) => `"${f.sqlName}"`).join(", ");
-    const unnestArgs = meta.fields.map((f, idx) => `$${idx + 1}::${f.pgType}[]`).join(", ");
-    const updateCols = meta.fields
-      .filter((f) => f.jsName !== meta.pkJs)
-      .map((f) => `"${f.sqlName}" = EXCLUDED."${f.sqlName}"`)
-      .join(", ");
-
-    let sql: string;
-    if (mode === "ifAbsent") {
-      sql =
-        `INSERT INTO ${qualTable} (${cols}) ` +
-        `SELECT * FROM UNNEST(${unnestArgs}) AS _u(${cols}) ` +
-        `ON CONFLICT ("${meta.pkSql}") DO NOTHING RETURNING *`;
-    } else if (mode === "monotonic") {
-      sql =
-        `INSERT INTO ${qualTable} (${cols}) ` +
-        `SELECT * FROM UNNEST(${unnestArgs}) AS _u(${cols}) ` +
-        `ON CONFLICT ("${meta.pkSql}") DO UPDATE SET ${updateCols} ` +
-        `WHERE ${qualTable}."revision" <= EXCLUDED."revision" RETURNING *`;
-    } else {
-      sql =
-        `INSERT INTO ${qualTable} (${cols}) ` +
-        `SELECT * FROM UNNEST(${unnestArgs}) AS _u(${cols}) ` +
-        `ON CONFLICT ("${meta.pkSql}") DO UPDATE SET ${updateCols} RETURNING *`;
-    }
-
-    this.#upsertSqlCache.set(cacheKey, sql);
-    return sql;
-  }
-
-  async #applyOp(tx: PgExecutor, op: BatchOp, acc: MutableCommitAccumulator): Promise<void> {
-    const meta = metaOf(op.table);
+  async #applyOp(tx: PgDrizzleTx, op: BatchOp, acc: MutableCommitAccumulator): Promise<void> {
+    const meta = this.#metaOf(op.table);
     switch (op.kind) {
       case "setMany": {
         const rows = deduplicateBatchUpserts(op.table, op.rows, op.options);
         if (rows.length === 0) return;
-        const columnArrays = meta.fields.map((field) =>
-          rows.map((row) => toPgParam(field, (row as Record<string, unknown>)[field.jsName])),
-        );
-        const sql = this.#getUpsertSql(op.table, meta, op.options);
-        const result = await tx.query(sql, columnArrays);
-        for (const raw of result.rows) {
-          acc.recordUpsert(op.table, pgRowToJs(meta, raw));
+        const cleanRows = sanitizePgInsertRows(meta, rows as unknown as Record<string, unknown>[]);
+        for (let i = 0; i < cleanRows.length; i += meta.insertChunkSize) {
+          const chunk = cleanRows.slice(i, i + meta.insertChunkSize);
+          const insertQuery = tx.insert(meta.table).values(chunk);
+          const returned =
+            op.options?.ifAbsent === true
+              ? await insertQuery.onConflictDoNothing({ target: meta.pkCol }).returning()
+              : op.options?.monotonicRevision === true && meta.revCol !== undefined
+                ? await insertQuery
+                    .onConflictDoUpdate({
+                      target: meta.pkCol,
+                      set: meta.excludedSet,
+                      setWhere: lte(meta.revCol, sql.raw(`excluded."${meta.revCol.name}"`)),
+                    })
+                    .returning()
+                : await insertQuery
+                    .onConflictDoUpdate({
+                      target: meta.pkCol,
+                      set: meta.excludedSet,
+                    })
+                    .returning();
+          for (const row of returned) {
+            acc.recordUpsert(op.table, row);
+          }
         }
         return;
       }
@@ -443,32 +841,40 @@ export class PostgresKvStore implements HarnessKvStore {
       }
 
       case "deleteWhere": {
-        const params: unknown[] = [];
-        const whereSql = buildPgWhereClause(meta, op.where, params);
-        await this.#deleteWhereSql(tx, op.table, meta, whereSql, params, acc);
+        const whereExpr = buildPgWhere(op.table, meta, op.where);
+        await this.#deleteWhereExpr(tx, op.table, meta, whereExpr, acc);
         return;
       }
 
       case "retainOnly": {
-        const params: unknown[] = [];
-        const whereSql = buildPgWhereClause(meta, op.where, params);
+        const baseWhere = buildPgWhere(op.table, meta, op.where);
         if (op.keepKeys.length === 0) {
-          await this.#deleteWhereSql(tx, op.table, meta, whereSql, params, acc);
+          await this.#deleteWhereExpr(tx, op.table, meta, baseWhere, acc);
           return;
         }
-        const prefix = whereSql === "" ? " WHERE " : `${whereSql} AND `;
-        params.push([...op.keepKeys]);
-        const fullWhere = `${prefix}NOT ("${meta.pkSql}" = ANY($${params.length}::text[]))`;
-        await this.#deleteWhereSql(tx, op.table, meta, fullWhere, params, acc);
+        if (op.keepKeys.length <= PG_IN_CLAUSE_CHUNK) {
+          const notInExpr = notInArray(meta.pkCol, [...op.keepKeys]);
+          const fullWhere = baseWhere !== undefined ? and(baseWhere, notInExpr) : notInExpr;
+          await this.#deleteWhereExpr(tx, op.table, meta, fullWhere, acc);
+          return;
+        }
+        const keepSet = new Set(op.keepKeys);
+        let q = tx.select({ pk: meta.pkCol }).from(meta.table).$dynamic();
+        if (baseWhere !== undefined) q = q.where(baseWhere);
+        const qRows = await q;
+        const toDelete = qRows.map((row) => String(row.pk)).filter((pk) => !keepSet.has(pk));
+        if (toDelete.length > 0) {
+          await this.#deleteByKeys(tx, op.table, meta, toDelete, acc);
+        }
         return;
       }
     }
   }
 
   async #deleteByKeys(
-    tx: PgExecutor,
+    tx: PgDrizzleTx,
     table: TableName,
-    meta: TableMeta,
+    meta: PgTableMeta,
     keys: readonly string[],
     acc: MutableCommitAccumulator,
   ): Promise<void> {
@@ -476,80 +882,80 @@ export class PostgresKvStore implements HarnessKvStore {
     if (table === "sessions") {
       await this.#cascadeDeleteSessionsByIds(tx, keys, acc);
     }
-    const result = await tx.query(
-      `DELETE FROM ${this.#qualTable(meta.def.sql)} WHERE "${meta.pkSql}" = ANY($1::text[]) RETURNING *`,
-      [[...keys]],
-    );
-    for (const raw of result.rows) {
-      acc.recordDelete(table, pgRowToJs(meta, raw));
-    }
-  }
-
-  async #deleteWhereSql(
-    tx: PgExecutor,
-    table: TableName,
-    meta: TableMeta,
-    whereSql: string,
-    params: readonly unknown[],
-    acc: MutableCommitAccumulator,
-  ): Promise<void> {
-    if (table === "sessions") {
-      const sessionRows = await tx.query<{ readonly session_id: string }>(
-        `SELECT "session_id" AS session_id FROM ${this.#qualTable("sessions")}${whereSql}`,
-        params,
-      );
-      if (sessionRows.rows.length === 0) return;
-      await this.#cascadeDeleteSessionsByIds(
-        tx,
-        sessionRows.rows.map((row) => String(row.session_id)),
-        acc,
-      );
-    }
-    const result = await tx.query(`DELETE FROM ${this.#qualTable(meta.def.sql)}${whereSql} RETURNING *`, params);
-    for (const raw of result.rows) {
-      acc.recordDelete(table, pgRowToJs(meta, raw));
-    }
-  }
-
-  async #cascadeDeleteSessionsByIds(
-    tx: PgExecutor,
-    sessionIds: readonly string[],
-    acc: MutableCommitAccumulator,
-  ): Promise<void> {
-    if (sessionIds.length === 0) return;
-    const ids = [...sessionIds];
-    for (const childTable of SESSION_CASCADE_TABLES) {
-      const childMeta = metaOf(childTable);
-      const result = await tx.query(
-        `DELETE FROM ${this.#qualTable(childMeta.def.sql)} WHERE "session_id" = ANY($1::text[]) RETURNING *`,
-        [ids],
-      );
-      for (const raw of result.rows) {
-        acc.recordDelete(childTable, pgRowToJs(childMeta, raw));
+    for (let i = 0; i < keys.length; i += PG_IN_CLAUSE_CHUNK) {
+      const chunk = keys.slice(i, i + PG_IN_CLAUSE_CHUNK);
+      const deleted = await tx.delete(meta.table).where(inArray(meta.pkCol, chunk)).returning();
+      for (const row of deleted) {
+        acc.recordDelete(table, row);
       }
     }
   }
 
+  async #deleteWhereExpr(
+    tx: PgDrizzleTx,
+    table: TableName,
+    meta: PgTableMeta,
+    whereExpr: SQL | undefined,
+    acc: MutableCommitAccumulator,
+  ): Promise<void> {
+    if (table === "sessions") {
+      let sq = tx.select({ sessionId: meta.pkCol }).from(meta.table).$dynamic();
+      if (whereExpr !== undefined) sq = sq.where(whereExpr);
+      const sessionRows = await sq;
+      if (sessionRows.length === 0) return;
+      await this.#cascadeDeleteSessionsByIds(
+        tx,
+        sessionRows.map((row) => String(row.sessionId)),
+        acc,
+      );
+    }
+    let dq = tx.delete(meta.table).$dynamic();
+    if (whereExpr !== undefined) dq = dq.where(whereExpr);
+    const deleted = await dq.returning();
+    for (const row of deleted) {
+      acc.recordDelete(table, row);
+    }
+  }
+
+  async #cascadeDeleteSessionsByIds(
+    tx: PgDrizzleTx,
+    sessionIds: readonly string[],
+    acc: MutableCommitAccumulator,
+  ): Promise<void> {
+    if (sessionIds.length === 0) return;
+    for (let i = 0; i < sessionIds.length; i += PG_IN_CLAUSE_CHUNK) {
+      const chunk = sessionIds.slice(i, i + PG_IN_CLAUSE_CHUNK);
+      for (const childTable of SESSION_CASCADE_TABLES) {
+        const childMeta = this.#metaOf(childTable);
+        const sessionCol = childMeta.cols.get("sessionId");
+        if (sessionCol === undefined) {
+          throw new Error(`Missing sessionId column on ${childTable}`);
+        }
+        const deleted = await tx.delete(childMeta.table).where(inArray(sessionCol, chunk)).returning();
+        for (const row of deleted) {
+          acc.recordDelete(childTable, row);
+        }
+      }
+    }
+  }
+
+  @disposableGuard
   onCommit(listener: (diff: CommitDiff) => void): () => void {
-    this.#assertOpen();
     this.#listeners.add(listener);
     return () => {
       this.#listeners.delete(listener);
     };
   }
 
-  async close(): Promise<void> {
-    if (this.#closed) return;
-    this.#closed = true;
+  close(): Promise<void> {
+    return this[Symbol.asyncDispose]();
+  }
+
+  protected override async disposeAsync(): Promise<void> {
     await this.#writeChain.catch(() => {});
     this.#listeners.clear();
-    this.#upsertSqlCache.clear();
     if (this.#ownsDriver && this.#driver.close !== undefined) {
       await this.#driver.close();
     }
-  }
-
-  async [Symbol.asyncDispose](): Promise<void> {
-    await this.close();
   }
 }

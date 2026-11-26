@@ -60,7 +60,7 @@ describe("SqliteKvStore + CommitDiffShapeSource + LiveShape", () => {
   });
 
   afterEach(async () => {
-    hub.dispose();
+    hub[Symbol.dispose]();
     await store.close();
   });
 
@@ -103,7 +103,7 @@ describe("SqliteKvStore + CommitDiffShapeSource + LiveShape", () => {
     shape.dispose();
   });
 
-  it("supports child_sessions and active_sessions combined with pending_asks", async () => {
+  it("supports child_sessions and active_sessions combined with pending_approvals", async () => {
     const transport = createLocalShapeTransport(hub);
     await store.setMany("sessions", [
       makeSessionRow("parent-1"),
@@ -128,8 +128,8 @@ describe("SqliteKvStore + CommitDiffShapeSource + LiveShape", () => {
     expect(childShape.list.map((r) => r.sessionId)).toEqual(["child-1", "child-2"]);
     expect(activeShape.list).toHaveLength(0);
 
-    await store.set("pending_asks", {
-      jobId: "ask-1",
+    await store.set("pending_approvals", {
+      approvalId: "ask-1",
       sessionId: "child-1",
       turnId: "t1",
       kind: "ask",
@@ -139,7 +139,7 @@ describe("SqliteKvStore + CommitDiffShapeSource + LiveShape", () => {
     });
     await waitFor(() => activeShape.rows.has("child-1"));
 
-    await store.delete("pending_asks", "ask-1");
+    await store.delete("pending_approvals", "ask-1");
     await waitFor(() => !activeShape.rows.has("child-1"));
 
     s1();

@@ -6,10 +6,9 @@ import { describe, expect, it } from "vitest";
 
 const repo = fileURLToPath(new URL("../../../..", import.meta.url));
 
-const MODEL_PACKAGES = ["packages/harness-model", "packages/expectations"] as const;
+const MODEL_PACKAGES = ["packages/model", "packages/harness-model", "packages/expectations"] as const;
 const SCOPE_PACKAGES = [
   "packages/scope-plane",
-  "packages/scope-plane-tinybase",
   "packages/scope-plane-electric",
   "packages/scope-plane-sqlite",
   "packages/scope-plane-postgres",
@@ -189,15 +188,10 @@ describe("scope tree boundary", () => {
       }
     }
 
-    const tiny = depBlock(await packageManifest("packages/scope-plane-tinybase"), "dependencies");
-    for (const name of Object.keys(tiny)) {
-      if (name !== "@inhuman.tools/scope-plane" && name !== "tinybase") {
-        violations.push(`scope-plane-tinybase depends on ${name}`);
-      }
-    }
     const electric = depBlock(await packageManifest("packages/scope-plane-electric"), "dependencies");
     for (const name of Object.keys(electric)) {
       if (
+        name !== "@inhuman.tools/harness-commons" &&
         name !== "@inhuman.tools/harness-contract" &&
         name !== "@inhuman.tools/scope-plane" &&
         name !== "@electric-sql/client"
@@ -230,37 +224,36 @@ describe("scope tree boundary", () => {
 
     const sqlitePkg = await packageManifest("packages/scope-plane-sqlite");
     for (const name of Object.keys(depBlock(sqlitePkg, "dependencies"))) {
-      if (name !== "@inhuman.tools/harness-contract" && name !== "@inhuman.tools/scope-plane") {
+      if (
+        name !== "@inhuman.tools/harness-commons" &&
+        name !== "@inhuman.tools/harness-contract" &&
+        name !== "@inhuman.tools/scope-plane" &&
+        name !== "drizzle-orm"
+      ) {
         violations.push(`scope-plane-sqlite runtime depends on ${name}`);
       }
     }
     for (const hit of await importsUnder("packages/scope-plane-sqlite/src")) {
-      const banned = namesOf(hit.specifier, ["drizzle-orm", "pg", "@electric-sql/client", "tinybase"]);
+      const banned = namesOf(hit.specifier, ["pg", "@electric-sql/client", "tinybase"]);
       if (banned != null) violations.push(`${hit.file} imports ${hit.specifier}`);
     }
 
     const postgresPkg = await packageManifest("packages/scope-plane-postgres");
     for (const name of Object.keys(depBlock(postgresPkg, "dependencies"))) {
-      if (name !== "@inhuman.tools/harness-contract" && name !== "@inhuman.tools/scope-plane") {
+      if (
+        name !== "@inhuman.tools/harness-commons" &&
+        name !== "@inhuman.tools/harness-contract" &&
+        name !== "@inhuman.tools/scope-plane" &&
+        name !== "drizzle-orm"
+      ) {
         violations.push(`scope-plane-postgres runtime depends on ${name}`);
       }
     }
     for (const hit of await importsUnder("packages/scope-plane-postgres/src")) {
-      const banned = namesOf(hit.specifier, [
-        "better-sqlite3",
-        "drizzle-orm",
-        "node:sqlite",
-        "@electric-sql/client",
-        "tinybase",
-      ]);
+      const banned = namesOf(hit.specifier, ["better-sqlite3", "node:sqlite", "@electric-sql/client", "tinybase"]);
       if (banned != null) violations.push(`${hit.file} imports ${hit.specifier}`);
     }
 
-    for (const hit of await importsUnder("packages/scope-plane-tinybase/src")) {
-      if (namesOf(hit.specifier, ["@electric-sql/client", "tinybase/persisters/persister-electric"]) != null) {
-        violations.push(`${hit.file} imports ${hit.specifier}`);
-      }
-    }
     for (const hit of await importsUnder("packages/scope-plane-electric/src")) {
       if (namesOf(hit.specifier, ["tinybase", "better-sqlite3", "drizzle-orm"]) != null) {
         violations.push(`${hit.file} imports ${hit.specifier}`);

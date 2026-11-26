@@ -1,25 +1,25 @@
-import { rowPairId } from "@inhuman.tools/harness-contract/schema";
+import {
+  ALL_SQLITE_TABLES,
+  buildSqliteTableDdl,
+  rowPairId,
+  scopeNodesTable,
+  sessionBlobsTable,
+  sessionEffectsTable,
+  sessionNodesTable,
+  sessionTurnsTable,
+  sqliteTableDdlSpec,
+} from "@inhuman.tools/harness-contract/schema";
 
 import type { SqliteSyncDriver } from "./driver.js";
 
 const LEGACY_EXPECTATIONS_TAG_PREFIX = "@inhuman.tools/plexus-expectations:";
 const CANONICAL_EXPECTATIONS_TAG_PREFIX = "@inhuman.tools/expectations:";
 
-type InspectableTable =
-  | "kernel_state"
-  | "scope_nodes"
-  | "sessions"
-  | "pending_asks"
-  | "session_turns"
-  | "session_nodes"
-  | "session_effects"
-  | "session_blobs";
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function readTableColumns(driver: SqliteSyncDriver, table: InspectableTable): Set<string> {
+function readTableColumns(driver: SqliteSyncDriver, table: string): Set<string> {
   const cols = new Set<string>();
   for (const row of driver.prepare(`PRAGMA table_info(${table})`).all()) {
     if (isRecord(row) && typeof row["name"] === "string") {
@@ -27,6 +27,34 @@ function readTableColumns(driver: SqliteSyncDriver, table: InspectableTable): Se
     }
   }
   return cols;
+}
+
+function formatSqliteColumnAddDdl(col: {
+  readonly name: string;
+  readonly sqlType: string;
+  readonly notNull: boolean;
+  readonly hasDefault: boolean;
+  readonly defaultValue: unknown;
+}): string | null {
+  const parts = [col.name, col.sqlType.toUpperCase()];
+  if (col.notNull) {
+    if (!col.hasDefault || col.defaultValue === undefined) {
+      return null;
+    }
+    parts.push("NOT NULL");
+  }
+  if (col.hasDefault && col.defaultValue !== undefined) {
+    if (typeof col.defaultValue === "string") {
+      parts.push(`DEFAULT '${col.defaultValue.replaceAll("'", "''")}'`);
+    } else if (typeof col.defaultValue === "boolean") {
+      parts.push(`DEFAULT ${col.defaultValue ? "1" : "0"}`);
+    } else if (typeof col.defaultValue === "number") {
+      parts.push(`DEFAULT ${String(col.defaultValue)}`);
+    } else {
+      return null;
+    }
+  }
+  return parts.join(" ");
 }
 
 function unpackLegacyContent(rawJson: string, payloads: ReadonlyMap<string, string>): string {
@@ -93,9 +121,10 @@ function rewriteLegacyExpectationsTag(tag: string): string {
 
 /**
  * Upgrades legacy SQLite tables in-place before `bootstrapHarnessSqliteSql` runs:
- * rebuilds pre-cutover `content-v1` / Yjs schemas, adds multi-kernel columns (`kernel_id`,
- * `project_id`, `enabled_plugins_json`, `'singleton'` -> `'local'`), and rewrites retired
- * `@inhuman.tools/plexus-expectations:*` node tags to `@inhuman.tools/expectations:*`.
+ * rebuilds pre-cutover `content-v1` / Yjs schemas from the canonical Drizzle SQLite
+ * definitions, adds any missing nullable/defaulted columns (e.g. `kernel_id`,
+ * `project_id`, `enabled_plugins_json`, `'singleton'` -> `'local'`), and rewrites
+ * retired `@inhuman.tools/plexus-expectations:*` node tags to `@inhuman.tools/expectations:*`.
  * Returns `true` when a pre-normalized table rebuild was applied.
  */
 export function migrateLegacySqliteSchema(driver: SqliteSyncDriver): boolean {
@@ -187,21 +216,7 @@ export function migrateLegacySqliteSchema(driver: SqliteSyncDriver): boolean {
 
         if (migrateScopeNodes) {
           const legacyRows = driver.prepare("SELECT scope_id, node_id, revision, row_json FROM scope_nodes").all();
-          driver.exec(`
-            DROP TABLE scope_nodes;
-            CREATE TABLE scope_nodes (
-              id TEXT PRIMARY KEY,
-              kernel_id TEXT NOT NULL DEFAULT 'local',
-              scope_id TEXT NOT NULL,
-              node_id TEXT NOT NULL,
-              tag TEXT NOT NULL,
-              is_root INTEGER NOT NULL DEFAULT 0,
-              revision INTEGER NOT NULL,
-              row_json TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_scope_nodes_scope ON scope_nodes (scope_id);
-            CREATE INDEX IF NOT EXISTS idx_scope_nodes_kernel_scope ON scope_nodes (kernel_id, scope_id);
-          `);
+          driver.exec(`DROP TABLE scope_nodes;\n${buildSqliteTableDdl(scopeNodesTable).join("\n")}`);
           const insertScopeNode = driver.prepare(
             "INSERT INTO scope_nodes (id, kernel_id, scope_id, node_id, tag, is_root, revision, row_json) VALUES (?, 'local', ?, ?, ?, ?, ?, ?)",
           );
@@ -232,21 +247,7 @@ export function migrateLegacySqliteSchema(driver: SqliteSyncDriver): boolean {
 
         if (migrateSessionNodes) {
           const legacyRows = driver.prepare("SELECT session_id, node_id, revision, row_json FROM session_nodes").all();
-          driver.exec(`
-            DROP TABLE session_nodes;
-            CREATE TABLE session_nodes (
-              id TEXT PRIMARY KEY,
-              kernel_id TEXT NOT NULL DEFAULT 'local',
-              session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
-              node_id TEXT NOT NULL,
-              tag TEXT NOT NULL,
-              is_root INTEGER NOT NULL DEFAULT 0,
-              revision INTEGER NOT NULL,
-              row_json TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_session_nodes_session ON session_nodes (session_id);
-            CREATE INDEX IF NOT EXISTS idx_session_nodes_kernel_session ON session_nodes (kernel_id, session_id);
-          `);
+          driver.exec(`DROP TABLE session_nodes;\n${buildSqliteTableDdl(sessionNodesTable).join("\n")}`);
           const insertSessionNode = driver.prepare(
             "INSERT INTO session_nodes (id, kernel_id, session_id, node_id, tag, is_root, revision, row_json) VALUES (?, 'local', ?, ?, ?, ?, ?, ?)",
           );
@@ -282,23 +283,7 @@ export function migrateLegacySqliteSchema(driver: SqliteSyncDriver): boolean {
               "SELECT turn_id, session_id, ordinal, prompt, status, cancel_requested, reducer_exited, started_at_ms, ended_at_ms FROM session_turns",
             )
             .all();
-          driver.exec(`
-            DROP TABLE session_turns;
-            CREATE TABLE session_turns (
-              turn_id TEXT PRIMARY KEY,
-              kernel_id TEXT NOT NULL DEFAULT 'local',
-              session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
-              ordinal INTEGER NOT NULL,
-              prompt TEXT NOT NULL,
-              status TEXT NOT NULL,
-              cancel_requested INTEGER NOT NULL DEFAULT 0,
-              reducer_exited INTEGER NOT NULL DEFAULT 0,
-              started_at_ms INTEGER NOT NULL,
-              ended_at_ms INTEGER
-            );
-            CREATE INDEX IF NOT EXISTS idx_session_turns_order ON session_turns (session_id, ordinal);
-            CREATE INDEX IF NOT EXISTS idx_session_turns_kernel_order ON session_turns (kernel_id, session_id, ordinal);
-          `);
+          driver.exec(`DROP TABLE session_turns;\n${buildSqliteTableDdl(sessionTurnsTable).join("\n")}`);
           const insertTurn = driver.prepare(
             "INSERT INTO session_turns (turn_id, kernel_id, session_id, ordinal, prompt, status, cancel_requested, reducer_exited, started_at_ms, ended_at_ms) VALUES (?, 'local', ?, ?, ?, ?, ?, ?, ?, ?)",
           );
@@ -337,23 +322,7 @@ export function migrateLegacySqliteSchema(driver: SqliteSyncDriver): boolean {
               "SELECT session_id, effect_key, kind, input_hash, outcome_json, revision, created_at_ms FROM session_effects",
             )
             .all();
-          driver.exec(`
-            DROP TABLE session_effects;
-            CREATE TABLE session_effects (
-              id TEXT PRIMARY KEY,
-              kernel_id TEXT NOT NULL DEFAULT 'local',
-              session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
-              effect_key TEXT NOT NULL,
-              kind TEXT NOT NULL,
-              phase TEXT NOT NULL DEFAULT 'committed',
-              input_hash TEXT NOT NULL,
-              outcome_json TEXT NOT NULL,
-              revision INTEGER NOT NULL,
-              created_at_ms INTEGER NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_session_effects_session ON session_effects (session_id);
-            CREATE INDEX IF NOT EXISTS idx_session_effects_kernel_session ON session_effects (kernel_id, session_id);
-          `);
+          driver.exec(`DROP TABLE session_effects;\n${buildSqliteTableDdl(sessionEffectsTable).join("\n")}`);
           const insertEffect = driver.prepare(
             "INSERT INTO session_effects (id, kernel_id, session_id, effect_key, kind, phase, input_hash, outcome_json, revision, created_at_ms) VALUES (?, 'local', ?, ?, ?, 'committed', ?, ?, ?, ?)",
           );
@@ -388,20 +357,7 @@ export function migrateLegacySqliteSchema(driver: SqliteSyncDriver): boolean {
           const legacyRows = driver
             .prepare("SELECT session_id, blob_id, turn_id, created_at_ms FROM session_blobs")
             .all();
-          driver.exec(`
-            DROP TABLE session_blobs;
-            CREATE TABLE session_blobs (
-              id TEXT PRIMARY KEY,
-              kernel_id TEXT NOT NULL DEFAULT 'local',
-              session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
-              blob_id TEXT NOT NULL,
-              turn_id TEXT,
-              created_at_ms INTEGER NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_session_blobs_session ON session_blobs (session_id);
-            CREATE INDEX IF NOT EXISTS idx_session_blobs_kernel_session ON session_blobs (kernel_id, session_id);
-            CREATE INDEX IF NOT EXISTS idx_session_blobs_blob_id ON session_blobs (blob_id);
-          `);
+          driver.exec(`DROP TABLE session_blobs;\n${buildSqliteTableDdl(sessionBlobsTable).join("\n")}`);
           const insertBlob = driver.prepare(
             "INSERT INTO session_blobs (id, kernel_id, session_id, blob_id, turn_id, created_at_ms) VALUES (?, 'local', ?, ?, ?, ?)",
           );
@@ -434,30 +390,27 @@ export function migrateLegacySqliteSchema(driver: SqliteSyncDriver): boolean {
       migrate();
     }
 
-    const upgradeColumns = driver.transaction(() => {
-      const addColumnIfMissing = (table: InspectableTable, column: string, ddl: string): void => {
-        if (!existingTables.has(table)) return;
-        const cols = readTableColumns(driver, table);
-        if (!cols.has(column)) {
-          driver.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl};`);
-        }
-      };
+    if (existingTables.has("pending_asks")) {
+      driver.exec(
+        "DROP VIEW IF EXISTS active_sessions_view; DROP VIEW IF EXISTS project_summary_view; DROP TABLE IF EXISTS pending_asks;",
+      );
+      existingTables.delete("pending_asks");
+    }
 
-      const kernelIdTables: readonly InspectableTable[] = [
-        "kernel_state",
-        "scope_nodes",
-        "sessions",
-        "pending_asks",
-        "session_turns",
-        "session_nodes",
-        "session_effects",
-        "session_blobs",
-      ];
-      for (const table of kernelIdTables) {
-        addColumnIfMissing(table, "kernel_id", "kernel_id TEXT NOT NULL DEFAULT 'local'");
+    const upgradeColumns = driver.transaction(() => {
+      driver.exec("DROP VIEW IF EXISTS active_sessions_view; DROP VIEW IF EXISTS project_summary_view;");
+      for (const table of ALL_SQLITE_TABLES) {
+        const spec = sqliteTableDdlSpec(table);
+        if (!existingTables.has(spec.name)) continue;
+        const presentCols = readTableColumns(driver, spec.name);
+        for (const col of spec.columns) {
+          if (col.primary || presentCols.has(col.name)) continue;
+          const addDdl = formatSqliteColumnAddDdl(col);
+          if (addDdl !== null) {
+            driver.exec(`ALTER TABLE ${spec.name} ADD COLUMN ${addDdl};`);
+          }
+        }
       }
-      addColumnIfMissing("kernel_state", "enabled_plugins_json", "enabled_plugins_json TEXT NOT NULL DEFAULT '[]'");
-      addColumnIfMissing("sessions", "project_id", "project_id TEXT NOT NULL DEFAULT ''");
 
       if (existingTables.has("kernel_state")) {
         const hasLocal = driver.prepare("SELECT 1 FROM kernel_state WHERE id = 'local' LIMIT 1").get();

@@ -92,7 +92,7 @@ export function runHarnessKvComplianceSuite(
   factory: HarnessKvComplianceFactory,
 ): void {
   runner.describe(`${adapterName} — HarnessKvStore compliance`, () => {
-    runner.it("normalizes defaults and preserves types across all 11 tables", async () => {
+    runner.it("normalizes defaults and preserves types across all 13 tables", async () => {
       await withStore(factory, async ({ store }) => {
         await store.set("kernel_state", { id: "k1", updatedAtMs: 100 });
         assertDeepEqual(
@@ -104,6 +104,8 @@ export function runHarnessKvComplianceSuite(
             permissionMode: "manual",
             enabledPluginsJson: "[]",
             kvsJson: "{}",
+            remoteStatusJson: "{}",
+            policyWarningsJson: "[]",
             updatedAtMs: 100,
           },
           "kernel_state",
@@ -120,6 +122,8 @@ export function runHarnessKvComplianceSuite(
             workspacePath: null,
             defaultPermissionMode: "manual",
             authorizationJson: "{}",
+            repoAuthorizationJson: "",
+            policyWarningsJson: "[]",
             kvsJson: "{}",
             lastUsedModelJson: "{}",
             enabledPluginsJson: "[]",
@@ -131,6 +135,35 @@ export function runHarnessKvComplianceSuite(
             updatedAtMs: 200,
           },
           "projects",
+        );
+
+        await store.set("connections", {
+          id: "c1",
+          connectionId: "conn-1",
+          name: "OpenAI",
+          driver: "openai",
+          updatedAtMs: 250,
+        });
+        assertDeepEqual(
+          await store.get("connections", "c1"),
+          {
+            id: "c1",
+            kernelId: "local",
+            connectionId: "conn-1",
+            name: "OpenAI",
+            driver: "openai",
+            abilityClaimJson: "[]",
+            enabled: true,
+            status: "idle",
+            toolCount: 0,
+            error: "",
+            settingsJson: "{}",
+            modelsJson: "[]",
+            modelCapabilitiesJson: "{}",
+            modelsError: "",
+            updatedAtMs: 250,
+          },
+          "connections",
         );
 
         await store.set("scope_nodes", {
@@ -184,8 +217,8 @@ export function runHarnessKvComplianceSuite(
           "sessions",
         );
 
-        await store.set("pending_asks", {
-          jobId: "j1",
+        await store.set("pending_approvals", {
+          approvalId: "j1",
           sessionId: "s1",
           turnId: "t1",
           kind: "ask",
@@ -194,18 +227,51 @@ export function runHarnessKvComplianceSuite(
           createdAtMs: 500,
         });
         assertDeepEqual(
-          await store.get("pending_asks", "j1"),
+          await store.get("pending_approvals", "j1"),
           {
-            jobId: "j1",
+            approvalId: "j1",
             kernelId: "local",
             sessionId: "s1",
             turnId: "t1",
             kind: "ask",
+            tool: "",
             object: "bash",
             summary: "Run ls",
+            detail: "",
+            verdictJson: "{}",
+            flagsJson: "[]",
+            grantOptionsJson: "[]",
+            ackOptionsJson: "[]",
+            widenPath: null,
+            escalatedFromSessionId: null,
             createdAtMs: 500,
           },
-          "pending_asks",
+          "pending_approvals",
+        );
+
+        await store.set("grants", {
+          id: "g1",
+          scope: "session",
+          sessionId: "s1",
+          subjectJson: '{"kind":"tool","name":"Bash"}',
+          createdAtMs: 550,
+        });
+        assertDeepEqual(
+          await store.get("grants", "g1"),
+          {
+            id: "g1",
+            kernelId: "local",
+            kind: "grant",
+            scope: "session",
+            scopeKey: "",
+            sessionId: "s1",
+            subjectJson: '{"kind":"tool","name":"Bash"}',
+            label: "",
+            source: "prompt",
+            createdAtMs: 550,
+            expiresAtMs: null,
+          },
+          "grants",
         );
 
         await store.set("session_turns", {
@@ -523,19 +589,28 @@ export function runHarnessKvComplianceSuite(
       });
     });
 
-    runner.it("cascades session deletes across all 5 child tables and reports deleted child rows", async () => {
+    runner.it("cascades session deletes across all 6 child tables and reports deleted child rows", async () => {
       await withStore(factory, async ({ store }) => {
         await store.batch((tx) => {
           for (const sid of ["s1", "s2"]) {
             tx.set("sessions", { sessionId: sid, kernelId: `k-${sid}`, createdAtMs: 1, lastActiveAtMs: 1 });
-            tx.set("pending_asks", {
-              jobId: `job-${sid}`,
+            tx.set("pending_approvals", {
+              approvalId: `job-${sid}`,
               kernelId: `k-${sid}`,
               sessionId: sid,
               turnId: `turn-${sid}`,
               kind: "ask",
               object: "tool",
               summary: "confirm",
+              createdAtMs: 2,
+            });
+            tx.set("grants", {
+              id: `grant-${sid}`,
+              kernelId: `k-${sid}`,
+              scope: "session",
+              scopeKey: sid,
+              sessionId: sid,
+              subjectJson: '{"kind":"tool","name":"Bash"}',
               createdAtMs: 2,
             });
             tx.set("session_turns", {

@@ -2,8 +2,6 @@
  * Shared 11-table Agent DB KV store contract, pure document/shape helpers,
  * and live-shape protocol primitives. Browser-safe and storage-driver-free.
  */
-export { ScopeKey, coerceCell, pairId, type Cell, type Row } from "./cells.js";
-export type { RowMatch, RowPlane, RowReader } from "./row-plane.js";
 export {
   HARNESS_TABLE_NAMES,
   columnOf,
@@ -69,7 +67,6 @@ export {
   LiveShape,
   applyNodeShapeDelta,
   createLocalShapeTransport,
-  type ElectricShapeMessage,
   type LiveShapeOptions,
   type ShapeTransport,
 } from "./live-shape.js";
