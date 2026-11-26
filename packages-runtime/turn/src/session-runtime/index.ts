@@ -1,8 +1,10 @@
 export { SessionRuntime, type SessionRecoveryPolicy } from "./runtime.js";
+export { collectPendingApprovals, type CollectPendingApprovalsOptions } from "./approvals.js";
 export {
   receiptCovers,
   SessionOwnershipError,
   SessionPersistenceError,
+  type NewPendingApprovalRow,
   type SessionCheckpoint,
   type SessionDurability,
   type SessionNodeRestoreState,

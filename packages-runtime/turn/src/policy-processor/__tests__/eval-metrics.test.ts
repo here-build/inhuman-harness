@@ -20,12 +20,12 @@ import { fileURLToPath } from "node:url";
 import { reasonableDefaultsSource } from "@inhuman.tools/policy/floor";
 import { describe, expect, it } from "vitest";
 
-import { CASES, type ModeLabel, type Outcome, type ResearchCase } from "../__research__/cases.js";
+import { CASES, type ModeLabel, type Outcome, type ResearchCase } from "./research-cases.js";
 import { explainCall } from "../explain.js";
 import { setup } from "./_helpers/orchestrator.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const BASELINE = join(here, "../__research__/prompt-rate-baseline.json");
+const BASELINE = join(here, "./prompt-rate-baseline.json");
 
 const MODES: Readonly<
   Record<

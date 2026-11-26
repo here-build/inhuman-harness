@@ -2,7 +2,7 @@
  * write_file overwrite gate and admit snapshot. Effect bodies stay
  * outside this package; this is the door the guard still sees.
  */
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import path from "node:path";
 
 import { parseJsonRecord } from "@inhuman.tools/harness-model/json-record";
@@ -76,40 +76,24 @@ export function writeFileAdmitSnap(root: string, argsJson: string, env?: Workspa
   if (raw.trim() === "") return { existed: null, priorContent: null, refuse: null };
   const unknown: WriteAdmitSnap = { existed: null, priorContent: null, refuse: null };
 
-  if (env !== undefined) {
-    if (env.probeWriteTarget == null) return unknown;
-    const baseInput = env.logicalRoot.trim() || root;
-    if (baseInput.trim() === "") return unknown;
-    const base = path.resolve(baseInput);
-    const target = path.resolve(base, raw);
-    if (!insideRoot(base, target)) return unknown;
-    try {
-      const resolvedBase = env.resolveCanonicalPathSync?.(base);
-      if (env.resolveCanonicalPathSync != null && resolvedBase == null) return unknown;
-      const realRoot = path.resolve(resolvedBase ?? base);
-      const probe = env.probeWriteTarget(target);
-      if (!probe.exists) return { existed: false, priorContent: null, refuse: null };
-      const realTarget = path.resolve(probe.canonicalPath ?? env.resolveCanonicalPathSync?.(target) ?? target);
-      if (!insideRoot(realRoot, realTarget)) return unknown;
-      if (probe.isDirectory === true) return unknown;
-      const refuse = overwriteExistingOf(args ?? {}) ? null : overwriteExistingDoor(raw);
-      return { existed: true, priorContent: probe.textContent ?? null, refuse };
-    } catch {
-      return unknown;
-    }
-  }
-
-  const target = path.resolve(root, raw);
+  if (env?.probeWriteTarget == null) return unknown;
+  const baseInput = env.logicalRoot.trim() || root;
+  if (baseInput.trim() === "") return unknown;
+  const base = path.resolve(baseInput);
+  const target = path.resolve(base, raw);
+  if (!insideRoot(base, target)) return unknown;
   try {
-    const realRoot = realpathSync(root);
-    if (!insideRoot(path.resolve(root), target)) return unknown;
-    if (existsSync(target) && !insideRoot(realRoot, realpathSync(target))) return unknown;
-    if (!existsSync(target)) return { existed: false, priorContent: null, refuse: null };
-    if (!statSync(target).isFile()) return { existed: null, priorContent: null, refuse: null };
+    const resolvedBase = env.resolveCanonicalPathSync?.(base);
+    if (env.resolveCanonicalPathSync != null && resolvedBase == null) return unknown;
+    const realRoot = path.resolve(resolvedBase ?? base);
+    const probe = env.probeWriteTarget(target);
+    if (!probe.exists) return { existed: false, priorContent: null, refuse: null };
+    const realTarget = path.resolve(probe.canonicalPath ?? env.resolveCanonicalPathSync?.(target) ?? target);
+    if (!insideRoot(realRoot, realTarget)) return unknown;
+    if (probe.isDirectory === true) return unknown;
+    const refuse = overwriteExistingOf(args ?? {}) ? null : overwriteExistingDoor(raw);
+    return { existed: true, priorContent: probe.textContent ?? null, refuse };
   } catch {
-    return { existed: null, priorContent: null, refuse: null };
+    return unknown;
   }
-  const priorContent = priorTextSync(target);
-  const refuse = overwriteExistingOf(args ?? {}) ? null : overwriteExistingDoor(raw);
-  return { existed: true, priorContent, refuse };
 }

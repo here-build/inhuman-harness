@@ -1,9 +1,11 @@
 import {
   AskAgentSpec,
   latestUserPrompt,
+  normalizeSessionMode,
   outgoingAgentRelations,
   SessionTurn,
   type AgentNature,
+  type SessionMode,
   type SessionUnfinished,
   type SessionDocument,
   type SessionRoot,
@@ -42,16 +44,15 @@ export type SessionSummary = {
 export function sessionColumns(root: SessionRoot): {
   readonly title: string;
   readonly workspacePath: string;
-  readonly mode: "assistant" | "agentic";
+  readonly mode: SessionMode;
   readonly permissionMode: SessionRoot["standingPermissionMode"];
   readonly running: boolean;
   readonly headTurnId: string | null;
 } {
-  const mode = root.mode;
   return {
     title: root.title,
     workspacePath: root.path ?? "",
-    mode: mode === "act" || mode === "agentic" ? "agentic" : "assistant",
+    mode: normalizeSessionMode(root.mode),
     permissionMode: root.standingPermissionMode,
     running: root.openTurn,
     headTurnId: root.head?.uuid ?? null,

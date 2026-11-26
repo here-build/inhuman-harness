@@ -1,4 +1,4 @@
-import invariant from "tiny-invariant";
+import { invariant } from "@inhuman.tools/error-with-invariant";
 import { prompt } from "@inhuman.tools/harness-commons";
 import {
   CompletionJob,
@@ -25,15 +25,26 @@ export type ModelReply = (completion: CompletionExpectation) => void | Promise<v
 export function turnFixture(...replies: ModelReply[]) {
   const document = SessionDocument.create("iterator-test", "/tmp/iterator-test");
   const catalog = new KernelToolCatalog();
-  catalog.replacePack(["update_metadata", "context_need"].map((name) => ({
-    wireName: name,
-    description: name,
-    parameters: {},
-    source: { kind: "pack", pluginName: "metadata" } as const,
-    class: "meta",
-    isSideChannel: true,
-    continuation: { kind: "auxiliary", note: METADATA_SAME_ROUND_NOTE },
-  })));
+  catalog.replacePack([
+    ...["update_metadata", "context_need"].map((name) => ({
+      wireName: name,
+      description: name,
+      parameters: {},
+      class: "meta" as const,
+      representation: "both" as const,
+      source: { kind: "pack", pluginName: "metadata" } as const,
+      isSideChannel: true,
+      continuation: { kind: "auxiliary", note: METADATA_SAME_ROUND_NOTE } as const,
+    })),
+    {
+      wireName: "echo",
+      description: "echo",
+      parameters: {},
+      class: "read",
+      representation: "tool",
+      source: { kind: "pack", pluginName: "test" } as const,
+    },
+  ]);
   onTestFinished(() => {
     catalog[Symbol.dispose]();
     document.destroy();

@@ -3,11 +3,6 @@
  * Bot-granted MCP and private plugin MCP are answered by the catalog's `workerHost`.
  */
 import {
-  AGENT_ASK,
-  AGENT_MESSAGE,
-  AGENT_NOTIFY,
-  AGENT_RESPOND,
-  AGENT_SEND,
   AGENT_VOID,
   AskAgentSpec,
   SCHEME_REPL_TOOL_NAME,
@@ -16,18 +11,12 @@ import {
 } from "@inhuman.tools/harness-model";
 
 import { CONTEXT_RECALL_TOOL_NAME } from "./recall.js";
-import { behaviorEntriesOf, type KernelToolCatalog } from "../tool-catalog/index.js";
-
-function isAgentComms(wire: string): boolean {
-  return (
-    wire === AGENT_RESPOND ||
-    wire === AGENT_VOID ||
-    wire === AGENT_NOTIFY ||
-    wire === AGENT_MESSAGE ||
-    wire === AGENT_SEND ||
-    wire === AGENT_ASK
-  );
-}
+import {
+  behaviorEntriesOf,
+  isAgentCommsTool,
+  isToolAllowedInReadonly,
+  type KernelToolCatalog,
+} from "../tool-catalog/index.js";
 
 function askWorkerToolAllowed(catalog: KernelToolCatalog, wire: string): boolean {
   if (wire === AGENT_VOID) return false;
@@ -36,7 +25,7 @@ function askWorkerToolAllowed(catalog: KernelToolCatalog, wire: string): boolean
     wire === SCHEME_WATCH_TOOL_NAME ||
     wire === CONTEXT_RECALL_TOOL_NAME ||
     catalog.catalogEntry(wire)?.isSideChannel === true ||
-    isAgentComms(wire)
+    isAgentCommsTool(wire)
   );
 }
 
@@ -47,6 +36,13 @@ export function workerToolAllowed(
   sessionRoot?: SessionRoot,
 ): boolean {
   const spec = sessionRoot?.agent.spec;
+  if (spec?.readonly === true) {
+    const entry =
+      catalog.catalogEntry(wire) ??
+      behaviorEntriesOf(sessionRoot).find((row) => row.wireName === wire) ??
+      catalog.privateWorkerEntries.find((row) => row.wireName === wire);
+    if (!isToolAllowedInReadonly(wire, entry)) return false;
+  }
   if (spec instanceof AskAgentSpec) {
     if (wire === AGENT_VOID) return spec.voidLegal === true;
     if (behaviorEntriesOf(sessionRoot).some((entry) => entry.wireName === wire)) return true;
@@ -71,9 +67,11 @@ export function workerToolAllowed(
     wire === SCHEME_WATCH_TOOL_NAME ||
     wire === CONTEXT_RECALL_TOOL_NAME ||
     entry.isSideChannel === true ||
-    isAgentComms(wire)
+    isAgentCommsTool(wire)
   ) {
     return true;
   }
   return catalog.workerHost.recipeGrantsWire(catalog, recipe.spec, wire, sessionRoot?.path ?? "");
 }
+
+export { isToolAllowedInReadonly } from "../tool-catalog/index.js";

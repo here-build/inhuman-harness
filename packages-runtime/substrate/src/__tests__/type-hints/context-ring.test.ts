@@ -20,7 +20,7 @@ describe("§2 — plain scheme defines are stored verbatim, in insertion order",
     // into one call (unicorn/prefer-single-call's fix) would change TWO defines into one call
     // with FOUR positional args, silently breaking the (name, source) pairing.
     ring.push("a", "(define a 1)");
-    // eslint-disable-next-line unicorn/prefer-single-call
+
     ring.push("b", "(define b (+ a 1))");
     expect(ring.entries()).toEqual(["(define a 1)", "(define b (+ a 1))"]);
   });
@@ -51,9 +51,9 @@ describe("§2 — rebind replaces in place (last-wins)", () => {
     const ring = createContextRing();
     // See the eslint-disable note above — three separate (name, source) pairs, never mergeable.
     ring.push("a", "(define a 1)");
-    // eslint-disable-next-line unicorn/prefer-single-call
+
     ring.push("b", "(define b 2)");
-    // eslint-disable-next-line unicorn/prefer-single-call
+
     ring.push("a", "(define a 2)");
     const entries = ring.entries();
     expect(entries).toHaveLength(2);

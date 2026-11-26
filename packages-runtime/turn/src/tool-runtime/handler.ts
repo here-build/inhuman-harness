@@ -252,7 +252,9 @@ export function agentCallFromWire(
   const peeled = peelAgentCallArgs(call.function.arguments);
   const spec = parseJsonRecord(peeled.argsJson)?.spec;
   // Select the explicit child or bot node at admission;
-  // downstream execution is selected by the resulting class, not oneShot/catalog state.
+  // Both append onto `AdmitContext.parent` when the caller passes one. They do not enqueue.
+  // Propagate parent readonly ceiling so a readonly caller cannot mint a writable child.
+  const inheritReadonly = peeled.readonly || ctx.session?.agent.spec.readonly === true;
   if (!peeled.oneShot && typeof spec === "string" && spec.trim() !== "") {
     return appendJob(
       ctx,
@@ -263,7 +265,7 @@ export function agentCallFromWire(
         botName: spec.trim(),
         voidLegal: name === AGENT_SEND ? peeled.voidLegal : false,
         ...flags,
-        readonly: peeled.readonly,
+        readonly: inheritReadonly,
         responseSchema: peeled.responseSchema,
         ...stamp(peeled.argsJson),
       }),
@@ -278,7 +280,7 @@ export function agentCallFromWire(
       regenerateable: false,
       voidLegal: name === AGENT_SEND ? peeled.voidLegal : false,
       ...flags,
-      readonly: peeled.readonly,
+      readonly: inheritReadonly,
       responseSchema: peeled.responseSchema,
       constitution: peeled.constitution,
       faceName: peeled.faceName,
@@ -339,9 +341,12 @@ export class ToolCallHandler {
       return place(job);
     }
     const viewEntry = catalog.catalogEntry(name);
+    const behaviorEntry = behaviorEntriesOf(ctx.session).find((row) => row.wireName === name);
+    const privateEntry = catalog.privateWorkerEntries.find((row) => row.wireName === name);
     const kernelEntry = this.kernel.catalog.catalogEntry(name);
-    const entry = viewEntry ?? kernelEntry ?? catalog.privateWorkerEntries.find((row) => row.wireName === name);
-    const regenerateable = viewEntry?.class === "read";
+    const entry = viewEntry ?? behaviorEntry ?? privateEntry;
+    const connEntry = entry ?? (kernelEntry?.source.kind === "connection" ? kernelEntry : undefined);
+    const regenerateable = (viewEntry ?? behaviorEntry)?.class === "read";
     if (entry?.exam != null) {
       return place(admitExam(call, ctx, entry));
     }
@@ -358,7 +363,7 @@ export class ToolCallHandler {
         botName: meta.target,
         regenerateable: false,
         voidLegal: peeled.voidLegal,
-        readonly: peeled.readonly,
+        readonly: peeled.readonly || ctx.session?.agent.spec.readonly === true,
         responseSchema: peeled.responseSchema,
         contributionPluginName: meta.pluginName,
         contributionBotName: meta.target,
@@ -377,11 +382,11 @@ export class ToolCallHandler {
       if (known && meta.lifetime != null) job.delivery = new CallDelivery({ lifetime: meta.lifetime });
       return place(job);
     }
-    if (entry?.source.kind === "connection") {
+    if (connEntry?.source.kind === "connection") {
       const hidden = viewEntry == null && !catalog.privateWorkerEntries.some((row) => row.wireName === name);
       const blocked =
         ctx.session != null &&
-        mcpToolListHas(ctx.session.toolBlocklist, entry.source.connectionKey, entry.source.serverToolName);
+        mcpToolListHas(ctx.session.toolBlocklist, connEntry.source.connectionKey, connEntry.source.serverToolName);
       if (hidden || blocked) {
         return place(
           new MCPToolJob({
@@ -389,18 +394,18 @@ export class ToolCallHandler {
             name,
             argsJson,
             regenerateable: false,
-            connectionKey: entry.source.connectionKey,
-            serverToolName: entry.source.serverToolName,
+            connectionKey: connEntry.source.connectionKey,
+            serverToolName: connEntry.source.serverToolName,
             expectation: new McpToolExpectation({
-              connectionId: entry.source.connectionKey,
-              serverToolName: entry.source.serverToolName,
+              connectionId: connEntry.source.connectionKey,
+              serverToolName: connEntry.source.serverToolName,
               argsJson,
             }),
             humanApprove: false,
             completed: true,
             outcomeJson: JSON.stringify({
               ok: false,
-              text: `unknown MCP tool "${entry.source.serverToolName}"`,
+              text: `unknown MCP tool "${connEntry.source.serverToolName}"`,
             }),
           }),
         );
@@ -411,11 +416,11 @@ export class ToolCallHandler {
           name,
           argsJson,
           regenerateable,
-          connectionKey: entry.source.connectionKey,
-          serverToolName: entry.source.serverToolName,
+          connectionKey: connEntry.source.connectionKey,
+          serverToolName: connEntry.source.serverToolName,
           expectation: new McpToolExpectation({
-            connectionId: entry.source.connectionKey,
-            serverToolName: entry.source.serverToolName,
+            connectionId: connEntry.source.connectionKey,
+            serverToolName: connEntry.source.serverToolName,
             argsJson,
           }),
         }),
@@ -463,6 +468,24 @@ export class ToolCallHandler {
           argsJson,
           regenerateable: false,
           ...stamp(argsJson),
+        }),
+      );
+    }
+    if (entry == null) {
+      return place(
+        new SystemToolJob({
+          toolCallId,
+          name,
+          argsJson,
+          regenerateable: false,
+          humanApprove: false,
+          completed: true,
+          outcomeJson: JSON.stringify({
+            ok: false,
+            text: name.startsWith("mcp__")
+              ? `unknown MCP tool "${name}" — connection missing, disabled, or not expanded`
+              : `unknown tool "${name}" — available: ${catalog.catalogWireNames().join(", ")}`,
+          }),
         }),
       );
     }

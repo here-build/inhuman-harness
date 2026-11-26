@@ -4,6 +4,7 @@ import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { createLocalFsWorkspaceEnv } from "../workspace-env.js";
 import { writeFileAdmitSnap } from "../write-admit.js";
 
 describe("writeFileAdmitSnap", () => {
@@ -19,8 +20,13 @@ describe("writeFileAdmitSnap", () => {
     rmSync(root, { recursive: true, force: true });
     rmSync(outside, { recursive: true, force: true });
   });
-  const snap = (p: string, extra: object = {}) => writeFileAdmitSnap(root, JSON.stringify({ path: p, ...extra }));
+  const snap = (p: string, extra: object = {}) =>
+    writeFileAdmitSnap(root, JSON.stringify({ path: p, ...extra }), createLocalFsWorkspaceEnv(root));
   const blind = { existed: null, priorContent: null, refuse: null };
+
+  it("stays blind to host FS when no WorkspaceEnvPort is provided", () => {
+    expect(writeFileAdmitSnap(root, JSON.stringify({ path: "note.txt" }))).toEqual(blind);
+  });
 
   it("captures prior content and the overwrite door for an in-root file", () => {
     expect(snap("note.txt")).toMatchObject({ existed: true, priorContent: "inside" });

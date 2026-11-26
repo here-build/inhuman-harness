@@ -5,21 +5,20 @@
  * write to a not-yet-created file under a linked directory resolves too) and re-expresses the
  * result against the real root, so both spellings can be judged and the stricter verdict kept.
  */
-import { realpath } from "node:fs/promises";
 import nodePath from "node:path";
 
 import { workspacePath } from "@inhuman.tools/harness-model";
 import type { WorkspaceEnvPort } from "@inhuman.tools/plugin-sdk";
 
 export async function realpathDeepest(absolute: string, env?: WorkspaceEnvPort): Promise<string> {
-  if (env !== undefined && env.resolveCanonicalPath == null) {
+  if (env?.resolveCanonicalPath == null) {
     return absolute;
   }
   const rest: string[] = [];
   let current = absolute;
   for (;;) {
     try {
-      const real = env !== undefined ? await env.resolveCanonicalPath!(current) : await realpath(current);
+      const real = await env.resolveCanonicalPath(current);
       if (real != null) {
         return rest.length === 0 ? real : nodePath.join(real, ...rest.toReversed());
       }
@@ -42,9 +41,9 @@ export async function resolvedWorkspacePath(
   raw: string,
   env?: WorkspaceEnvPort,
 ): Promise<string | undefined> {
-  const effectiveRoot = env?.logicalRoot.trim() ? env.logicalRoot : rootPath;
+  if (env?.resolveCanonicalPath == null) return undefined;
+  const effectiveRoot = env.logicalRoot.trim() ? env.logicalRoot : rootPath;
   if (effectiveRoot.trim() === "" || !nodePath.isAbsolute(effectiveRoot)) return undefined;
-  if (env !== undefined && env.resolveCanonicalPath == null) return undefined;
   const lexical = workspacePath(effectiveRoot, raw);
   const absolute = nodePath.resolve(effectiveRoot, raw.trim() === "" ? "." : raw);
   const realRoot = await realpathDeepest(effectiveRoot, env);

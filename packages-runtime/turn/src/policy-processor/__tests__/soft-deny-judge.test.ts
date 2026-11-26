@@ -27,15 +27,22 @@ const vote = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-type Sealed = { readonly prompts: string[]; seal(completion: CompletionExpectation): void };
+type Sealed = {
+  readonly prompts: string[];
+  readonly purposes: string[];
+  seal(completion: CompletionExpectation): void;
+};
 
-/** Answers each judge call from `answers` in order; records every prompt. */
+/** Answers each judge call from `answers` in order; records every prompt and purpose. */
 function sealer(answers: Array<Record<string, unknown> | ((prompt: string) => Record<string, unknown>)>): Sealed {
   const prompts: string[] = [];
+  const purposes: string[] = [];
   return {
     prompts,
+    purposes,
     seal(completion) {
       prompts.push(completion.userPrompt);
+      purposes.push(completion.purpose);
       const next = answers.shift();
       expect(next).toBeDefined();
       const body = typeof next === "function" ? next(completion.userPrompt) : next;
@@ -89,6 +96,7 @@ describe("round 1", () => {
     expect(sealed.prompts[0]).not.toContain("AGENT'S LAST ANSWER");
     expect(sealed.prompts[0]).toContain("@@USER MESSAGES");
     expect(sealed.prompts[0]).toContain("@@PROPOSED CALL");
+    expect(sealed.purposes).toEqual(["policy-soft-deny"]);
   });
 
   it("a quote that is not in the user's words is a failure, not a license; a person decides", async () => {

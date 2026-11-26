@@ -27,8 +27,6 @@ import {
   type ProgramHost,
 } from "@inhuman.tools/scheme-program/eval";
 
-import { reachableDoneCondition } from "./period.js";
-
 export function watchHost(host: ProgramHost): ProgramHost {
   return {
     identity: host.identity,
@@ -64,7 +62,7 @@ export async function runWatch(chunk: ProgrammaticJob, host: ProgramHost): Promi
     }
     const opened = await openProgram(chunk, watching, parsed.data);
     if (opened == null || !canApplyProgramResults(watching)) return;
-    if (opened.periodMs === undefined || !reachableDoneCondition(opened.forms)) {
+    if (opened.periodMs === undefined) {
       sealChunk(chunk, fail(`Error: ${PERIOD_BREAKER_ERR}`));
       return;
     }
@@ -72,6 +70,9 @@ export async function runWatch(chunk: ProgrammaticJob, host: ProgramHost): Promi
     const root = moduleRootOf(undefined, watching.moduleRoot, watching.root);
     const runtime = programRuntimeOf(chunk, watching);
     runtime.arm({ watching: true, moduleRoot: root });
+    if (chunk.watchBaselineJson !== "") {
+      metaReactivityCapability.hydrate(chunk, chunk.watchBaselineJson);
+    }
     while (!chunk.completed) {
       if (!canApplyProgramResults(watching)) return;
       if (parked(watching)) return;
@@ -136,7 +137,15 @@ export async function runWatch(chunk: ProgrammaticJob, host: ProgramHost): Promi
       }
 
       const sealed = metaReactivityCapability.commit(chunk);
-      if (watching.replayOnly !== true) chunk.periodChildAt = chunk.toolCalls.length;
+      if (!sealed.doneChecked) {
+        if (watching.replayOnly === true) return;
+        sealChunk(chunk, fail(`Error: ${PERIOD_BREAKER_ERR}`));
+        return;
+      }
+      if (watching.replayOnly !== true) {
+        chunk.periodChildAt = chunk.toolCalls.length;
+        chunk.watchBaselineJson = metaReactivityCapability.snapshot(chunk);
+      }
       if (sealed.done) {
         if (watching.replayOnly === true) return;
         sealChunk(chunk, {

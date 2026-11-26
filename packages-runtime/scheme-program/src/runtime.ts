@@ -1,7 +1,7 @@
 import { EnvCapability } from "@here.build/arrival";
+import { invariant } from "@inhuman.tools/error-with-invariant";
 import type { ProgrammaticJob } from "@inhuman.tools/harness-model";
-import { DISPLAY_INTERNAL, displaySymbol } from "@inhuman.tools/substrate";
-import invariant from "tiny-invariant";
+import { DISPLAY_INTERNAL, displaySymbol } from "@inhuman.tools/substrate/display";
 
 import type { PreparedProgram, ProgramHost, ProgramRuntime } from "./host.js";
 

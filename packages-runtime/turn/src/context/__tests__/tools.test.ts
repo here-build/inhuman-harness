@@ -4,6 +4,7 @@ import {
   CompletionJob,
   RegisteredToolsSet,
   SessionDocument,
+  SessionRoot,
   SessionSystemPrompt,
   SessionTurn,
   ToolSpec,
@@ -124,5 +125,26 @@ describe("selectCompletionTools", () => {
     it("is absent from a session that has never taken a call", () => {
       expect(withRespond({})).toEqual([]);
     });
+  });
+
+  it("hides write_file, edit_file, shell, and mutating pack tools when session agent is readonly (#49)", () => {
+    const catalog = new KernelToolCatalog();
+    catalog.replacePack([
+      { ...packEntry("read_file", "both"), class: "read" },
+      { ...packEntry("write_file", "both"), class: "write" },
+      { ...packEntry("edit_file", "both"), class: "write" },
+      { ...packEntry("shell", "both"), class: "effect" },
+      { ...packEntry("scheme_repl", "tool"), class: "meta" },
+      { ...packEntry("custom_mutate", "both"), class: "effect" },
+    ]);
+    const completion = mount("readonly-completion", { catalog });
+    const session = completion.document?.root;
+    if (!(session instanceof SessionRoot)) throw new TypeError("expected SessionRoot");
+    session.agent.spec.readonly = true;
+    expect(
+      selectCompletionTools(completion, catalog)
+        .map((tool) => tool.name)
+        .sort(),
+    ).toEqual(["read_file", "scheme_repl"]);
   });
 });

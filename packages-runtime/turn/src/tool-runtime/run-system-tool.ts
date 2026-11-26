@@ -150,7 +150,10 @@ export async function executeSystemTool(
 
     const catalog = requireCatalog(catalogOf(session), name);
     const entry = catalog.catalogEntry(name) ?? behaviorEntriesOf(session).find((row) => row.wireName === name);
-    if (session.agent.spec.name !== "" && !workerToolAllowed(catalog, session.agent.spec.name, name, session)) {
+    if (
+      (session.agent.spec.name !== "" || session.agent.spec.readonly) &&
+      !workerToolAllowed(catalog, session.agent.spec.name, name, session)
+    ) {
       seal({ ok: false, text: "outside worker tool ceiling" });
       return;
     }
@@ -182,7 +185,8 @@ export async function executeSystemTool(
     }
 
     const workspaceEnv = workspaceEnvOf(session);
-    const root = workspaceEnv?.logicalRoot.trim() || (session.path.trim() === "" ? process.cwd() : session.path);
+    const rawRoot = workspaceEnv?.logicalRoot.trim() || session.path.trim();
+    const root = rawRoot === "" ? undefined : rawRoot;
     // Extra-root follows the license, not the human bit. Yolo and auto
     // remainder leave approved null; writing it here would derive HITL.
     // block never licenses. A folder the human said to treat as part of the session is a floor approve for
@@ -218,7 +222,7 @@ export async function executeSystemTool(
             shellTailBytes: tailBytes,
             onTail: live?.push,
             ...pluginCallContextOf(session, job, signal, entry.source.kind === "pack" ? entry.source.pluginName : ""),
-            root,
+            ...(root === undefined ? {} : { root }),
             ...(workspaceEnv === undefined ? {} : { workspaceEnv }),
           }),
         );

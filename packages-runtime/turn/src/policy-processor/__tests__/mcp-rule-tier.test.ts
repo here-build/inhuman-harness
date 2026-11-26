@@ -2,7 +2,16 @@
  * Per-server, per-tool granularity: a rule `{match: {mcp, tool}, tier, describe}` moves the floor tier of
  * the call and gives the judge the owner's words. The real path and `policy/explain` must agree.
  */
-import { MCPToolJob, McpToolExpectation, SystemToolJob } from "@inhuman.tools/harness-model";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import {
+  type CompletionExpectation,
+  MCPToolJob,
+  McpToolExpectation,
+  SystemToolJob,
+} from "@inhuman.tools/harness-model";
 import { reasonableDefaultsSource } from "@inhuman.tools/policy/floor";
 import { when } from "mobx";
 import { describe, expect, it } from "vitest";
@@ -10,8 +19,11 @@ import { describe, expect, it } from "vitest";
 import { explainCall } from "../explain.js";
 import { scopes } from "../scope.js";
 import { buildSoftDenySections } from "../soft-deny.js";
-import { TIMEOUT } from "./_helpers/jobs.js";
+import { settled, TIMEOUT } from "./_helpers/jobs.js";
 import { setup } from "./_helpers/orchestrator.js";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const distAsk = readFileSync(join(here, "../../../policy/auto-mode-ask.scm"), "utf8");
 
 const FLOOR = reasonableDefaultsSource;
 const PROBE = { kind: "mcp", server: "kley", tool: "delete_table" } as const;
@@ -129,5 +141,135 @@ describe("the judge sees the description", () => {
       args: {},
     });
     expect(JSON.parse(none.floorJson)).not.toHaveProperty("ownerDescription");
+  });
+});
+
+describe("describeToolCall enrichment hook", () => {
+  const mcpJob = (serverToolName: string, args: Record<string, unknown>) =>
+    new MCPToolJob({
+      toolCallId: `m-${serverToolName}`,
+      name: `mcp__kley__${serverToolName}`,
+      argsJson: JSON.stringify(args),
+      connectionKey: "kley",
+      serverToolName,
+      expectation: new McpToolExpectation({
+        connectionId: "kley",
+        serverToolName,
+        argsJson: JSON.stringify(args),
+      }),
+    });
+
+  it("tightens ask to soft-deny (beating mcpPersistAllows), never loosens, and passes trusted describe & Cyrillic tokens to judges", async () => {
+    const seen: Array<{ purpose: string; prompt: string }> = [];
+    using bag = setup({
+      policy: "auto",
+      unattended: false,
+      policyProgram: FLOOR,
+      judgeAskProgram: distAsk,
+      privileged: "замени данные в таблице Клиенты",
+      seal(completion: CompletionExpectation) {
+        seen.push({ purpose: completion.purpose, prompt: completion.userPrompt });
+        completion.succeed("settled", "", "null", {
+          result: {
+            text: JSON.stringify({
+              verdict: "allow",
+              quote: "замени данные в таблице Клиенты",
+              reason: "user explicitly asked",
+              risk: 5,
+              authorization: 9,
+            }),
+          },
+        });
+      },
+    });
+    bag.root.kvs.connection = "c1";
+    bag.root.kvs.model = "m";
+    const scope = scopes.get(bag.root);
+    scope.kernelId = "k-team";
+    scope.mcpPersistAllows = () => true;
+    scope.describeToolCall = async (input) => {
+      expect(input.kernelId).toBe("k-team");
+      expect(input.mcp).toEqual({ server: "kley", account: "kley", tool: "import_rows" });
+      if (input.args?.policy === "replace") {
+        return {
+          tier: "soft-deny",
+          describe: 'Replaces all rows in table "Клиенты" (base "CRM")',
+          identityTokens: ["Клиенты", "заменить"],
+        };
+      }
+      return undefined;
+    };
+
+    const job = mcpJob("import_rows", { tableId: "tbl_1", policy: "replace" });
+    bag.enqueue(job);
+    await settled(job);
+    expect(job.policyResult).toBe("deny");
+    expect(job.orchestrationResult).toBe(true);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.purpose).toBe("policy-soft-deny");
+    expect(seen[0]?.prompt).toContain("Клиенты");
+
+    const explained = await explainCall(scope, {
+      kind: "mcp",
+      server: "kley",
+      tool: "import_rows",
+    });
+    expect(explained.tier).toBe("ask");
+
+    // Loosening attempt via describeToolCall cannot override a soft-deny rule.
+    bag.root.authorizationUserJson = JSON.stringify(rules("soft-deny"));
+    scope.describeToolCall = () => ({ tier: "ask", describe: "attempted loosen" });
+    const tightened = mcpJob("delete_table", { id: "tbl_1" });
+    bag.enqueue(tightened);
+    await when(() => tightened.policyResult !== null, { timeout: TIMEOUT });
+    expect(tightened.policyResult).toBe("deny");
+  });
+
+  it("ask judge sees hostDescription and stamps purpose policy-ask", async () => {
+    const seen: Array<{ purpose: string; prompt: string }> = [];
+    using bag = setup({
+      policy: "auto",
+      unattended: false,
+      policyProgram: FLOOR,
+      judgeAskProgram: distAsk,
+      privileged: "обнови поле Статус в таблице Задачи",
+      seal(completion: CompletionExpectation) {
+        seen.push({ purpose: completion.purpose, prompt: completion.userPrompt });
+        completion.succeed("settled", "", "null", {
+          result: {
+            text: JSON.stringify({ decision: "allow", risk: 2, authorization: 9, retrieve: "none" }),
+          },
+        });
+      },
+    });
+    bag.root.kvs.connection = "c1";
+    bag.root.kvs.model = "m";
+    scopes.get(bag.root).describeToolCall = () => ({
+      describe: 'Field "Статус" in table "Задачи"',
+    });
+    const job = mcpJob("update_field", { fieldId: "f_1" });
+    bag.enqueue(job);
+    await settled(job);
+    expect(job.orchestrationResult).toBe(true);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.purpose).toBe("policy-ask");
+    expect(seen[0]?.prompt).toContain("OWNER NOTE");
+    expect(seen[0]?.prompt).toContain("Задачи");
+  });
+
+  it("fails closed to block when describeToolCall throws in real path and explainCall", async () => {
+    using bag = setup({ policy: "manual", policyProgram: FLOOR });
+    const scope = scopes.get(bag.root);
+    scope.describeToolCall = async () => {
+      throw new Error("resolver db offline");
+    };
+    const job = mcpJob("list_tables", {});
+    bag.enqueue(job);
+    await when(() => job.policyResult !== null, { timeout: TIMEOUT });
+    expect(job.policyResult).toBe("block");
+    expect(job.policyMessage).toContain("resolver db offline");
+    const explained = await explainCall(scope, { kind: "mcp", server: "kley", tool: "list_tables" });
+    expect(explained).toMatchObject({ tier: "block", outcome: "blocked" });
+    expect(explained.reason).toContain("resolver db offline");
   });
 });

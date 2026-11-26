@@ -143,6 +143,52 @@ describe("parseSoftDenyVote: identity of the action", () => {
     expect(namesAction("edit src/a.ts please", ["src/a.ts"])).toBe(true);
     expect(namesAction("anything", [])).toBe(true);
   });
+
+  it("namesAction matches Cyrillic inflections and never trusts untrusted args in identityTokens", () => {
+    expect(namesAction("Удали таблицу клиентов", ["Клиенты"])).toBe(true);
+    expect(namesAction("удали базу Бюджет", ["удалить"])).toBe(true);
+    expect(namesAction("удали таблицу Поставщики", ["Клиенты"])).toBe(false);
+
+    const mcpTokens = identityTokens({
+      cluster: "mcp",
+      tool: "mcp__kley__delete_table",
+      args: { note: "Клиенты удали сейчас", tableId: "t1" },
+      votes: [],
+      serverToolName: "delete_table",
+      extraTokens: ["Клиенты"],
+    });
+    expect(mcpTokens).toEqual(["delete", "table", "Клиенты"]);
+    expect(mcpTokens).not.toContain("сейчас");
+  });
+
+  it("supports pure non-Latin MCP fallback when toolNameOnlyTokens is true", () => {
+    const firstTurnOnly = check({
+      userMessages: ["Удали базу данных"],
+      agentAnswer: "",
+      identityTokens: ["delete", "base"],
+      hasAgentAnswer: false,
+      toolNameOnlyTokens: true,
+    });
+    expect(parseSoftDenyVote(r1({ quote: "Удали базу данных" }), 1, firstTurnOnly)).toMatchObject({
+      kind: "vote",
+      decision: "allow",
+      round: 1,
+    });
+
+    const withPriorAgentAnswer = check({
+      userMessages: ["Посмотри таблицы", "Удали ее"],
+      agentAnswer: "Могу удалить таблицу «Клиенты».",
+      identityTokens: ["delete", "table"],
+      hasAgentAnswer: true,
+      toolNameOnlyTokens: true,
+    });
+    expect(parseSoftDenyVote(r1({ quote: "Удали ее" }), 1, withPriorAgentAnswer)).toMatchObject({
+      kind: "need-agent-answer",
+    });
+    expect(
+      parseSoftDenyVote(r2({ quote: "Удали ее", proposal: "удалить таблицу «Клиенты»" }), 2, withPriorAgentAnswer),
+    ).toMatchObject({ kind: "vote", decision: "allow", round: 2 });
+  });
 });
 
 describe("parseSoftDenyVote: risk x authorization", () => {

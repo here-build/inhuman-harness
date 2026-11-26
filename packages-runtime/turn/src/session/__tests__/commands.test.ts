@@ -16,7 +16,20 @@ import {
 } from "@inhuman.tools/harness-model";
 import { describe, expect, it } from "vitest";
 
-import { admitCompact, admitTurn, cancelTurnCommand, drainPromptQueue, retryTurn, rewindTurn } from "../index.js";
+import {
+  admitCompact,
+  admitTurn,
+  cancelTurnCommand,
+  continueTurn,
+  drainPromptQueue,
+  enqueuePrompt,
+  removeQueuedCommand,
+  retryTurn,
+  rewindTurn,
+  startTurn,
+  steerQueuedCommand,
+  steerRunningTurn,
+} from "../index.js";
 import { commandHost, sessionOf, user } from "./fixtures.js";
 
 function closedWork(): SessionTurn {
@@ -366,5 +379,57 @@ describe("session commands", () => {
     drainPromptQueue(host);
     expect(doc.root.head instanceof SessionTurn && doc.root.head !== work).toBe(true);
     expect(doc.root.head instanceof SessionTurn ? doc.root.head.prompt : "").toBe("next please");
+  });
+
+  it("explicit v2 turn and queue verbs enforce target turn/item identity and conflict guards", () => {
+    const doc = sessionOf("v2-explicit");
+    doc.root.applyKvs([{ form: "kv-set", key: "connection", value: "c1" }]);
+    const host = commandHost(doc);
+
+    const started = startTurn(host, { prompt: "first" });
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+    expect(startTurn(host, { prompt: "second" })).toEqual({
+      ok: false,
+      reason: "already-running",
+      conflict: true,
+    });
+
+    expect(steerRunningTurn(host, { turnId: "other-turn", prompt: "steer" })).toEqual({
+      ok: false,
+      reason: "turn-mismatch",
+      conflict: true,
+    });
+    expect(steerRunningTurn(host, { turnId: started.turnId, prompt: "steer-now" })).toEqual({ ok: true });
+
+    const q1 = enqueuePrompt(host, { prompt: "queued-1" });
+    const q2 = enqueuePrompt(host, { prompt: "queued-2" });
+    expect(q1.ok && q2.ok).toBe(true);
+    if (!q1.ok || !q2.ok) return;
+    expect(steerQueuedCommand(host, { itemId: "missing", targetTurnId: started.turnId })).toEqual({
+      ok: false,
+      reason: "unknown-item",
+      notFound: true,
+    });
+    expect(steerQueuedCommand(host, { itemId: q1.itemId, targetTurnId: started.turnId })).toEqual({ ok: true });
+    expect(removeQueuedCommand(host, { itemId: q2.itemId })).toEqual({ ok: true });
+    expect(doc.root.promptQueue).toHaveLength(0);
+    expect(doc.root.steerQueue.map((row) => row.text)).toEqual(["steer-now", "queued-1"]);
+
+    const head = doc.root.head;
+    if (!(head instanceof SessionTurn)) throw new TypeError("expected turn");
+    expect(continueTurn(host, { turnId: head.uuid })).toEqual({
+      ok: false,
+      reason: "already-running",
+      conflict: true,
+    });
+    head.cancelled = true;
+    head.reducerExited = true;
+    expect(continueTurn(host, { turnId: "wrong-turn" })).toEqual({
+      ok: false,
+      reason: "unknown-id",
+      notFound: true,
+    });
+    expect(continueTurn(host, { turnId: head.uuid })).toEqual({ ok: true });
   });
 });

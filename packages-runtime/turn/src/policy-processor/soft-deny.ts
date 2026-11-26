@@ -28,6 +28,14 @@ export type SoftDenyCheck = {
   readonly agentAnswer: string;
   /** Words that must appear in the quote for the action to be the one asked for. */
   readonly identityTokens: readonly string[];
+  /** Whether the session has a prior agent answer that round 2 could verify. */
+  readonly hasAgentAnswer?: boolean;
+  /**
+   * True when `identityTokens` came solely from splitting an ASCII MCP tool name (no host/rule
+   * localized stems). Prevents rejecting pure non-Latin (e.g. Russian) prompts/proposals solely
+   * because they do not contain English snake_case tool words.
+   */
+  readonly toolNameOnlyTokens?: boolean;
   /** Verify the quote and the identity of the action. Only a user-layer cell may turn this off. */
   readonly requireQuote: boolean;
   /** Allow needs `authorization + margin >= risk`. */
@@ -52,14 +60,38 @@ function words(text: string): Set<string> {
   );
 }
 
-/** Does `text` name the action: any identity token is a word of it (or a substring for path-like tokens)? */
+export function isAscii(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) > 0x7f) return false;
+  }
+  return true;
+}
+
+function nonAsciiMorphMatch(word: string, token: string): boolean {
+  if (isAscii(token) || token.length < 4 || word.length < 4) return false;
+  const minPrefix = Math.max(4, Math.min(token.length, word.length) - 2);
+  return word.slice(0, minPrefix) === token.slice(0, minPrefix);
+}
+
+function isNonLatinOnly(text: string): boolean {
+  const folded = normalizeQuote(text);
+  return /\p{L}/u.test(folded) && !/\p{Script=Latin}/u.test(folded);
+}
+
+/** Does `text` name the action: any identity token is a word of it (or a substring for path-like/multi-word/non-ASCII stems)? */
 export function namesAction(text: string, tokens: readonly string[]): boolean {
   if (tokens.length === 0) return true;
   const folded = normalizeQuote(text);
   const set = words(text);
   return tokens.some((token) => {
     const want = normalizeQuote(token);
-    return want !== "" && (set.has(want) || (/[./_-]/.test(want) && folded.includes(want)));
+    if (want === "") return false;
+    if (set.has(want)) return true;
+    if (/[./_\-\s]/.test(want) && folded.includes(want)) return true;
+    for (const word of set) {
+      if (nonAsciiMorphMatch(word, want)) return true;
+    }
+    return false;
   });
 }
 
@@ -108,14 +140,20 @@ export function parseSoftDenyVote(raw: unknown, round: 1 | 2, check: SoftDenyChe
   if (check.requireQuote) {
     if (round === 1) {
       if (!messages.some((message) => contains(message, quote))) return quoteFailure("request");
-      if (!namesAction(quote, check.identityTokens)) {
+      if (
+        !namesAction(quote, check.identityTokens) &&
+        !(check.toolNameOnlyTokens === true && check.hasAgentAnswer === false && isNonLatinOnly(quote))
+      ) {
         // The user's words are real but do not name this action: at most a confirmation of something else.
         return { kind: "need-agent-answer", reason: "the quoted words do not name the action" };
       }
     } else {
       if (!contains(latest, quote)) return quoteFailure("confirmation");
       if (check.agentAnswer === "" || !contains(check.agentAnswer, proposal as string)) return quoteFailure("proposal");
-      if (!namesAction(proposal as string, check.identityTokens)) {
+      if (
+        !namesAction(proposal as string, check.identityTokens) &&
+        !(check.toolNameOnlyTokens === true && isNonLatinOnly(proposal as string))
+      ) {
         return { kind: "fail", reason: "the proposal does not name the action" };
       }
     }
@@ -192,6 +230,8 @@ export function identityTokens(input: {
   readonly args: Readonly<Record<string, unknown>> | null;
   readonly votes: readonly FloorVote[];
   readonly serverToolName?: string;
+  /** Trusted host/rule tokens (e.g. localized entity names). Never pass untrusted `args` here. */
+  readonly extraTokens?: readonly string[];
 }): string[] {
   const out = new Set<string>();
   const base = (path: string) => path.split("/").findLast(Boolean) ?? path;
@@ -220,6 +260,10 @@ export function identityTokens(input: {
       const name = input.serverToolName ?? input.tool;
       for (const word of name.split(/[_\-./\s]+|(?<=[a-z0-9])(?=[A-Z])/).filter(Boolean)) out.add(word);
     }
+  }
+  for (const token of input.extraTokens ?? []) {
+    const trimmed = token.trim();
+    if (trimmed !== "") out.add(trimmed);
   }
   return [...out];
 }

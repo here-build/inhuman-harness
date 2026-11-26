@@ -6,6 +6,7 @@ export {
   type ToolRepresentation,
   type WorkerToolHost,
 } from "./types.js";
+export { isAgentCommsTool, isToolAllowedInReadonly } from "./readonly.js";
 export {
   behaviorEntriesOf,
   bindBehaviorEntries,

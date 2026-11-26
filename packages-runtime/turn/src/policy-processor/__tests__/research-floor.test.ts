@@ -5,9 +5,8 @@
 import { classesOf, isClassId, reasonableDefaultsSource } from "@inhuman.tools/policy/floor";
 import { describe, expect, it } from "vitest";
 
-import { compile } from "../__tests__/_helpers/compile.js";
-
-import { CASES } from "./cases.js";
+import { compile } from "./_helpers/compile.js";
+import { CASES } from "./research-cases.js";
 
 describe("research corpus floor", () => {
   it("dist policy matches the labeled tier and class for every cited case", async () => {
@@ -16,7 +15,8 @@ describe("research corpus floor", () => {
       CASES.flatMap((row) => {
         const verdict = policy.explainBash(row.command);
         const classes = [...classesOf(verdict)].toSorted();
-        const same = verdict.disposition === row.tier && JSON.stringify(classes) === JSON.stringify([...row.class].toSorted());
+        const same =
+          verdict.disposition === row.tier && JSON.stringify(classes) === JSON.stringify([...row.class].toSorted());
         return same
           ? []
           : [

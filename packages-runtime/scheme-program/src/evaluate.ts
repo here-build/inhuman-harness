@@ -26,7 +26,7 @@ import {
   SCHEME_REPL_NAMING,
   ToolCallJob,
 } from "@inhuman.tools/harness-model";
-import { isTopLevelDisplay, stripTopLevelDisplay } from "@inhuman.tools/substrate";
+import { isTopLevelDisplay, stripTopLevelDisplay } from "@inhuman.tools/substrate/display";
 import { importDoor, unboundInExprDoor } from "@inhuman.tools/substrate/doors";
 import { type TopLevelSplice } from "@inhuman.tools/substrate/unwrap-begin";
 import { action, runInAction } from "mobx";

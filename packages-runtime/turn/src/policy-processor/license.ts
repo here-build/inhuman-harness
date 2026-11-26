@@ -30,12 +30,7 @@ export async function noteDenied(job: ToolCallJob, root: SessionRoot): Promise<v
  * skips as well: it only reads sealed outputs already recorded in this session.
  */
 export async function license(job: ToolCallJob, _turn: SessionTurn | null, root: SessionRoot): Promise<boolean> {
-  if (
-    job.commFirst ||
-    job.isSideChannel ||
-    job.name === JOB_STOP_TOOL_NAME ||
-    job.name === CONTEXT_RECALL_TOOL_NAME
-  ) {
+  if (job.commFirst || job.isSideChannel || job.name === JOB_STOP_TOOL_NAME || job.name === CONTEXT_RECALL_TOOL_NAME) {
     return true;
   }
   const scope = scopes.get(root);

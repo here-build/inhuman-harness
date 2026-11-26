@@ -3,6 +3,7 @@
  * Vendor OpenAI wrapping stays in the actor. Live-catalog scheme_repl
  * description overlay is also the actor — frozen ToolSpec text is left as-is.
  */
+import { invariant } from "@inhuman.tools/error-with-invariant";
 import {
   AGENT_RESPOND,
   ApprovableJob,
@@ -10,10 +11,10 @@ import {
   owningTurn,
   SessionRoot,
 } from "@inhuman.tools/harness-model/session";
-import invariant from "tiny-invariant";
 
 import { catalogOf } from "../tool-catalog/bindings.js";
 import type { KernelToolCatalog } from "../tool-catalog/catalog.js";
+import { isToolAllowedInReadonly } from "../tool-catalog/readonly.js";
 
 export type ContextTool = {
   readonly name: string;
@@ -59,7 +60,16 @@ export function selectCompletionTools(
               description: entry.description,
               parameters: entry.parameters,
             }));
-  const rest = base.filter((tool) => tool.name !== AGENT_RESPOND);
+  const unfiltered = base.filter((tool) => tool.name !== AGENT_RESPOND);
+  const rest =
+    root.agent.spec.readonly === true
+      ? unfiltered.filter((tool) =>
+          isToolAllowedInReadonly(
+            tool.name,
+            live?.catalogEntry(tool.name) ?? live?.privateWorkerEntries.find((row) => row.wireName === tool.name),
+          ),
+        )
+      : unfiltered;
   return receivesCalls(root) ? [...rest, AGENT_RESPOND_TOOL] : rest;
 }
 

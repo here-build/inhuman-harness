@@ -25,7 +25,8 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vit
 
 import { bindSessionCatalog, KernelToolCatalog, type CatalogEntry } from "../../tool-catalog/index.js";
 import {
-  bindBlobWriter,
+  bindWorkspaceEnv,
+  createLocalFsWorkspaceEnv,
   executeSystemTool,
   externalizePrior,
   externalizeText,
@@ -67,8 +68,6 @@ function memoryBucket(): {
   return { writer, stored, puts };
 }
 
-afterEach(() => bindBlobWriter(null));
-
 describe("externalizePrior", () => {
   it("keeps every text inline while no writer is bound", () => {
     expect(externalizePrior(BIG)).toEqual({ priorContent: BIG });
@@ -76,8 +75,7 @@ describe("externalizePrior", () => {
 
   it("puts a text over the inline limit and returns its reference with the head", () => {
     const bucket = memoryBucket();
-    bindBlobWriter(bucket.writer);
-    const stamp = externalizePrior(BIG);
+    const stamp = runWithBlobWriter(bucket.writer, () => externalizePrior(BIG));
     expect(stamp).toEqual({ priorBlobJson: expect.any(String) });
     const blob = parseStoredBlob("priorBlobJson" in stamp ? stamp.priorBlobJson : null);
     const bytes = Buffer.from(BIG, "utf8");
@@ -96,22 +94,23 @@ describe("externalizePrior", () => {
 
   it("keeps a text at the limit inline and moves one code unit more", () => {
     const bucket = memoryBucket();
-    bindBlobWriter(bucket.writer);
     const atLimit = "a".repeat(BLOB_INLINE_MAX_CHARS);
     const over = "a".repeat(BLOB_INLINE_MAX_CHARS + 1);
-    expect({
+    const res = runWithBlobWriter(bucket.writer, () => ({
       atLimit: externalizePrior(atLimit),
       over: "priorBlobJson" in externalizePrior(over),
       puts: bucket.puts.length,
-    }).toEqual({ atLimit: { priorContent: atLimit }, over: true, puts: 1 });
+    }));
+    expect(res).toEqual({ atLimit: { priorContent: atLimit }, over: true, puts: 1 });
   });
 
   it("counts UTF-8 bytes, and the head never splits a surrogate pair", () => {
-    bindBlobWriter(memoryBucket().writer);
     const wide = "é".repeat(9_000);
     const astral = `${"a".repeat(BLOB_HEAD_CHARS - 1)}😀${"b".repeat(9_000)}`;
-    const wideBlob = parseStoredBlob(blobJsonOf(externalizePrior(wide)));
-    const astralBlob = parseStoredBlob(blobJsonOf(externalizePrior(astral)));
+    const { wideBlob, astralBlob } = runWithBlobWriter(memoryBucket().writer, () => ({
+      wideBlob: parseStoredBlob(blobJsonOf(externalizePrior(wide))),
+      astralBlob: parseStoredBlob(blobJsonOf(externalizePrior(astral))),
+    }));
     expect({
       wide: [wideBlob?.bytes, wideBlob?.head.length],
       astral: [astralBlob?.bytes, astralBlob?.head],
@@ -122,15 +121,17 @@ describe("externalizePrior", () => {
   });
 
   it("falls back to inline when the bucket refuses the write", () => {
-    bindBlobWriter(() => {
-      throw new Error("ENOSPC");
-    });
-    expect(externalizePrior(BIG)).toEqual({ priorContent: BIG });
+    const res = runWithBlobWriter(
+      () => {
+        throw new Error("ENOSPC");
+      },
+      () => externalizePrior(BIG),
+    );
+    expect(res).toEqual({ priorContent: BIG });
   });
 
-  it("is inline again once the writer is unbound", () => {
-    bindBlobWriter(memoryBucket().writer);
-    bindBlobWriter(null);
+  it("is inline again once the writer context exits", () => {
+    runWithBlobWriter(memoryBucket().writer, () => externalizePrior(BIG));
     expect(externalizePrior(BIG)).toEqual({ priorContent: BIG });
   });
 });
@@ -146,8 +147,7 @@ describe("externalizeText", () => {
 
   it("puts a text over the inline limit and returns the head beside the reference", () => {
     const bucket = memoryBucket();
-    bindBlobWriter(bucket.writer);
-    const stamp = externalizeText(BIG);
+    const stamp = runWithBlobWriter(bucket.writer, () => externalizeText(BIG));
     const bytes = Buffer.from(BIG, "utf8");
     expect(stamp).toEqual({
       kind: "blob",
@@ -167,8 +167,7 @@ describe("externalizeText", () => {
 
   it("takes the media type the caller names", () => {
     const bucket = memoryBucket();
-    bindBlobWriter(bucket.writer);
-    const stamp = externalizeText(BIG, "text/markdown");
+    const stamp = runWithBlobWriter(bucket.writer, () => externalizeText(BIG, "text/markdown"));
     expect({
       blob: parseStoredBlob(stamp.kind === "blob" ? stamp.blobJson : null)?.mime,
       stored: [...bucket.stored.values()].map((object) => object.mime),
@@ -177,34 +176,39 @@ describe("externalizeText", () => {
 
   it("keeps a text at the limit inline and moves one code unit more", () => {
     const bucket = memoryBucket();
-    bindBlobWriter(bucket.writer);
     const atLimit = "a".repeat(BLOB_INLINE_MAX_CHARS);
-    expect({
+    const res = runWithBlobWriter(bucket.writer, () => ({
       atLimit: externalizeText(atLimit),
       over: externalizeText("a".repeat(BLOB_INLINE_MAX_CHARS + 1)).kind,
       puts: bucket.puts.length,
-    }).toEqual({ atLimit: { kind: "inline", text: atLimit }, over: "blob", puts: 1 });
+    }));
+    expect(res).toEqual({ atLimit: { kind: "inline", text: atLimit }, over: "blob", puts: 1 });
   });
 
   it("two equal texts name one object", () => {
     const bucket = memoryBucket();
-    bindBlobWriter(bucket.writer);
-    const first = externalizeText(BIG);
-    const second = externalizeText(BIG);
+    const { first, second } = runWithBlobWriter(bucket.writer, () => ({
+      first: externalizeText(BIG),
+      second: externalizeText(BIG),
+    }));
     expect({ same: first, objects: bucket.stored.size }).toEqual({ same: second, objects: 1 });
   });
 
   it("falls back to inline when the bucket refuses the write", () => {
-    bindBlobWriter(() => {
-      throw new Error("ENOSPC");
-    });
-    expect(externalizeText(BIG)).toEqual({ kind: "inline", text: BIG });
+    const res = runWithBlobWriter(
+      () => {
+        throw new Error("ENOSPC");
+      },
+      () => externalizeText(BIG),
+    );
+    expect(res).toEqual({ kind: "inline", text: BIG });
   });
 
   it("externalizePrior is this stamp in the shape a file-mutate job takes", () => {
-    bindBlobWriter(memoryBucket().writer);
-    const text = externalizeText(BIG);
-    const prior = externalizePrior(BIG);
+    const { text, prior } = runWithBlobWriter(memoryBucket().writer, () => ({
+      text: externalizeText(BIG),
+      prior: externalizePrior(BIG),
+    }));
     expect({ prior: blobJsonOf(prior), blobJson: text.kind === "blob" ? text.blobJson : null }).toEqual({
       prior: expect.any(String),
       blobJson: blobJsonOf(prior),
@@ -219,19 +223,23 @@ describe("writeBlob", () => {
 
   it("puts through the bound writer and returns its reference", () => {
     const bucket = memoryBucket();
-    bindBlobWriter(bucket.writer);
     const body = new Uint8Array([1, 2, 3]);
-    expect({ ref: writeBlob(body, "application/octet-stream"), objects: [...bucket.stored.keys()] }).toEqual({
+    const ref = runWithBlobWriter(bucket.writer, () => writeBlob(body, "application/octet-stream"));
+    expect({ ref, objects: [...bucket.stored.keys()] }).toEqual({
       ref: { sha256: sha256Of(body), bytes: 3, mime: "application/octet-stream" },
       objects: [sha256Of(body)],
     });
   });
 
   it("lets a refused put through", () => {
-    bindBlobWriter(() => {
-      throw new Error("ENOSPC");
-    });
-    expect(() => writeBlob(new Uint8Array([1]), "text/plain")).toThrow("ENOSPC");
+    expect(() =>
+      runWithBlobWriter(
+        () => {
+          throw new Error("ENOSPC");
+        },
+        () => writeBlob(new Uint8Array([1]), "text/plain"),
+      ),
+    ).toThrow("ENOSPC");
   });
 });
 
@@ -263,6 +271,7 @@ describe("admit stamps the prior text", () => {
     const catalog = new KernelToolCatalog();
     catalog.replacePack([packEntry("write_file"), packEntry("edit_file")]);
     const session = new SessionRoot({ sessionId: "s-prior", path: root });
+    bindWorkspaceEnv(session, createLocalFsWorkspaceEnv(root));
     const job = new ToolCallHandler({ catalog }).admit(invocation(name, args), catalog, { session });
     if (!(job instanceof FileMutateToolJob)) throw new TypeError(`admit minted ${job.constructor.name}`);
     return job;
@@ -270,8 +279,9 @@ describe("admit stamps the prior text", () => {
 
   it("edit_file: a 9 000-character prior ends as a reference, and the line still comes from the full text", () => {
     const bucket = memoryBucket();
-    bindBlobWriter(bucket.writer);
-    const job = admit("edit_file", { path: "big.txt", old_string: LINE_40, new_string: "x" });
+    const job = runWithBlobWriter(bucket.writer, () =>
+      admit("edit_file", { path: "big.txt", old_string: LINE_40, new_string: "x" }),
+    );
     const bytes = Buffer.from(BIG, "utf8");
     expect({
       priorContent: job.priorContent,
@@ -292,8 +302,9 @@ describe("admit stamps the prior text", () => {
 
   it("edit_file: a 100-character prior stays inline and nothing is put", () => {
     const bucket = memoryBucket();
-    bindBlobWriter(bucket.writer);
-    const job = admit("edit_file", { path: "small.txt", old_string: "line 0002", new_string: "x" });
+    const job = runWithBlobWriter(bucket.writer, () =>
+      admit("edit_file", { path: "small.txt", old_string: "line 0002", new_string: "x" }),
+    );
     expect({
       priorContent: job.priorContent,
       priorBlobJson: job.priorBlobJson,
@@ -311,8 +322,9 @@ describe("admit stamps the prior text", () => {
 
   it("write_file with the overwrite flag: the prior is a reference", () => {
     const bucket = memoryBucket();
-    bindBlobWriter(bucket.writer);
-    const job = admit("write_file", { path: "big.txt", content: "new", overwriteExisting: true });
+    const job = runWithBlobWriter(bucket.writer, () =>
+      admit("write_file", { path: "big.txt", content: "new", overwriteExisting: true }),
+    );
     expect({
       completed: job.completed,
       priorContent: job.priorContent,
@@ -323,8 +335,7 @@ describe("admit stamps the prior text", () => {
 
   it("write_file refused at the door still carries its prior as a reference, put once", () => {
     const bucket = memoryBucket();
-    bindBlobWriter(bucket.writer);
-    const job = admit("write_file", { path: "big.txt", content: "new" });
+    const job = runWithBlobWriter(bucket.writer, () => admit("write_file", { path: "big.txt", content: "new" }));
     expect({
       completed: job.completed,
       refused: JSON.parse(job.receiptJson ?? "null"),
@@ -342,8 +353,7 @@ describe("admit stamps the prior text", () => {
 
   it("a missing file has no prior in either field", () => {
     const bucket = memoryBucket();
-    bindBlobWriter(bucket.writer);
-    const job = admit("write_file", { path: "fresh.txt", content: "new" });
+    const job = runWithBlobWriter(bucket.writer, () => admit("write_file", { path: "fresh.txt", content: "new" }));
     expect({
       existed: job.existed,
       priorContent: job.priorContent,
@@ -408,8 +418,7 @@ describe("the licensed body stamps the prior text", () => {
 
   it("a 9 000-character prior ends as a reference, and the line still comes from the full text", async () => {
     const bucket = memoryBucket();
-    bindBlobWriter(bucket.writer);
-    const { job } = await run(BIG);
+    const { job } = await runWithBlobWriter(bucket.writer, () => run(BIG));
     const bytes = Buffer.from(BIG, "utf8");
     expect({
       priorContent: job.priorContent,
@@ -428,8 +437,7 @@ describe("the licensed body stamps the prior text", () => {
 
   it("a 100-character prior stays inline", async () => {
     const bucket = memoryBucket();
-    bindBlobWriter(bucket.writer);
-    const { job } = await run(SMALL);
+    const { job } = await runWithBlobWriter(bucket.writer, () => run(SMALL));
     expect({ priorContent: job.priorContent, priorBlobJson: job.priorBlobJson, puts: bucket.puts.length }).toEqual({
       priorContent: SMALL,
       priorBlobJson: null,
@@ -438,10 +446,11 @@ describe("the licensed body stamps the prior text", () => {
   });
 
   it("a prior that shrank under the limit since admit clears the stale reference", async () => {
-    bindBlobWriter(memoryBucket().writer);
-    const { job } = await run(SMALL, {
-      priorBlobJson: JSON.stringify({ sha256: "a".repeat(64), bytes: 9_000, mime: "text/plain", head: "h" }),
-    });
+    const { job } = await runWithBlobWriter(memoryBucket().writer, () =>
+      run(SMALL, {
+        priorBlobJson: JSON.stringify({ sha256: "a".repeat(64), bytes: 9_000, mime: "text/plain", head: "h" }),
+      }),
+    );
     expect({ priorContent: job.priorContent, priorBlobJson: job.priorBlobJson }).toEqual({
       priorContent: SMALL,
       priorBlobJson: null,
@@ -449,8 +458,7 @@ describe("the licensed body stamps the prior text", () => {
   });
 
   it("a prior that grew past the limit since admit clears the stale inline text", async () => {
-    bindBlobWriter(memoryBucket().writer);
-    const { job } = await run(BIG, { priorContent: SMALL });
+    const { job } = await runWithBlobWriter(memoryBucket().writer, () => run(BIG, { priorContent: SMALL }));
     expect({ priorContent: job.priorContent, blob: parseStoredBlob(job.priorBlobJson)?.bytes }).toEqual({
       priorContent: null,
       blob: 9_000,
@@ -458,8 +466,7 @@ describe("the licensed body stamps the prior text", () => {
   });
 
   it("no prior (missing or binary file) clears both fields", async () => {
-    bindBlobWriter(memoryBucket().writer);
-    const { job } = await run(null, { priorContent: SMALL });
+    const { job } = await runWithBlobWriter(memoryBucket().writer, () => run(null, { priorContent: SMALL }));
     expect({ priorContent: job.priorContent, priorBlobJson: job.priorBlobJson, prior: job.prior }).toEqual({
       priorContent: null,
       priorBlobJson: null,
@@ -485,11 +492,11 @@ describe("the licensed body stamps the prior text", () => {
     const bucketB = memoryBucket();
     await Promise.all([
       runWithBlobWriter(bucketA.writer, async () => {
-        await new Promise((r) => setTimeout(r, 10));
+        await new Promise((resolve) => setTimeout(resolve, 10));
         writeBlob(new Uint8Array([1, 1]), "application/octet-stream");
       }),
       runWithBlobWriter(bucketB.writer, async () => {
-        await new Promise((r) => setTimeout(r, 5));
+        await new Promise((resolve) => setTimeout(resolve, 5));
         writeBlob(new Uint8Array([2, 2, 2]), "application/octet-stream");
       }),
     ]);

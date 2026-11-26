@@ -1,7 +1,23 @@
 export { type SessionCommandHost } from "./types.js";
 export { failLeftoverApprovables, isWorkReachable, turnLoopStopped } from "./cancel.js";
 export { abortParkableWork, dispatchedMcpSettled, liveEvalWork, mcpJobOnWire } from "./park.js";
-export { admitCompact, admitTurn, cancelTurnCommand, drainPromptQueue, retryTurn, rewindTurn } from "./commands.js";
+export {
+  admitCompact,
+  admitTurn,
+  cancelTurnCommand,
+  continueTurn,
+  drainPromptQueue,
+  enqueuePrompt,
+  removeQueuedCommand,
+  retryTurn,
+  rewindTurn,
+  startTurn,
+  steerQueuedCommand,
+  steerRunningTurn,
+  type CommandOkResult,
+  type QueueEnqueueResult,
+  type TurnStartResult,
+} from "./commands.js";
 export { type CompactProgram, type CompactStrategyResolve, loadCompactProgram } from "./compact.js";
 export {
   applyCompact,

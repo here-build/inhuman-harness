@@ -23,6 +23,7 @@ import {
 import { reaction, runInAction, type IReactionDisposer } from "mobx";
 
 import { childCompletions, completedAssistant, sealedObservation } from "./jobs.js";
+import { bindWorkspaceEnv, createLocalFsWorkspaceEnv } from "../../../tool-runtime/workspace-env.js";
 import { license } from "../../license.js";
 import { scopes } from "../../scope.js";
 
@@ -80,6 +81,9 @@ export function setup(opts: {
     readRoots: Object.fromEntries((opts.readRoots ?? []).map((path) => [path, "session"])),
   });
   const session = SessionDocument.bootstrap(root);
+  if (opts.path !== undefined) {
+    bindWorkspaceEnv(root, createLocalFsWorkspaceEnv(opts.path));
+  }
   const doneWork: TurnChunk[] = [];
   if (opts.priorTurn !== undefined && opts.priorTurn !== "") doneWork.push(completedAssistant(opts.priorTurn));
   if (opts.quarantined !== undefined && opts.quarantined !== "") doneWork.push(sealedObservation(opts.quarantined));

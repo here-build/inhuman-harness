@@ -8,7 +8,7 @@ import { when } from "mobx";
 import { describe, expect, it } from "vitest";
 
 import { explainCall, type ExplainProbe } from "../explain.js";
-import { scopes } from "../scope.js";
+import { floorVerdict, scopes } from "../scope.js";
 import { read, shell, TIMEOUT, write } from "./_helpers/jobs.js";
 import { setup } from "./_helpers/orchestrator.js";
 
@@ -193,5 +193,47 @@ describe("explain: what it says", () => {
       outcome: "runs",
       resolver: null,
     });
+  });
+
+  it("floorVerdict blocks write and bash clusters when agent is readonly (#49)", async () => {
+    using bag = setup({ policy: "manual", policyProgram: FLOOR });
+    const compiled = await scopes.get(bag.root).compiledPolicy(FLOOR, []);
+    const writeVerdict = await floorVerdict(
+      compiled,
+      "write_file",
+      { path: "notes.md" },
+      "/tmp/ws",
+      "",
+      {},
+      undefined,
+      true,
+    );
+    const editVerdict = await floorVerdict(
+      compiled,
+      "edit_file",
+      { path: "notes.md" },
+      "/tmp/ws",
+      "",
+      {},
+      undefined,
+      true,
+    );
+    const bashVerdict = await floorVerdict(compiled, "shell", { command: "ls" }, "/tmp/ws", "", {}, undefined, true);
+    const readVerdict = await floorVerdict(
+      compiled,
+      "read_file",
+      { path: "notes.md" },
+      "/tmp/ws",
+      "",
+      {},
+      undefined,
+      true,
+    );
+    expect([
+      writeVerdict.disposition,
+      editVerdict.disposition,
+      bashVerdict.disposition,
+      readVerdict.disposition,
+    ]).toEqual(["block", "block", "block", "policyApprove"]);
   });
 });

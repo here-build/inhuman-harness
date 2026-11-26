@@ -7,7 +7,9 @@ import {
   clipSpeech,
   INTERN_SYSTEM,
   LENGTH_CONTINUE_NOTE as CORE_LENGTH_NOTE,
+  parseTextOnlyContinueVote,
   RE_ACT_LOOP_INTENT_DETECTED_TRIGGER_NOTE as CORE_RE_ACT_NOTE,
+  RE_ACT_LOOP_INTENT_DETECTED_TRIGGER_RESPONSE_SCHEMA,
   RE_ACT_LOOP_INTENT_DETECTED_TRIGGER_TIMEOUT_MS,
   THOUGHT_CONTINUE_NOTE as CORE_THOUGHT_NOTE,
   verdictOf,
@@ -22,25 +24,11 @@ import {
   isJsonSchemaUnsupported,
   SessionTurn,
 } from "@inhuman.tools/harness-model/session";
-import {
-  parseTextOnlyContinueVote,
-  RE_ACT_LOOP_INTENT_DETECTED_TRIGGER_RESPONSE_SCHEMA,
-} from "@inhuman.tools/harness-model/shared";
 import type { CompleteRequest, CompleteResult } from "@inhuman.tools/harness-provider-sdk";
 import { splitThink } from "@inhuman.tools/tool-call-normalize";
 
 import type { PromptMessageFactory } from "./ports.js";
 import { promptMessageOf } from "./prompt-message-of.js";
-
-export {
-  clipSpeech,
-  INTERN_SYSTEM,
-  RE_ACT_LOOP_INTENT_DETECTED_TRIGGER_SPEECH_CHARS,
-  RE_ACT_LOOP_INTENT_DETECTED_TRIGGER_TIMEOUT_MS,
-  THOUGHT_WITHOUT_ANSWER_STREAK_MAX,
-  verdictOf,
-  type ReActLoopIntentDetectedTriggerVerdict,
-} from "@inhuman.tools/continuation";
 
 export const RE_ACT_LOOP_INTENT_DETECTED_TRIGGER_NOTE = prompt.system`${CORE_RE_ACT_NOTE}`;
 
@@ -105,6 +93,7 @@ export async function assessTextOnlyContinueIntern(opts: {
     connectionId: opts.wire.connection,
     model: opts.wire.model,
     completionMode: "isolated",
+    purpose: "intent-trigger",
     reasoningEffort: "none",
     promptMessages: [
       (opts.message ?? promptMessageOf)("system", INTERN_SYSTEM),

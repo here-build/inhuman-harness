@@ -2,6 +2,7 @@ import { prompt } from "@inhuman.tools/harness-commons";
 import {
   AgentCallJob,
   AskAgentSpec,
+  BotCallJob,
   FileMutateToolJob,
   MCPToolJob,
   McpToolExpectation,
@@ -311,5 +312,75 @@ describe("ToolCallHandler.admit", () => {
     expect(job instanceof AgentCallJob && job.args?.oneShot === undefined).toBe(true);
     const doc = new DocumentContainer(job);
     onTestFinished(() => doc.destroy());
+  });
+
+  it("blocks mutating tools and propagates readonly to child calls (#49)", () => {
+    const catalog = seeded();
+    catalog.replacePack([
+      ...catalog.packEntries,
+      packEntry("agent__ask", { class: "meta" }),
+      packEntry("agent__send", { class: "meta" }),
+      packEntry("custom_effect", { class: "effect" }),
+    ]);
+    const session = new SessionRoot({ sessionId: "ro-sess", path: "/tmp/ro" });
+    session.agent.spec.readonly = true;
+    const handler = new ToolCallHandler({ catalog });
+
+    const read = handler.admit(invocation("read_file", '{"path":"a.txt"}', "c1"), catalog, { session });
+    const write = handler.admit(invocation("write_file", '{"path":"a.ts"}', "c2"), catalog, { session });
+    const edit = handler.admit(invocation("edit_file", '{"path":"a.ts"}', "c3"), catalog, { session });
+    const shell = handler.admit(invocation("shell", '{"command":"pwd"}', "c4"), catalog, { session });
+    const effect = handler.admit(invocation("custom_effect", "{}", "c5"), catalog, { session });
+    const child = handler.admit(
+      invocation("agent__ask", JSON.stringify({ spec: "worker", message: "hi", oneShot: true }), "c6"),
+      catalog,
+      { session },
+    );
+
+    expect(read.completed).toBe(false);
+    expect(write.completed).toBe(true);
+    expect(write.receiptJson).toBe(JSON.stringify({ ok: false, text: "outside worker tool ceiling" }));
+    expect(edit.completed).toBe(true);
+    expect(shell.completed).toBe(true);
+    expect(effect.completed).toBe(true);
+    expect(child instanceof AgentCallJob && child.readonly).toBe(true);
+
+    catalog.replaceRecipes([catalogRecipe({ name: "bot1", category: "internal", capabilities: [] })]);
+    catalog.replacePack([
+      ...catalog.packEntries,
+      packEntry("bot_call_tool", {
+        class: "meta",
+        packMeta: {
+          kind: "bot-call",
+          pluginName: "p",
+          target: "bot1",
+          background: false,
+          lifetime: "call",
+          show: "result",
+          supportsNotify: false,
+        },
+      }),
+    ]);
+    const botCall = handler.admit(invocation("bot_call_tool", '{"message":"hi"}', "c7"), catalog, { session });
+    expect(botCall instanceof BotCallJob && botCall.readonly).toBe(true);
+  });
+
+  it("fails closed on hallucinated unknown tools and project-disabled tools without pending_approvals (#49)", () => {
+    const kernelCatalog = seeded();
+    const projectView = kernelCatalog.view((name) => name !== "shell");
+    const handler = new ToolCallHandler({ catalog: kernelCatalog });
+
+    const hallucinated = handler.admit(invocation("nonexistent_tool", "{}", "u1"), projectView);
+    const disabledInProject = handler.admit(invocation("shell", '{"command":"ls"}', "u2"), projectView);
+
+    expect(hallucinated instanceof SystemToolJob).toBe(true);
+    expect(hallucinated.completed).toBe(true);
+    expect((hallucinated as SystemToolJob).humanApprove).toBe(false);
+    expect(JSON.parse(hallucinated.receiptJson ?? "{}")).toMatchObject({ ok: false });
+
+    expect(disabledInProject instanceof SystemToolJob).toBe(true);
+    expect(disabledInProject.completed).toBe(true);
+    expect((disabledInProject as SystemToolJob).humanApprove).toBe(false);
+    expect(JSON.parse(disabledInProject.receiptJson ?? "{}")).toMatchObject({ ok: false });
   });
 });

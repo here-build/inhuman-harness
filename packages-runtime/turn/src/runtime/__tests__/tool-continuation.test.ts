@@ -1,3 +1,4 @@
+import { invariant } from "@inhuman.tools/error-with-invariant";
 import { prompt, type ToolContinuation } from "@inhuman.tools/harness-commons";
 import {
   admitSteer,
@@ -5,11 +6,11 @@ import {
   CompletionJob,
   decideRound,
   METADATA_SAME_ROUND_NOTE,
+  ProgrammaticJob,
   ReACTChunk,
   responseCall,
   SystemToolJob,
 } from "@inhuman.tools/harness-model/session";
-import invariant from "tiny-invariant";
 import { expect, it } from "vitest";
 
 import { turnFixture } from "./fixtures/turn-iterator.js";
@@ -159,4 +160,118 @@ it("omits exhausted auxiliary notes and recovers legacy completion-sourced auxil
   expect(boundaryNote(f.turn, boundary, f.host).note).toBe("");
   boundary.decision = decideRound([{ cause: { kind: "auxiliary-repair", sources: [source.uuid] } }]);
   expect(boundaryNote(f.turn, boundary, f.host).note).toBe(METADATA_SAME_ROUND_NOTE);
+});
+
+/**
+ * Program-bag rounds: `scheme_repl` seals `ok: false` when any inner form fails, even if other
+ * inner calls succeeded. The observation budget must see those successful inner receipts.
+ */
+function programFixture(
+  rounds: number,
+  inner: "success" | "failure" | "auxiliary-success" | "none",
+  opts?: { readonly sealWrapper?: boolean },
+) {
+  const f = turnFixture(
+    ...Array.from({ length: rounds }, () => (completion: CompletionExpectation) => {
+      completion.responseCalls.push(responseCall("p", "scheme_repl", "{}"));
+    }),
+    (completion) => {
+      completion.responseText = "Finished";
+    },
+  );
+  const baseAdmit = f.host.admit.getMockImplementation();
+  invariant(baseAdmit != null, "missing fixture admit");
+  f.host.admit.mockImplementation((call) =>
+    call.function.name === "scheme_repl"
+      ? new ProgrammaticJob({ toolCallId: call.id, argsJson: call.function.arguments })
+      : baseAdmit(call),
+  );
+  f.resolvers.work.mockImplementation(async (job) => {
+    if (!(job instanceof ProgrammaticJob)) {
+      job.outcomeSnap = { ok: true, text: "tool result" };
+      job.markComplete();
+      return "settled";
+    }
+    if (inner !== "none") {
+      const auxiliary = inner === "auxiliary-success";
+      const child = new SystemToolJob({
+        toolCallId: `${job.toolCallId}-inner`,
+        name: auxiliary ? "update_metadata" : "read_file",
+        argsJson: "{}",
+        ...(auxiliary
+          ? { triggersReactLoop: false, continuationJson: JSON.stringify({ kind: "auxiliary", note: "Resume" }) }
+          : {}),
+      });
+      job.pushInvocation(child);
+      child.outcomeSnap = { ok: inner !== "failure", text: "inner receipt" };
+      child.markComplete();
+    }
+    // A background bag stays open at the boundary; its inner receipts are already durable facts.
+    if (opts?.sealWrapper === false) return "settled";
+    job.outcomeSnap = { ok: false, text: "Error: one inner form failed" };
+    job.markComplete();
+    return "settled";
+  });
+  return f;
+}
+
+it("successful inner receipts inside a failed program bag do not accumulate the observation budget", async () => {
+  const f = programFixture(8, "success");
+  await f.run();
+  expect(f.completions()).toHaveLength(9);
+  expect(f.turn.doneWork.findLast((cell) => cell instanceof ReACTChunk)?.decision?.reason).not.toBe("trigger-budget");
+});
+
+it("successful inner receipts inside an open background bag count as progress", async () => {
+  const f = programFixture(8, "success", { sealWrapper: false });
+  await f.run();
+  expect(f.completions()).toHaveLength(9);
+});
+
+it("a program bag whose inner calls all failed still exhausts the observation budget", async () => {
+  const f = programFixture(10, "failure");
+  await f.run();
+  expect(f.completions()).toHaveLength(5);
+  expect(f.turn.doneWork.findLast((cell) => cell instanceof ReACTChunk)?.decision?.reason).toBe("trigger-budget");
+});
+
+it("a program bag with no inner receipts still exhausts the observation budget", async () => {
+  const f = programFixture(10, "none");
+  await f.run();
+  expect(f.completions()).toHaveLength(5);
+  expect(f.turn.doneWork.findLast((cell) => cell instanceof ReACTChunk)?.decision?.reason).toBe("trigger-budget");
+});
+
+it("successful auxiliary inner receipts do not reset the observation budget", async () => {
+  const f = programFixture(10, "auxiliary-success");
+  await f.run();
+  expect(f.completions()).toHaveLength(5);
+  expect(f.turn.doneWork.findLast((cell) => cell instanceof ReACTChunk)?.decision?.reason).toBe("trigger-budget");
+});
+
+it("a successful native round between failed program rounds resets the streak", async () => {
+  const f = turnFixture(
+    ...Array.from({ length: 7 }, (_, i) => (completion: CompletionExpectation) => {
+      completion.responseCalls.push(responseCall("p", i === 3 ? "read_file" : "scheme_repl", "{}"));
+    }),
+    (completion) => {
+      completion.responseText = "Finished";
+    },
+  );
+  const baseAdmit = f.host.admit.getMockImplementation();
+  invariant(baseAdmit != null, "missing fixture admit");
+  f.host.admit.mockImplementation((call) =>
+    call.function.name === "scheme_repl"
+      ? new ProgrammaticJob({ toolCallId: call.id, argsJson: call.function.arguments })
+      : baseAdmit(call),
+  );
+  f.resolvers.work.mockImplementation(async (job) => {
+    job.outcomeSnap =
+      job instanceof ProgrammaticJob ? { ok: false, text: "Error: one inner form failed" } : { ok: true, text: "body" };
+    job.markComplete();
+    return "settled";
+  });
+  await f.run();
+  expect(f.completions()).toHaveLength(8);
+  expect(f.turn.doneWork.findLast((cell) => cell instanceof ReACTChunk)?.decision?.reason).not.toBe("trigger-budget");
 });

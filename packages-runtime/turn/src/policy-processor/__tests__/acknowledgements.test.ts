@@ -1,8 +1,9 @@
 /**
  * needsAcknowledgement: a flag, not a tier. It forces a human "yes, I know" when the verdict is allow
- * (floor approve, resolver allow, yolo, full-auto), is satisfied by a stored ack at any scope until its
+ * (floor approve, resolver allow, full-auto), is satisfied by a stored ack at any scope until its
  * TTL, never lifts a block or a denial, and in an unattended run denies as `interaction_required`,
- * tells the user and lets the run continue without counting it as a bypass attempt.
+ * tells the user and lets the run continue without counting it as a bypass attempt. Yolo is the
+ * bypass: it ignores flags too, so the resolver-allow environment here is auto with an allow default.
  */
 import { type GrantRow, MCPToolJob, McpToolExpectation, refusalReasonOf } from "@inhuman.tools/harness-model";
 import { when } from "mobx";
@@ -40,6 +41,8 @@ const ack = (over: Partial<GrantRow> = {}): GrantRow => ({
 });
 /** Everything the table can allow is allowed, so only the flag stands in the way. */
 const ALLOW_ALL = { default: { ask: "allow", "soft-deny": "allow" } } as const;
+/** Yolo bypasses acks, so flag tests run in auto with an allow default instead. */
+const ALLOW_AUTO = { auto: { default: { ask: "allow", "soft-deny": "allow" } } } as const;
 
 describe("an acknowledgement is forced on allow", () => {
   it("on a floor approve: the call waits for a person", async () => {
@@ -103,12 +106,16 @@ describe("an acknowledgement is forced on allow", () => {
     ]);
   });
 
-  it("still prompts in yolo", async () => {
-    using bag = setup({ policy: "yolo", policyProgram: FLOOR, user: { acknowledge: [MAIL_FLAG] } });
+  it("is bypassed in yolo: a flag does not prompt", async () => {
+    using bag = setup({
+      policy: "yolo",
+      policyProgram: FLOOR,
+      user: { acknowledge: [MAIL_FLAG] },
+    });
     const mail = email();
     bag.enqueue(mail);
-    await when(() => mail.policyResult !== null, { timeout: TIMEOUT });
-    expect([mail.ackState, mail.licenseDecision, mail.needsHuman]).toEqual(["pending", null, true]);
+    await settled(mail);
+    expect([mail.ackState, mail.orchestrationResult]).toEqual(["none", true]);
   });
 
   it("still prompts under the full-auto preset", async () => {
@@ -138,9 +145,10 @@ describe("an acknowledgement is forced on allow", () => {
 
   it("a flag on a class matches calls the floor voted that class", async () => {
     using bag = setup({
-      policy: "yolo",
+      policy: "auto",
+      unattended: false,
       policyProgram: FLOOR,
-      user: { acknowledge: [{ match: { class: "exec-unknown" } }] },
+      user: { ...ALLOW_AUTO, acknowledge: [{ match: { class: "exec-unknown" } }] },
     });
     const curl = shell("curl x");
     bag.enqueue(curl);
@@ -150,9 +158,10 @@ describe("an acknowledgement is forced on allow", () => {
 
   it("a rule's needsAcknowledgement is the same flag", async () => {
     using bag = setup({
-      policy: "yolo",
+      policy: "auto",
       policyProgram: FLOOR,
       user: {
+        ...ALLOW_AUTO,
         rules: [{ match: { mcp: "gmail", tool: "send_email" }, needsAcknowledgement: true, note: "send = outbound" }],
       },
     });
@@ -172,7 +181,12 @@ describe("a stored ack suppresses the prompt at each scope, until its TTL", () =
   ];
   for (const [name, over, where] of cases) {
     it(`${name}: satisfied while live, pending after expiry and after revoke`, async () => {
-      using bag = setup({ policy: "yolo", policyProgram: FLOOR, user: { acknowledge: [MAIL_FLAG] } });
+      using bag = setup({
+        policy: "auto",
+        unattended: false,
+        policyProgram: FLOOR,
+        user: { ...ALLOW_AUTO, acknowledge: [MAIL_FLAG] },
+      });
       const scope = scopes.get(bag.root);
       scope.botName = () => "scribe";
       let rows: GrantRow[] = [ack({ ...over, expiresAtMs: 100 })];
@@ -207,9 +221,10 @@ describe("a stored ack suppresses the prompt at each scope, until its TTL", () =
 
   it("a row for another session, project or bot does not count; a grant is not an ack", async () => {
     using bag = setup({
-      policy: "yolo",
+      policy: "auto",
+      unattended: false,
       policyProgram: FLOOR,
-      user: { acknowledge: [MAIL_FLAG] },
+      user: { ...ALLOW_AUTO, acknowledge: [MAIL_FLAG] },
       grants: [
         ack({ scopeKey: "other-session" }),
         ack({ id: "a2", scope: "project", scopeKey: "/elsewhere" }),
@@ -224,7 +239,12 @@ describe("a stored ack suppresses the prompt at each scope, until its TTL", () =
   });
 
   it("an ack narrower than the flag satisfies it for that call; a broader one does not", async () => {
-    using bag = setup({ policy: "yolo", policyProgram: FLOOR, user: { acknowledge: [{ match: { mcp: "gmail" } }] } });
+    using bag = setup({
+      policy: "auto",
+      unattended: false,
+      policyProgram: FLOOR,
+      user: { ...ALLOW_AUTO, acknowledge: [{ match: { mcp: "gmail" } }] },
+    });
     const scope = scopes.get(bag.root);
     scope.now = () => 1;
     const mail = email();
@@ -235,7 +255,12 @@ describe("a stored ack suppresses the prompt at each scope, until its TTL", () =
     scope.reconcileGrants();
     expect(mail.ackState).toBe("satisfied");
 
-    using narrow = setup({ policy: "yolo", policyProgram: FLOOR, user: { acknowledge: [MAIL_FLAG] } });
+    using narrow = setup({
+      policy: "auto",
+      unattended: false,
+      policyProgram: FLOOR,
+      user: { ...ALLOW_AUTO, acknowledge: [MAIL_FLAG] },
+    });
     narrow.root.replaceGrantsJson(JSON.stringify([ack({ subject: { kind: "mcp", server: "gmail" } })]));
     const again = email("again");
     narrow.enqueue(again);
@@ -248,9 +273,10 @@ describe("a stored ack suppresses the prompt at each scope, until its TTL", () =
 describe("the project layer can add a flag but never remove one", () => {
   it("a project removal of a user flag is ignored; a project flag adds", async () => {
     using bag = setup({
-      policy: "yolo",
+      policy: "auto",
+      unattended: false,
       policyProgram: FLOOR,
-      user: { acknowledge: [MAIL_FLAG] },
+      user: { ...ALLOW_AUTO, acknowledge: [MAIL_FLAG] },
       project: JSON.stringify({ acknowledge: [{ match: { mcp: "gmail", tool: "send_email" }, remove: true }] }),
     });
     const mail = email();
@@ -259,8 +285,10 @@ describe("the project layer can add a flag but never remove one", () => {
     expect(mail.ackState).toBe("pending");
 
     using added = setup({
-      policy: "yolo",
+      policy: "auto",
+      unattended: false,
       policyProgram: FLOOR,
+      user: { ...ALLOW_AUTO },
       project: JSON.stringify({ acknowledge: [{ match: { command: ["curl"] } }] }),
     });
     const curl = shell("curl x");
@@ -270,7 +298,12 @@ describe("the project layer can add a flag but never remove one", () => {
   });
 
   it("a session overlay may cancel the user's flag it lists as removed, a project cannot override that", async () => {
-    using bag = setup({ policy: "yolo", policyProgram: FLOOR, user: { acknowledge: [MAIL_FLAG] } });
+    using bag = setup({
+      policy: "auto",
+      unattended: false,
+      policyProgram: FLOOR,
+      user: { ...ALLOW_AUTO, acknowledge: [MAIL_FLAG] },
+    });
     bag.root.replaceAuthorizationOverlay(JSON.stringify({ acknowledge: [{ match: MAIL_FLAG.match, remove: true }] }));
     const mail = email();
     bag.enqueue(mail);
@@ -311,7 +344,12 @@ describe("block and denials are never lifted or acknowledged", () => {
   });
 
   it("a person refusing the prompt denies the call as a human refusal", async () => {
-    using bag = setup({ policy: "yolo", policyProgram: FLOOR, user: { acknowledge: [MAIL_FLAG] } });
+    using bag = setup({
+      policy: "auto",
+      unattended: false,
+      policyProgram: FLOOR,
+      user: { ...ALLOW_AUTO, acknowledge: [MAIL_FLAG] },
+    });
     const mail = email();
     bag.enqueue(mail);
     await when(() => mail.policyResult !== null, { timeout: TIMEOUT });

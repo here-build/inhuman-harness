@@ -6,6 +6,7 @@ import nodePath from "node:path";
 
 import {
   activeAcks,
+  clampPermissionMode,
   clusterOf,
   collectAckFlags,
   coveringGrants,
@@ -15,6 +16,7 @@ import {
   isShellHatch,
   layersOf,
   matchAckFlags,
+  parseAllowedPermissionModes,
   readRootList,
   resolveAcks,
   resolveCall,
@@ -25,7 +27,7 @@ import {
 import { CLASSES, classesOf, join, cast, type ClassId, type FloorVerdict } from "@inhuman.tools/policy/floor";
 import { tirithClass, tirithDisposition, tirithFailure } from "@inhuman.tools/policy-tirith";
 
-import { floorVerdict, withRealRoots, type LicenseScope } from "./scope.js";
+import { applyToolCallEnrichment, floorVerdict, withRealRoots, type LicenseScope } from "./scope.js";
 import { workspaceEnvOf } from "../tool-runtime/workspace-env.js";
 
 export type ExplainProbe =
@@ -94,18 +96,22 @@ export async function explainCall(
     user: root.authorizationUserJson,
     project: root.authorizationProjectJson,
     session: root.authorizationOverlayJson,
+    managedSet: root.authorizationManagedSetJson,
+    managedRequire: root.authorizationManagedRequireJson,
   });
   const ruleMcp =
     probe.kind === "mcp"
       ? { server: probe.server, account: probe.account ?? probe.server, tool: probe.tool }
       : undefined;
+  const cluster = clusterOf(name);
   const rule =
-    clusterOf(name) === "mcp"
-      ? ruleStampFor(layers, { tool: name, ...(ruleMcp === undefined ? {} : { mcp: ruleMcp }) })
-      : {};
+    cluster === "mcp" ? ruleStampFor(layers, { tool: name, ...(ruleMcp === undefined ? {} : { mcp: ruleMcp }) }) : {};
   try {
     const env = workspaceEnvOf(root);
-    const policy = await scope.compiledPolicy(source, await withRealRoots(readRootList(root.readRoots).toSorted(), env));
+    const policy = await scope.compiledPolicy(
+      source,
+      await withRealRoots(readRootList(root.readRoots).toSorted(), env),
+    );
     verdict = await floorVerdict(policy, name, args, root.path, mcpName, rule, env);
   } catch (error) {
     verdict = cast("block", "policy-fault", "host:policy-invalid");
@@ -117,7 +123,31 @@ export async function explainCall(
       `the policy is invalid, so every call is blocked: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
-  if (clusterOf(name) === "bash" && typeof args.command === "string") {
+  if (scope.describeToolCall !== undefined) {
+    try {
+      const enrichment = await scope.describeToolCall({
+        sessionId: root.sessionId,
+        ...(scope.kernelId === undefined ? {} : { kernelId: scope.kernelId }),
+        projectPath: root.path,
+        cluster,
+        toolName: name,
+        ...(ruleMcp === undefined ? {} : { mcp: ruleMcp }),
+        args,
+        signal: AbortSignal.timeout(5_000),
+      });
+      verdict = applyToolCallEnrichment(verdict, mcpName, enrichment).verdict;
+    } catch (error) {
+      verdict = cast("block", "policy-fault", "host:check-threw");
+      return finish(
+        verdict,
+        null,
+        null,
+        [],
+        `policy check failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+  if (cluster === "bash" && typeof args.command === "string") {
     try {
       const report = await scope.checkShell(args.command, {
         cwd: nodePath.resolve(root.path, typeof args.cwd === "string" ? args.cwd : "."),
@@ -137,7 +167,6 @@ export async function explainCall(
   }
   const tierVotes = verdict.votes.filter((vote) => vote.disposition === verdict.disposition);
   const classes = classesOf(verdict);
-  const cluster = clusterOf(name);
   const mcp = ruleMcp;
   const hatch = typeof args.command === "string" && isShellHatch(args.command);
   const call = {
@@ -156,10 +185,14 @@ export async function explainCall(
     paths: tierVotes.flatMap((vote) => (vote.path === undefined ? [] : [vote.path])),
     ...(mcp === undefined ? {} : { mcp }),
   };
+  const mode =
+    options.mode === undefined
+      ? root.permissionMode
+      : clampPermissionMode(options.mode, parseAllowedPermissionModes(root.allowedPermissionModesJson));
   const resolution =
     verdict.disposition === "ask" || verdict.disposition === "deny"
       ? resolveCall(layers, {
-          mode: options.mode ?? root.permissionMode,
+          mode,
           cluster,
           tier: verdict.disposition,
           classes,
@@ -167,7 +200,6 @@ export async function explainCall(
           subject,
         })
       : null;
-  const mode = options.mode ?? root.permissionMode;
   const ackCall = {
     classes,
     ...(mcp === undefined ? {} : { mcp }),

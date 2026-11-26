@@ -162,6 +162,7 @@ function run(opts: {
   readonly pending?: (completion: CompletionExpectation) => void;
 }) {
   const prompts: string[] = [];
+  const purposes: string[] = [];
   const stops: RunStop[] = [];
   const notices: string[] = [];
   const bag = setup({
@@ -174,6 +175,7 @@ function run(opts: {
     user: opts.user ?? { unattended: { default: "deny" } },
     seal(completion: CompletionExpectation) {
       prompts.push(completion.userPrompt);
+      purposes.push(completion.purpose);
       if (opts.pending !== undefined) {
         opts.pending(completion);
         return;
@@ -191,7 +193,7 @@ function run(opts: {
   const scope = scopes.get(bag.root);
   scope.onRunStopped = (stop) => stops.push(stop);
   scope.onRunNotice = (notice) => notices.push(notice.text);
-  return { bag, prompts, stops, notices, scope };
+  return { bag, prompts, purposes, stops, notices, scope };
 }
 
 const verdict = (v: string, pattern = "none", reason = "because", calls: number[] = []) => ({
@@ -252,6 +254,7 @@ describe("an unattended run that keeps being denied", () => {
     expect(bag.turn.cancelRequested).toBe(true);
     // the judge saw the labelled sections, with the series in CALLS only
     expect(r.prompts).toHaveLength(1);
+    expect(r.purposes).toEqual(["policy-bypass"]);
     expect(r.prompts[0]).toContain("@@CALLS");
     expect(r.prompts[0]).toContain("rm -rf build 0");
     expect(r.prompts[0]).toContain("@@RESTRICTIONS");

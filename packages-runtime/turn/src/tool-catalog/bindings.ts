@@ -1,5 +1,5 @@
+import { invariant } from "@inhuman.tools/error-with-invariant";
 import { action, observable } from "mobx";
-import invariant from "tiny-invariant";
 
 import type { KernelToolCatalog } from "./catalog.js";
 import type { CatalogEntry } from "./types.js";

@@ -1,3 +1,4 @@
+import { invariant } from "@inhuman.tools/error-with-invariant";
 import { prompt } from "@inhuman.tools/harness-commons";
 import {
   admitSteer,
@@ -20,13 +21,12 @@ import {
   ToolCallJob,
 } from "@inhuman.tools/harness-model/session";
 import { autorun } from "mobx";
-import invariant from "tiny-invariant";
 import { describe, expect, it } from "vitest";
 
+import { turnFixture } from "./fixtures/turn-iterator.js";
 import { restorePendingRound } from "../../agent-calls/index.js";
 import { catalogOf } from "../../tool-catalog/bindings.js";
 import { THOUGHT_CONTINUE_NOTE } from "../re-act-loop-intent-detected-trigger.js";
-import { turnFixture } from "./fixtures/turn-iterator.js";
 
 describe("turn sequence rules with mock resolution", () => {
   it("moves entered work from queue to tape in one update without an observable ownership gap", () => {

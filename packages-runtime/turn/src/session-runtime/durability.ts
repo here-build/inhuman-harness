@@ -1,16 +1,15 @@
 import type {
-  PendingAskRowInsert,
+  PendingApprovalRowInsert,
   SessionEffectRowInsert,
   SessionRowInsert,
   SessionTurnRowInsert,
-  SessionPatchBatch,
 } from "@inhuman.tools/harness-contract";
 import type { SerializedDocument, SerializedModelRow } from "@inhuman.tools/model";
 
 export type SerializedSessionDocument = SerializedDocument;
 export type NewSessionRow = SessionRowInsert;
 export type NewSessionTurnRow = SessionTurnRowInsert;
-export type NewPendingAskRow = PendingAskRowInsert;
+export type NewPendingApprovalRow = PendingApprovalRowInsert;
 export type NewSessionEffectRow = SessionEffectRowInsert;
 
 export type SessionCheckpoint = {
@@ -23,8 +22,7 @@ export type SessionCheckpoint = {
   readonly deletedNodeIds: readonly string[];
   readonly sessionRow: Partial<NewSessionRow>;
   readonly dirtyTurns: readonly NewSessionTurnRow[];
-  readonly pendingAsks: readonly NewPendingAskRow[];
-  readonly patchBatch: SessionPatchBatch;
+  readonly pendingApprovals: readonly NewPendingApprovalRow[];
   readonly effectRecords: readonly NewSessionEffectRow[];
 };
 

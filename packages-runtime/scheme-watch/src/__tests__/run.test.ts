@@ -1,5 +1,6 @@
 /** runWatch: period door, done-condition reachability, and the tick clock. */
 import { EnvCapability, jsToScheme, type CallCtx } from "@here.build/arrival";
+import { arrivalLoaderCapability, loaderFromResolver } from "@here.build/arrival-modules";
 import { PERIOD_BREAKER_ERR, ProgrammaticJob, SystemToolJob } from "@inhuman.tools/harness-model";
 import { PERIOD_ERR } from "@inhuman.tools/harness-model/schemas";
 import { type ProgramHost } from "@inhuman.tools/scheme-program";
@@ -83,11 +84,28 @@ describe("runWatch", () => {
     const deadIf = watch("(if #f (meta-reactivity/done-condition #t) 1)", { period: MINUTE }, "dead-if");
     const sealed = watch('(meta-reactivity/done-condition #t "merged")', { period: MINUTE }, "sealed");
     const iife = watch('((lambda () (meta-reactivity/done-condition #t "ok")))', { period: MINUTE }, "iife");
-    await Promise.all(
-      [missing, bad, numbered, noBreaker, quoted, lambdaOnly, deadIf, sealed, iife].map((chunk) =>
-        runWatch(chunk, repl),
-      ),
+    const helper = watch(
+      '(define (tick!) (meta-reactivity/done-condition #t "from-helper")) (tick!)',
+      { period: MINUTE },
+      "helper",
     );
+    const boundLambda = watch(
+      '(define stop (lambda () (meta-reactivity/done-condition #t "from-lambda"))) (stop)',
+      { period: MINUTE },
+      "bound-lambda",
+    );
+    const requiredModule = watch('(require "check.scm")', { period: MINUTE }, "required");
+    const loader = loaderFromResolver((path: string) => {
+      if (path === "check.scm") return '(meta-reactivity/done-condition #t "from-require")';
+      throw new Error(`no such file: ${path}`);
+    });
+    const loaderHost = host(() => ({ capabilities: [arrivalLoaderCapability], config: { loader } }));
+    await Promise.all([
+      ...[missing, bad, numbered, noBreaker, quoted, lambdaOnly, deadIf, sealed, iife, helper, boundLambda].map(
+        (chunk) => runWatch(chunk, repl),
+      ),
+      runWatch(requiredModule, loaderHost),
+    ]);
     expect({
       missing: outcomeOf(missing).text,
       bad: outcomeOf(bad).text,
@@ -98,6 +116,9 @@ describe("runWatch", () => {
       deadIf: outcomeOf(deadIf).text,
       sealed: outcomeOf(sealed),
       iife: outcomeOf(iife),
+      helper: outcomeOf(helper),
+      boundLambda: outcomeOf(boundLambda),
+      requiredModule: outcomeOf(requiredModule),
     }).toEqual({
       missing: expect.stringContaining(PERIOD_ERR),
       bad: expect.stringContaining(PERIOD_ERR),
@@ -108,7 +129,66 @@ describe("runWatch", () => {
       deadIf: expect.stringContaining(PERIOD_BREAKER_ERR),
       sealed: { ok: true, value: ["merged"] },
       iife: { ok: true, value: ["ok"] },
+      helper: { ok: true, value: ["from-helper"] },
+      boundLambda: { ok: true, value: ["from-lambda"] },
+      requiredModule: { ok: true, value: ["from-require"] },
     });
+  });
+
+  it("persists WatchBaseline across park/restart on a fresh ProgrammaticJob", async () => {
+    vi.useFakeTimers();
+    try {
+      let step = 0;
+      const rowsCapability = EnvCapability.define("test/scheme-watch-rows", {
+        symbols: (declare, sz) => ({
+          "watch/rows": declare.native`watch/rows: returns current rows`(
+            { input: [], output: [sz.schemeValue] },
+            function (this: CallCtx) {
+              step += 1;
+              return jsToScheme(
+                this.runCtx,
+                step === 1
+                  ? [{ id: 1, body: "a" }]
+                  : [
+                      { id: 1, body: "a" },
+                      { id: 2, body: "b" },
+                    ],
+              );
+            },
+          ),
+        }),
+      });
+      const expr = `
+        (let ((added (meta-reactivity/added (watch/rows) :identity :id)))
+          (meta-reactivity/done-condition (not (null? added)) (map :id added)))
+      `;
+      const first = watch(expr, { period: MINUTE }, "persist-1");
+      const firstCtrl = new AbortController();
+      const firstRun = runWatch(
+        first,
+        host(() => ({ capabilities: [rowsCapability], config: { keyOf: () => "rows" } }), firstCtrl.signal),
+      );
+      await reachWait(first);
+      expect(first.notifications).toEqual([]);
+      expect(first.watchBaselineJson).not.toBe("");
+      firstCtrl.abort("park");
+      await firstRun;
+
+      const resumed = new ProgrammaticJob({
+        toolName: "scheme_watch",
+        toolCallId: "persist-1",
+        argsJson: JSON.stringify(first.args),
+        periodChildAt: first.periodChildAt,
+        watchBaselineJson: first.watchBaselineJson,
+      });
+      await runWatch(
+        resumed,
+        host(() => ({ capabilities: [rowsCapability], config: { keyOf: () => "rows" } })),
+      );
+      expect(outcomeOf(resumed)).toEqual({ ok: true, value: ["[2]"] });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("re-evaluates on the period, parks without sealing, and cancel leaves a finished child", async () => {

@@ -50,6 +50,7 @@ import type { LicenseScope } from "./scope.js";
 import {
   buildSoftDenySections,
   identityTokens,
+  isAscii,
   parseSoftDenyVote,
   type SoftDenyCheck,
   type SoftDenyOutcome,
@@ -241,10 +242,13 @@ function literalOf(forms: readonly SchemeValue[]): "allow" | "deny" | undefined 
   return form.__name__ === "allow" || form.__name__ === "deny" ? form.__name__ : undefined;
 }
 
-/** The owner's `describe` for an MCP call, from the session's layers (a project file's words are not included). */
+/** The owner's `describe` and host-supplied context for a call (a project file's words are never included). */
 function ownerDescription(job: ToolCallJob): string | undefined {
-  if (job.authCluster !== "mcp") return undefined;
-  return ruleStampFor(job.authorizationLayers, job.callSubject).describe;
+  const ruleDesc =
+    job.authCluster === "mcp" ? ruleStampFor(job.authorizationLayers, job.callSubject).describe : undefined;
+  const hostDesc = job.hostDescription?.trim() || undefined;
+  const parts = [ruleDesc, hostDesc].filter((part): part is string => part !== undefined && part !== "");
+  return parts.length === 0 ? undefined : parts.join("\n");
 }
 
 function remainderPlan(scope: LicenseScope, job: ToolCallJob, attempt: number): ClassifierPlan {
@@ -311,12 +315,16 @@ function remainderPlan(scope: LicenseScope, job: ToolCallJob, attempt: number): 
     args: job.args,
     describe: ownerDescription(job),
   });
+  const ruleTokens =
+    job.authCluster === "mcp" ? (ruleStampFor(job.authorizationLayers, job.callSubject).identityTokens ?? []) : [];
+  const extraTokens = [...ruleTokens, ...job.hostIdentityTokens];
   const tokens = identityTokens({
     cluster,
     tool: job.name,
     args: job.args as Readonly<Record<string, unknown>> | null,
     votes,
     serverToolName: job instanceof MCPToolJob ? job.serverToolName : undefined,
+    extraTokens,
   });
   return {
     ...base,
@@ -332,6 +340,9 @@ function remainderPlan(scope: LicenseScope, job: ToolCallJob, attempt: number): 
         userMessages,
         agentAnswer,
         identityTokens: tokens,
+        hasAgentAnswer: sections.agentAnswerJson !== "",
+        toolNameOnlyTokens:
+          job.authCluster === "mcp" && extraTokens.length === 0 && tokens.every((token) => isAscii(token)),
         // Only a layer the human wrote may turn the quote check off.
         requireQuote: !(
           params.requireQuote === false &&
@@ -382,6 +393,7 @@ export async function runBypassJudge(
         job,
         connectionId: route.connection,
         completionModel: route.model,
+        purpose: "policy-bypass",
         complete: scope.complete,
       },
     });
@@ -431,8 +443,8 @@ export class ClassifierHandle {
         (this.job.policyResult === "ask" ? "workspace" : "outside");
       return [...args, kind];
     }
+    const describe = ownerDescription(this.job);
     if (cluster === "mcp") {
-      const describe = ownerDescription(this.job);
       if (describe === undefined) return args;
       // The program appends the second string under the operation: a labelled owner note, JSON-encoded.
       return [
@@ -440,9 +452,18 @@ export class ClassifierHandle {
         `${String(args[1])}\nOWNER NOTE (written by the policy owner, not the agent): ${JSON.stringify(describe)}`,
       ];
     }
+    if (cluster === "read" && describe !== undefined) {
+      return [args[0], `OWNER NOTE (written by the policy owner, not the agent): ${JSON.stringify(describe)}`];
+    }
     if (cluster === "bash") {
       const report = parseTirithEvidence(this.job.policyEvidenceJson);
-      if (report != null && tirithCoverage(report) === "incomplete") return [...args, "incomplete"];
+      const incomplete = report != null && tirithCoverage(report) === "incomplete";
+      if (describe !== undefined) {
+        const note = `OWNER NOTE (written by the policy owner, not the agent): ${JSON.stringify(describe)}`;
+        const withNote = args.length > 1 ? [args[0], `${String(args[1])}\n${note}`] : [args[0], note];
+        return incomplete ? [...withNote, "incomplete"] : withNote;
+      }
+      if (incomplete) return [...args, "incomplete"];
     }
     return args;
   }
@@ -549,6 +570,7 @@ export class ClassifierHandle {
                 job: this.job,
                 connectionId: plan.connection,
                 completionModel: plan.model,
+                purpose: plan.soft === undefined ? "policy-ask" : "policy-soft-deny",
                 complete: this.scope.complete,
               },
             });

@@ -1,8 +1,15 @@
 import { createHash } from "node:crypto";
 
+import { prompt } from "@inhuman.tools/harness-commons";
 import "@inhuman.tools/harness-model/session/register";
-import { RegisteredToolsSet, SessionTurn } from "@inhuman.tools/harness-model/session";
+import {
+  RegisteredToolsSet,
+  SessionSystemPrompt,
+  SessionTurn,
+  SystemToolJob,
+} from "@inhuman.tools/harness-model/session";
 import type { SerializedModelRow } from "@inhuman.tools/model";
+import { runInAction } from "mobx";
 import { onTestFinished, describe, expect, it } from "vitest";
 
 import type { SessionCommandHost } from "../../session/types.js";
@@ -682,7 +689,7 @@ describe("portable session lifecycle and durable effects", () => {
     });
   });
 
-  it("emits structured sessionRow, dirtyTurns, upsertedNodes, patchBatch, and effectRecords with O(delta) patches across sequential mutations", async () => {
+  it("emits structured sessionRow, dirtyTurns, upsertedNodes, and effectRecords with O(delta) nodes across sequential mutations", async () => {
     const committedCheckpoints: SessionCheckpoint[] = [];
     const tableStore = stored();
     const runtime = SessionRuntime.create("conversation", {
@@ -707,10 +714,6 @@ describe("portable session lifecycle and durable effects", () => {
     expect(cp0.sessionId).toBe("conversation");
     expect(cp0.fromRevision).toBe(0);
     expect(cp0.revision).toBeGreaterThanOrEqual(1);
-    expect(cp0.patchBatch.fromRevision).toBe(0);
-    expect(cp0.patchBatch.toRevision).toBe(cp0.revision);
-    const initialPatchCount = cp0.patchBatch.patches.length;
-    expect(initialPatchCount).toBeGreaterThan(0);
     expect(cp0.upsertedNodes.length).toBeGreaterThan(0);
     expect(cp0.sessionRow).toMatchObject({
       sessionId: "conversation",
@@ -729,23 +732,15 @@ describe("portable session lifecycle and durable effects", () => {
     const cp1 = committedCheckpoints[1];
     expect(cp1.fromRevision).toBe(cp0.revision);
     expect(cp1.revision).toBeGreaterThan(cp0.revision);
-    expect(cp1.patchBatch.fromRevision).toBe(cp0.revision);
-    expect(cp1.patchBatch.toRevision).toBe(cp1.revision);
-    // O(delta): only the dirty root node and patches from mutation-1, not initial subtree nodes
+    // O(delta): only the dirty root node from mutation-1, not initial subtree nodes
     expect(cp1.upsertedNodes).toHaveLength(1);
     expect(cp1.upsertedNodes[0]?.uuid).toBe(runtime.root.uuid);
-    expect(cp1.patchBatch.patches.length).toBeGreaterThan(0);
-    expect(cp1.patchBatch.patches.some((p) => p.nodeId === runtime.root.uuid && p.field === "kvs")).toBe(true);
 
     // Mutation 2: admission
     await runtime.admit(commands(runtime), { prompt: "first turn" });
     const cp2 = committedCheckpoints[committedCheckpoints.length - 1];
     expect(cp2.fromRevision).toBe(cp1.revision);
     expect(cp2.revision).toBeGreaterThan(cp1.revision);
-    expect(cp2.patchBatch.fromRevision).toBe(cp1.revision);
-    expect(cp2.patchBatch.toRevision).toBe(cp2.revision);
-    expect(cp2.patchBatch.patches.length).toBeGreaterThan(0);
-    expect(cp2.patchBatch.patches.some((p) => p.field === "kvs")).toBe(false);
     expect(cp2.sessionRow).toMatchObject({
       sessionId: "conversation",
       running: true,
@@ -804,4 +799,91 @@ it("distinguishes retry fingerprints from literal input and preserves Unicode in
   await expect(runtime.commitMutation("digest-test", text, () => {})).resolves.toMatchObject({
     sessionId: "conversation",
   });
+});
+
+it("checkpoint pendingApprovals includes human-resolved soft-deny leaves and judge-escalated asks while excluding blocks, pending judges, granted asks, and approved calls", () => {
+  const runtime = open();
+  const softDenyLeaf = new SystemToolJob({
+    toolCallId: "soft-deny-call",
+    name: "shell",
+    argsJson: JSON.stringify({ command: "rm -rf build" }),
+  });
+  const blockLeaf = new SystemToolJob({
+    toolCallId: "block-call",
+    name: "shell",
+    argsJson: JSON.stringify({ command: "cat .env" }),
+  });
+  const grantedAskLeaf = new SystemToolJob({
+    toolCallId: "granted-ask-call",
+    name: "write_file",
+    argsJson: JSON.stringify({ path: "src/b.ts", content: "ok" }),
+  });
+  const judgePendingLeaf = new SystemToolJob({
+    toolCallId: "judge-pending-call",
+    name: "write_file",
+    argsJson: JSON.stringify({ path: "src/c.ts", content: "ok" }),
+  });
+
+  runInAction(() => {
+    runtime.root.standingPermissionMode = "auto";
+    runtime.root.authorizationUserJson = JSON.stringify({
+      version: 2,
+      auto: {
+        default: {
+          "soft-deny": "human",
+          ask: { judge: {}, onDeny: "human", onFail: "human" },
+        },
+      },
+    });
+    runtime.root.head = new SessionTurn({
+      turnTail: new SessionSystemPrompt(),
+      prompt: prompt.user`delete build artifacts`,
+      queue: [softDenyLeaf, blockLeaf, grantedAskLeaf, judgePendingLeaf],
+    });
+    softDenyLeaf.stampPolicy("deny", "Destructive removal requires confirmation", null, {
+      classesJson: '["workspace-write"]',
+      votesJson: JSON.stringify([{ disposition: "deny", class: "workspace-write", ruleId: "soft-deny-rm" }]),
+    });
+    blockLeaf.stampPolicy("block", "Blocked secret access", null, {
+      classesJson: '["workspace-read"]',
+      votesJson: JSON.stringify([{ disposition: "block", class: "workspace-read", ruleId: "block-env" }]),
+    });
+    grantedAskLeaf.stampPolicy("ask", null, null, {
+      classesJson: '["workspace-write"]',
+      votesJson: JSON.stringify([{ disposition: "ask", class: "workspace-write", ruleId: "write" }]),
+      grantedBy: "grant-1",
+    });
+    judgePendingLeaf.stampPolicy("ask", null, null, {
+      classesJson: '["workspace-write"]',
+      votesJson: JSON.stringify([{ disposition: "ask", class: "workspace-write", ruleId: "write" }]),
+    });
+  });
+
+  // Only softDenyLeaf needs human input initially (judgePendingLeaf is still awaiting judge decision).
+  const initialApprovals = runtime.checkpoint().pendingApprovals;
+  expect(initialApprovals).toEqual([
+    expect.objectContaining({
+      approvalId: softDenyLeaf.uuid,
+      kind: "ask",
+      tool: "shell",
+    }),
+  ]);
+  const initialCreatedAt = initialApprovals[0]!.createdAtMs;
+
+  // Escalating judgePendingLeaf via classifierResult="deny" surfaces it in pendingApprovals while preserving softDenyLeaf createdAtMs.
+  runInAction(() => {
+    judgePendingLeaf.classifierResult = "deny";
+  });
+  const secondApprovals = runtime.checkpoint().pendingApprovals;
+  expect(secondApprovals.map((row) => row.approvalId).sort()).toEqual(
+    [judgePendingLeaf.uuid, softDenyLeaf.uuid].sort(),
+  );
+  expect(secondApprovals.find((row) => row.approvalId === softDenyLeaf.uuid)?.createdAtMs).toBe(initialCreatedAt);
+
+  runInAction(() => {
+    softDenyLeaf.humanApprove = true;
+    judgePendingLeaf.humanApprove = false;
+  });
+
+  expect(runtime.checkpoint().pendingApprovals).toEqual([]);
 });

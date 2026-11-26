@@ -1,5 +1,4 @@
 export {
-  bindBlobWriter,
   externalizePrior,
   externalizeText,
   runWithBlobWriter,
@@ -23,7 +22,7 @@ export {
   type WorkerSessionLoader,
 } from "./worker-log.js";
 export { ToolError } from "./tool-error.js";
-export { workerToolAllowed } from "./worker-tools.js";
+export { isToolAllowedInReadonly, workerToolAllowed } from "./worker-tools.js";
 export { isModelOriginContext, pluginCallContextOf } from "./plugin-context.js";
 export { cancelUnstartedTool } from "./approval/approved.js";
 export { distPolicySource, loadPolicySource } from "./approval/dist.js";

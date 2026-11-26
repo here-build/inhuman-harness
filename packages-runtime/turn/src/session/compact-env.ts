@@ -36,6 +36,7 @@ import {
 import { applyCallback, is_callable_value } from "@here.build/arrival/host-internals";
 import { arrivalLoaderCapability, type Loader } from "@here.build/arrival-modules";
 import { promptIsolatedCapability, type PromptComplete } from "@inhuman.tools/env-capability-module-prompt";
+import { invariant } from "@inhuman.tools/error-with-invariant";
 import { Job } from "@inhuman.tools/expectations";
 import {
   CompactJob,
@@ -48,7 +49,6 @@ import {
   TurnNotificationChunk,
   TurnSteerChunk,
 } from "@inhuman.tools/harness-model/session";
-import invariant from "tiny-invariant";
 import { z } from "zod";
 
 import {
@@ -444,6 +444,7 @@ export async function applyCompact(
                   job: opts.job,
                   connectionId,
                   completionModel: opts.completionModel ?? "",
+                  purpose: "compact",
                 }
               : {}),
           }),

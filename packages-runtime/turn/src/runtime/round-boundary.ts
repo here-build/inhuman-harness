@@ -12,13 +12,15 @@ import {
   TurnSteerChunk,
   jobTriggersReactLoop,
   jobContinuationOf,
+  ProgrammaticJob,
+  ToolCallJob,
   type CompletionJob,
   type ContinuationCandidate,
   type ContinuationKind,
   type IntentAssessment,
   type RoundDecision,
   type RoundGate,
-  type SessionRoot,
+  SessionRoot,
 } from "@inhuman.tools/harness-model/session";
 import { splitThink } from "@inhuman.tools/tool-call-normalize";
 
@@ -30,15 +32,28 @@ import {
 } from "./re-act-loop-intent-detected-trigger.js";
 import { CONTENT_FILTER_STOP, maxRoundsMessage, roundCapReached } from "./round-stop.js";
 import type { TurnIteratorHost } from "./turn-iterator.js";
+import { selectCompletionTools } from "../context/tools.js";
 import { joinSystemNotes } from "../session/side-channel-reminder.js";
+
+const THOUGHT_CONTINUE_ANSWER_ONLY_NOTE = prompt.system`You stopped after reasoning and produced no answer. Continue: answer the user.`;
 
 const REPAIR_ATTEMPTS = 4;
 const THOUGHT_ATTEMPTS = THOUGHT_WITHOUT_ANSWER_STREAK_MAX;
 const INTENT_ATTEMPTS = RE_ACT_LOOP_INTENT_DETECTED_TRIGGER_STREAK_MAX;
 
-/** Only an actual successful work receipt resets repair budgets. Rejected calls are not progress. */
+/**
+ * Only an actual successful work receipt resets repair budgets. Rejected calls are not progress.
+ * A program bag seals `ok: false` when any inner form fails, even if other inner calls succeeded;
+ * those successful inner receipts are real progress and must count, or mixed programs silently
+ * accumulate the observation budget. Auxiliary receipts (inner or top-level) never count.
+ */
 function madeProgress(job: CompletionJob): boolean {
-  return job.responseWork.some((work) => jobTriggersReactLoop(work) && work.outcomeSnap?.ok === true);
+  const succeeded = (work: ToolCallJob | ProgrammaticJob): boolean =>
+    (jobTriggersReactLoop(work) && work.outcomeSnap?.ok === true) ||
+    work.children.some(
+      (child) => (child instanceof ToolCallJob || child instanceof ProgrammaticJob) && succeeded(child),
+    );
+  return job.responseWork.some(succeeded);
 }
 
 function attempts(turn: SessionTurn, boundary: ReACTChunk, kind: ContinuationKind): number {
@@ -165,9 +180,14 @@ export async function assessBoundary(
     }
   }
   candidates.push(...liveCandidates(turn, host));
-  // A judge is needed only when no cheaper trigger already authorizes the next invocation.
+  // A judge is needed only when tools exist and no cheaper trigger already authorizes the next invocation.
+  const hasCallableTools =
+    completion != null &&
+    completion.document?.root instanceof SessionRoot &&
+    selectCompletionTools(completion).length > 0;
   const preliminary = decideRound(candidates, gate);
   if (
+    hasCallableTools &&
     completion != null &&
     gate == null &&
     preliminary.kind !== "advance" &&
@@ -216,7 +236,14 @@ export function boundaryNote(turn: SessionTurn, boundary: ReACTChunk | null, hos
   const kinds = new Set(boundary?.decision?.causes.map((cause) => cause.kind));
   const notes = [];
   if (kinds.has("length-repair")) notes.push(LENGTH_CONTINUE_NOTE);
-  if (kinds.has("thought-repair")) notes.push(THOUGHT_CONTINUE_NOTE);
+  if (kinds.has("thought-repair")) {
+    const completion = boundary?.source?.expectation;
+    const hasTools =
+      completion != null &&
+      completion.document?.root instanceof SessionRoot &&
+      selectCompletionTools(completion).length > 0;
+    notes.push(hasTools ? THOUGHT_CONTINUE_NOTE : THOUGHT_CONTINUE_ANSWER_ONLY_NOTE);
+  }
   if (kinds.has("intent")) notes.push(RE_ACT_LOOP_INTENT_DETECTED_TRIGGER_NOTE);
   if (kinds.has("auxiliary-repair") && boundary?.source != null) {
     const sources = new Set(

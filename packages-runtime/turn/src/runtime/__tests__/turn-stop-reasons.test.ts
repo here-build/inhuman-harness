@@ -2,6 +2,7 @@ import { ReACTChunk, ResponseCall, responseCall, TurnNotificationChunk } from "@
 import { describe, expect, it } from "vitest";
 
 import { historyBehind } from "../../context/index.js";
+import { catalogOf } from "../../tool-catalog/bindings.js";
 import { LENGTH_CONTINUE_NOTE } from "../re-act-loop-intent-detected-trigger.js";
 import { maxRoundsMessage } from "../round-stop.js";
 import type { TurnIteratorHost } from "../turn-iterator.js";
@@ -149,6 +150,24 @@ describe("provider stop reasons", () => {
     );
     await f.run();
     expect(f.completions()).toHaveLength(2);
+  });
+
+  it("skips continuation judge and avoids tool prompt wording when session has zero callable tools", async () => {
+    const f = turnFixture(
+      (c) => void (c.responseThought = "hmm"),
+      (c) => void (c.responseText = "Plain answer without tools."),
+    );
+    catalogOf(f.session)?.replacePack([]);
+    f.host.classifyIntent.mockResolvedValue({
+      verdict: null,
+      status: "failed",
+      detail: "Judge offline",
+    });
+    await f.run();
+    expect(f.host.classifyIntent).not.toHaveBeenCalled();
+    expect(f.completions()).toHaveLength(2);
+    expect(f.completions()[1]?.expectation.systemNote).not.toContain("call a tool");
+    expect(stopKind(f.turn)).toBe("no-trigger");
   });
 
   it("surfaces a content-filtered response as its own stop, not an empty answer", async () => {

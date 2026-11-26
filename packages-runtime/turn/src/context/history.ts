@@ -6,6 +6,7 @@
  * earlier item leaves behind is decided by the recorded retention facts
  * (R1 turn policy, R2 job rule, R3 clock) — see `./retention`.
  */
+import { invariant } from "@inhuman.tools/error-with-invariant";
 import {
   CallJob,
   AgentCallJob,
@@ -31,7 +32,6 @@ import {
   TurnSteerChunk,
   type UserVisualIdentity,
 } from "@inhuman.tools/harness-model/session";
-import invariant from "tiny-invariant";
 
 import { usesGenericSilentProjection } from "./delivery.js";
 import {

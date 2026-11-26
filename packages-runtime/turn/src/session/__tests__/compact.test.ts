@@ -13,10 +13,10 @@ import {
 } from "@inhuman.tools/harness-model";
 import { describe, expect, it, vi } from "vitest";
 
+import { sessionOf } from "./fixtures.js";
 import { Transcript } from "../../context/index.js";
 import { createModuleBundle } from "../../resources/index.js";
 import { applyCompact, loadCompactProgram, runCompactJob } from "../index.js";
-import { sessionOf } from "./fixtures.js";
 
 const KEEP_FIRST = `
 (define (compact compact-transcript full-transcript)
@@ -292,6 +292,7 @@ describe("compaction actor", () => {
           (child) =>
             child instanceof CompletionJob &&
             child.expectation.completionMode === "isolated" &&
+            child.expectation.purpose === "compact" &&
             !child.expectation.isDone,
         ),
       ).toBe(true),

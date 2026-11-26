@@ -6,7 +6,6 @@
   "exclude": [
     "dist",
     "node_modules",
-    "src/policy-processor/__research__",
     "**/__tests__",
     "**/*.test.ts"
   ]

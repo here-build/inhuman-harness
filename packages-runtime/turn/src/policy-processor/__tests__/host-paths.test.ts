@@ -11,6 +11,7 @@ import { bindPolicy, reasonableDefaultsSource } from "@inhuman.tools/policy/floo
 import { when } from "mobx";
 import { describe, expect, it } from "vitest";
 
+import { createLocalFsWorkspaceEnv } from "../../tool-runtime/workspace-env.js";
 import { resolvedWorkspacePath } from "../real-path.js";
 import { selfProtectedRoots, withSelfProtection } from "../self-protect.js";
 import { read, TIMEOUT, write } from "./_helpers/jobs.js";
@@ -33,12 +34,14 @@ function fixture(): string {
 }
 
 describe("resolvedWorkspacePath", () => {
-  it("spells the real target against the real root", async () => {
+  it("spells the real target against the real root when local WorkspaceEnvPort is bound", async () => {
     const root = fixture();
-    expect(await resolvedWorkspacePath(root, "notes.txt")).toBe(".env");
-    expect(await resolvedWorkspacePath(root, "linked-hooks/pre-commit")).toBe(".git/hooks/pre-commit");
-    expect(await resolvedWorkspacePath(root, "plain.txt")).toBeUndefined();
-    expect(await resolvedWorkspacePath(root, "not/yet/there.txt")).toBeUndefined();
+    const env = createLocalFsWorkspaceEnv(root);
+    expect(await resolvedWorkspacePath(root, "notes.txt")).toBeUndefined();
+    expect(await resolvedWorkspacePath(root, "notes.txt", env)).toBe(".env");
+    expect(await resolvedWorkspacePath(root, "linked-hooks/pre-commit", env)).toBe(".git/hooks/pre-commit");
+    expect(await resolvedWorkspacePath(root, "plain.txt", env)).toBeUndefined();
+    expect(await resolvedWorkspacePath(root, "not/yet/there.txt", env)).toBeUndefined();
   });
 });
 

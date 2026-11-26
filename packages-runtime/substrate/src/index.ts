@@ -13,7 +13,14 @@ export {
 } from "./doors.js";
 export { FutilityTracker } from "./futility.js";
 export { DEFAULT_OBSERVATION_MAX_TOTAL_CHARS } from "./render-observation.js";
-export { createDoorsRunner, type DoorsRunner } from "./runner.js";
+export {
+  createDoorsRunner,
+  type DoorsRunner,
+  type DoorsRunnerOptions,
+  type RunInput,
+  type RunResult,
+} from "./runner.js";
+export type { AsyncSessionStore } from "./session-store.js";
 export { KWARGS_STRATEGIES } from "./strategies.js";
 export {
   type JsonSchemaProperty,

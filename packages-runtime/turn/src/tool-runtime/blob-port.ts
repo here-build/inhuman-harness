@@ -26,19 +26,13 @@ export type TextStamp =
 
 const TEXT_MIME = "text/plain";
 
-let writer: BlobWriter | null = null;
 const writerContext = new AsyncLocalStorage<BlobWriter>();
 
 function activeWriter(): BlobWriter | null {
-  return writerContext.getStore() ?? writer;
+  return writerContext.getStore() ?? null;
 }
 
-/** The host that owns the bucket binds it once at boot. `null` unbinds. */
-export function bindBlobWriter(write: BlobWriter | null): void {
-  writer = write;
-}
-
-/** Binds a blob writer scoped to the current async execution context (used by multi-kernel hosts). */
+/** Binds a blob writer scoped to the current async execution context. */
 export function runWithBlobWriter<T>(write: BlobWriter, fn: () => T): T {
   return writerContext.run(write, fn);
 }

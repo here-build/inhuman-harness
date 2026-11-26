@@ -1,17 +1,16 @@
 import { createHash } from "node:crypto";
 
-import { rowPairId, type SessionPatchBatch } from "@inhuman.tools/harness-contract";
+import { AsyncDisposableClass } from "@inhuman.tools/harness-commons";
+import { rowPairId } from "@inhuman.tools/harness-contract";
 import { resolvedTip, SessionDocument, SessionTurn, type SessionRoot } from "@inhuman.tools/harness-model/session";
-import { type ModelPatch } from "@inhuman.tools/model";
 import { computed, observable, runInAction, when } from "mobx";
 import { z } from "zod";
 
-import { glanceAskLine } from "./ask-line.js";
+import { collectPendingApprovals } from "./approvals.js";
 import {
   receiptCovers,
   SessionOwnershipError,
   SessionPersistenceError,
-  type NewPendingAskRow,
   type NewSessionEffectRow,
   type NewSessionRow,
   type NewSessionTurnRow,
@@ -37,13 +36,22 @@ import {
   admitCompact,
   admitTurn,
   cancelTurnCommand,
+  continueTurn,
   drainPromptQueue,
+  enqueuePrompt,
+  removeQueuedCommand,
   retryTurn,
   rewindTurn,
+  startTurn,
+  steerQueuedCommand,
+  steerRunningTurn,
   type CancelTurnArgs,
+  type CommandOkResult,
   type CompactAdmitResult,
+  type QueueEnqueueResult,
   type RewindResult,
   type TurnAdmitResult,
+  type TurnStartResult,
 } from "../session/commands.js";
 import type { SessionCommandHost } from "../session/types.js";
 
@@ -61,7 +69,14 @@ const bindings = new WeakMap<SessionDocument, Binding>();
 
 const commandResultSchema = z.union([
   z.object({ ok: z.literal(true), action: z.enum(["noop", "mint", "steer", "queue", "continue"]) }),
-  z.object({ ok: z.literal(false), reason: z.string(), invalid: z.boolean().optional() }),
+  z.object({ ok: z.literal(true), turnId: z.string() }),
+  z.object({
+    ok: z.literal(false),
+    reason: z.string(),
+    invalid: z.boolean().optional(),
+    conflict: z.boolean().optional(),
+    notFound: z.boolean().optional(),
+  }),
 ]);
 const commandRecordSchema = z.union([
   z.object({ input: z.string(), result: commandResultSchema }),
@@ -145,7 +160,7 @@ function hydrateSessionEffectsMeta(session: SessionDocument, effectRecords: read
   }
 }
 
-export class SessionRuntime implements AsyncDisposable {
+export class SessionRuntime extends AsyncDisposableClass {
   readonly session: SessionDocument;
   readonly incarnation = crypto.randomUUID();
   readonly #durability: SessionDurability;
@@ -154,8 +169,8 @@ export class SessionRuntime implements AsyncDisposable {
   readonly #operations = new Map<string, { readonly input: string; readonly run: Promise<SessionEffectOutcome> }>();
   readonly #runs = new Map<SessionTurn, AbortController>();
   readonly #stops: Array<() => void> = [];
-  readonly #accumulatedPatches: Array<{ patch: ModelPatch; revision: number }> = [];
-  readonly #dirtyNodeIds = new Set<string>();
+  readonly #dirtyNodeRevisions = new Map<string, number>();
+  readonly #approvalCreatedAt = new Map<string, number>();
   #pendingEffectRecords: NewSessionEffectRow[] = [];
   #revision = 0;
   #lastCommittedRevision = 0;
@@ -166,6 +181,7 @@ export class SessionRuntime implements AsyncDisposable {
   @observable accessor #holds = 0;
 
   constructor(session: SessionDocument, durability: SessionDurability) {
+    super();
     this.session = session;
     this.#durability = durability;
     if (session.isDestroyed) throw new Error("cannot bind a destroyed session document");
@@ -181,8 +197,7 @@ export class SessionRuntime implements AsyncDisposable {
     const patchDisposer = session.onPatch((batch) => {
       this.#revision = batch.revision;
       for (const patch of batch.patches) {
-        this.#accumulatedPatches.push({ patch, revision: batch.revision });
-        this.#dirtyNodeIds.add(patch.nodeId);
+        this.#dirtyNodeRevisions.set(patch.nodeId, batch.revision);
       }
     });
     this.#stops.push(patchDisposer);
@@ -280,7 +295,7 @@ export class SessionRuntime implements AsyncDisposable {
     if (this.root.head instanceof SessionTurn) {
       turnsToInclude.set(this.root.head.uuid, this.root.head);
     }
-    for (const turnId of this.#dirtyNodeIds) {
+    for (const turnId of this.#dirtyNodeRevisions.keys()) {
       const node = this.session.getNode(turnId);
       if (node instanceof SessionTurn) {
         turnsToInclude.set(node.uuid, node);
@@ -302,49 +317,21 @@ export class SessionRuntime implements AsyncDisposable {
       dirtyTurns.push(serializeTurnRow(this.root.sessionId, turn, computeTurnOrdinal(turn)));
     }
 
-    const pendingAsks: NewPendingAskRow[] = [];
-    for (const workItem of this.root.work) {
-      if (!(workItem instanceof SessionTurn)) continue;
-      for (const job of workItem.approvalLeaves) {
-        if (!job.completed && !job.cancelled) {
-          const isAck = job.ackState === "pending";
-          const isAsk = job.policyResult === "ask" && job.humanApprove == null;
-          if (isAck || isAsk) {
-            pendingAsks.push({
-              jobId: job.uuid,
-              sessionId: this.root.sessionId,
-              turnId: workItem.uuid,
-              kind: isAck ? "ack" : "ask",
-              object: glanceAskLine(job) || (job as { name?: string }).name || job.constructor.name,
-              summary: job.policyMessage ?? glanceAskLine(job) ?? "",
-              createdAtMs: Date.now(),
-            });
-          }
-        }
-      }
+    const now = Date.now();
+    const pendingApprovals = collectPendingApprovals(this.root, {
+      now,
+      previousCreatedAt: this.#approvalCreatedAt,
+    });
+    this.#approvalCreatedAt.clear();
+    for (const row of pendingApprovals) {
+      this.#approvalCreatedAt.set(row.approvalId, row.createdAtMs);
     }
 
     const sessionRow: Partial<NewSessionRow> = {
       sessionId: this.root.sessionId,
       ...sessionColumns(this.root),
       revision: this.#revision,
-      lastActiveAtMs: Date.now(),
-    };
-
-    const patches: SessionPatchBatch["patches"] = this.#accumulatedPatches.map((item) => {
-      if (item.patch.op === "splice") {
-        return { ...item.patch, items: [...item.patch.items] };
-      }
-      return item.patch;
-    });
-
-    const patchBatch: SessionPatchBatch = {
-      sessionId: this.root.sessionId,
-      fromRevision: this.#lastCommittedRevision,
-      toRevision: this.#revision,
-      patches,
-      incarnation: this.incarnation,
-      createdAtMs: Date.now(),
+      lastActiveAtMs: now,
     };
 
     return {
@@ -357,8 +344,7 @@ export class SessionRuntime implements AsyncDisposable {
       deletedNodeIds: nodeDelta.deletes,
       sessionRow,
       dirtyTurns,
-      pendingAsks,
-      patchBatch,
+      pendingApprovals,
       effectRecords: this.#pendingEffectRecords.map((record) =>
         record.revision <= this.#lastCommittedRevision ? { ...record, revision: this.#revision } : record,
       ),
@@ -395,14 +381,11 @@ export class SessionRuntime implements AsyncDisposable {
         upserts: checkpoint.upsertedNodes,
         deletes: checkpoint.deletedNodeIds,
       });
-      this.#accumulatedPatches.splice(
-        0,
-        !this.#accumulatedPatches.some((item) => item.revision > receipt.revision)
-          ? this.#accumulatedPatches.length
-          : this.#accumulatedPatches.findIndex((item) => item.revision > receipt.revision),
-      );
-      this.#dirtyNodeIds.clear();
-      for (const { patch } of this.#accumulatedPatches) this.#dirtyNodeIds.add(patch.nodeId);
+      for (const [nodeId, rev] of this.#dirtyNodeRevisions) {
+        if (rev <= receipt.revision) {
+          this.#dirtyNodeRevisions.delete(nodeId);
+        }
+      }
       this.#pendingEffectRecords = this.#pendingEffectRecords.filter((record) => record.revision > receipt.revision);
       if (this.#revision > checkpoint.revision) {
         checkpoint = this.checkpoint();
@@ -479,9 +462,49 @@ export class SessionRuntime implements AsyncDisposable {
   }
 
   admit(host: SessionCommandHost, args: Parameters<typeof admitTurn>[1], commandId?: string): Promise<TurnAdmitResult> {
+    const input = JSON.stringify({ prompt: args.prompt, kind: args.kind ?? null, visuals: args.visuals ?? [] });
+    return this.#idempotentCommand(host, input, commandId, () => admitTurn(host, args)) as Promise<TurnAdmitResult>;
+  }
+
+  startTurn(
+    host: SessionCommandHost,
+    args: Parameters<typeof startTurn>[1],
+    idempotencyKey?: string,
+  ): Promise<TurnStartResult> {
+    const input = JSON.stringify({ prompt: args.prompt, visuals: args.visuals ?? [] });
+    return this.#idempotentCommand(host, input, idempotencyKey, () =>
+      startTurn(host, args),
+    ) as Promise<TurnStartResult>;
+  }
+
+  steer(host: SessionCommandHost, args: Parameters<typeof steerRunningTurn>[1]): Promise<CommandOkResult> {
+    return this.#command(host, () => steerRunningTurn(host, args));
+  }
+
+  continueTurn(host: SessionCommandHost, args: Parameters<typeof continueTurn>[1]): Promise<CommandOkResult> {
+    return this.#command(host, () => continueTurn(host, args));
+  }
+
+  enqueue(host: SessionCommandHost, args: Parameters<typeof enqueuePrompt>[1]): Promise<QueueEnqueueResult> {
+    return this.#command(host, () => enqueuePrompt(host, args));
+  }
+
+  steerQueued(host: SessionCommandHost, args: Parameters<typeof steerQueuedCommand>[1]): Promise<CommandOkResult> {
+    return this.#command(host, () => steerQueuedCommand(host, args));
+  }
+
+  removeQueued(host: SessionCommandHost, args: Parameters<typeof removeQueuedCommand>[1]): Promise<CommandOkResult> {
+    return this.#command(host, () => removeQueuedCommand(host, args));
+  }
+
+  #idempotentCommand<T extends z.infer<typeof commandResultSchema>>(
+    host: SessionCommandHost,
+    input: string,
+    commandId: string | undefined,
+    apply: () => T,
+  ): Promise<T> {
     return this.#serialize(async () => {
       this.#assertHost(host);
-      const input = JSON.stringify({ prompt: args.prompt, kind: args.kind ?? null, visuals: args.visuals ?? [] });
       const commands = this.session.getMetaMap("harness:session-commands");
       const previous = commandId == null ? undefined : commands.get(commandId);
       const digest = inputDigest(input);
@@ -490,7 +513,7 @@ export class SessionRuntime implements AsyncDisposable {
         const matches = "inputHash" in saved ? saved.inputHash === digest : saved.input === input;
         if (!matches) throw new Error("command id was already used for different input");
         await this.flush();
-        return saved.result;
+        return saved.result as T;
       }
       while (this.#blocked !== null) {
         await this.flush();
@@ -499,9 +522,9 @@ export class SessionRuntime implements AsyncDisposable {
       runInAction(() => {
         this.#holds += 1;
       });
-      let result: TurnAdmitResult;
+      let result: T;
       try {
-        result = runInAction(() => admitTurn(host, args));
+        result = runInAction(apply);
         this.session.transact(() => {
           this.session.getMetaMap("harness:session-runtime").set("version", "2");
           if (commandId != null) {
@@ -587,8 +610,8 @@ export class SessionRuntime implements AsyncDisposable {
     });
   }
 
-  retry(host: SessionCommandHost): Promise<{ readonly ok: true }> {
-    return this.#command(host, () => retryTurn(host));
+  retry(host: SessionCommandHost, turnId?: string): Promise<CommandOkResult> {
+    return this.#command(host, () => retryTurn(host, turnId));
   }
 
   drain(host: SessionCommandHost): Promise<void> {
@@ -768,7 +791,7 @@ export class SessionRuntime implements AsyncDisposable {
     });
   }
 
-  async [Symbol.asyncDispose](): Promise<void> {
+  protected override async disposeAsync(): Promise<void> {
     this.park();
     this.#ownershipController.abort("disposed");
     for (const stop of this.#stops.splice(0)) stop();

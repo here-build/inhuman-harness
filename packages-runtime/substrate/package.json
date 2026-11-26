@@ -37,6 +37,14 @@
     "./unwrap-begin": {
       "types": "./dist/unwrap-begin.d.ts",
       "import": "./dist/unwrap-begin.js"
+    },
+    "./session-store": {
+      "types": "./dist/session-store.d.ts",
+      "import": "./dist/session-store.js"
+    },
+    "./display": {
+      "types": "./dist/display.d.ts",
+      "import": "./dist/display.js"
     }
   },
   "main": "./dist/index.js",

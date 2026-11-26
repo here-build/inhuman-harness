@@ -6,6 +6,17 @@ import { SessionRoot } from "@inhuman.tools/harness-model";
 import { bindPolicy, reasonableDefaultsSource, whichOnPath } from "@inhuman.tools/policy/floor";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { resolvedWorkspacePath } from "../../policy-processor/real-path.js";
+import { floorVerdict, withRealRoots } from "../../policy-processor/scope.js";
+import { withSelfProtection } from "../../policy-processor/self-protect.js";
+import {
+  bindWorkspaceEnv,
+  createVirtualWorkspaceEnv,
+  workspaceEnvOf,
+  type WorkspaceEnvPort,
+} from "../workspace-env.js";
+import { writeFileAdmitSnap } from "../write-admit.js";
+
 const fsSpies = vi.hoisted(() => ({
   existsSync: vi.fn(),
   readFileSync: vi.fn(),
@@ -47,17 +58,6 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     },
   };
 });
-
-import { resolvedWorkspacePath } from "../../policy-processor/real-path.js";
-import { floorVerdict, withRealRoots } from "../../policy-processor/scope.js";
-import { withSelfProtection } from "../../policy-processor/self-protect.js";
-import {
-  bindWorkspaceEnv,
-  createVirtualWorkspaceEnv,
-  workspaceEnvOf,
-  type WorkspaceEnvPort,
-} from "../workspace-env.js";
-import { writeFileAdmitSnap } from "../write-admit.js";
 
 describe("WorkspaceEnvPort inversion", () => {
   beforeEach(() => {
@@ -120,11 +120,7 @@ describe("WorkspaceEnvPort inversion", () => {
     expect(existingBlocked.priorContent).toBe("hello v1");
     expect(existingBlocked.refuse).toMatch(/exists/);
 
-    const existingAllowed = writeFileAdmitSnap(
-      root,
-      JSON.stringify({ path: "doc.md", overwriteExisting: true }),
-      env,
-    );
+    const existingAllowed = writeFileAdmitSnap(root, JSON.stringify({ path: "doc.md", overwriteExisting: true }), env);
     expect(existingAllowed).toEqual({ existed: true, priorContent: "hello v1", refuse: null });
 
     const fresh = writeFileAdmitSnap(root, JSON.stringify({ path: "new.md" }), env);

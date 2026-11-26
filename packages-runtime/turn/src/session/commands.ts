@@ -18,10 +18,12 @@ import {
   reactChunks,
   ReACTChunk,
   refreshSystemPrompt,
+  removeQueuedItem,
   resolvedTip,
   SessionSystemPrompt,
   SessionTurn,
   skillMatchesVerb,
+  steerQueuedItem,
   tapeCompletion,
   userVisualsJson,
   decideRound,
@@ -35,7 +37,13 @@ export type CommandFail = {
   readonly ok: false;
   readonly reason: string;
   readonly invalid?: boolean;
+  readonly conflict?: boolean;
+  readonly notFound?: boolean;
 };
+
+export type TurnStartResult = { readonly ok: true; readonly turnId: string } | CommandFail;
+export type CommandOkResult = { readonly ok: true } | CommandFail;
+export type QueueEnqueueResult = { readonly ok: true; readonly itemId: string } | CommandFail;
 
 export type TurnAdmitResult =
   | {
@@ -242,15 +250,146 @@ export function rewindTurn(host: SessionCommandHost, turnId: string): RewindResu
   return { ok: true, turnId: loaded.uuid };
 }
 
-export function retryTurn(host: SessionCommandHost): { readonly ok: true } {
-  const turn = host.session.findRunningTurn();
-  if (turn != null) {
-    const live = reactChunks(turn)
+export function startTurn(
+  host: SessionCommandHost,
+  args: { readonly prompt: string; readonly visuals?: readonly UserVisualIdentity[] },
+): TurnStartResult {
+  if (host.session.findRunningTurn() != null) {
+    return { ok: false, reason: "already-running", conflict: true };
+  }
+  const visuals = args.visuals ?? [];
+  const prompt = asUserPrompt(args.prompt.trim());
+  if (prompt === "" && visuals.length === 0) {
+    return { ok: false, reason: "prompt or visuals required", invalid: true };
+  }
+  if ((host.session.kvs.connection ?? "").trim() === "") {
+    return { ok: false, reason: "connection is required", invalid: true };
+  }
+  const turn = mintUserTurn(host, prompt, visuals);
+  return { ok: true, turnId: turn.uuid };
+}
+
+export function steerRunningTurn(
+  host: SessionCommandHost,
+  args: { readonly turnId: string; readonly prompt: string },
+): CommandOkResult {
+  const prompt = asUserPrompt(args.prompt.trim());
+  if (prompt === "") {
+    return { ok: false, reason: "prompt is required", invalid: true };
+  }
+  if ((host.session.kvs.connection ?? "").trim() === "") {
+    return { ok: false, reason: "connection is required", invalid: true };
+  }
+  const running = host.session.findRunningTurn();
+  if (running == null) {
+    return { ok: false, reason: "not-running", conflict: true };
+  }
+  if (running.uuid !== args.turnId) {
+    return { ok: false, reason: "turn-mismatch", conflict: true };
+  }
+  if (host.session.steerTurn !== running) {
+    return { ok: false, reason: "not-steerable", conflict: true };
+  }
+  const split = skillSplit(host, prompt);
+  admitSteer(host.session, split.prompt, running.uuid, split.derived);
+  host.log?.(`turn steer ${prompt}`);
+  return { ok: true };
+}
+
+export function continueTurn(host: SessionCommandHost, args: { readonly turnId: string }): CommandOkResult {
+  if (host.session.findRunningTurn() != null) {
+    return { ok: false, reason: "already-running", conflict: true };
+  }
+  if ((host.session.kvs.connection ?? "").trim() === "") {
+    return { ok: false, reason: "connection is required", invalid: true };
+  }
+  const head = host.session.head;
+  if (head?.uuid !== args.turnId) {
+    const existing = findTurnById(host.session, args.turnId) ?? host.loadTurn?.(args.turnId);
+    return existing != null
+      ? { ok: false, reason: "not-head", conflict: true }
+      : { ok: false, reason: "unknown-id", notFound: true };
+  }
+  if (!isAtTip(head, host.session.tip)) {
+    return { ok: false, reason: "off-tip", conflict: true };
+  }
+  if (!head.lastTurnIncomplete) {
+    return { ok: false, reason: "turn-complete", conflict: true };
+  }
+  mintContinueTurn(host, head);
+  return { ok: true };
+}
+
+export function enqueuePrompt(host: SessionCommandHost, args: { readonly prompt: string }): QueueEnqueueResult {
+  const prompt = asUserPrompt(args.prompt.trim());
+  if (prompt === "") {
+    return { ok: false, reason: "prompt is required", invalid: true };
+  }
+  if ((host.session.kvs.connection ?? "").trim() === "") {
+    return { ok: false, reason: "connection is required", invalid: true };
+  }
+  const split = skillSplit(host, prompt);
+  const runningId = host.session.findRunningTurn()?.uuid ?? "";
+  const row = admitQueue(host.session, split.prompt, runningId, split.derived);
+  host.log?.(`turn queue ${prompt}`);
+  return { ok: true, itemId: row.uuid };
+}
+
+export function steerQueuedCommand(
+  host: SessionCommandHost,
+  args: { readonly itemId: string; readonly targetTurnId: string },
+): CommandOkResult {
+  const running = host.session.findRunningTurn();
+  if (running == null || running.uuid !== args.targetTurnId || host.session.steerTurn !== running) {
+    return { ok: false, reason: "target-turn-not-steerable", conflict: true };
+  }
+  const item = steerQueuedItem(host.session, args.itemId);
+  if (item == null) {
+    return { ok: false, reason: "unknown-item", notFound: true };
+  }
+  return { ok: true };
+}
+
+export function removeQueuedCommand(host: SessionCommandHost, args: { readonly itemId: string }): CommandOkResult {
+  const item = removeQueuedItem(host.session, args.itemId);
+  if (item == null) {
+    return { ok: false, reason: "unknown-item", notFound: true };
+  }
+  return { ok: true };
+}
+
+export function retryTurn(host: SessionCommandHost, turnId?: string): CommandOkResult {
+  const running = host.session.findRunningTurn();
+  if (running != null) {
+    if (turnId !== undefined && running.uuid !== turnId) {
+      return { ok: false, reason: "other-turn-running", conflict: true };
+    }
+    const live = reactChunks(running)
       .map((chunk) => tapeCompletion(chunk))
       .filter((completion) => completion != null && completion.outcome == null);
     const completion = live.at(-1);
     if (completion != null) host.skipBackoff?.(completion);
+    host.log?.("turn/retry");
+    return { ok: true };
   }
+  if (turnId === undefined) {
+    host.log?.("turn/retry");
+    return { ok: true };
+  }
+  const head = host.session.head;
+  if (head?.uuid !== turnId) {
+    const existing = findTurnById(host.session, turnId) ?? host.loadTurn?.(turnId);
+    return existing != null
+      ? { ok: false, reason: "not-head", conflict: true }
+      : { ok: false, reason: "unknown-id", notFound: true };
+  }
+  if (!isAtTip(head, host.session.tip) || !head.lastTurnIncomplete) {
+    return { ok: false, reason: "not-retryable", conflict: true };
+  }
+  if ((host.session.kvs.connection ?? "").trim() === "") {
+    return { ok: false, reason: "connection is required", invalid: true };
+  }
+  mintContinueTurn(host, head);
   host.log?.("turn/retry");
   return { ok: true };
 }

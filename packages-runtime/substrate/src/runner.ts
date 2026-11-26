@@ -361,6 +361,9 @@ export function createDoorsRunner(options: DoorsRunnerOptions): DoorsRunner {
   let sessionHistory: SessionHistory | undefined;
   let contextRing: SerializableContextRing | undefined;
   let rosterSeeded = false;
+  let hydratePromise: Promise<void> | undefined;
+  let hydrated = false;
+
   function ensureRosterSeeded(knownToolNames: Iterable<string>): void {
     if (rosterSeeded) return;
     rosterSeeded = true;
@@ -369,7 +372,35 @@ export function createDoorsRunner(options: DoorsRunnerOptions): DoorsRunner {
     if (options.typeHints !== undefined) contextRing = createContextRing(names);
   }
 
+  async function ensureHydrated(): Promise<void> {
+    const store = options.sessionStore;
+    const id = options.sessionId;
+    if (hydrated || store == null || id == null || id === "") return;
+    hydratePromise ??= (async () => {
+      const saved = await store.get(id);
+      if (!hydrated && saved !== undefined) restoreSession(saved);
+      hydrated = true;
+    })().finally(() => {
+      hydratePromise = undefined;
+    });
+    await hydratePromise;
+  }
+
+  async function persistSession(): Promise<void> {
+    const store = options.sessionStore;
+    const id = options.sessionId;
+    if (store == null || id == null || id === "") return;
+    await store.set(id, exportSession());
+  }
+
   async function run(input: RunInput): Promise<RunResult> {
+    await ensureHydrated();
+    const result = await executeRun(input);
+    await persistSession();
+    return result;
+  }
+
+  async function executeRun(input: RunInput): Promise<RunResult> {
     ensureRosterSeeded(input.knownToolNames ?? input.tools.keys());
     const history = sessionHistory!;
 
@@ -746,6 +777,7 @@ export function createDoorsRunner(options: DoorsRunnerOptions): DoorsRunner {
     session.importState(parsed.doorSession);
     contextRing?.restoreEntries(parsed.contextRing);
     argsTracker.importState(parsed.argsFailures ?? { entries: [] });
+    hydrated = true;
   }
 
   return { run, exportSession, restoreSession };

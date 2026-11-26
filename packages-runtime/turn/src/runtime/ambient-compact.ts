@@ -100,6 +100,7 @@ async function runAmbientCompact(
       connectionId: opts.connectionId,
       model: opts.model,
       completionMode: "isolated",
+      purpose: "compact",
       reasoningEffort: "none",
       // The transcript prefix is the whole conversation again: past the inline limit it lives in the blob
       // bucket and the document keeps its head.

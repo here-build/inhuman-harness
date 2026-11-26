@@ -22,6 +22,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { AttachmentSink } from "../attachment-sink.js";
 import type { BoundTool } from "../bound-tool.js";
 import { createDoorsRunner } from "../runner.js";
+import type { AsyncSessionStore } from "../session-store.js";
 import { KWARGS_STRATEGIES } from "../strategies.js";
 
 const noopSink: AttachmentSink = {
@@ -249,5 +250,83 @@ describe("session blob — tolerance (forward-compatible format)", () => {
 
     const restored = makeRunner();
     expect(() => restored.restoreSession(json)).not.toThrow();
+  });
+});
+
+describe("session blob — AsyncSessionStore auto-hydrate and persist", () => {
+  function memoryStore(): AsyncSessionStore & {
+    readonly map: Map<string, string>;
+    getCalls: number;
+    setCalls: number;
+  } {
+    const map = new Map<string, string>();
+    return {
+      map,
+      getCalls: 0,
+      setCalls: 0,
+      async get(sessionId) {
+        this.getCalls += 1;
+        return map.get(sessionId);
+      },
+      async set(sessionId, value) {
+        this.setCalls += 1;
+        map.set(sessionId, value);
+      },
+      async delete(sessionId) {
+        map.delete(sessionId);
+      },
+    };
+  }
+
+  it("auto-persists on run() and auto-hydrates a second runner on its first run()", async () => {
+    const store = memoryStore();
+    const first = createDoorsRunner({
+      toolNaming: { toolName: "eval", argName: "expr" },
+      strategies: KWARGS_STRATEGIES,
+      attachmentSink: noopSink,
+      sessionStore: store,
+      sessionId: "s-auto",
+    });
+    const firstOut = await runProgram(first, "auto-store-first");
+    expect(firstOut).toContain(VERBOSE_LESSON);
+    expect(store.getCalls).toBe(1);
+    expect(store.setCalls).toBe(1);
+    expect(store.map.has("s-auto")).toBe(true);
+
+    const second = createDoorsRunner({
+      toolNaming: { toolName: "eval", argName: "expr" },
+      strategies: KWARGS_STRATEGIES,
+      attachmentSink: noopSink,
+      sessionStore: store,
+      sessionId: "s-auto",
+    });
+    const secondOut = await runProgram(second, "auto-store-second");
+    expect(secondOut).not.toContain(VERBOSE_LESSON);
+    expect(store.getCalls).toBe(2);
+    expect(store.setCalls).toBe(2);
+  });
+
+  it("manual restoreSession takes precedence and skips overwriting from stale sessionStore", async () => {
+    const store = memoryStore();
+    const freshRunner = makeRunner();
+    const emptyBlob = freshRunner.exportSession();
+
+    const taught = makeRunner();
+    await runProgram(taught, "manual-source");
+    const taughtBlob = taught.exportSession();
+    await store.set("s-manual", emptyBlob);
+
+    const target = createDoorsRunner({
+      toolNaming: { toolName: "eval", argName: "expr" },
+      strategies: KWARGS_STRATEGIES,
+      attachmentSink: noopSink,
+      sessionStore: store,
+      sessionId: "s-manual",
+    });
+    target.restoreSession(taughtBlob);
+    const out = await runProgram(target, "manual-after-restore");
+    expect(out).not.toContain(VERBOSE_LESSON);
+    expect(store.getCalls).toBe(0);
+    expect(store.setCalls).toBe(2);
   });
 });

@@ -53,6 +53,8 @@ export type PackToolMeta =
 
 export type CatalogEntry = {
   readonly wireName: string;
+  /** Alternate namespaced wireName used when a bare connection tool collides with a project pack tool. */
+  readonly fallbackWireName?: string;
   readonly description: string;
   readonly parameters: Record<string, unknown>;
   /** Catalog class: `read` | `write` | `effect` | `meta`. Missing / unknown → `effect`. */
