@@ -17,6 +17,22 @@ jobs:
   logic:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: kley
+          POSTGRES_PASSWORD: kley
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U kley -d postgres"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    env:
+      HARNESS_TEST_POSTGRES_URL: postgres://kley:kley@127.0.0.1:5432/postgres
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6 # version from package.json "packageManager"
@@ -28,6 +44,7 @@ jobs:
       # Logic runs two packages at a time: each vitest run
       # has its own workers, and more at once oversubscribes the 4-vCPU runner.
       - run: pnpm test:boundaries
+      - run: pnpm --filter @inhuman.tools/harness-web-app check:wasm
       - run: pnpm build
       - run: pnpm test:session-runtime
       - run: pnpm typecheck
@@ -46,6 +63,25 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm test:process
+
+  rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.99.1
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            packages/quickdraw/rust/target
+          key: rust-${{ runner.os }}-${{ hashFiles('packages/quickdraw/rust/Cargo.lock') }}
+      - run: cargo test --workspace --manifest-path packages/quickdraw/rust/Cargo.toml
+      - run: cargo run --manifest-path packages/quickdraw/rust/Cargo.toml -p irosashi --bin irosashi-corpus -- --verify
+      - run: cargo check --target wasm32-unknown-unknown --lib --manifest-path packages/quickdraw/rust/qd/Cargo.toml
 
   visual-scope:
     runs-on: ubuntu-latest
@@ -90,8 +126,8 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            packages/quickdraw/rust/qd/target
-          key: qd-${{ runner.os }}-${{ hashFiles('packages/quickdraw/rust/qd/Cargo.lock') }}
+            packages/quickdraw/rust/target
+          key: qd-${{ runner.os }}-${{ hashFiles('packages/quickdraw/rust/Cargo.lock') }}
       - run: cargo build --release --manifest-path packages/quickdraw/rust/qd/Cargo.toml
       - run: pnpm install --frozen-lockfile
       - name: Locate browser for computed appearance approvals

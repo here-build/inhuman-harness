@@ -23,6 +23,11 @@
     "test:process": {
       "dependsOn": ["build"],
       "outputs": []
+    },
+    "test:visual": {
+      "dependsOn": ["build"],
+      "cache": false,
+      "outputs": []
     }
   }
 }

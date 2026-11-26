@@ -38,9 +38,18 @@ function readJson(path) {
   return JSON.parse(readFileSync(path, "utf8"));
 }
 
+function workspaceForests() {
+  const text = readFileSync(join(ROOT, "pnpm-workspace.yaml"), "utf8");
+  return [...text.matchAll(/^\s*-\s+"([^"]+)"/gm)]
+    .map((m) => m[1])
+    .filter((glob) => glob.endsWith("/*"))
+    .map((glob) => glob.slice(0, -2))
+    .filter((forest) => forest !== "internal");
+}
+
 function productPackages() {
   const out = [];
-  for (const forest of ["packages", "surfaces", "plugins"]) {
+  for (const forest of workspaceForests()) {
     const parent = join(ROOT, forest);
     if (!existsSync(parent)) continue;
     for (const name of readdirSync(parent, { withFileTypes: true })) {
@@ -165,12 +174,6 @@ test("packed product files include bins, exports, and shipped assets", () => {
     assert.ok(cliPacked.includes(required), restFx.cli.packMissing);
   }
 
-  const hypervisor = byName.get(restFx.hypervisor.packageName);
-  if (hypervisor) {
-    for (const file of restFx.hypervisor.filesInclude) assert.ok(hypervisor.manifest.files.includes(file));
-    for (const key of restFx.hypervisor.exportPaths) assert.ok(hypervisor.manifest.exports[key]);
-  }
-
   const web = byName.get(webFx.packageName);
   if (web) {
     for (const key of webFx.exportPaths) assert.ok(web.manifest.exports[key]);
@@ -180,4 +183,62 @@ test("packed product files include bins, exports, and shipped assets", () => {
   if (openai) {
     for (const key of restFx.openai.exportPaths) assert.ok(openai.manifest.exports[key]);
   }
+});
+
+test("server and wire packages do not depend on rpc-local or @orpc/standard-server-peer", () => {
+  const byName = new Map(productPackages().map((pkg) => [pkg.manifest.name, pkg]));
+  const isolatedPackages = [
+    "@inhuman.tools/harness",
+    "@inhuman.tools/harness-contract",
+    "@inhuman.tools/harness-sdk",
+    "@inhuman.tools/harness-client",
+    "@inhuman.tools/harness-peer",
+    "@inhuman.tools/turn",
+  ];
+  for (const name of isolatedPackages) {
+    const pkg = byName.get(name);
+    assert.ok(pkg, `missing package ${name}`);
+    const runtimeDeps = {
+      ...pkg.manifest.dependencies,
+      ...pkg.manifest.optionalDependencies,
+      ...pkg.manifest.peerDependencies,
+    };
+    assert.equal(runtimeDeps["@inhuman.tools/rpc-local"], undefined, `${name} must not depend on @inhuman.tools/rpc-local`);
+    assert.equal(
+      runtimeDeps["@orpc/standard-server-peer"],
+      undefined,
+      `${name} must not depend on @orpc/standard-server-peer`,
+    );
+  }
+
+  const cli = byName.get("inhuman");
+  assert.ok(cli);
+  assert.ok(cli.manifest.dependencies?.["@inhuman.tools/rpc-local"], "inhuman must depend on @inhuman.tools/rpc-local");
+
+  const contractPkg = byName.get("@inhuman.tools/harness-contract");
+  assert.ok(contractPkg);
+  const contractPacked = packList(contractPkg.dir);
+  for (const file of contractPacked) {
+    assert.ok(!file.startsWith("dist/spec/") && file !== "dist/spec", `harness-contract leaked ${file}`);
+    assert.ok(!file.startsWith("src/spec/") && file !== "src/spec", `harness-contract leaked ${file}`);
+  }
+
+  const harnessPkg = byName.get("@inhuman.tools/harness");
+  assert.ok(harnessPkg);
+  const nonTestFiles = walkFiles(join(harnessPkg.dir, "src")).filter(
+    (file) => !file.includes(`${sep}__tests__${sep}`) && !file.includes(`${sep}__process__${sep}`),
+  );
+  const localImports = [];
+  for (const { file, spec } of specsOf(nonTestFiles)) {
+    if (spec === "@inhuman.tools/rpc-local" || spec.startsWith("@inhuman.tools/rpc-local/")) {
+      localImports.push(posix(relative(ROOT, file)));
+    }
+  }
+  for (const file of nonTestFiles) {
+    const text = readFileSync(file, "utf8");
+    if (/(?:import|require)\s*\(\s*["']@inhuman\.tools\/rpc-local/.test(text)) {
+      localImports.push(posix(relative(ROOT, file)));
+    }
+  }
+  assert.deepEqual(localImports, []);
 });

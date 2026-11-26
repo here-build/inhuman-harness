@@ -55,7 +55,7 @@ for (const target of targets) {
     { cwd: workspace, stdio: "inherit" },
   );
   if (built.status !== 0) process.exit(built.status ?? 1);
-  const from = join(workspace, "packages/quickdraw/rust/qd/target", target.rust, "release", "qd");
+  const from = join(workspace, "packages/quickdraw/rust/target", target.rust, "release", "qd");
   const to = join(workspace, "packages", target.dir, "qd");
   copyFileSync(from, to);
   chmodSync(to, 0o755);

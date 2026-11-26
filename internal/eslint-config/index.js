@@ -139,6 +139,11 @@ const baseConfig = [
               group: "internal",
               position: "before",
             },
+            {
+              pattern: "#*/**",
+              group: "internal",
+              position: "before",
+            },
           ],
           pathGroupsExcludedImportTypes: ["react", "react-dom"],
           distinctGroup: false,

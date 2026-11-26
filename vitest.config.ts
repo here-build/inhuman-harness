@@ -1,6 +1,8 @@
+import { fileURLToPath } from "node:url";
+
 import { defineConfig } from "vitest/config";
 
-import { vitestAliases } from "./packages/harness/scripts/src-alias.mjs";
+const harnessSrcRoot = fileURLToPath(new URL("./packages/harness/src", import.meta.url));
 
 // Logic gate only. Visual lives in __visual__, Large tests in __process__,
 // research in package research configs. Those directories are outside this
@@ -8,7 +10,7 @@ import { vitestAliases } from "./packages/harness/scripts/src-alias.mjs";
 // Per-package `pnpm test` is the CI entry. Harness logic is a directory
 // whitelist in packages/harness/vitest.config.ts.
 export default defineConfig({
-  resolve: { alias: vitestAliases() },
+  resolve: { alias: [{ find: /^#harness\/(.*)\.js$/, replacement: `${harnessSrcRoot}/$1` }] },
   test: {
     testTimeout: 30_000,
     hookTimeout: 30_000,

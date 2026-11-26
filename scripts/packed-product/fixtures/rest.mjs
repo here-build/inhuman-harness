@@ -1,4 +1,4 @@
-export const barrelForbidden = ["@inhuman.tools/harness-provider-", "@inhuman.tools/harness-hypervisor", "@/hypervisor"];
+export const barrelForbidden = ["@inhuman.tools/harness-provider-"];
 export const barrels = ["packages/harness-sdk/src/index.ts"];
 // Packages allowed to reach the core's test door. The TUI and the CLI import it from their tests only.
 export const compositionPackages = [
@@ -22,12 +22,6 @@ export const cli = {
   filesInclude: ["bin", "dist"],
   packedIncludes: ["bin/inhuman.mjs"],
   packMissing: "CLI pack missing bin/inhuman.mjs",
-};
-
-export const hypervisor = {
-  packageName: "@inhuman.tools/harness-hypervisor",
-  filesInclude: ["dist"],
-  exportPaths: ["."],
 };
 
 export const openai = {
