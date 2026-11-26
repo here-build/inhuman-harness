@@ -31,13 +31,48 @@ describe("promptCapability require", () => {
     expect(results.at(-1)).toBe(true);
   });
 
-  it("a run without ext/prompt cannot resolve .prompt", async () => {
+  it("a run without ext/prompt cannot resolve .prompt, even reusing a Loader after a prompt run", async () => {
+    const shared = files({ "unseen.prompt": HI });
+    const withPrompt = await exec(`(define greet (require "unseen.prompt")) (procedure? greet)`, {
+      capabilities: [promptProgramCapability],
+      config: { loader: shared, job: new ProgrammaticJob({ toolCallId: "j-shared", argsJson: "{}" }) },
+    });
+    expect(withPrompt.at(-1)).toBe(true);
     await expect(
       exec(`(require "unseen.prompt")`, {
         capabilities: [arrivalLoaderCapability],
-        config: { loader: files({ "unseen.prompt": HI }) },
+        config: { loader: shared },
       }),
     ).rejects.toThrow(/no-resolver|no resolver/i);
+  });
+
+  it("passes the real module path to dotprompt/parse instead of anonymous.prompt", async () => {
+    const nameless = dedent`
+      ---
+      model: test-model
+      ---
+      {{role "user"}}
+      Review {{evidence}}
+    `;
+    const bad = dedent`
+      ---
+      mode: broken
+      ---
+      {{role "user"}}
+      hi
+    `;
+    const job = new ProgrammaticJob({ toolCallId: "j-path", argsJson: "{}" });
+    const loader = files({ "agents/reviewer.prompt": nameless, "agents/bad.prompt": bad });
+    await exec(`(define greet (require "agents/reviewer.prompt"))`, {
+      capabilities: [promptProgramCapability],
+      config: { loader, job },
+    });
+    await expect(
+      exec(`(require "agents/bad.prompt")`, {
+        capabilities: [promptProgramCapability],
+        config: { loader, job },
+      }),
+    ).rejects.toThrow(/agents\/bad\.prompt/);
   });
 });
 

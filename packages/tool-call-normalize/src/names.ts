@@ -44,10 +44,11 @@ export function resolveName(
   }
 
   const tools = opts.tools;
+  const hasCatalog = tools !== undefined;
   const aliases = opts.nameAliases ?? {};
   const key = lookupKey(raw);
-  const requireKnown = opts.requireKnownTool ?? Boolean(tools && tools.length > 0);
-  const gateUnknown = opts.mode === "strict" || (Boolean(opts.recovered) && requireKnown && Boolean(tools?.length));
+  const requireKnown = opts.requireKnownTool ?? hasCatalog;
+  const gateUnknown = opts.mode === "strict" || (Boolean(opts.recovered) && requireKnown && hasCatalog);
 
   // Exact catalog short-circuit before alias
   if (tools?.some((t) => t.name === raw)) {
@@ -56,7 +57,7 @@ export function resolveName(
 
   const aliasHit = aliases[raw] ?? aliases[key];
   if (aliasHit) {
-    if (tools?.length) {
+    if (tools !== undefined) {
       if (tools.some((t) => t.name === aliasHit)) {
         return { ok: true, name: aliasHit, renamedFrom: raw };
       }
@@ -68,7 +69,7 @@ export function resolveName(
     return { ok: true, name: aliasHit, renamedFrom: raw };
   }
 
-  if (tools?.length) {
+  if (tools !== undefined) {
     const matches = tools.filter((t) => lookupKey(t.name) === key);
     if (matches.length === 1) {
       const name = matches[0]!.name;

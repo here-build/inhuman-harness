@@ -6,6 +6,8 @@
  * (and nested <parameter name="…">). Never invent on total failure — return null.
  */
 
+import { decodeXML } from "entities";
+
 export type ParseArgsResult = { ok: true; arguments: string } | { ok: false };
 
 function coerceScalar(raw: string): unknown {
@@ -65,7 +67,7 @@ export function tryParseFunctionArguments(raw: string): ParseArgsResult {
   while ((m = reEq.exec(s)) !== null) {
     matched = true;
     const key = m[1]!.trim();
-    const val = m[2] ?? "";
+    const val = decodeXML(m[2] ?? "");
     params[key] = coerceScalar(val);
   }
 
@@ -73,7 +75,7 @@ export function tryParseFunctionArguments(raw: string): ParseArgsResult {
   while ((m = reName.exec(s)) !== null) {
     matched = true;
     const key = m[1]!.trim();
-    const val = m[2] ?? "";
+    const val = decodeXML(m[2] ?? "");
     params[key] = coerceScalar(val);
   }
 
@@ -84,7 +86,7 @@ export function tryParseFunctionArguments(raw: string): ParseArgsResult {
       const key = m[1]!;
       if (/^(tool_call|function|tool|parameters|args)$/i.test(key)) continue;
       matched = true;
-      params[key] = coerceScalar(m[2] ?? "");
+      params[key] = coerceScalar(decodeXML(m[2] ?? ""));
     }
   }
 

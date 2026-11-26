@@ -128,7 +128,7 @@ export function* feedChannels(state: ChannelState, piece: string): Generator<Out
       // (a chunk boundary can otherwise land here mid fence-body-line).
       const fm = state.atLineStart ? matchFenceLine(line.trimEnd().replace(/\r$/, "")) : null;
       // emit the line (+ newline if present)
-      const chunk = nl < 0 ? line : `${line}\n`;
+      const chunk = nl === -1 ? line : `${line}\n`;
       const ev = paint(state, chunk);
       if (ev) yield ev;
       if (
@@ -141,7 +141,7 @@ export function* feedChannels(state: ChannelState, piece: string): Generator<Out
         state.fence = null;
       }
       buf = rest;
-      if (nl < 0) break;
+      if (nl === -1) break;
       continue;
     }
 

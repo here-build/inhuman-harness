@@ -3,8 +3,9 @@ import { existsSync, readFileSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
 
-import { parseChromeToolReference, parsePlaywrightReadme } from "./official.js";
+import { parseChromeToolReference, parseMcpToolsList, parsePlaywrightReadme } from "./official.js";
 import { fetchSmithery, fetchText, parseSmitheryCache } from "./smithery.js";
 import { TOOLKIT } from "./toolkit.js";
 import type { CalibratedServer, Calibration, RetrieveOptions, SmitheryDetail } from "./types.js";
@@ -138,8 +139,8 @@ export function assembleCalibration(
     asOf,
     purpose: "Calibration for an identity-scheme definition API. Not a unique-user census.",
     cut: {
-      toolkit: "harness dist FS + shell + scheme_repl",
-      official: "Playwright / Chrome DevTools READMEs when present next to the cache",
+      toolkit: "harness dist FS + shell + scheme_repl + tasks",
+      official: "MCP tools/list JSON or Playwright / Chrome DevTools READMEs when present next to the cache",
       smithery: `useCount ≥ ${USE_FLOOR}, 1–${TOOL_CAP} tools, not ${[...FARMS].toSorted().join(",")}`,
     },
     counts: {
@@ -155,16 +156,43 @@ export function assembleCalibration(
 
 export async function loadOfficial(docsDir: string): Promise<CalibratedServer[]> {
   const out: CalibratedServer[] = [];
+
+  const playwrightToolsPath = path.join(docsDir, "playwright.tools.json");
   const playwrightPath = path.join(docsDir, "playwright-readme.md");
+  let loadedPlaywright: CalibratedServer | undefined;
+  if (existsSync(playwrightToolsPath)) {
+    loadedPlaywright = parseMcpToolsList(
+      {
+        id: "playwright",
+        displayName: "Playwright Browser Automation",
+        description: "microsoft/playwright-mcp MCP tools/list.",
+      },
+      JSON.parse(await readFile(playwrightToolsPath, "utf8")) as unknown,
+    );
+  }
+  if (loadedPlaywright === undefined && existsSync(playwrightPath)) {
+    loadedPlaywright = parsePlaywrightReadme(await readFile(playwrightPath, "utf8"));
+  }
+  if (loadedPlaywright !== undefined) out.push(loadedPlaywright);
+
+  const chromeToolsPath = path.join(docsDir, "chrome-devtools.tools.json");
   const chromePath = path.join(docsDir, "chrome-tools.md");
-  if (existsSync(playwrightPath)) {
-    const rec = parsePlaywrightReadme(await readFile(playwrightPath, "utf8"));
-    if (rec !== undefined) out.push(rec);
+  let loadedChrome: CalibratedServer | undefined;
+  if (existsSync(chromeToolsPath)) {
+    loadedChrome = parseMcpToolsList(
+      {
+        id: "chrome-devtools",
+        displayName: "Chrome DevTools",
+        description: "ChromeDevTools/chrome-devtools-mcp MCP tools/list.",
+      },
+      JSON.parse(await readFile(chromeToolsPath, "utf8")) as unknown,
+    );
   }
-  if (existsSync(chromePath)) {
-    const rec = parseChromeToolReference(await readFile(chromePath, "utf8"));
-    if (rec !== undefined) out.push(rec);
+  if (loadedChrome === undefined && existsSync(chromePath)) {
+    loadedChrome = parseChromeToolReference(await readFile(chromePath, "utf8"));
   }
+  if (loadedChrome !== undefined) out.push(loadedChrome);
+
   return out;
 }
 
@@ -215,42 +243,45 @@ export class HelpRequested extends Error {
   }
 }
 
-export function parseArgv(argv: string[], defaults: DefaultPaths = defaultPaths()): RetrieveOptions {
-  const args = argv[0] === "retrieve" ? argv.slice(1) : [...argv];
-  let fetchFlag = false;
-  let cachePath = defaults.cachePath;
-  let outPath = defaults.outPath;
-  let docsDir = defaults.docsDir;
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    const next = (): string => {
-      i += 1;
-      if (i >= args.length) throw new Error(`${arg} needs a path`);
-      return args[i]!;
-    };
-    switch (arg) {
-      case "--fetch": {
-        fetchFlag = true;
-        break;
-      }
-      case "--cache": {
-        cachePath = next();
-        break;
-      }
-      case "--out": {
-        outPath = next();
-        break;
-      }
-      case "--docs-dir": {
-        docsDir = next();
-        break;
-      }
-      case "--help":
-      case "-h":
-        throw new HelpRequested();
-      default:
-        throw new Error(`unknown argument: ${arg}`);
-    }
+export function normalizeParseArgsError(error: unknown): Error {
+  const message = error instanceof Error ? error.message : String(error);
+  const unknownMatch = message.match(/Unknown option '([^']+)'/);
+  if (unknownMatch !== null) return new Error(`unknown argument: ${unknownMatch[1]}`);
+  const missingMatch = message.match(/Option '([^']+)' argument missing/);
+  if (missingMatch !== null) {
+    const flag = missingMatch[1]!.split(" ")[0];
+    return new Error(`${flag} needs a value`);
   }
-  return { fetch: fetchFlag, cachePath, outPath, docsDir };
+  return error instanceof Error ? error : new Error(message);
+}
+
+export function parseArgv(argv: string[], defaults: DefaultPaths = defaultPaths()): RetrieveOptions {
+  const raw = argv[0] === "retrieve" ? argv.slice(1) : [...argv];
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: raw,
+      strict: true,
+      allowPositionals: true,
+      options: {
+        fetch: { type: "boolean", default: false },
+        cache: { type: "string" },
+        out: { type: "string" },
+        "docs-dir": { type: "string" },
+        help: { type: "boolean", short: "h", default: false },
+      },
+    });
+  } catch (error) {
+    throw normalizeParseArgsError(error);
+  }
+  if (parsed.values.help) throw new HelpRequested();
+  if (parsed.positionals.length > 0) {
+    throw new Error(`unknown argument: ${parsed.positionals[0]}`);
+  }
+  return {
+    fetch: parsed.values.fetch,
+    cachePath: parsed.values.cache ?? defaults.cachePath,
+    outPath: parsed.values.out ?? defaults.outPath,
+    docsDir: parsed.values["docs-dir"] ?? defaults.docsDir,
+  };
 }

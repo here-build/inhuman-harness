@@ -20,6 +20,10 @@
   "browserslist": [
     "node >= 22"
   ],
+  "dependencies": {
+    "@inhuman.tools/project-instructions": "workspace:^",
+    "unbash": "4.0.12"
+  },
   "files": [
     "dist",
     "src",

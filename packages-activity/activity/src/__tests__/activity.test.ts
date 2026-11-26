@@ -24,7 +24,10 @@ describe("spokenResponseText", () => {
     ["<think>plan</think>", ""],
     ["<thinking>a\nb</thinking> done", "done"],
     ["<reasoning x='1'>a</reasoning>\n", ""],
-    ["<think>a</thinking> kept", "<think>a</thinking> kept"],
+    ["<think>a</thinking> kept", "kept"],
+    ["<think>drafting plan", ""],
+    ["hello <think>drafting", "hello"],
+    ["internal plan</think> final answer", "final answer"],
   ])("%j -> %j", (input, want) => {
     expect(spokenResponseText(input)).toBe(want);
   });

@@ -51,11 +51,6 @@ export function serializeNodeRow(node: Model, onRef?: (target: Model) => void): 
     childRecords: {},
   };
 
-  for (const col of meta.columns.values()) {
-    const value = fields[col.propertyKey];
-    row.columns[col.propertyKey] = col.codec ? col.codec.toDb(value) : value;
-  }
-
   for (const field of meta.stateFields.values()) {
     const value = fields[field.propertyKey];
     const key = field.propertyKey;

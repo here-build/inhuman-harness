@@ -15,9 +15,9 @@ import dedent from "dedent";
 import { describe, expect, it, beforeEach } from "vitest";
 
 import { ensureBuiltins } from "../index.js";
+import { buildLedger } from "./ledger.js";
 import { resetRegistryForTests } from "./reset-registry.js";
 import type { ToolDef } from "../types.js";
-import { buildLedger } from "./ledger.js";
 import { runStream } from "./stream-harness.js";
 
 const writeFile: ToolDef = {

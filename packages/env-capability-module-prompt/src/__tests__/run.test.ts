@@ -86,12 +86,14 @@ describe("dotprompt/run", () => {
           job,
           connectionId: "c1",
           completionModel: "from-cfg",
+          purpose: "policy-ask",
         },
       });
       const child = taped(job);
       expect(dispatched).toBe(1);
       expect(child).toBeInstanceOf(CompletionExpectation);
       expect(child!.outcome).toBe("successful");
+      expect(child!.purpose).toBe("policy-ask");
       expect(results.at(-1)).toMatchObject({ decision: "allow" });
     } finally {
       stop();
@@ -232,7 +234,7 @@ it("parents an omitted-spec ask on the program and returns the structured respon
       config: { loader: files({ "c.prompt": SRC }), job },
     });
     const call = job.children.find((child) => child instanceof AgentCallJob);
-    if (!(call instanceof AgentCallJob)) throw new Error("missing ask");
+    if (!(call instanceof AgentCallJob)) throw new TypeError("missing ask");
     expect(call.name).toBe("agent__ask");
     expect(call.voidLegal).toBe(false);
     expect(call).toBeInstanceOf(AgentCallJob);
@@ -282,7 +284,7 @@ it("puts the declared tool list on the ask, including an empty one", async () =>
         config: { loader: files({ "c.prompt": src }), job },
       });
       const call = job.children.find((child) => child instanceof AgentCallJob);
-      if (!(call instanceof AgentCallJob)) throw new Error("missing ask");
+      if (!(call instanceof AgentCallJob)) throw new TypeError("missing ask");
       // The call is a thenable. Returning it from async would adopt its result.
       return { call };
     } finally {
@@ -307,6 +309,83 @@ it("puts the declared tool list on the ask, including an empty one", async () =>
   `);
   expect(named.inheritCallerTools).toBe(false);
   expect(named.tools).toEqual(["read_file"]);
+});
+
+it("passes real file basename as faceName and forwards resolved model into AgentCallJob", async () => {
+  const runCase = async (path: string, src: string, callExpr: string, connectionId?: string) => {
+    const job = new ProgrammaticJob({ toolCallId: "j-model", argsJson: "{}" });
+    const stop = reaction(
+      () => [...job.children],
+      (children) => {
+        for (const child of children) {
+          if (!(child instanceof AgentCallJob) || child.completed) continue;
+          child.settleResult(new SuccessfulOutcome({ valueJson: '"ok"' }));
+        }
+      },
+    );
+    try {
+      await exec(callExpr, {
+        capabilities: [promptProgramCapability],
+        config: { loader: files({ [path]: src }), job, ...(connectionId === undefined ? {} : { connectionId }) },
+      });
+      const call = job.children.find((child) => child instanceof AgentCallJob);
+      if (!(call instanceof AgentCallJob)) throw new TypeError("missing ask");
+      return { faceName: call.faceName, model: call.argString("model"), args: call.args ?? {} };
+    } finally {
+      stop();
+    }
+  };
+
+  const fullRef = await runCase(
+    "agents/reviewer.prompt",
+    dedent`
+      ---
+      model: openai/gpt-5
+      ---
+      {{role "user"}}
+      hi
+    `,
+    `((require "agents/reviewer.prompt") "x")`,
+  );
+  expect(fullRef).toEqual({ faceName: "reviewer", model: "openai/gpt-5", args: { model: "openai/gpt-5" } });
+
+  const bareRef = await runCase(
+    "agents/bare.prompt",
+    dedent`
+      ---
+      model: gpt-5
+      ---
+      {{role "user"}}
+      hi
+    `,
+    `((require "agents/bare.prompt") "x")`,
+    "openai",
+  );
+  expect(bareRef).toEqual({ faceName: "bare", model: "openai/gpt-5", args: { model: "openai/gpt-5" } });
+
+  const metaOverride = await runCase(
+    "agents/meta.prompt",
+    dedent`
+      ---
+      model: openai/gpt-5
+      ---
+      {{role "user"}}
+      hi
+    `,
+    `((require "agents/meta.prompt") (dict :meta (dict :model "anthropic/claude")))`,
+  );
+  expect(metaOverride).toEqual({
+    faceName: "meta",
+    model: "anthropic/claude",
+    args: { model: "anthropic/claude" },
+  });
+
+  const omittedModel = await runCase(
+    "agents/nomodel.prompt",
+    '{{role "user"}}\nhi',
+    `((require "agents/nomodel.prompt") "x")`,
+  );
+  expect(omittedModel).toEqual({ faceName: "nomodel", model: "", args: {} });
 });
 
 it("persists ordered rendered roles and metadata without interpreting injected role markers", async () => {

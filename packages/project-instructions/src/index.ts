@@ -11,6 +11,8 @@ import { readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 
+import { findGitRoot } from "./git.js";
+
 const BYTE_CAP = 32 * 1024;
 
 const AGENTS_NAMES = ["AGENTS.override.md", "AGENTS.md"] as const;
@@ -110,13 +112,8 @@ function canonical(path: string): string {
 }
 
 function gitRoot(cwd: string): string | null {
-  let dir = cwd;
-  for (;;) {
-    if (existsAsFile(join(dir, ".git")) || isDirectory(join(dir, ".git"))) return canonical(dir);
-    const parent = dirname(dir);
-    if (parent === dir) return null;
-    dir = parent;
-  }
+  const root = findGitRoot(cwd);
+  return root == null ? null : canonical(root);
 }
 
 function existsAsFile(path: string): boolean {
@@ -127,10 +124,4 @@ function existsAsFile(path: string): boolean {
   }
 }
 
-function isDirectory(path: string): boolean {
-  try {
-    return statSync(path).isDirectory();
-  } catch {
-    return false;
-  }
-}
+export { gitDirOf, findGitRoot } from "./git.js";

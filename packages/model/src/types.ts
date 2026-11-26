@@ -4,41 +4,6 @@ declare global {
   }
 }
 
-export interface DrizzleTableLike<TSelect extends Record<string, any> = any> {
-  readonly $inferSelect: TSelect;
-}
-
-export interface DrizzleColumnLike<TData = any, TNotNull extends boolean = boolean> {
-  readonly name: string;
-  readonly notNull: boolean;
-  readonly dataType: string;
-  readonly columnType: string;
-  readonly primary: boolean;
-  readonly hasDefault: boolean;
-  readonly table: unknown;
-  readonly _: {
-    readonly data: TData;
-    readonly notNull: TNotNull;
-  };
-}
-
-export interface ColumnCodec<TDb, TModel = TDb> {
-  toModel(dbValue: TDb): TModel;
-  toDb(modelValue: TModel): TDb;
-}
-
-export interface ColumnMetadata {
-  readonly propertyKey: string;
-  readonly columnName: string;
-  readonly column: DrizzleColumnLike;
-  readonly notNull: boolean;
-  readonly dataType: string;
-  readonly columnType: string;
-  readonly primary: boolean;
-  readonly hasDefault: boolean;
-  readonly codec?: ColumnCodec<unknown, unknown>;
-}
-
 export type StateFieldKind = "scalar" | "ref" | "child" | "list" | "refList" | "childList" | "record" | "childRecord";
 
 export interface StateFieldMetadata {
@@ -48,31 +13,8 @@ export interface StateFieldMetadata {
 
 export interface ModelClassMetadata {
   readonly tag: string;
-  readonly table?: DrizzleTableLike;
-  readonly ignoredColumns: ReadonlySet<string>;
-  readonly columns: Map<string, ColumnMetadata>;
   readonly stateFields: Map<string, StateFieldMetadata>;
 }
-
-export type AssertModelMatchesTable<
-  TTable extends DrizzleTableLike,
-  TInstance,
-  TExcluded extends keyof TTable["$inferSelect"] = never,
-> = {
-  [K in Exclude<keyof TTable["$inferSelect"], TExcluded>]: K extends keyof TInstance
-    ? TTable["$inferSelect"][K] extends TInstance[K]
-      ? unknown
-      : {
-          readonly __error: "Property type does not match Drizzle column type";
-          readonly column: K;
-          readonly expected: TTable["$inferSelect"][K];
-          readonly actual: TInstance[K];
-        }
-    : {
-        readonly __error: "Missing Drizzle column on model class";
-        readonly column: K;
-      };
-};
 
 export type ModelPatch = (
   | {
@@ -152,20 +94,8 @@ export interface ModelNodeDelta {
   readonly reset?: boolean;
 }
 
-export interface ModelOptions<TIgnored extends readonly string[] = readonly string[]> {
-  readonly ignoredColumns?: TIgnored;
-}
-
 export type ClassLike =
   (abstract new (...args: any[]) => unknown) | { readonly prototype: unknown; readonly name: string };
 
 export type ModelConstructor<TModel = any> = new (...args: any[]) => TModel;
 export type AbstractModelConstructor<TModel = any> = abstract new (...args: any[]) => TModel;
-
-export type ColumnValue<TCol extends DrizzleColumnLike> = TCol extends {
-  _: { data: infer TData; notNull: infer TNotNull };
-}
-  ? TNotNull extends true
-    ? TData
-    : TData | null
-  : unknown;

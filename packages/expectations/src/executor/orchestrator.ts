@@ -1,6 +1,7 @@
 import { DefaultedMap } from "@here.build/collections";
+import { invariant } from "@inhuman.tools/error-with-invariant";
+import { DisposableClass } from "@inhuman.tools/harness-commons";
 import { action, autorun, comparer, computed, observable, type IReactionDisposer, reaction, toJS } from "mobx";
-import invariant from "tiny-invariant";
 
 import {
   acquireConnection,
@@ -49,8 +50,7 @@ export type JobConstructor<T extends Job = Job> = abstract new (...args: any[]) 
 export abstract class Orchestrator<
   K extends KernelDocument = KernelDocument,
   S extends SessionDocument = SessionDocument,
-> implements Disposable {
-  #disposed = false;
+> extends DisposableClass {
   #admissionStopped = false;
   readonly #activated = observable.box(false);
   readonly #disposeWork: () => void;
@@ -79,6 +79,7 @@ export abstract class Orchestrator<
     public readonly kernel: K,
     public readonly session: S,
   ) {
+    super();
     this.#mirrorDisposers.push(
       autorun(() => {
         if (!this.#activated.get() || !this.canApplyResults) return;
@@ -286,7 +287,7 @@ export abstract class Orchestrator<
   protected stampCrash(_job: Job, _phase: "license" | "body", _detail: string): void {}
 
   protected get canApplyResults(): boolean {
-    return !this.#disposed;
+    return !this.disposed;
   }
 
   /** In-flight claimed Jobs (handler has not `finally`'d). */
@@ -357,7 +358,7 @@ export abstract class Orchestrator<
             reaction(
               () => toJS(cls.offers),
               (offers) => {
-                if (!this.#disposed) spec.offers = offers;
+                if (!this.disposed) spec.offers = offers;
               },
               { equals: comparer.structural },
             ),
@@ -427,7 +428,7 @@ export abstract class Orchestrator<
    * park/dispose — those already stopped admission.
    */
   activate(): void {
-    if (this.#disposed || this.#admissionStopped) return;
+    if (this.disposed || this.#admissionStopped) return;
     action(() => {
       this.#activated.set(true);
     })();
@@ -446,9 +447,7 @@ export abstract class Orchestrator<
     for (const ac of this.#guardAbort.values()) ac.abort("park");
   }
 
-  [Symbol.dispose](): void {
-    if (this.#disposed) return;
-    this.#disposed = true;
+  protected override dispose(): void {
     this.stopAdmission();
     for (const ac of this.#jobAbort.values()) ac.abort();
     for (const ac of this.#guardAbort.values()) ac.abort();

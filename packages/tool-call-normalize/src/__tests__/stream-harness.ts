@@ -5,7 +5,7 @@
  * Collection drives createStreamSession.ingest/close — the live consumer path
  * (openai-compat-driver), not a test-only async wrapper.
  */
-import invariant from "tiny-invariant";
+import { invariant } from "@inhuman.tools/error-with-invariant";
 import { expect } from "vitest";
 
 import {

@@ -1,5 +1,10 @@
 #!/usr/bin/env node
 
+import { realpathSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+
 import {
   catalogPath,
   generateCatalog,
@@ -10,36 +15,26 @@ import {
   uncoveredSerializersFrom,
 } from "./catalog.js";
 import { renderTool, splitIdentity, type RenderKind } from "./render.js";
-import { defaultPaths, HelpRequested, parseArgv, retrieve } from "./retrieve.js";
+import { defaultPaths, HelpRequested, normalizeParseArgsError, parseArgv, retrieve } from "./retrieve.js";
+import { validateCatalogFile } from "./schema.js";
+
+export { catalogIndex, generateCatalog, installedCatalogDir, loadCatalogDir, loadCatalogDirSync } from "./catalog.js";
+export { fetchMcpServerTools, parseChromeToolReference, parseMcpToolsList, parsePlaywrightReadme } from "./official.js";
+export { defaultPaths, HelpRequested, parseArgv, retrieve } from "./retrieve.js";
 
 const USAGE = `pretty-mcp retrieve [--fetch] [--cache <path>] [--out <path>] [--docs-dir <path>]
 pretty-mcp generate [--calibration <path>] [--catalog <dir>]
 pretty-mcp uncovered [--calibration <path>] [--catalog <dir>] [--limit <n>] [--json] [--serializers]
+pretty-mcp validate [--catalog <dir>]
 pretty-mcp render --server <id> --tool <name> [--kind question|effect|result] [--line] [--args <json>] [--result <json>] [--catalog <dir>]
 
 retrieve   rebuild calibration.json from the Smithery cache
 generate   write per-server catalog files (schemas from calibration; keep templates)
 uncovered  list tools with empty question or effect (residual queue)
            --serializers lists identity-covered tools still missing a result template
+validate   verify all Mustache placeholders match opts / paintOpts schemas
 render     mustache → markdown
 `;
-
-function take(args: string[], flag: string): string | undefined {
-  const i = args.indexOf(flag);
-  if (i === -1) return undefined;
-  if (i + 1 >= args.length) throw new Error(`${flag} needs a value`);
-  const value = args[i + 1]!;
-  if (value.startsWith("--")) throw new Error(`${flag} needs a value`);
-  args.splice(i, 2);
-  return value;
-}
-
-function takeFlag(args: string[], flag: string): boolean {
-  const i = args.indexOf(flag);
-  if (i === -1) return false;
-  args.splice(i, 1);
-  return true;
-}
 
 function parseJsonObject(raw: string, label: string): Record<string, unknown> {
   const parsed: unknown = JSON.parse(raw);
@@ -49,30 +44,67 @@ function parseJsonObject(raw: string, label: string): Record<string, unknown> {
   return parsed as Record<string, unknown>;
 }
 
-function peel(argv: string[]): string[] {
-  return argv.length > 0 && argv[0] === "--" ? argv.slice(1) : argv;
+function peel(argv: readonly string[]): string[] {
+  return argv.length > 0 && argv[0] === "--" ? argv.slice(1) : [...argv];
 }
 
-async function runGenerate(argv: string[]): Promise<void> {
-  argv = peel(argv);
+function assertNoPositionals(positionals: readonly string[]): void {
+  if (positionals.length > 0) throw new Error(`unknown argument: ${positionals[0]}`);
+}
+
+export async function runGenerate(argv: readonly string[]): Promise<void> {
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: peel(argv),
+      strict: true,
+      allowPositionals: true,
+      options: {
+        calibration: { type: "string" },
+        catalog: { type: "string" },
+        help: { type: "boolean", short: "h", default: false },
+      },
+    });
+  } catch (error) {
+    throw normalizeParseArgsError(error);
+  }
+  if (parsed.values.help) throw new HelpRequested();
+  assertNoPositionals(parsed.positionals);
   const defaults = defaultPaths();
-  const calibrationPath = take(argv, "--calibration") ?? defaults.outPath;
-  const catalogDir = take(argv, "--catalog") ?? defaults.catalogDir;
-  if (argv.length > 0) throw new Error(`unknown argument: ${argv[0]}`);
+  const calibrationPath = parsed.values.calibration ?? defaults.outPath;
+  const catalogDir = parsed.values.catalog ?? defaults.catalogDir;
   const counts = await generateCatalog(await loadCalibration(calibrationPath), catalogDir);
   process.stderr.write(`${JSON.stringify(counts)}\n`);
   process.stderr.write(`catalog ${catalogDir}\n`);
 }
 
-async function runUncovered(argv: string[]): Promise<void> {
-  argv = peel(argv);
+export async function runUncovered(argv: readonly string[]): Promise<void> {
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: peel(argv),
+      strict: true,
+      allowPositionals: true,
+      options: {
+        calibration: { type: "string" },
+        catalog: { type: "string" },
+        limit: { type: "string" },
+        json: { type: "boolean", default: false },
+        serializers: { type: "boolean", default: false },
+        help: { type: "boolean", short: "h", default: false },
+      },
+    });
+  } catch (error) {
+    throw normalizeParseArgsError(error);
+  }
+  if (parsed.values.help) throw new HelpRequested();
+  assertNoPositionals(parsed.positionals);
   const defaults = defaultPaths();
-  const calibrationPath = take(argv, "--calibration") ?? defaults.outPath;
-  const catalogDir = take(argv, "--catalog") ?? defaults.catalogDir;
-  const limitRaw = take(argv, "--limit");
-  const asJson = takeFlag(argv, "--json");
-  const serializers = takeFlag(argv, "--serializers");
-  if (argv.length > 0) throw new Error(`unknown argument: ${argv[0]}`);
+  const calibrationPath = parsed.values.calibration ?? defaults.outPath;
+  const catalogDir = parsed.values.catalog ?? defaults.catalogDir;
+  const limitRaw = parsed.values.limit;
+  const asJson = parsed.values.json;
+  const serializers = parsed.values.serializers;
   const calibration = await loadCalibration(calibrationPath);
   const catalog = await loadCatalogDir(catalogDir);
   const all = serializers ? uncoveredSerializersFrom(calibration, catalog) : uncoveredFrom(calibration, catalog);
@@ -97,17 +129,67 @@ async function runUncovered(argv: string[]): Promise<void> {
   }
 }
 
-async function runRender(argv: string[]): Promise<void> {
-  argv = peel(argv);
+export async function runValidate(argv: readonly string[]): Promise<void> {
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: peel(argv),
+      strict: true,
+      allowPositionals: true,
+      options: {
+        catalog: { type: "string" },
+        help: { type: "boolean", short: "h", default: false },
+      },
+    });
+  } catch (error) {
+    throw normalizeParseArgsError(error);
+  }
+  if (parsed.values.help) throw new HelpRequested();
+  assertNoPositionals(parsed.positionals);
   const defaults = defaultPaths();
-  const catalogDir = take(argv, "--catalog") ?? defaults.catalogDir;
-  const server = take(argv, "--server");
-  const toolName = take(argv, "--tool");
-  const kindRaw = take(argv, "--kind") ?? "effect";
-  const lineOnly = takeFlag(argv, "--line");
-  const argsRaw = take(argv, "--args") ?? "{}";
-  const resultRaw = take(argv, "--result");
-  if (argv.length > 0) throw new Error(`unknown argument: ${argv[0]}`);
+  const catalogDir = parsed.values.catalog ?? defaults.catalogDir;
+  const catalog = await loadCatalogDir(catalogDir);
+  const errors: string[] = [];
+  for (const file of catalog.values()) {
+    errors.push(...validateCatalogFile(file));
+  }
+  if (errors.length > 0) {
+    throw new Error(errors.join("\n"));
+  }
+  process.stdout.write(`validated ${catalog.size} catalog files (0 errors)\n`);
+}
+
+export async function runRender(argv: readonly string[]): Promise<void> {
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: peel(argv),
+      strict: true,
+      allowPositionals: true,
+      options: {
+        catalog: { type: "string" },
+        server: { type: "string" },
+        tool: { type: "string" },
+        kind: { type: "string" },
+        line: { type: "boolean", default: false },
+        args: { type: "string" },
+        result: { type: "string" },
+        help: { type: "boolean", short: "h", default: false },
+      },
+    });
+  } catch (error) {
+    throw normalizeParseArgsError(error);
+  }
+  if (parsed.values.help) throw new HelpRequested();
+  assertNoPositionals(parsed.positionals);
+  const defaults = defaultPaths();
+  const catalogDir = parsed.values.catalog ?? defaults.catalogDir;
+  const server = parsed.values.server;
+  const toolName = parsed.values.tool;
+  const kindRaw = parsed.values.kind ?? "effect";
+  const lineOnly = parsed.values.line;
+  const argsRaw = parsed.values.args ?? "{}";
+  const resultRaw = parsed.values.result;
   if (server === undefined || toolName === undefined) throw new Error("--server and --tool are required");
   if (kindRaw !== "question" && kindRaw !== "effect" && kindRaw !== "result") {
     throw new Error("--kind must be question, effect, or result");
@@ -141,6 +223,10 @@ async function main(): Promise<void> {
       await runUncovered(argv.slice(1));
       return;
     }
+    if (command === "validate") {
+      await runValidate(argv.slice(1));
+      return;
+    }
     if (command === "render") {
       await runRender(argv.slice(1));
       return;
@@ -156,4 +242,17 @@ async function main(): Promise<void> {
   }
 }
 
-void main();
+function isDirectEntry(): boolean {
+  const arg = process.argv.at(1);
+  if (arg === undefined || arg === "") return false;
+  try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- comparing CLI entry path
+    return realpathSync(arg) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return path.resolve(arg) === fileURLToPath(import.meta.url);
+  }
+}
+
+if (isDirectEntry()) {
+  void main();
+}

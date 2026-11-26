@@ -4,8 +4,10 @@
  * state. This is not a per-action description like a shell tool's.
  *
  * The call is cheap because it forces no extra ReAct round when the model
- * also speaks. Pure TS: no runtime dependencies, no node: imports.
+ * also speaks. Pure TS: no node: imports.
  */
+
+import { splitThink } from "@inhuman.tools/tool-call-normalize";
 
 export const UPDATE_METADATA_TOOL_NAME = "update_metadata";
 export const CONTEXT_NEED_TOOL_NAME = "context_need";
@@ -160,7 +162,7 @@ export function normalizeMetadata(input: UpdateMetadataInput): { title: string; 
 
 /** Text a person would read: reasoning blocks stripped, trimmed. */
 export function spokenResponseText(text: string): string {
-  return text.replaceAll(/<\s*(think|thinking|reason|reasoning)\b[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, "").trim();
+  return splitThink(text).content.trim();
 }
 
 /** Side-channel calls that never earn a follow-up round on their own. */

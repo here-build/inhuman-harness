@@ -1,4 +1,3 @@
-export { auditModelClassOnce } from "./audit.js";
 export {
   FieldAwareness,
   ReactiveAwareness,
@@ -9,11 +8,10 @@ export {
   type PresenceEntry,
   type ShapeOfAwareness,
 } from "./awareness.js";
-export { column } from "./column.js";
 export { DocumentContainer } from "./container.js";
 export { model } from "./decorator-model.js";
-export { BrokenReferenceError, ReadOnlyDocumentError, SchemaAuditError } from "./errors.js";
-export { getModelByTag, getModelMetadata, getModelTag, resetModelRegistry } from "./metadata.js";
+export { BrokenReferenceError, ReadOnlyDocumentError } from "./errors.js";
+export { getModelByTag, getModelMetadata, getModelTag } from "./metadata.js";
 export { Model, type ModelContainerLink } from "./model.js";
 export {
   collectReachableNodes,
@@ -25,14 +23,9 @@ export {
 } from "./serialize.js";
 export { state } from "./state.js";
 export type {
-  AssertModelMatchesTable,
-  ColumnCodec,
-  ColumnMetadata,
-  ColumnValue,
   ModelClassMetadata,
   ModelConstructor,
   ModelNodeDelta,
-  ModelOptions,
   ModelPatch,
   ModelPatchBatch,
   SerializedDocument,

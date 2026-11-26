@@ -1,6 +1,6 @@
+import { invariant } from "@inhuman.tools/error-with-invariant";
 import { model, state, type ReactiveAwareness } from "@inhuman.tools/model";
 import { comparer, computed, observable, reaction, when } from "mobx";
-import invariant from "tiny-invariant";
 
 import { type EndCause, type ExpectationOutcome } from "../control.js";
 import { roleOf } from "../role.js";

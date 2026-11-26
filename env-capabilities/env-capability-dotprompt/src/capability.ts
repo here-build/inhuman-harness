@@ -3,30 +3,18 @@
  * The loader that serves `.prompt` files is the host's dependency, not this one's.
  */
 import { EnvCapability } from "@here.build/arrival";
-import { picoschema } from "dotprompt";
-import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 
-import { isPlainRecord, ParsedPrompt, reasoningEffortSchema } from "./parse.js";
+import {
+  isPlainRecord,
+  lowerPicoschema,
+  ParsedPrompt,
+  reasoningEffortSchema,
+  splitPromptFrontmatter,
+} from "./parse.js";
 
 const roleSection =
   /\{\{\s*role\s+["'](?<role>[a-zA-Z]+)["']\s*\}\}(?<source>[\s\S]*?)(?=\{\{\s*role\s+["'][a-zA-Z]+["']\s*\}\}|$)/g;
-
-const frontmatterFence = /^---\n([\s\S]*?)\n---\n?/;
-
-const withFrontmatter = z
-  .string()
-  .regex(frontmatterFence)
-  .transform((contents) => {
-    const hit = contents.match(frontmatterFence);
-    if (hit === null) return { fm: {}, body: contents };
-    return { fm: parseYaml(hit[1]) ?? {}, body: contents.slice(hit[0].length) };
-  });
-
-const withoutFrontmatter = z.string().transform((contents) => ({ fm: {}, body: contents }));
-
-// The fence arm is first. A matched fence that fails the frontmatter map is not read as a bare file.
-const splitFrontmatter = z.union([withFrontmatter, withoutFrontmatter]);
 
 // Role split is over the author source, before call-site interpolation: a rendered hole cannot forge a turn.
 // Match arrays are not objects, so the string arm lifts captures before the section schema sees them.
@@ -107,10 +95,25 @@ export const dotpromptCapability = EnvCapability.define("dotprompt", {
                 })
                 .default("chat"),
             ),
+            input: z.preprocess(
+              (value: unknown) => value ?? undefined,
+              z
+                .object(
+                  {
+                    default: z.record(z.string(), z.unknown()).optional(),
+                    schema: z
+                      .unknown()
+                      .optional()
+                      .transform(async (schema) => lowerPicoschema(schema)),
+                  },
+                  { error: `.prompt: "${path}" frontmatter \`input:\` must be a mapping` },
+                )
+                .optional(),
+            ),
             output: z
               .unknown()
               .optional()
-              .transform(async (output) => picoschema(output)),
+              .transform(async (output) => lowerPicoschema(output)),
             reasoningEffort: reasoningEffortSchema.nullable().default(null),
             tools: z
               .array(
@@ -133,11 +136,22 @@ export const dotpromptCapability = EnvCapability.define("dotprompt", {
           },
           { error: ".prompt: frontmatter must be a YAML map" },
         );
-        return splitFrontmatter
+        return z
+          .string()
+          .transform(splitPromptFrontmatter)
           .pipe(z.object({ fm: frontmatter, body: promptSections }))
           .transform(
             ({ fm, body }) =>
-              new ParsedPrompt(fm.mode, fm.model, fm.reasoningEffort, fm.output, fm.name, fm.tools, body),
+              new ParsedPrompt(
+                fm.mode,
+                fm.model,
+                fm.reasoningEffort,
+                fm.output,
+                fm.name,
+                fm.tools,
+                body,
+                fm.input?.schema ?? null,
+              ),
           )
           .parseAsync(contents);
       },

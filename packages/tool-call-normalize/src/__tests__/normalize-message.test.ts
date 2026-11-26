@@ -370,4 +370,16 @@ nested
     expect(args.content).toContain("nested");
     expect(args.content).toContain("<longcat_tool_call>");
   });
+
+  it("decodes XML entities in qwen_xml parameter values", () => {
+    const raw = `<function=write_file>
+<parameter=content>
+&lt;div&gt;&amp;&quot;ok&quot;&#39;&#10;line2&gt;&lt;/div&gt;
+</parameter>
+</function>`;
+    const r = normalizeMessage(raw, { dialect: "qwen_xml" });
+    expect(r.tool_calls).toHaveLength(1);
+    const args = JSON.parse(r.tool_calls[0]!.function.arguments) as { content: string };
+    expect(args.content).toBe('<div>&"ok"\'\nline2></div>');
+  });
 });

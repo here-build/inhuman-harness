@@ -1,3 +1,5 @@
+import { jsonrepair } from "jsonrepair";
+
 import type { JsonSchema, ToolDef } from "./types.js";
 
 function propSchema(tools: ToolDef[] | undefined, toolName: string, key: string): JsonSchema | undefined {
@@ -87,56 +89,146 @@ export function coerceArgs(
   return { json: JSON.stringify(out), untyped };
 }
 
-/** Light repair for JSON bodies: single quotes, True/False/None, trailing commas */
-export function lightRepairJson(s: string): string {
-  let t = s.trim();
-  // True/False/None → json
-  t = t
-    .replaceAll(/\bTrue\b/g, "true")
-    .replaceAll(/\bFalse\b/g, "false")
-    .replaceAll(/\bNone\b/g, "null");
-  // trailing commas before } or ]
-  t = t.replaceAll(/,(\s*[}\]])/g, "$1");
-  // single-quoted strings (naive): '...' → "..."
-  t = t.replaceAll(/'([^'\\]|\\.)*'/g, (m) => {
-    const inner = m
-      .slice(1, -1)
-      .replaceAll(String.raw`\'`, "'")
-      .replaceAll('"', String.raw`\"`);
-    return `"${inner}"`;
-  });
-  return t;
+const UNPARSEABLE = Symbol("UNPARSEABLE");
+
+function isWordChar(ch: string | undefined): boolean {
+  return ch !== undefined && /\w/.test(ch);
+}
+
+/**
+ * Detect lexically unclosed or truncated JSON before calling `jsonrepair`,
+ * because `jsonrepair` automatically closes unclosed strings/brackets at EOF.
+ * Detecting truncation upfront preserves `meta.partial` / drop behavior for
+ * partial streaming calls instead of turning truncated JSON into complete calls.
+ */
+function hasUnclosedJson(raw: string): boolean {
+  const s = raw.trim();
+  if (!s) return true;
+
+  const stack: Array<"{" | "["> = [];
+  let inString: '"' | "'" | null = null;
+  let escaped = false;
+  let lastSignificant = "";
+
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i]!;
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (ch === "\\") {
+        escaped = true;
+        continue;
+      }
+      if (ch === inString) {
+        // Keep contractions/possessives inside single-quoted strings intact
+        // (e.g. 'don't') rather than treating the apostrophe as a closing quote.
+        if (inString === "'" && isWordChar(s[i - 1]) && isWordChar(s[i + 1])) {
+          continue;
+        }
+        inString = null;
+      }
+      continue;
+    }
+
+    if (/\s/.test(ch)) continue;
+    if (ch === "/" && s[i + 1] === "/") {
+      const nl = s.indexOf("\n", i + 2);
+      if (nl === -1) break;
+      i = nl;
+      continue;
+    }
+    if (ch === "/" && s[i + 1] === "*") {
+      const close = s.indexOf("*/", i + 2);
+      if (close === -1) return true;
+      i = close + 1;
+      continue;
+    }
+
+    lastSignificant = ch;
+    if (ch === '"' || ch === "'") {
+      inString = ch;
+      continue;
+    }
+    if (ch === "{" || ch === "[") {
+      stack.push(ch);
+      continue;
+    }
+    if (ch === "}" || ch === "]") {
+      const expected = ch === "}" ? "{" : "[";
+      if (stack.length > 0) {
+        if (stack.at(-1) !== expected) return true;
+        stack.pop();
+      }
+    }
+  }
+
+  return (
+    inString !== null ||
+    stack.length > 0 ||
+    lastSignificant === "," ||
+    lastSignificant === ":" ||
+    lastSignificant === "+"
+  );
+}
+
+function repairAndParseJson(raw: string): unknown {
+  const trimmed = raw.trim();
+  if (!trimmed || hasUnclosedJson(trimmed)) return UNPARSEABLE;
+
+  // Parse raw first — repair only on failure so valid JSON strings stay untouched
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    /* fall through to jsonrepair */
+  }
+
+  try {
+    const repaired = jsonrepair(trimmed);
+    if (hasUnclosedJson(repaired)) return UNPARSEABLE;
+    return JSON.parse(repaired);
+  } catch {
+    return UNPARSEABLE;
+  }
+}
+
+function unwrapJsonValue(raw: string, maxStringDepth = 2): unknown {
+  let cur = repairAndParseJson(raw);
+  if (cur === UNPARSEABLE) return UNPARSEABLE;
+
+  for (let depth = 0; depth < maxStringDepth && typeof cur === "string"; depth++) {
+    const next = repairAndParseJson(cur);
+    if (next === UNPARSEABLE) return UNPARSEABLE;
+    if (next === cur) break;
+    cur = next;
+  }
+  return cur;
 }
 
 export function parseJsonArgsBody(bodyJson: string): {
   name: string;
   arguments: string;
 } | null {
-  const tryParse = (s: string): Record<string, unknown> | null => {
-    try {
-      const obj = JSON.parse(s);
-      if (obj && typeof obj === "object" && !Array.isArray(obj)) {
-        return obj as Record<string, unknown>;
-      }
-      return null;
-    } catch {
-      return null;
-    }
-  };
-  // Parse raw first — light repair only on failure (avoid corrupting string values)
-  let obj = tryParse(bodyJson.trim());
-  if (!obj) obj = tryParse(lightRepairJson(bodyJson));
-  if (!obj) return null;
+  const parsedBody = unwrapJsonValue(bodyJson);
+  if (parsedBody === UNPARSEABLE || !parsedBody || typeof parsedBody !== "object" || Array.isArray(parsedBody)) {
+    return null;
+  }
+  const obj = parsedBody as Record<string, unknown>;
   const name = typeof obj.name === "string" ? obj.name.trim() : "";
   if (!name) return null;
-  let args = obj.arguments ?? obj.parameters ?? {};
+
+  let args: unknown = obj.arguments ?? obj.parameters ?? {};
   if (typeof args === "string") {
-    try {
-      args = JSON.parse(args);
-    } catch {
-      // Design §9.1: unparseable args → drop, not a JSON string literal
+    const parsedArgs = unwrapJsonValue(args);
+    // Design §9.1: unparseable args → drop, not a JSON string literal
+    if (parsedArgs === UNPARSEABLE || !parsedArgs || typeof parsedArgs !== "object") {
       return null;
     }
+    args = parsedArgs;
+  } else if (!args || typeof args !== "object") {
+    return null;
   }
-  return { name, arguments: JSON.stringify(args ?? {}) };
+
+  return { name, arguments: JSON.stringify(args) };
 }

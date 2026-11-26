@@ -5,6 +5,7 @@
 import { EnvCapability } from "@here.build/arrival";
 import { arrivalLoaderCapability } from "@here.build/arrival-modules";
 import { dotpromptCapability, ParsedPrompt } from "@inhuman.tools/env-capability-dotprompt";
+import { invariant } from "@inhuman.tools/error-with-invariant";
 import { Job } from "@inhuman.tools/expectations";
 import {
   CompletionExpectation,
@@ -12,10 +13,9 @@ import {
   ProgrammaticJob,
   PromptMessage,
 } from "@inhuman.tools/harness-model/session";
-import invariant from "tiny-invariant";
 import { z } from "zod";
 
-import { promptPrelude, renderPrompt } from "./dotprompt.js";
+import { installPromptResolver, promptPrelude, renderPrompt } from "./dotprompt.js";
 
 export const promptIsolatedCapability = EnvCapability.define("ext/prompt/isolated", {
   deps: [dotpromptCapability, arrivalLoaderCapability],
@@ -29,8 +29,18 @@ export const promptIsolatedCapability = EnvCapability.define("ext/prompt/isolate
     model: z.string().optional(),
     /** Session/judge model. `model` is reserved by some exec hosts. */
     completionModel: z.string().optional(),
+    purpose: z
+      .enum(["turn", "policy-ask", "policy-soft-deny", "policy-bypass", "intent-trigger", "compact", "isolated-prompt"])
+      .optional(),
   },
   symbols: (symbol, sz) => ({
+    "ext/prompt/install-resolver":
+      symbol.native`ext/prompt/install-resolver: registers .prompt loader handler on this run`(
+        { input: [], output: [sz.schemeValue], preludeOnly: true },
+        function () {
+          return installPromptResolver(this.runCtx);
+        },
+      ),
     "dotprompt/run": symbol.rosetta`dotprompt/run: completes the rendered prompt in isolation`(
       {
         input: [sz.box.pipe(z.instanceof(ParsedPrompt)), sz.list(sz.dynamic)],
@@ -54,6 +64,7 @@ export const promptIsolatedCapability = EnvCapability.define("ext/prompt/isolate
               model,
               responseSchema: bundle.responseSchema,
               completionMode: "isolated",
+              purpose: this.configuration.purpose ?? "isolated-prompt",
               promptMessages: bundle.messages.map(([role, content]) => new PromptMessage({ role, content })),
               reasoningEffort: bundle.reasoningEffort,
             }),

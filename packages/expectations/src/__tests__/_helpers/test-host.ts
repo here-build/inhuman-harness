@@ -6,7 +6,7 @@ import {
   ReactiveAwareness,
 } from "@inhuman.tools/model";
 import { computed, runInAction, when } from "mobx";
-import invariant from "tiny-invariant";
+import { invariant } from "@inhuman.tools/error-with-invariant";
 
 import { ExpectationActor } from "../../driver/ExpectationActor.js";
 import { ExpectationDriver, type DriverConnectionClass } from "../../driver/ExpectationDriver.js";
@@ -195,7 +195,7 @@ export class ExpectationTestHost extends Orchestrator implements Disposable {
     return child;
   }
 
-  [Symbol.dispose](): void {
+  override [Symbol.dispose](): void {
     super[Symbol.dispose]();
     for (const node of walkWork(this.session.root)) {
       if (!(node instanceof WorkExpectation)) continue;

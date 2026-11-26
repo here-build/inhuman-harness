@@ -1,3 +1,5 @@
+import { decodeXML } from "entities";
+
 import type { Dialect, ExtractResult, RawToolCall } from "../types.js";
 import {
   closeMarkersForOpen,
@@ -31,7 +33,7 @@ function parseParams(maskedBody: string, originalBody: string): Record<string, s
     let v = originalBody.slice(vStart, vEnd);
     if (v.startsWith("\n")) v = v.slice(1);
     if (v.endsWith("\n")) v = v.slice(0, -1);
-    argsTagged[pm[1]!.trim()] = v;
+    argsTagged[pm[1]!.trim()] = decodeXML(v);
   }
   return argsTagged;
 }

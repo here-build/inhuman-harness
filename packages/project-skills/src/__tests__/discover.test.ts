@@ -10,7 +10,7 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { discoverProjectSkills, expandSkillPrompt } from "../index.js";
+import { discoverProjectSkills, expandSkillPrompt, parseSkillMarkdown, qualifySkills } from "../index.js";
 
 const BODY = `---
 name: review
@@ -202,5 +202,76 @@ describe("discoverProjectSkills", () => {
       pretty: at("pretty", "Pretty."),
       orphan: ["child-only"],
     });
+  });
+
+  it("supports virtual DB-backed skill expansion and refuses server:// URIs on default fs reader", () => {
+    const raw = "---\nname: remote-check\ndescription: Check DB state.\n---\nInspect DB rows.\n";
+    const parsed = parseSkillMarkdown(raw, "remote-check");
+    expect(parsed).toEqual({
+      name: "remote-check",
+      description: "Check DB state.",
+      body: "Inspect DB rows.\n",
+      text: raw,
+    });
+    const skills = qualifySkills(
+      [
+        {
+          name: parsed!.name,
+          description: parsed!.description,
+          location: "server://skill/home/remote-check",
+          invoke: parsed!.name,
+        },
+      ],
+      new Set(["compact"]),
+    );
+    expect(expandSkillPrompt("/remote-check now", skills, new Set(["compact"]))).toEqual({
+      prompt: "/remote-check now",
+      derived: null,
+    });
+    expect(expandSkillPrompt("/remote-check now", skills, new Set(["compact"]), () => raw)).toEqual({
+      prompt: "/remote-check now",
+      derived:
+        '<skill name="remote-check" location="server://skill/home/remote-check">\nInspect DB rows.\n</skill>\n\nnow',
+    });
+  });
+
+  it("qualifies plugin:// skill locations without touching the filesystem and disambiguates collisions", () => {
+    const pluginRaw = "---\nname: cua\ndescription: Cua desktop workflow.\n---\nCapture then act.\n";
+    const alone = qualifySkills([
+      {
+        name: "cua",
+        description: "Cua desktop workflow.",
+        location: "plugin://cua/cua",
+        invoke: "cua",
+      },
+    ]);
+    expect(alone).toEqual([
+      {
+        name: "cua",
+        description: "Cua desktop workflow.",
+        location: "plugin://cua/cua",
+        invoke: "cua",
+      },
+    ]);
+    expect(expandSkillPrompt("/cua inspect", alone, new Set(), () => pluginRaw)).toEqual({
+      prompt: "/cua inspect",
+      derived: '<skill name="cua" location="plugin://cua/cua">\nCapture then act.\n</skill>\n\ninspect',
+    });
+
+    const collided = qualifySkills([
+      {
+        name: "cua",
+        description: "Project override.",
+        location: "/repo/.agents/skills/cua/SKILL.md",
+        invoke: "cua",
+      },
+      {
+        name: "cua",
+        description: "Cua desktop workflow.",
+        location: "plugin://cua/cua",
+        invoke: "cua",
+      },
+    ]);
+    expect(collided.map((row) => row.invoke)).toEqual(["cua", "cua:cua"]);
   });
 });

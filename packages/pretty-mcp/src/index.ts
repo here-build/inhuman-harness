@@ -1,10 +1,47 @@
-export { catalogIndex as catalogIndex } from "./catalog.js";
 export {
-  renderMustache as renderMustache,
-  renderTool as renderTool,
-  splitIdentity as splitIdentity,
-  type RenderKind as RenderKind,
+  calibratedServerFromCatalogFile,
+  calibratedToolFromEntry,
+  candidateFromCalibrated,
+  catalogSlug,
+  fileFromServer,
+  lookupCatalogTool,
+  shippedCatalogIndex,
+  shippedCatalogIndex as catalogIndex,
+  uncoveredFrom,
+  uncoveredSerializersFrom,
+  type CatalogIndex,
+} from "./catalog-core.js";
+export {
+  liftResultView,
+  renderMustache,
+  renderTool,
+  splitIdentity,
+  type IdentityView,
+  type RenderKind,
+  type RenderResult,
 } from "./render.js";
-export { retrieve as retrieve } from "./retrieve.js";
-export { isCovered as isCovered, validateOpts as validateOpts } from "./schema.js";
-export type { CatalogTool as CatalogTool } from "./types.js";
+export {
+  isCovered,
+  isSerializerCovered,
+  optsSchemaForTool,
+  optsSchemaFromArgs,
+  validateCatalogFile,
+  validateOpts,
+  validateTemplatePlaceholders,
+} from "./schema.js";
+export { HARNESS_TOOLKIT_CATALOG, PLAYWRIGHT_CATALOG, SHIPPED_CATALOGS } from "./shipped-catalog.js";
+export { TOOLKIT } from "./toolkit.js";
+export type {
+  CalibratedServer,
+  CalibratedTool,
+  Calibration,
+  CatalogEntryLike,
+  CatalogFile,
+  CatalogTool,
+  JsonSchema,
+  RetrieveOptions,
+  SmitheryDetail,
+  ToolArg,
+  UncoveredSerializer,
+  UncoveredTool,
+} from "./types.js";

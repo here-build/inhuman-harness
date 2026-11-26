@@ -7,17 +7,7 @@ export type ToolCall = {
   function: { name: string; arguments: string };
 };
 
-export type KnownDialectId =
-  | "openai"
-  | "hermes"
-  | "qwen_xml"
-  | "longcat"
-  | "llama3_json"
-  | "mistral"
-  | "pythonic"
-  | "deepseek_v3"
-  | "deepseek_v31"
-  | "glm_xml";
+export type KnownDialectId = "openai" | "hermes" | "qwen_xml" | "longcat";
 
 export type DialectId = KnownDialectId | "auto" | (string & {});
 

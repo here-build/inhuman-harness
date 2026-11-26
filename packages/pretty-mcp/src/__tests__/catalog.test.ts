@@ -1,7 +1,10 @@
+import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
+import Mustache from "mustache";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -11,12 +14,14 @@ import {
   fileFromServer,
   generateCatalog,
   installedCatalogDir,
+  loadCatalogDirSync,
   lookupCatalogTool,
   uncoveredFrom,
   uncoveredSerializersFrom,
 } from "../catalog.js";
+import { catalogIndex as shippedIndex } from "../index.js";
 import { renderMustache, renderTool, splitIdentity } from "../render.js";
-import { isCovered, isSerializerCovered, optsSchemaFromArgs, validateOpts } from "../schema.js";
+import { isCovered, isSerializerCovered, optsSchemaFromArgs, validateCatalogFile, validateOpts } from "../schema.js";
 import { TOOLKIT } from "../toolkit.js";
 import type { Calibration, CatalogFile, CatalogTool } from "../types.js";
 
@@ -53,6 +58,56 @@ describe("validateOpts", () => {
   it("rejects missing and wrong types", () => {
     expect(validateOpts(schema, {})).toEqual(["missing path"]);
     expect(validateOpts(schema, { path: 1 })).toEqual(["path should be string"]);
+  });
+
+  it("enforces enum, nested object/array, additionalProperties, oneOf/anyOf, and optional null", () => {
+    const complex = {
+      type: "object",
+      properties: {
+        mode: { type: "string", enum: ["plain", "regex", "fuzzy"] },
+        limit: { type: "integer", minimum: 1 },
+        tags: { type: "array", items: { type: "string" } },
+        nested: {
+          type: "object",
+          properties: { ok: { type: "boolean" } },
+          required: ["ok"],
+          additionalProperties: false,
+        },
+        choice: {
+          oneOf: [{ type: "string" }, { type: "integer" }],
+        },
+      },
+      required: ["mode"],
+      additionalProperties: false,
+    };
+    expect(
+      validateOpts(complex, {
+        mode: "regex",
+        limit: null,
+        tags: ["a", "b"],
+        nested: { ok: true },
+        choice: 42,
+      }),
+    ).toEqual([]);
+
+    expect(
+      validateOpts(complex, {
+        mode: "invalid",
+        limit: 1.5,
+        tags: [123],
+        nested: { ok: "yes", stray: 1 },
+        choice: { bad: true },
+        extra: true,
+      }),
+    ).toEqual([
+      'mode: Invalid option: expected one of "plain"|"regex"|"fuzzy"',
+      "limit should be integer",
+      "tags.0 should be string",
+      "nested.ok should be boolean",
+      "nested: unexpected stray",
+      "choice: Invalid input",
+      "unexpected extra",
+    ]);
   });
 });
 
@@ -354,6 +409,14 @@ describe("splitIdentity", () => {
       line: "updated **a.ts**",
       block: "**hi**",
     });
+    expect(renderTool(write!, "question", { path: "a.ts", content: "hi", existed: true })).toEqual({
+      ok: true,
+      markdown: "update **a.ts**?\n**hi**",
+    });
+    expect(renderTool(write!, "question", { path: "a.ts", content: "hi", bogus: 1 })).toEqual({
+      ok: false,
+      error: "unexpected bogus",
+    });
     expect(
       splitIdentity(renderMustache(write!.question!, { path: "a.ts", content: "hi", description: "Add greeting" })),
     ).toEqual({ line: "create **a.ts**?", block: "**hi**" });
@@ -479,8 +542,8 @@ describe("task notebook wires", () => {
       dropE: "dropped `{{taskId}}`{{#reason}}\n{{reason}}{{/reason}}",
       afterQ: "after `{{taskId}}` `{{after}}`?",
       afterE: "after `{{taskId}}` `{{after}}`",
-      validateQ: "{{#background}}background-{{/background}}validate `{{taskId}}`?",
-      validateE: "{{#background}}background-{{/background}}validated `{{taskId}}`",
+      validateQ: "validate `{{taskId}}`?",
+      validateE: "validated `{{taskId}}`",
     });
     expect(create?.result.serializer).toBe("{{text}}");
     expect(start?.result.serializer).toContain("{{value.subject}}");
@@ -540,8 +603,8 @@ describe("task notebook wires", () => {
       line: "validate `t1`?",
       block: "",
     });
-    expect(splitIdentity(renderMustache(validate.effect!, { taskId: "t1", background: true }))).toEqual({
-      line: "background-validated `t1`",
+    expect(splitIdentity(renderMustache(validate.effect!, { taskId: "t1" }))).toEqual({
+      line: "validated `t1`",
       block: "",
     });
     expect(renderMustache(create.question!, { subject: "Fix auth" })).not.toMatch(/todo/i);
@@ -589,5 +652,77 @@ describe("catalogSlug / isCovered", () => {
     expect(isCovered("  ", "e")).toBe(false);
     expect(isSerializerCovered("exit {{value.exitCode}}")).toBe(true);
     expect(isSerializerCovered(null)).toBe(false);
+  });
+});
+
+describe("renderMustache", () => {
+  it("renders raw markdown without mutating global Mustache.escape", () => {
+    const payload = '<script>alert(1)</script> & "q"';
+    expect(renderMustache("{{x}}", { x: payload })).toBe(payload);
+    expect(Mustache.render("{{x}}", { x: "<script>alert(1)</script>" })).toBe(
+      "&lt;script&gt;alert(1)&lt;&#x2F;script&gt;",
+    );
+  });
+});
+
+describe("validateCatalogFile and browser-safe entry", () => {
+  it("validates all shipped catalog placeholders with zero errors", () => {
+    const disk = loadCatalogDirSync(installedCatalogDir());
+    expect(disk.size).toBe(2);
+    for (const file of disk.values()) {
+      expect(validateCatalogFile(file)).toEqual([]);
+    }
+    const invalid: CatalogFile = {
+      id: "broken",
+      displayName: "Broken",
+      source: "toolkit",
+      description: "",
+      tools: {
+        ping: {
+          description: "ping",
+          opts: { type: "object", properties: { target: { type: "string" } } },
+          question: "ping {{target}} {{#ghost}}{{/ghost}}?",
+          effect: "pinged {{missingField}}",
+          result: { schema: null, serializer: "{{bogusRoot}}" },
+        },
+      },
+    };
+    expect(validateCatalogFile(invalid)).toEqual([
+      "broken.ping: question: placeholder {{ghost}} is not declared in opts",
+      "broken.ping: effect: placeholder {{missingField}} is not declared in opts",
+      "broken.ping: result.serializer: root placeholder {{bogusRoot}} must start with ok, text, or value",
+    ]);
+  });
+
+  it("matches embedded shipped catalog index with installed catalog JSON files", () => {
+    const disk = loadCatalogDirSync(installedCatalogDir());
+    const embedded = shippedIndex();
+    expect([...embedded.byId.keys()].toSorted()).toEqual([...disk.keys()].toSorted());
+    for (const [id, file] of disk) {
+      expect(embedded.byId.get(id)).toEqual(file);
+    }
+  });
+
+  it("keeps the root entry free of node:* built-in imports", () => {
+    const srcRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+    const visited = new Set<string>();
+    const nodeImports: string[] = [];
+    const stack = [path.join(srcRoot, "index.ts")];
+    while (stack.length > 0) {
+      const file = stack.pop()!;
+      if (visited.has(file) || !existsSync(file)) continue;
+      visited.add(file);
+      const source = readFileSync(file, "utf8");
+      for (const match of source.matchAll(/from\s+["']([^"']+)["']/g)) {
+        const spec = match[1]!;
+        if (spec.startsWith("node:")) {
+          nodeImports.push(`${path.basename(file)}: ${spec}`);
+        } else if (spec.startsWith(".")) {
+          const tsPath = path.resolve(path.dirname(file), spec.replace(/\.js$/, ".ts"));
+          stack.push(tsPath);
+        }
+      }
+    }
+    expect(nodeImports).toEqual([]);
   });
 });

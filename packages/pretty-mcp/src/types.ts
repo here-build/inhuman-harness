@@ -24,7 +24,19 @@ export type CatalogTool = {
     readonly schema: JsonSchema | null;
     readonly serializer: string | null;
   };
+  /** Host-injected render fields (e.g. `existed` on `write_file`) allowed in Mustache templates outside `opts`. */
+  readonly paintOpts?: readonly string[];
   readonly stale?: true;
+};
+
+export type CatalogEntryLike = {
+  readonly wireName: string;
+  readonly description: string;
+  readonly parameters: Record<string, unknown>;
+  readonly outputSchema?: JsonSchema | null;
+  readonly question?: string | null;
+  readonly effect?: string | null;
+  readonly paintOpts?: readonly string[];
 };
 
 export type CalibratedServer = {

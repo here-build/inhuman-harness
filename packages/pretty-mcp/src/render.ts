@@ -3,8 +3,6 @@ import Mustache from "mustache";
 import { validateOpts } from "./schema.js";
 import type { CatalogTool } from "./types.js";
 
-Mustache.escape = (text) => text;
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -175,8 +173,10 @@ export function splitIdentity(markdown: string): IdentityView {
   };
 }
 
+const RAW_MUSTACHE_OPTIONS = { escape: (text: string) => text } as const;
+
 export function renderMustache(template: string, view: unknown): string {
-  return Mustache.render(template, view ?? {});
+  return Mustache.render(template, view ?? {}, undefined, RAW_MUSTACHE_OPTIONS);
 }
 
 export function renderTool(
@@ -188,7 +188,14 @@ export function renderTool(
 ): RenderResult {
   if (kind !== "result") {
     if (options?.validate !== false) {
-      const errors = validateOpts(tool.opts, args);
+      let argsForValidation = args;
+      if (tool.paintOpts !== undefined && tool.paintOpts.length > 0) {
+        argsForValidation = { ...args };
+        for (const paintKey of tool.paintOpts) {
+          delete argsForValidation[paintKey];
+        }
+      }
+      const errors = validateOpts(tool.opts, argsForValidation);
       if (errors.length > 0) return { ok: false, error: errors.join("; ") };
     }
     const template = kind === "question" ? tool.question : tool.effect;

@@ -1,4 +1,4 @@
-import invariant from "tiny-invariant";
+import { invariant } from "@inhuman.tools/error-with-invariant";
 
 import type { Dialect } from "../types.js";
 import { hermesDialect } from "./hermes.js";

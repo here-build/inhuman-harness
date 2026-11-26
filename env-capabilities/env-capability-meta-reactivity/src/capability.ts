@@ -46,10 +46,22 @@ function abandon(job: object): void {
   baselineOf(job).abandon();
 }
 
-function commit(job: object): { readonly done: boolean; readonly result: SchemeValue | undefined } {
+function commit(job: object): {
+  readonly done: boolean;
+  readonly doneChecked: boolean;
+  readonly result: SchemeValue | undefined;
+} {
   const baseline = baselineOf(job);
   baseline.commit();
-  return { done: baseline.doneRequested, result: baseline.doneResult };
+  return { done: baseline.doneRequested, doneChecked: baseline.doneChecked, result: baseline.doneResult };
+}
+
+function snapshot(job: object): string {
+  return baselineOf(job).toJSON();
+}
+
+function hydrate(job: object, json: string): void {
+  baselineOf(job).restore(json);
 }
 
 function keywordName(value: unknown): string | undefined {
@@ -99,7 +111,7 @@ async function observeDiff(ctx: Activation, args: readonly SchemeValue[]): Promi
   const { list, identity } = parseListAndIdentity(args);
   const key = accessKey(list, ctx.configuration.keyOf);
   const nextItems = listItems(ctx.runCtx, list);
-  const prevItems = baseline.peek(key);
+  const prevItems = baseline.peek(key, ctx.runCtx);
   baseline.observe(key, nextItems);
   const next = await identifyItems(nextItems, identity, ctx);
   const prev = prevItems === undefined ? undefined : await identifyItems(prevItems, identity, ctx);
@@ -172,5 +184,5 @@ export const metaReactivityCapability = Object.assign(
         ),
     }),
   }),
-  { begin, abandon, commit },
+  { begin, abandon, commit, snapshot, hydrate },
 );

@@ -50,7 +50,14 @@
  * but are now backed by the same addEventListener / dispatch mechanism.
  */
 
-import { handleChunked, RESET_SENTINEL, sendChunked, type ChunkedReceiveHandler } from "./protocol.js";
+import {
+  handleChunked,
+  RESET_SENTINEL,
+  sendChunked,
+  type ChunkedMessageData,
+  type ChunkedReceiveHandler,
+  type HandleChunkedOptions,
+} from "./protocol.js";
 
 /**
  * Event map for ChunkedWebSocket. Use with addEventListener for full type safety.
@@ -192,12 +199,23 @@ export class ChunkedWebSocket extends EventTarget {
 
   private readonly chunkHandler: ChunkedReceiveHandler;
 
-  constructor(urlOrWebSocket: string | RawWebSocketLike, protocols?: ChunkedWebSocketProtocols) {
+  constructor(url: string, protocols?: ChunkedWebSocketProtocols, options?: HandleChunkedOptions);
+  constructor(existingWebSocket: RawWebSocketLike, options?: HandleChunkedOptions);
+  constructor(
+    urlOrWebSocket: string | RawWebSocketLike,
+    protocolsOrOptions?: ChunkedWebSocketProtocols | HandleChunkedOptions,
+    maybeOptions?: HandleChunkedOptions,
+  ) {
     super();
 
-    if (typeof urlOrWebSocket === "string") {
+    const isUrl = typeof urlOrWebSocket === "string";
+    const options: HandleChunkedOptions | undefined = isUrl
+      ? maybeOptions
+      : (protocolsOrOptions as HandleChunkedOptions | undefined);
+
+    if (isUrl) {
       // Browser mode — open a fresh native WebSocket.
-      this.inner = new WebSocket(urlOrWebSocket, protocols as string | string[] | undefined);
+      this.inner = new WebSocket(urlOrWebSocket, protocolsOrOptions as string | string[] | undefined);
       // y-websocket relies on `event.data` being an `ArrayBuffer` for
       // binary frames; native default is "blob", so flip it eagerly.
       this.inner.binaryType = "arraybuffer";
@@ -207,20 +225,32 @@ export class ChunkedWebSocket extends EventTarget {
       this.inner = urlOrWebSocket;
     }
 
-    this.chunkHandler = handleChunked((data) => {
-      this.dispatchEvent(new MessageEvent("message", { data }));
-    });
+    const onError =
+      options?.onError ??
+      (isUrl
+        ? (error: Error) => {
+            this.dispatchEvent(Object.assign(new Event("error"), { error }));
+          }
+        : undefined);
+
+    this.chunkHandler = handleChunked(
+      (data) => {
+        this.dispatchEvent(new MessageEvent("message", { data }));
+      },
+      { ...options, ...(onError !== undefined ? { onError } : {}) },
+    );
 
     // Browser-mode wiring: subscribe to native events and forward them.
     // In server-wrap mode `inner.onmessage` is read-only or absent; the
     // host feeds frames via `feed(...)` instead.
-    if (typeof urlOrWebSocket === "string") {
+    if (isUrl) {
       const native = this.inner as WebSocket;
       native.onmessage = (ev) => this.chunkHandler({ data: ev.data as ArrayBuffer | string });
       native.addEventListener("open", () => {
         this.dispatchEvent(new Event("open"));
       });
       native.addEventListener("close", (ev) => {
+        this.chunkHandler.dispose();
         // Node 22 has no global `CloseEvent`; a bare `Event` would drop the code and reason
         // (the relay's 4503 / 4504 live there), so carry them on the fallback.
         const Ctor = globalThis.CloseEvent;
@@ -247,8 +277,13 @@ export class ChunkedWebSocket extends EventTarget {
    * with the right semantics (just a duplicate dispatch path; harmless
    * if you do, redundant if you don't).
    */
-  feed(rawMessage: ArrayBufferLike | string): void {
+  feed(rawMessage: ChunkedMessageData): void {
     this.chunkHandler({ data: rawMessage });
+  }
+
+  /** Releases any in-flight batch state or memory reservations held by this wrapper. */
+  dispose(): void {
+    this.chunkHandler.dispose();
   }
 
   /**
@@ -267,18 +302,17 @@ export class ChunkedWebSocket extends EventTarget {
   }
 
   /**
-   * Send a reset marker to the peer. The peer's chunked-receive handler
-   * will drop any in-flight batch state and enter DRAIN itself. Used by
-   * the server when it observes a WebSocket it has no in-memory state
-   * for (fresh accept OR post-hibernation wake) to invalidate whatever
-   * batch the client may have been mid-receiving.
-   *
-   * Idempotent and cheap (one ~10-byte text frame). Does not change
-   * the local handler's state — call `beginDrain()` separately if you
-   * also need to drop local state.
+   * Send a reset marker to the peer if the socket is open. The peer's
+   * chunked-receive handler will drop any in-flight batch state and
+   * enter DRAIN itself.
    */
   dispatchReset(): void {
-    this.inner.send(RESET_SENTINEL);
+    if (this.inner.readyState !== ChunkedWebSocket.OPEN) return;
+    try {
+      this.inner.send(RESET_SENTINEL);
+    } catch {
+      // Socket closed between readyState check and send.
+    }
   }
 
   get readyState(): number {
@@ -305,17 +339,6 @@ export class ChunkedWebSocket extends EventTarget {
   }
 
   send(data: ArrayBufferLike | ArrayBufferView | string): void {
-    if (typeof data === "string") {
-      sendChunked(data, this.inner);
-      return;
-    }
-    if (ArrayBuffer.isView(data)) {
-      // y-websocket sends `Uint8Array` from `encoding.toUint8Array(...)`.
-      // Use the underlying buffer slice so chunking sees a flat
-      // ArrayBuffer of the right byte range.
-      sendChunked(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength), this.inner);
-      return;
-    }
     sendChunked(data, this.inner);
   }
 

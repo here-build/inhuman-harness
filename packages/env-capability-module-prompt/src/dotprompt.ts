@@ -1,12 +1,20 @@
 /**
- * Render both prompt hosts call, and the prelude they install.
+ * Render both prompt hosts call, and the prelude/resolver they install.
  * `dotprompt/parse` is `dotpromptCapability`.
  */
-import { type SchemeValue, toJS } from "@here.build/arrival";
+import { type CallCtx, parse, type SchemeValue, toJS } from "@here.build/arrival";
+import { getCapabilityResources } from "@here.build/arrival/host-internals";
+import { theVoid } from "@here.build/arrival/reflect-internals";
+import {
+  arrivalLoaderCapability,
+  contentsToText,
+  type ExtensionHandler,
+  type Loader,
+} from "@here.build/arrival-modules";
 import { compileTemplate, runCompiledTemplate } from "@here.build/arrival-modules/handlebars";
 import { isPlainRecord, type ParsedPrompt, reasoningEffortSchema } from "@inhuman.tools/env-capability-dotprompt";
+import { invariant } from "@inhuman.tools/error-with-invariant";
 import { type PromptMessageRole } from "@inhuman.tools/harness-model/session";
-import invariant from "tiny-invariant";
 import { z } from "zod";
 
 import { RenderedPrompt } from "./bundle.js";
@@ -70,11 +78,64 @@ export function renderPrompt(spec: ParsedPrompt, args: readonly unknown[]): Rend
   );
 }
 
-/** Both prompt hosts install this prelude. Require parses once and closes over the spec. */
-export const promptPrelude = `(define (ext/prompt/resolve contents)
-  (let ((spec (dotprompt/parse (if (bytevector? contents) (utf8->string contents) contents)
-                               "anonymous.prompt")))
-    ;; apply would run dotprompt/run under the lists capability's context.
-    (lambda args
-      (dotprompt/run spec args))))
-(require/register-extension ".prompt" ext/prompt/resolve)`;
+function quoteSchemeString(text: string): string {
+  let out = '"';
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]!;
+    const code = text.codePointAt(i) ?? 0;
+    switch (ch) {
+      case "\\": {
+        out += "\\\\";
+        break;
+      }
+      case '"': {
+        out += '\\"';
+        break;
+      }
+      case "\n": {
+        out += "\\n";
+        break;
+      }
+      case "\r": {
+        out += "\\r";
+        break;
+      }
+      case "\t": {
+        out += "\\t";
+        break;
+      }
+      default:
+        if (code < 0x20 || code === 0x7f) out += `\\x${code.toString(16)};`;
+        else out += ch;
+    }
+  }
+  return `${out}"`;
+}
+
+export const promptExtensionHandler: ExtensionHandler = {
+  async resolve(contents, { path }) {
+    const source = contentsToText(contents);
+    const forms = await parse(
+      `(let ((spec (dotprompt/parse ${quoteSchemeString(source)} ${quoteSchemeString(path)}))) (lambda args (dotprompt/run spec args)))`,
+    );
+    return { kind: "eval", forms };
+  },
+};
+
+export function installPromptResolver(runCtx: CallCtx["runCtx"]): typeof theVoid {
+  const loaderResources = getCapabilityResources(runCtx, arrivalLoaderCapability) as { loader?: Loader } | undefined;
+  const orig = loaderResources?.loader;
+  if (loaderResources != null && orig != null && !orig.resolvers.has(".prompt")) {
+    const resolvers = new Map(orig.resolvers);
+    resolvers.set(".prompt", promptExtensionHandler);
+    loaderResources.loader = {
+      resolve: (specifier, fromDir) => orig.resolve(specifier, fromDir),
+      read: (path) => orig.read(path),
+      resolvers,
+    };
+  }
+  return theVoid;
+}
+
+/** Both prompt hosts install this prelude. Installs `.prompt` on this run's loader so `{ path }` reaches `dotprompt/parse`. */
+export const promptPrelude = `(ext/prompt/install-resolver)`;

@@ -34,8 +34,19 @@
  */
 
 import { ChunkedWebSocket, type RawWebSocketLike } from "./ChunkedWebSocket.js";
+import type { ChunkedMessageData } from "./protocol.js";
 
 type AppMessageHandler<W = WebSocket> = (ws: W, data: ArrayBuffer | string) => void;
+
+const DEFAULT_MAX_IN_FLIGHT_BYTES = 64 * 1024 * 1024;
+
+export interface ChunkedDOTransportOptions<W = WebSocket> {
+  readonly maxBatchBytes?: number;
+  readonly maxBatchChunks?: number;
+  readonly batchTtlMs?: number;
+  readonly maxInFlightBytes?: number;
+  readonly onProtocolError?: (ws: W, error: Error) => void;
+}
 
 export class ChunkedDOTransport<W = WebSocket> {
   // `Map` rather than `WeakMap` because explicit `detach(ws)` is the
@@ -43,15 +54,19 @@ export class ChunkedDOTransport<W = WebSocket> {
   // want entries lingering until GC, and we want lookups to be cheap
   // even after a hibernation/wake cycle.
   private readonly wrappers = new Map<W, ChunkedWebSocket>();
+  private inFlightBytes = 0;
 
-  constructor(private readonly onAppMessage: AppMessageHandler<W>) {}
+  constructor(
+    private readonly onAppMessage: AppMessageHandler<W>,
+    private readonly options: ChunkedDOTransportOptions<W> = {},
+  ) {}
 
   /**
    * Pass every raw WebSocket frame through this. Returns nothing — the
    * `onAppMessage` callback (provided to the constructor) is invoked
    * once per fully-reassembled message.
    */
-  onRawMessage(ws: W, msg: ArrayBufferLike | string): void {
+  onRawMessage(ws: W, msg: ChunkedMessageData): void {
     this.wrap(ws).feed(msg);
   }
 
@@ -60,22 +75,46 @@ export class ChunkedDOTransport<W = WebSocket> {
    * above `CHUNK_MAX_SIZE` bytes are split automatically; smaller ones pass
    * through `ws.send()` directly.
    */
-  send(ws: W, data: ArrayBufferLike | string): void {
+  send(ws: W, data: ArrayBufferLike | ArrayBufferView | string): void {
     this.wrap(ws).send(data);
   }
 
   /**
    * Drop chunking state for `ws`. Call from `webSocketClose` /
-   * `webSocketError` so the per-WS wrapper closure can be GC'd.
+   * `webSocketError` so the per-WS wrapper closure and any reserved
+   * batch budget can be freed immediately.
    */
   detach(ws: W): void {
+    const existing = this.wrappers.get(ws);
+    if (!existing) return;
+    existing.dispose();
     this.wrappers.delete(ws);
+  }
+
+  private reserveBytes(bytes: number): (() => void) | null {
+    const budget = this.options.maxInFlightBytes ?? DEFAULT_MAX_IN_FLIGHT_BYTES;
+    if (this.inFlightBytes + bytes > budget) return null;
+    this.inFlightBytes += bytes;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.inFlightBytes = Math.max(0, this.inFlightBytes - bytes);
+    };
   }
 
   private wrap(ws: W): ChunkedWebSocket {
     let wrapper = this.wrappers.get(ws);
     if (!wrapper) {
-      wrapper = new ChunkedWebSocket(ws as RawWebSocketLike);
+      wrapper = new ChunkedWebSocket(ws as RawWebSocketLike, {
+        maxBatchBytes: this.options.maxBatchBytes,
+        maxBatchChunks: this.options.maxBatchChunks,
+        batchTtlMs: this.options.batchTtlMs,
+        reserveBytes: (bytes) => this.reserveBytes(bytes),
+        ...(this.options.onProtocolError !== undefined
+          ? { onError: (error: Error) => this.options.onProtocolError!(ws, error) }
+          : {}),
+      });
       // Bridge EventTarget → callback. Single shared callback target
       // for every reassembled message on this socket.
       wrapper.addEventListener("message", (e) => {
@@ -84,20 +123,8 @@ export class ChunkedDOTransport<W = WebSocket> {
       });
       this.wrappers.set(ws, wrapper);
 
-      // We're newly aware of this socket. Could be a fresh accept (peer
-      // has no in-flight state — reset is a no-op, harmless) OR a
-      // post-hibernation wake where the DO's in-memory `wrappers` Map
-      // got wiped while the peer might still be mid-batch.
-      //
-      // Dispatch a reset marker so the peer drops its own in-flight
-      // batch state. We deliberately do NOT enter local DRAIN: in the
-      // fresh-accept case the peer's first message is a complete
-      // unchunked frame (e.g. yjs syncStep1) and DRAIN would silently
-      // drop it. In the rare hibernation-mid-batch case orphan binary
-      // chunks would arrive at IDLE and be passed to the app layer,
-      // which will reject them as malformed (transient noise, not
-      // corruption — the resync that follows the peer's reset settles
-      // the conversation).
+      // Dispatch a reset marker so the peer drops any in-flight batch state
+      // after DO wake / wrapper recreation.
       wrapper.dispatchReset();
     }
     return wrapper;

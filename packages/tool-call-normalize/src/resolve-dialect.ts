@@ -6,11 +6,6 @@ const HINT_TABLE: Array<{ re: RegExp; dialect: string }> = [
   { re: /^longcat/i, dialect: "longcat" },
   { re: /qwen3.*coder|qwen3_xml/i, dialect: "qwen_xml" },
   { re: /qwen|qwq|hermes/i, dialect: "hermes" },
-  { re: /llama-?3|meta-llama\/Llama-3/i, dialect: "llama3_json" },
-  { re: /mistral|mixtral|ministral/i, dialect: "mistral" },
-  { re: /deepseek.*v3\.?1/i, dialect: "deepseek_v31" },
-  { re: /deepseek/i, dialect: "deepseek_v3" },
-  { re: /glm|chatglm/i, dialect: "glm_xml" },
   { re: /^(gpt-|o1|o3|claude)/i, dialect: "openai" },
 ];
 

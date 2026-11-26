@@ -1,11 +1,17 @@
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
 import { describe, expect, it } from "vitest";
 
-import { parseChromeToolReference, parsePlaywrightReadme } from "../official.js";
+import { runValidate } from "../cli.js";
+import { parseChromeToolReference, parseMcpToolsList, parsePlaywrightReadme } from "../official.js";
 import {
   admitSmithery,
   argHistogram,
   assembleCalibration,
   isMegaSkipped,
+  loadOfficial,
   namespaceOf,
   parseArgv,
 } from "../retrieve.js";
@@ -166,10 +172,114 @@ describe("official parsers", () => {
     ]);
   });
 
-  it("reads Chrome TOC names", () => {
+  it("reads Chrome TOC names and extracts parameter docs", () => {
     const rec = parseChromeToolReference(CHROME);
     expect(rec?.tools.map((t) => t.name)).toEqual(["click", "navigate_page"]);
     expect(rec?.tools[0]?.description).toBe("Clicks on the provided element");
+
+    const withParams = parseChromeToolReference(`
+  - [\`fill\`](#fill)
+  - [\`snapshot\`](#snapshot)
+
+### \`fill\`
+
+**Description:** Type text into an input element.
+
+**Parameters:**
+
+- **uid** (string, required): The uid of the target element
+- \`value\` (\`string\`, optional): Text to enter
+
+### \`snapshot\`
+
+**Description:** Capture accessibility snapshot.
+
+**Parameters:** None
+`);
+    expect(withParams?.tools).toEqual([
+      {
+        name: "fill",
+        description: "Type text into an input element.",
+        args: [
+          { name: "uid", type: "string", required: true, description: "The uid of the target element" },
+          { name: "value", type: "string", required: false, description: "Text to enter" },
+        ],
+      },
+      {
+        name: "snapshot",
+        description: "Capture accessibility snapshot.",
+        args: [],
+      },
+    ]);
+  });
+
+  it("parses MCP tools/list JSON while keeping inputSchema and outputSchema", () => {
+    const server = parseMcpToolsList(
+      {
+        id: "chrome-devtools",
+        displayName: "Chrome DevTools",
+        description: "ChromeDevTools/chrome-devtools-mcp MCP tools/list.",
+      },
+      {
+        tools: [
+          {
+            name: "click",
+            description: "Clicks an element",
+            inputSchema: {
+              type: "object",
+              properties: {
+                uid: { type: "string", description: "Element uid" },
+                dblClick: { type: "boolean", description: "Double click" },
+              },
+              required: ["uid"],
+            },
+            outputSchema: {
+              type: "object",
+              properties: { ok: { type: "boolean" } },
+            },
+          },
+        ],
+      },
+    );
+    expect(server?.tools[0]?.inputSchema).toEqual({
+      type: "object",
+      properties: {
+        uid: { type: "string", description: "Element uid" },
+        dblClick: { type: "boolean", description: "Double click" },
+      },
+      required: ["uid"],
+    });
+    expect(server?.tools[0]?.outputSchema).toEqual({
+      type: "object",
+      properties: { ok: { type: "boolean" } },
+    });
+  });
+
+  it("prefers <id>.tools.json over markdown fallback in loadOfficial", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "pretty-mcp-official-"));
+    await writeFile(path.join(dir, "chrome-tools.md"), CHROME);
+    await writeFile(
+      path.join(dir, "chrome-devtools.tools.json"),
+      JSON.stringify({
+        tools: [
+          {
+            name: "take_screenshot",
+            description: "Take a screenshot.",
+            inputSchema: {
+              type: "object",
+              properties: { format: { type: "string", enum: ["png", "jpeg"] } },
+            },
+          },
+        ],
+      }),
+    );
+    const official = await loadOfficial(dir);
+    expect(official).toHaveLength(1);
+    expect(official[0]?.id).toBe("chrome-devtools");
+    expect(official[0]?.tools[0]?.name).toBe("take_screenshot");
+    expect(official[0]?.tools[0]?.inputSchema).toMatchObject({
+      properties: { format: { enum: ["png", "jpeg"] } },
+    });
   });
 });
 
@@ -230,7 +340,9 @@ describe("parseArgv", () => {
     });
   });
 
-  it("rejects unknown flags", () => {
+  it("rejects unknown flags and missing values and validates catalogs via cli export", async () => {
     expect(() => parseArgv(["--wat"], defaults)).toThrow(/unknown argument/);
+    expect(() => parseArgv(["--cache"], defaults)).toThrow(/--cache needs a value/);
+    await expect(runValidate([])).resolves.toBeUndefined();
   });
 });

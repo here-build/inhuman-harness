@@ -2,15 +2,18 @@
  * Gentlemen's drawers first, then courtesy vendor dirs. Project walks
  * cwd to git root. One level. Farm symlink is not the Claude drawer.
  */
-import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 
-import { parse as parseYaml } from "yaml";
+import { gitDirOf } from "@inhuman.tools/project-instructions";
+
+import { splitFrontmatter } from "./frontmatter.js";
+
+export { splitFrontmatter, type FrontmatterSplit } from "./frontmatter.js";
 
 const NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const DESCRIPTION_MAX = 1024;
-const GITDIR_LINE = /^gitdir:\s*(\S.*)$/m;
 const PROJECT_DRAWERS = [
   ".agents/skills",
   ".claude/skills",
@@ -77,16 +80,22 @@ export function expandSkillPrompt(
   text: string,
   skills: readonly { readonly name: string; readonly location: string; readonly invoke?: string }[],
   reserved: ReadonlySet<string>,
+  readSource?: (location: string) => string | null,
 ): SkillExpansion {
   const trimmed = text.trim();
   const hit = skillSlash(trimmed, skills, reserved);
   if (hit == null) return { prompt: trimmed, derived: null };
-  let source;
-  try {
-    source = readFileSync(hit.skill.location, "utf8");
-  } catch {
-    return { prompt: trimmed, derived: null };
+  let source: string | null = null;
+  if (readSource !== undefined) {
+    source = readSource(hit.skill.location);
+  } else if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(hit.skill.location)) {
+    try {
+      source = readFileSync(hit.skill.location, "utf8");
+    } catch {
+      source = null;
+    }
   }
+  if (source == null) return { prompt: trimmed, derived: null };
   const parsed = parseSkillMarkdown(source, hit.skill.name);
   if (parsed == null) return { prompt: trimmed, derived: null };
   const body = parsed.body.trim();
@@ -118,22 +127,6 @@ function walkToRepoRoot(start: string): string[] {
     const parent = dirname(dir);
     if (parent === dir) return [resolve(start)];
     dir = parent;
-  }
-}
-
-/** A `.git` directory, or a file whose `gitdir:` line resolves. A stray file does not count. */
-function gitDirOf(root: string): string | null {
-  const dot = join(root, ".git");
-  try {
-    const st = statSync(dot);
-    if (st.isDirectory()) return dot;
-    if (!st.isFile()) return null;
-    const match = GITDIR_LINE.exec(readFileSync(dot, "utf8"));
-    const line = match?.[1];
-    if (line == null) return null;
-    return resolve(root, line.trim());
-  } catch {
-    return null;
   }
 }
 
@@ -174,6 +167,10 @@ function scanDrawer(
   }
 }
 
+export function qualifySkills(rows: DiscoveredSkill[], reserved: ReadonlySet<string> = new Set()): DiscoveredSkill[] {
+  return qualify(rows, reserved);
+}
+
 function qualify(rows: DiscoveredSkill[], reserved: ReadonlySet<string>): DiscoveredSkill[] {
   const used = new Set<string>();
   const seenName = new Set<string>();
@@ -197,6 +194,18 @@ function qualify(rows: DiscoveredSkill[], reserved: ReadonlySet<string>): Discov
 
 function qualifyInvoke(row: DiscoveredSkill): string {
   const location = row.location.replaceAll("\\", "/");
+  if (location.startsWith("plugin://")) {
+    const rest = location.slice("plugin://".length);
+    const slash = rest.indexOf("/");
+    const rawPlugin = slash === -1 ? rest : rest.slice(0, slash);
+    let pluginName = rawPlugin;
+    try {
+      pluginName = decodeURIComponent(rawPlugin);
+    } catch {
+      /* keep raw prefix if encoding is malformed */
+    }
+    return `${pluginName || "plugin"}:${row.name}`;
+  }
   if (location.includes("/.config/agents/skills/")) return `config:${row.name}`;
   if (location.includes("/.config/opencode/skills/")) return `opencode:${row.name}`;
   if (location.includes("/.pi/agent/skills/")) return `pi:${row.name}`;
@@ -270,30 +279,18 @@ function parseSkillFile(location: string, dirName: string): { name: string; desc
   return { name: parsed.name, description: parsed.description, text: parsed.text };
 }
 
-function parseSkillMarkdown(
+export function parseSkillMarkdown(
   source: string,
   dirName: string,
 ): { name: string; description: string; body: string; text: string } | null {
   const text = source.replace(/^\uFEFF/, "").replaceAll("\r\n", "\n");
-  const match = /^---\n([\s\S]*?)\n---\n?/.exec(text);
-  if (match == null) return null;
-  const bag = frontmatterRecord(match[1]);
-  if (bag == null) return null;
+  const split = splitFrontmatter(text);
+  if (split.status !== "ok") return null;
+  const bag = split.head;
   const parsedName = typeof bag.name === "string" ? bag.name : "";
   const name = parsedName === "" ? dirName : parsedName;
   const description = typeof bag.description === "string" ? bag.description : "";
   if (name !== dirName || !NAME.test(name) || name.length > 64) return null;
   if (description === "" || description.length > DESCRIPTION_MAX) return null;
-  return { name, description, body: text.slice(match[0].length), text };
-}
-
-function frontmatterRecord(text: string): Record<string, unknown> | null {
-  let parsed: unknown;
-  try {
-    parsed = parseYaml(text) ?? {};
-  } catch {
-    return null;
-  }
-  if (parsed == null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-  return Object.fromEntries(Object.entries(parsed));
+  return { name, description, body: split.body, text };
 }

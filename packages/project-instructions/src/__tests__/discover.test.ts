@@ -85,4 +85,25 @@ describe("discoverInstructions", () => {
 
     expect(discoverInstructions(root).map((source) => source.text)).toEqual(["kept"]);
   });
+
+  it("recognizes linked worktree .git files with gitdir: and ignores stray .git files", () => {
+    const bare = realpathSync(mkdtempSync(join(tmpdir(), "instructions-bare-")));
+    const worktree = realpathSync(mkdtempSync(join(tmpdir(), "instructions-wt-")));
+    const stray = realpathSync(mkdtempSync(join(tmpdir(), "instructions-stray-")));
+    roots.push(bare, worktree, stray);
+
+    file(join(worktree, ".git"), `gitdir: ${join(bare, "worktrees", "wt")}\n`);
+    file(join(worktree, "AGENTS.md"), "worktree-root");
+    file(join(worktree, "nested", "CLAUDE.md"), "worktree-nested");
+
+    file(join(stray, ".git"), "not-a-gitdir-pointer\n");
+    file(join(stray, "AGENTS.md"), "stray-parent");
+    file(join(stray, "child", "CLAUDE.md"), "stray-child");
+
+    expect(discoverInstructions(join(worktree, "nested")).map((s) => s.text)).toEqual([
+      "worktree-root",
+      "worktree-nested",
+    ]);
+    expect(discoverInstructions(join(stray, "child")).map((s) => s.text)).toEqual(["stray-child"]);
+  });
 });

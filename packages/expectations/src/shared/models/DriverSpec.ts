@@ -3,9 +3,9 @@
  * Driver process facts are `readyState` / `error` / `offersJson` plus {@link live}.
  * YAML file fill does not touch process facts.
  */
+import { invariant } from "@inhuman.tools/error-with-invariant";
 import { Model, model, state } from "@inhuman.tools/model";
 import { computed } from "mobx";
-import invariant from "tiny-invariant";
 
 import type { ReadyState, SpecCatalog } from "../types.js";
 import { readJsonRecord, writeJsonRecord, type LiveFacts } from "./jsonRecord.js";

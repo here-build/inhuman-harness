@@ -1,29 +1,15 @@
-import type {
-  ClassLike,
-  ColumnMetadata,
-  DrizzleTableLike,
-  ModelClassMetadata,
-  ModelConstructor,
-  ModelOptions,
-  StateFieldMetadata,
-} from "./types.js";
+import type { ClassLike, ModelClassMetadata, ModelConstructor, StateFieldMetadata } from "./types.js";
 
 const symbolMetadata = (Symbol as { metadata?: symbol }).metadata ?? Symbol.for("Symbol.metadata");
 (Symbol as { metadata: symbol }).metadata = symbolMetadata;
 
 export const MODEL_META_SYMBOL = Symbol("MODEL_META_SYMBOL");
-export const COLUMN_META_SYMBOL = Symbol("COLUMN_META_SYMBOL");
 export const STATE_META_SYMBOL = Symbol("STATE_META_SYMBOL");
 
 const tagToConstructor = new Map<string, ModelConstructor>();
 const constructorToTag = new Map<ClassLike, string>();
 
-export function registerModelClass(
-  tag: string,
-  ctor: ClassLike,
-  table?: DrizzleTableLike,
-  options?: ModelOptions,
-): void {
+export function registerModelClass(tag: string, ctor: ClassLike): void {
   const existing = tagToConstructor.get(tag);
   if (existing) {
     if (existing === ctor) {
@@ -34,12 +20,7 @@ export function registerModelClass(
 
   tagToConstructor.set(tag, ctor as ModelConstructor);
   constructorToTag.set(ctor, tag);
-
-  const ignoredSet = new Set<string>(options?.ignoredColumns);
-  (ctor as unknown as Record<symbol, unknown>)[MODEL_META_SYMBOL] = {
-    table,
-    ignoredColumns: ignoredSet,
-  };
+  (ctor as unknown as Record<symbol, unknown>)[MODEL_META_SYMBOL] = { tag };
 }
 
 export function getModelByTag(tag: string): ModelConstructor | undefined {
@@ -48,40 +29,6 @@ export function getModelByTag(tag: string): ModelConstructor | undefined {
 
 export function getModelTag(ctor: ClassLike): string | undefined {
   return constructorToTag.get(ctor);
-}
-
-export function resetModelRegistry(): void {
-  tagToConstructor.clear();
-  constructorToTag.clear();
-}
-
-export function registerColumnMetadata(context: ClassAccessorDecoratorContext, metadata: ColumnMetadata): void {
-  const ctxMeta = context.metadata as Record<symbol, unknown> | null;
-  if (ctxMeta) {
-    let colMap = Object.prototype.hasOwnProperty.call(ctxMeta, COLUMN_META_SYMBOL)
-      ? (ctxMeta[COLUMN_META_SYMBOL] as Map<string, ColumnMetadata>)
-      : undefined;
-    if (!colMap) {
-      const parentMap = ctxMeta[COLUMN_META_SYMBOL] as Map<string, ColumnMetadata> | undefined;
-      colMap = new Map(parentMap);
-      ctxMeta[COLUMN_META_SYMBOL] = colMap;
-    }
-    colMap.set(metadata.propertyKey, metadata);
-  }
-
-  context.addInitializer(function (this: unknown) {
-    const self = this as { constructor: ClassLike };
-    const ctor = self.constructor as unknown as Record<symbol, unknown>;
-    let colMap = Object.prototype.hasOwnProperty.call(ctor, COLUMN_META_SYMBOL)
-      ? (ctor[COLUMN_META_SYMBOL] as Map<string, ColumnMetadata>)
-      : undefined;
-    if (!colMap) {
-      const parentMap = ctor[COLUMN_META_SYMBOL] as Map<string, ColumnMetadata> | undefined;
-      colMap = new Map(parentMap);
-      ctor[COLUMN_META_SYMBOL] = colMap;
-    }
-    colMap.set(metadata.propertyKey, metadata);
-  });
 }
 
 export function registerStateMetadata(context: ClassAccessorDecoratorContext, metadata: StateFieldMetadata): void {
@@ -115,20 +62,10 @@ export function registerStateMetadata(context: ClassAccessorDecoratorContext, me
 
 export function getModelMetadata(ctor: ClassLike): ModelClassMetadata {
   const tag = constructorToTag.get(ctor) ?? "";
-  const classData = (ctor as unknown as Record<symbol, unknown>)[MODEL_META_SYMBOL] as
-    { table?: DrizzleTableLike; ignoredColumns: Set<string> } | undefined;
-
-  const columns = new Map<string, ColumnMetadata>();
   const stateFields = new Map<string, StateFieldMetadata>();
 
   const metaObj = (ctor as unknown as Record<symbol, unknown>)[Symbol.metadata] as Record<symbol, unknown> | undefined;
   if (metaObj) {
-    const metaCols = metaObj[COLUMN_META_SYMBOL] as Map<string, ColumnMetadata> | undefined;
-    if (metaCols) {
-      for (const [k, v] of metaCols.entries()) {
-        columns.set(k, v);
-      }
-    }
     const metaStates = metaObj[STATE_META_SYMBOL] as Map<string, StateFieldMetadata> | undefined;
     if (metaStates) {
       for (const [k, v] of metaStates.entries()) {
@@ -146,12 +83,6 @@ export function getModelMetadata(ctor: ClassLike): ModelClassMetadata {
 
   for (const c of hierarchy) {
     const cRec = c as unknown as Record<symbol, unknown>;
-    const cCols = cRec[COLUMN_META_SYMBOL] as Map<string, ColumnMetadata> | undefined;
-    if (cCols) {
-      for (const [k, v] of cCols.entries()) {
-        columns.set(k, v);
-      }
-    }
     const cStates = cRec[STATE_META_SYMBOL] as Map<string, StateFieldMetadata> | undefined;
     if (cStates) {
       for (const [k, v] of cStates.entries()) {
@@ -162,9 +93,6 @@ export function getModelMetadata(ctor: ClassLike): ModelClassMetadata {
 
   return {
     tag,
-    table: classData?.table,
-    ignoredColumns: classData?.ignoredColumns ?? new Set(),
-    columns,
     stateFields,
   };
 }

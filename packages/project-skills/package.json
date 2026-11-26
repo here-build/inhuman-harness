@@ -25,6 +25,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@inhuman.tools/project-instructions": "workspace:^",
     "yaml": "^2.9.1"
   },
   "devDependencies": {

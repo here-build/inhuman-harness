@@ -26,3 +26,10 @@ export class ErrorWithInvariant extends Error {
     throw new this(...(typeof head === "function" ? [head(), ...rest] : args));
   }
 }
+
+/** Assert an internal invariant, throwing `Error` with an optional lazy message on failure. */
+export function invariant(condition: unknown, message?: string | (() => string)): asserts condition {
+  if (condition) return;
+  const resolved = typeof message === "function" ? message() : message;
+  throw new Error(resolved ? `Invariant failed: ${resolved}` : "Invariant failed");
+}

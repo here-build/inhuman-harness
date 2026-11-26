@@ -162,4 +162,50 @@ describe("metaReactivityCapability", () => {
     ).rejects.toThrow(/path-stable access key/);
     await expect(tick(job, `(meta-reactivity/added (dict :id 1))`)).rejects.toThrow(/proper list/);
   });
+
+  it("round-trips Scheme dict and borrowed JS baselines via snapshot and hydrate", async () => {
+    const firstJob = {};
+    await tick(firstJob, report(`(list (dict :id 1 :body "a") (dict :id 2 :body "b"))`));
+    metaReactivityCapability.commit(firstJob);
+    const schemeSnap = metaReactivityCapability.snapshot(firstJob);
+
+    const resumedJob = {};
+    metaReactivityCapability.hydrate(resumedJob, schemeSnap);
+    const unchanged = await tick(resumedJob, report(`(list (dict :id 1 :body "a") (dict :id 2 :body "b"))`));
+    metaReactivityCapability.commit(resumedJob);
+    const changed = await tick(resumedJob, report(`(list (dict :id 2 :body "B") (dict :id 3 :body "c"))`));
+
+    const borrowedJob = {};
+    const borrowedReport = `
+      (list
+        (map :id (meta-reactivity/added (mcp/rows) :identity :id))
+        (map :id (meta-reactivity/removed (mcp/rows) :identity :id))
+        (map (lambda (p) (list (:body (car p)) (:body (cadr p))))
+             (meta-reactivity/changed (mcp/rows) :identity :id)))`;
+    await tick(borrowedJob, borrowedReport, undefined, [
+      { id: 1, body: "a" },
+      { id: 2, body: "b" },
+    ]);
+    metaReactivityCapability.commit(borrowedJob);
+    const borrowedSnap = metaReactivityCapability.snapshot(borrowedJob);
+
+    const borrowedResumed = {};
+    metaReactivityCapability.hydrate(borrowedResumed, borrowedSnap);
+    const borrowedSame = await tick(borrowedResumed, borrowedReport, undefined, [
+      { id: 1, body: "a" },
+      { id: 2, body: "b" },
+    ]);
+    metaReactivityCapability.commit(borrowedResumed);
+    const borrowedDiff = await tick(borrowedResumed, borrowedReport, undefined, [
+      { id: 2, body: "B" },
+      { id: 3, body: "c" },
+    ]);
+
+    expect({ unchanged, changed, borrowedSame, borrowedDiff }).toEqual({
+      unchanged: [[], [], []],
+      changed: [[3], [1], [["B", "b"]]],
+      borrowedSame: [[], [], []],
+      borrowedDiff: [[3], [1], [["B", "b"]]],
+    });
+  });
 });

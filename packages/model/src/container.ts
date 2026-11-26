@@ -616,15 +616,6 @@ export class DocumentContainer<TRoot extends Model = Model, TAwareness extends A
           }
 
           // Reconcile existing instance in-place
-          for (const [key, col] of meta.columns.entries()) {
-            if (!Object.hasOwn(row.columns, key)) continue;
-            const rawVal = row.columns[key];
-            const modelVal = col.codec ? col.codec.toModel(rawVal) : rawVal;
-            if (!Object.is(fields[key], modelVal)) {
-              fields[key] = modelVal;
-            }
-          }
-
           for (const [key, stateField] of meta.stateFields.entries()) {
             switch (stateField.kind) {
               case "scalar": {
@@ -881,7 +872,6 @@ export class DocumentContainer<TRoot extends Model = Model, TAwareness extends A
     }
 
     const meta = getModelMetadata(node.constructor);
-    const colMeta = meta.columns.get(patch.field);
     const stateMeta = meta.stateFields.get(patch.field);
 
     const rec = (node as unknown as Record<string, unknown>)[patch.field];
@@ -955,17 +945,12 @@ export class DocumentContainer<TRoot extends Model = Model, TAwareness extends A
           break;
         }
         default: {
-          if (colMeta) {
-            const modelVal = colMeta.codec ? colMeta.codec.toModel(patch.value) : patch.value;
-            (node as unknown as Record<string, unknown>)[patch.field] = modelVal;
+          if (isSerializedDocumentNode(patch.value)) {
+            const child = hydrateModel<Model>(patch.value, this.#registry);
+            this.registerNode(child);
+            (node as unknown as Record<string, unknown>)[patch.field] = child;
           } else {
-            if (isSerializedDocumentNode(patch.value)) {
-              const child = hydrateModel<Model>(patch.value, this.#registry);
-              this.registerNode(child);
-              (node as unknown as Record<string, unknown>)[patch.field] = child;
-            } else {
-              (node as unknown as Record<string, unknown>)[patch.field] = patch.value;
-            }
+            (node as unknown as Record<string, unknown>)[patch.field] = patch.value;
           }
         }
       }

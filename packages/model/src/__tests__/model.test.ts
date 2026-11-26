@@ -1,267 +1,46 @@
-import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { computed, reaction, runInAction } from "mobx";
+import { runInAction } from "mobx";
 import { describe, expect, it } from "vitest";
 
 import {
   BrokenReferenceError,
-  column,
   DocumentContainer,
   getModelByTag,
   hydrateModel,
   Model,
   model,
   ReadOnlyDocumentError,
-  SchemaAuditError,
   serializeModel,
   state,
 } from "../index.js";
-import type { ColumnCodec } from "../types.js";
-
-// Sample tables for testing
-const testSessionsTable = sqliteTable("test_sessions", {
-  sessionId: text("session_id").primaryKey(),
-  title: text("title").notNull(),
-  depth: integer("depth").notNull(),
-  parentSessionId: text("parent_session_id"),
-  metadataJson: text("metadata_json"),
-});
-
-const foreignTable = sqliteTable("foreign_table", {
-  foreignCol: text("foreign_col").notNull(),
-});
-
-const partialTable = sqliteTable("partial_table", {
-  id: text("id").primaryKey(),
-  colA: text("col_a").notNull(),
-  colB: text("col_b").notNull(),
-});
 
 describe("@inhuman.tools/model", () => {
-  describe("Schema Validation & First-Instantiation Runtime Audit", () => {
-    it("instantiates a valid model matching Drizzle table schema", () => {
-      @model("test:valid:session", testSessionsTable)
-      class ValidSession extends Model {
-        @column(testSessionsTable.sessionId) accessor sessionId!: string;
-        @column(testSessionsTable.title) accessor title!: string;
-        @column(testSessionsTable.depth) accessor depth!: number;
-        @column(testSessionsTable.parentSessionId) accessor parentSessionId!: string | null;
-        @column(testSessionsTable.metadataJson) accessor metadataJson!: string | null;
-      }
-
-      const instance = new ValidSession({
-        sessionId: "sess-1",
-        title: "Test Session",
-        depth: 0,
-        parentSessionId: null,
-        metadataJson: null,
-      });
-
-      expect(instance.uuid).toBe("sess-1");
-      expect(instance.sessionId).toBe("sess-1");
-      expect(instance.title).toBe("Test Session");
-      expect(instance.depth).toBe(0);
-      expect(getModelByTag("test:valid:session")).toBe(ValidSession);
-    });
-
-    it("throws SchemaAuditError when a Drizzle table column is missing on the class", () => {
-      // @ts-expect-error Statically rejected because depth, parentSessionId, metadataJson are missing
-      @model("test:missing:col", testSessionsTable)
-      class IncompleteSession extends Model {
-        @column(testSessionsTable.sessionId) accessor sessionId!: string;
-        @column(testSessionsTable.title) accessor title!: string;
-        // Missing depth, parentSessionId, metadataJson
-      }
-
-      expect(() => new IncompleteSession()).toThrowError(SchemaAuditError);
-      expect(() => new IncompleteSession()).toThrowError(
-        /missing @column binding for Drizzle column "test_sessions.depth"/,
-      );
-    });
-
-    it("allows omitting columns listed in options.ignoredColumns", () => {
-      @model("test:ignored:col", partialTable, { ignoredColumns: ["colB"] })
-      class IgnoredColModel extends Model {
-        @column(partialTable.id) accessor id!: string;
-        @column(partialTable.colA) accessor colA!: string;
-      }
-
-      const inst = new IgnoredColModel({ id: "id-1", colA: "val-a" });
-      expect(inst.id).toBe("id-1");
-      expect(inst.colA).toBe("val-a");
-    });
-
-    it("throws SchemaAuditError when binding a column from a foreign table", () => {
-      // @ts-expect-error Statically rejected because foreignCol belongs to foreign_table
-      @model("test:foreign:col", testSessionsTable)
-      class ForeignColSession extends Model {
-        @column(testSessionsTable.sessionId) accessor sessionId!: string;
-        @column(testSessionsTable.title) accessor title!: string;
-        @column(testSessionsTable.depth) accessor depth!: number;
-        @column(testSessionsTable.parentSessionId) accessor parentSessionId!: string | null;
-        @column(foreignTable.foreignCol) accessor metadataJson!: string;
-      }
-
-      expect(() => new ForeignColSession()).toThrowError(SchemaAuditError);
-      expect(() => new ForeignColSession()).toThrowError(
-        /binds column "foreign_col" from table "foreign_table", expected "test_sessions"/,
-      );
-    });
-
-    it("throws SchemaAuditError when a SQLite column is mapped more than once", () => {
-      // @ts-expect-error Statically rejected because title is bound twice
-      @model("test:duplicate:col", testSessionsTable)
-      class DuplicateColSession extends Model {
-        @column(testSessionsTable.sessionId) accessor sessionId!: string;
-        @column(testSessionsTable.title) accessor title!: string;
-        @column(testSessionsTable.depth) accessor depth!: number;
-        @column(testSessionsTable.parentSessionId) accessor parentSessionId!: string | null;
-        @column(testSessionsTable.title) accessor duplicateTitle!: string;
-      }
-
-      expect(() => new DuplicateColSession()).toThrowError(SchemaAuditError);
-      expect(() => new DuplicateColSession()).toThrowError(/maps SQLite column "test_sessions.title" more than once/);
-    });
-
-    it("throws SchemaAuditError if a local default initializer is declared on a @column", () => {
-      @model("test:local:default", partialTable)
-      class LocalDefaultModel extends Model {
-        @column(partialTable.id) accessor id!: string;
-        @column(partialTable.colA) accessor colA = "forbidden-local-default";
-        @column(partialTable.colB) accessor colB!: string;
-      }
-
-      expect(() => new LocalDefaultModel()).toThrowError(SchemaAuditError);
-      expect(() => new LocalDefaultModel()).toThrowError(/Forbidden local default value on DB-driven field "colA"/);
-    });
-
-    it("allows idempotent re-registration of the exact same class, but rejects a different class", () => {
-      @model("test:idempotent", partialTable, { ignoredColumns: ["colB"] })
+  describe("Model registration", () => {
+    it("registers models by tag and allows idempotent re-registration of the same class", () => {
+      @model("test:idempotent")
       class AlphaModel extends Model {
-        @column(partialTable.id) accessor id!: string;
-        @column(partialTable.colA) accessor colA!: string;
+        @state accessor id!: string;
+        @state accessor colA!: string;
       }
 
-      // Re-decorating / re-registering AlphaModel with same tag is idempotent
-      model("test:idempotent", partialTable, { ignoredColumns: ["colB"] })(AlphaModel, {
+      const instance = new AlphaModel({ id: "id-1", colA: "val-a" });
+      expect(instance.id).toBe("id-1");
+      expect(instance.colA).toBe("val-a");
+      expect(getModelByTag("test:idempotent")).toBe(AlphaModel);
+
+      model("test:idempotent")(AlphaModel, {
         kind: "class",
         name: "AlphaModel",
         addInitializer: () => {},
         metadata: {},
       });
 
-      // Attempting to register BetaModel with existing tag throws
       expect(() => {
-        @model("test:idempotent", partialTable, { ignoredColumns: ["colB"] })
+        @model("test:idempotent")
         class BetaModel extends Model {
-          @column(partialTable.id) accessor id!: string;
-          @column(partialTable.colA) accessor colA!: string;
+          @state accessor id!: string;
         }
         new BetaModel();
       }).toThrowError(/Model tag "test:idempotent" is already registered/);
-    });
-  });
-
-  describe("Column Codecs, toRow(), applyRow(), and Selective MobX Reactivity", () => {
-    interface DateMetadata {
-      readonly timestamp: number;
-    }
-
-    const metadataCodec: ColumnCodec<string | null, DateMetadata | null> = {
-      toModel: (db) => (db ? (JSON.parse(db) as DateMetadata) : null),
-      toDb: (modelVal) => (modelVal ? JSON.stringify(modelVal) : null),
-    };
-
-    @model("test:codec:session", testSessionsTable, { ignoredColumns: ["metadataJson"] })
-    class CodecSession extends Model {
-      @column(testSessionsTable.sessionId) accessor sessionId!: string;
-      @column(testSessionsTable.title) accessor title!: string;
-      @column(testSessionsTable.depth) accessor depth!: number;
-      @column(testSessionsTable.parentSessionId) accessor parentSessionId!: string | null;
-      @column(testSessionsTable.metadataJson, metadataCodec)
-      accessor metadataJson!: DateMetadata | null;
-
-      @computed
-      get titleUppercase(): string {
-        return this.title.toUpperCase();
-      }
-
-      @computed
-      get depthPlusTen(): number {
-        return this.depth + 10;
-      }
-    }
-
-    it("hydrates from props with codec and serializes with toRow()", () => {
-      const sess = new CodecSession({
-        sessionId: "s-100",
-        title: "my title",
-        depth: 2,
-        parentSessionId: null,
-        metadataJson: JSON.stringify({ timestamp: 12345 }),
-      });
-
-      expect(sess.title).toBe("my title");
-      expect(sess.titleUppercase).toBe("MY TITLE");
-      expect(sess.metadataJson).toEqual({ timestamp: 12345 });
-
-      const row = sess.toRow();
-      expect(row).toMatchObject({
-        sessionId: "s-100",
-        title: "my title",
-        depth: 2,
-        parentSessionId: null,
-        metadataJson: JSON.stringify({ timestamp: 12345 }),
-      });
-    });
-
-    it("applyRow only updates changed columns and avoids notifying unaffected computeds", () => {
-      const sess = new CodecSession({
-        sessionId: "s-200",
-        title: "initial title",
-        depth: 5,
-        parentSessionId: null,
-        metadataJson: null,
-      });
-
-      let titleReactionCount = 0;
-      let depthReactionCount = 0;
-
-      const d1 = reaction(
-        () => sess.titleUppercase,
-        () => {
-          titleReactionCount++;
-        },
-      );
-
-      const d2 = reaction(
-        () => sess.depthPlusTen,
-        () => {
-          depthReactionCount++;
-        },
-      );
-
-      // Apply row where depth changed, but title and sessionId remain identical
-      sess.applyRow({
-        title: "initial title",
-        depth: 6,
-      });
-
-      expect(sess.depth).toBe(6);
-      expect(sess.depthPlusTen).toBe(16);
-      expect(depthReactionCount).toBe(1);
-      expect(titleReactionCount).toBe(0); // Title didn't change, so computed didn't notify!
-
-      // Now apply row with new title
-      sess.applyRow({
-        title: "new title",
-      });
-
-      expect(sess.titleUppercase).toBe("NEW TITLE");
-      expect(titleReactionCount).toBe(1);
-      expect(depthReactionCount).toBe(1); // Depth didn't re-trigger
-
-      d1();
-      d2();
     });
   });
 
@@ -368,13 +147,13 @@ describe("@inhuman.tools/model", () => {
       @state accessor priority = 0;
     }
 
-    @model("test:container:root", testSessionsTable)
+    @model("test:container:root")
     class ContainerRoot extends Model {
-      @column(testSessionsTable.sessionId) accessor sessionId!: string;
-      @column(testSessionsTable.title) accessor title!: string;
-      @column(testSessionsTable.depth) accessor depth!: number;
-      @column(testSessionsTable.parentSessionId) accessor parentSessionId!: string | null;
-      @column(testSessionsTable.metadataJson) accessor metadataJson!: string | null;
+      @state accessor sessionId!: string;
+      @state accessor title!: string;
+      @state accessor depth!: number;
+      @state accessor parentSessionId: string | null = null;
+      @state accessor metadataJson: string | null = null;
 
       @state.childList accessor items: ContainerItem[] = [];
       @state.record accessor tags: Record<string, string> = {};

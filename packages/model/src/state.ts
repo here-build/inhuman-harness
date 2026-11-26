@@ -41,15 +41,13 @@ export function state<This, TValue>(
       link?.assertWritable?.();
       const oldVal = getter.call(this);
       setter.call(this, value);
-      if (!Object.is(oldVal, value)) {
-        if (link && !link.isApplyingPatches) {
-          link.recordPatch({
-            op: "set",
-            nodeId: self.uuid,
-            field: propertyKey,
-            value,
-          });
-        }
+      if (!Object.is(oldVal, value) && link && !link.isApplyingPatches) {
+        link.recordPatch({
+          op: "set",
+          nodeId: self.uuid,
+          field: propertyKey,
+          value,
+        });
       }
     },
     init(this: This, initialValue: TValue): TValue {

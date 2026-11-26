@@ -1,10 +1,12 @@
-import { ErrorWithInvariant } from "@inhuman.tools/error-with-invariant";
+import { ErrorWithInvariant, invariant } from "@inhuman.tools/error-with-invariant";
 import { type ReactiveAwareness } from "@inhuman.tools/model";
 import { reaction, runInAction } from "mobx";
-import invariant from "tiny-invariant";
-import { createActor } from "xstate";
 
-import { type ActorPhase, type ActorPhaseEvent, expectationActorMachine } from "./actor-machine.js";
+import {
+  type ActorPhase,
+  type ActorPhaseEventType,
+  createActorPhaseMachine,
+} from "./actor-machine.js";
 import type { ExpectationDriver } from "./ExpectationDriver.js";
 import type { Settlement } from "../executor/types.js";
 import type { SessionAwareness } from "../shared/index.js";
@@ -65,7 +67,7 @@ export abstract class ExpectationActor<E extends AnyWorkExpectation = AnyWorkExp
   #resolveSettled!: (settlement: Settlement<ResultOf<E>>) => void;
   #rejectSettled!: (reason: unknown) => void;
   public readonly settled: Promise<Settlement<ResultOf<E>>>;
-  readonly #phase = createActor(expectationActorMachine).start();
+  readonly #phase = createActorPhaseMachine();
   #laneDisposers: Array<() => void> = [];
   #left = false;
 
@@ -104,15 +106,15 @@ export abstract class ExpectationActor<E extends AnyWorkExpectation = AnyWorkExp
   }
 
   get started(): boolean {
-    return !this.#phase.getSnapshot().can({ type: "START" });
+    return !this.#phase.can("START");
   }
 
   get done(): boolean {
-    return this.#phase.getSnapshot().status === "done";
+    return this.#phase.done;
   }
 
   start(): void {
-    invariant(this.#phase.getSnapshot().can({ type: "START" }), "double-start attempt");
+    invariant(this.#phase.can("START"), "double-start attempt");
     this.#send("START");
     runInAction(() => {
       this.expectation.markStarted();
@@ -137,12 +139,11 @@ export abstract class ExpectationActor<E extends AnyWorkExpectation = AnyWorkExp
   }
 
   #matches(phase: ActorPhase): boolean {
-    return this.#phase.getSnapshot().matches(phase);
+    return this.#phase.matches(phase);
   }
 
-  #send(type: ActorPhaseEvent["type"]): void {
-    if (!this.#phase.getSnapshot().can({ type })) return;
-    this.#phase.send({ type });
+  #send(type: ActorPhaseEventType): void {
+    this.#phase.send(type);
   }
 
   #occupyRoleLane(): void {
@@ -177,7 +178,7 @@ export abstract class ExpectationActor<E extends AnyWorkExpectation = AnyWorkExp
   }
 
   #settle(settlement: Settlement<ResultOf<E>>): void {
-    if (this.done || !this.#phase.getSnapshot().can({ type: "SETTLE" })) return;
+    if (this.done || !this.#phase.can("SETTLE")) return;
     const wasRunning = this.#matches("running");
     this.#settlement = settlement;
     this.#resolveSettled(settlement);
@@ -186,7 +187,7 @@ export abstract class ExpectationActor<E extends AnyWorkExpectation = AnyWorkExp
   }
 
   #crash(reason: unknown): void {
-    if (this.done || !this.#phase.getSnapshot().can({ type: "CRASH" })) return;
+    if (this.done || !this.#phase.can("CRASH")) return;
     const wasRunning = this.#matches("running");
     this.#rejectSettled(reason);
     this.#send("CRASH");

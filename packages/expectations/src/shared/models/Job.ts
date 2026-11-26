@@ -9,9 +9,9 @@
  * `endedAtMs` is set, then this class fulfills `undefined`. `cancelled` alone
  * does not settle. A subclass names its value and rejection by overriding `result`.
  */
+import { invariant } from "@inhuman.tools/error-with-invariant";
 import { model, state } from "@inhuman.tools/model";
 import { computed, when } from "mobx";
-import invariant from "tiny-invariant";
 
 import { WorkContainer } from "./WorkContainer.js";
 
@@ -89,7 +89,7 @@ export abstract class Job<TValue = unknown, TReason = unknown> extends WorkConta
     const existingIndex = this.children.findIndex(
       (c) => c === child || (c.uuid.length > 0 && c.uuid === child.uuid),
     );
-    if (existingIndex >= 0) {
+    if (existingIndex !== -1) {
       return this.children[existingIndex] as T;
     }
     this.children.push(child);

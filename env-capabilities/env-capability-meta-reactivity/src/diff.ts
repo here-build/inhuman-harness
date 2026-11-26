@@ -25,8 +25,36 @@ export type ListDiff = {
 
 const EMPTY_DIFF: ListDiff = { added: [], removed: [], changed: [] };
 
+function isBorrowedJs(value: unknown): value is AValue & { readonly source: unknown } {
+  return value instanceof AValue && "source" in value;
+}
+
+function borrowedEqual(a: unknown, b: unknown, seen: WeakMap<object, WeakSet<object>>): boolean {
+  const ua = isBorrowedJs(a) ? a.source : a;
+  const ub = isBorrowedJs(b) ? b.source : b;
+  if (Object.is(ua, ub)) return true;
+  if (ua instanceof AValue) return ua["arrival/tagless-final/equals"](ub);
+  if (ub instanceof AValue) return ub["arrival/tagless-final/equals"](ua);
+  if (ua == null || ub == null || typeof ua !== "object" || typeof ub !== "object") return false;
+  if (seen.get(ua)?.has(ub)) return true;
+  const partners = seen.get(ua) ?? new WeakSet<object>();
+  partners.add(ub);
+  seen.set(ua, partners);
+  if (Array.isArray(ua) || Array.isArray(ub)) {
+    if (!Array.isArray(ua) || !Array.isArray(ub) || ua.length !== ub.length) return false;
+    return ua.every((item, idx) => borrowedEqual(item, ub[idx], seen));
+  }
+  const ka = Object.keys(ua);
+  const kb = Object.keys(ub);
+  if (ka.length !== kb.length) return false;
+  const ra = ua as Record<string, unknown>;
+  const rb = ub as Record<string, unknown>;
+  return ka.every((k) => Object.prototype.hasOwnProperty.call(rb, k) && borrowedEqual(ra[k], rb[k], seen));
+}
+
 export function schemeEqual(a: unknown, b: unknown): boolean {
   if (a === b) return true;
+  if (isBorrowedJs(a) && isBorrowedJs(b)) return borrowedEqual(a, b, new WeakMap());
   if (a instanceof AValue) return a["arrival/tagless-final/equals"](b);
   if (b instanceof AValue) return b["arrival/tagless-final/equals"](a);
   return false;

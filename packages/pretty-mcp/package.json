@@ -13,6 +13,11 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
       "default": "./dist/index.js"
+    },
+    "./cli": {
+      "types": "./dist/cli.d.ts",
+      "import": "./dist/cli.js",
+      "default": "./dist/cli.js"
     }
   },
   "files": [
@@ -22,21 +27,33 @@
     "!**/__tests__"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "embed": "node scripts/embed-catalog.mjs",
+    "build": "node scripts/embed-catalog.mjs && tsc -p tsconfig.build.json",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
-    "test": "tsc -p tsconfig.json --noEmit && vitest run",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node scripts/embed-catalog.mjs && tsc -p tsconfig.json --noEmit && vitest run",
+    "typecheck": "node scripts/embed-catalog.mjs && tsc -p tsconfig.json --noEmit",
     "retrieve": "tsc -p tsconfig.build.json && node dist/cli.js retrieve",
-    "generate": "tsc -p tsconfig.build.json && node dist/cli.js generate",
-    "uncovered": "tsc -p tsconfig.build.json && node dist/cli.js uncovered"
+    "generate": "tsc -p tsconfig.build.json && node dist/cli.js generate && node scripts/embed-catalog.mjs",
+    "uncovered": "tsc -p tsconfig.build.json && node dist/cli.js uncovered",
+    "validate": "tsc -p tsconfig.build.json && node dist/cli.js validate"
   },
   "dependencies": {
-    "mustache": "^4.2.0"
+    "mustache": "^4.2.0",
+    "zod": "^4.6.7"
+  },
+  "peerDependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2"
+  },
+  "peerDependenciesMeta": {
+    "@modelcontextprotocol/sdk": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@-internal-/eslint-configs": "workspace:*",
     "@-internal-/tsconfig": "workspace:*",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@types/mustache": "^4.2.6",
     "@types/node": "^24.19.2",
     "eslint": "10.13.0",
@@ -50,6 +67,9 @@
     "directory": "packages/pretty-mcp"
   },
   "browserslist": [
+    "last 2 chrome versions",
+    "last 2 firefox versions",
+    "safari >= 18.7",
     "node >= 22"
   ],
   "author": "Merkle Bonsai",

@@ -274,3 +274,117 @@ it("validates canonical reasoning effort metadata", async () => {
     ).rejects.toThrow(/reasoningEffort/);
   }
 });
+
+describe("dotprompt/parse strict frontmatter & input.schema", () => {
+  it("supports CRLF, BOM, and empty frontmatter", async () => {
+    const crlf = '\uFEFF---\r\nmodel: test-crlf\r\n---\r\n{{role "system"}}\r\nSys\r\n{{role "user"}}\r\nHi\r\n';
+    const unit = await parsed(crlf, "crlf.prompt");
+    expect(unit.model).toBe("test-crlf");
+    expect(unit.sections).toEqual([
+      { role: "system", source: "Sys" },
+      { role: "user", source: "Hi" },
+    ]);
+
+    const empty = await parsed('---\r\n---\r\n{{role "user"}}\r\nHi', "empty.prompt");
+    expect(empty.model).toBeNull();
+    expect(empty.mode).toBe("chat");
+    expect(empty.inputSchema).toBeNull();
+    expect(empty.responseSchema).toBeNull();
+  });
+
+  it("rejects invalid YAML, non-map frontmatter, and unterminated fences", async () => {
+    await expect(parsed('---\nfoo: [unclosed\n---\n{{role "user"}}\nhi', "bad.prompt")).rejects.toThrow();
+    await expect(parsed('---\n42\n---\n{{role "user"}}\nhi', "scalar.prompt")).rejects.toThrow(
+      /frontmatter must be a YAML map/,
+    );
+    await expect(parsed('---\nmodel: test\n{{role "user"}}\nhi', "unterm.prompt")).rejects.toThrow(
+      /unterminated frontmatter/,
+    );
+  });
+
+  it("lowers input.schema with picoschema and passes JSON Schema through", async () => {
+    const pico = await parsed(
+      dedent`
+        ---
+        input:
+          default:
+            limit: 10
+          schema:
+            query: string, search term
+            limit?: integer
+        output:
+          answer: string
+        ---
+        {{role "user"}}
+        {{query}}
+      `,
+      "search.prompt",
+    );
+    expect(pico.inputSchema).toEqual({
+      type: "object",
+      additionalProperties: false,
+      required: ["query"],
+      properties: {
+        query: { type: "string", description: "search term" },
+        limit: { type: ["integer", "null"] },
+      },
+    });
+    expect(pico.responseSchema).toEqual({
+      type: "object",
+      additionalProperties: false,
+      required: ["answer"],
+      properties: {
+        answer: { type: "string" },
+      },
+    });
+
+    const jsonSchema = await parsed(
+      dedent`
+        ---
+        input:
+          schema:
+            type: object
+            required: [id]
+            properties:
+              id:
+                type: string
+        ---
+        {{role "user"}}
+        {{id}}
+      `,
+      "json.prompt",
+    );
+    expect(jsonSchema.inputSchema).toEqual({
+      type: "object",
+      required: ["id"],
+      properties: { id: { type: "string" } },
+    });
+
+    const noSchema = await parsed(
+      dedent`
+        ---
+        input:
+          default:
+            a: 1
+        ---
+        {{role "user"}}
+        hi
+      `,
+      "noschema.prompt",
+    );
+    expect(noSchema.inputSchema).toBeNull();
+
+    await expect(
+      parsed(
+        dedent`
+          ---
+          input: invalid-string
+          ---
+          {{role "user"}}
+          hi
+        `,
+        "bad-input.prompt",
+      ),
+    ).rejects.toThrow(/frontmatter `input:` must be a mapping/);
+  });
+});

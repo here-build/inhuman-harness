@@ -4,8 +4,234 @@
   "source": "toolkit",
   "description": "Always-available filesystem tools plus shell, web_search, web_extract, scheme_repl, and task tools.",
   "tools": {
+    "agent__ask": {
+      "description": "Ask a worker and wait for a response. Write a self-contained brief in readable sentences with normal word spacing and punctuation. State the goal, relevant context and constraints, owned scope, and completion criteria. Include exact paths, identifiers, and useful evidence; do not assume a new worker has the caller's history. For a continuation, distinguish verified progress, remaining work, and the observed failure or interruption. A timeout or exhausted budget does not establish completion or prove the worker stopped; inspect its progress with (agent/log target) or context_recall and await or resume it with (agent/continue target [message]) before assigning overlapping work. Keep briefs concise by removing repetition, not by joining words or dropping relationships. Preserve literal values and quoted user text.",
+      "opts": {
+        "type": "object",
+        "properties": {
+          "spec": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "responseSchema": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "message"
+        ]
+      },
+      "question": "ask{{#spec}} **{{spec}}**{{/spec}}?{{#message}}\n{{message}}{{/message}}",
+      "effect": "asked{{#spec}} **{{spec}}**{{/spec}}{{#message}}\n{{message}}{{/message}}",
+      "result": {
+        "schema": null,
+        "serializer": "{{#ok}}{{value}}{{/ok}}{{^ok}}{{text}}{{/ok}}"
+      }
+    },
+    "agent__message": {
+      "description": "Send a message to a named or id-addressed agent. Write a self-contained brief in readable sentences with normal word spacing and punctuation. State the goal, relevant context and constraints, owned scope, and completion criteria. Include exact paths, identifiers, and useful evidence; do not assume a new worker has the caller's history. For a continuation, distinguish verified progress, remaining work, and the observed failure or interruption. A timeout or exhausted budget does not establish completion or prove the worker stopped; inspect its progress with (agent/log target) or context_recall and await or resume it with (agent/continue target [message]) before assigning overlapping work. Keep briefs concise by removing repetition, not by joining words or dropping relationships. Preserve literal values and quoted user text.",
+      "opts": {
+        "type": "object",
+        "properties": {
+          "targetName": {
+            "type": "string"
+          },
+          "targetId": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ]
+      },
+      "question": "message{{#targetName}} **{{targetName}}**{{/targetName}}{{^targetName}}{{#targetId}} `{{targetId}}`{{/targetId}}{{/targetName}}?{{#message}}\n{{message}}{{/message}}",
+      "effect": "messaged{{#targetName}} **{{targetName}}**{{/targetName}}{{^targetName}}{{#targetId}} `{{targetId}}`{{/targetId}}{{/targetName}}{{#message}}\n{{message}}{{/message}}",
+      "result": {
+        "schema": null,
+        "serializer": "{{text}}"
+      }
+    },
+    "agent__notify": {
+      "description": "Yield a notification on an open agent call. Use readable sentences with normal word spacing. Report completed work with evidence, remaining work, and blockers separately. Describe failures, interruptions, and uncertainty truthfully; a response or timeout alone is not evidence that the task succeeded.",
+      "opts": {
+        "type": "object",
+        "properties": {
+          "requestId": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "requestId",
+          "message"
+        ]
+      },
+      "question": "notify `{{requestId}}`?{{#message}}\n{{message}}{{/message}}",
+      "effect": "notified `{{requestId}}`{{#message}}\n{{message}}{{/message}}",
+      "result": {
+        "schema": null,
+        "serializer": "{{text}}"
+      }
+    },
+    "agent__respond": {
+      "description": "Complete an open agent call with a response. Use readable sentences with normal word spacing. Report completed work with evidence, remaining work, and blockers separately. Describe failures, interruptions, and uncertainty truthfully; a response or timeout alone is not evidence that the task succeeded.",
+      "opts": {
+        "type": "object",
+        "properties": {
+          "requestId": {
+            "type": "string"
+          },
+          "response": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "requestId"
+        ]
+      },
+      "question": "respond `{{requestId}}`?{{#response}}\n{{response}}{{/response}}",
+      "effect": "responded `{{requestId}}`{{#response}}\n{{response}}{{/response}}",
+      "result": {
+        "schema": null,
+        "serializer": "{{text}}"
+      }
+    },
+    "agent__send": {
+      "description": "Address a named worker; void or respond settles. Write a self-contained brief in readable sentences with normal word spacing and punctuation. State the goal, relevant context and constraints, owned scope, and completion criteria. Include exact paths, identifiers, and useful evidence; do not assume a new worker has the caller's history. For a continuation, distinguish verified progress, remaining work, and the observed failure or interruption. A timeout or exhausted budget does not establish completion or prove the worker stopped; inspect its progress with (agent/log target) or context_recall and await or resume it with (agent/continue target [message]) before assigning overlapping work. Keep briefs concise by removing repetition, not by joining words or dropping relationships. Preserve literal values and quoted user text.",
+      "opts": {
+        "type": "object",
+        "properties": {
+          "spec": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "spec",
+          "message"
+        ]
+      },
+      "question": "send{{#spec}} **{{spec}}**{{/spec}}?{{#message}}\n{{message}}{{/message}}",
+      "effect": "sent{{#spec}} **{{spec}}**{{/spec}}{{#message}}\n{{message}}{{/message}}",
+      "result": {
+        "schema": null,
+        "serializer": "{{#ok}}{{value}}{{/ok}}{{^ok}}{{text}}{{/ok}}"
+      }
+    },
+    "agent__void": {
+      "description": "Complete an open agent call with no tape message.",
+      "opts": {
+        "type": "object",
+        "properties": {
+          "requestId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "requestId"
+        ]
+      },
+      "question": "void `{{requestId}}`?",
+      "effect": "voided `{{requestId}}`",
+      "result": {
+        "schema": null,
+        "serializer": "{{text}}"
+      }
+    },
+    "context_need": {
+      "description": "State what the next stretch needs for post-compaction context. The default compaction keeps only a summary of older history (roughly 70-90% is compressed); use this to override it: preserve keeps N recent user_turns/rounds verbatim instead of summarizing, focus biases what the compactor keeps, min_remaining_tokens reserves headroom for upcoming work (not a usage estimate), and current_phase_settled marks a clean boundary. One-way hint before compaction; do not wait for a result or try to detect if compaction ran.",
+      "opts": {
+        "type": "object",
+        "properties": {
+          "min_remaining_tokens": {
+            "description": "Conservative number of free tokens needed for the next stretch of work, not an estimate of tokens currently available.",
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "preserve": {
+            "description": "Minimum amounts of recent history to preserve if older context is reorganized.",
+            "type": "object",
+            "properties": {
+              "user_turns": {
+                "description": "Keep at least this many recent user turns.",
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "rounds": {
+                "description": "Keep at least this many recent tool rounds.",
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "additionalProperties": false
+          },
+          "focus": {
+            "description": "Information to emphasize if older context is reorganized.",
+            "type": "string"
+          },
+          "current_phase_settled": {
+            "description": "Current reasoning phase reached a clean boundary.",
+            "type": "boolean",
+            "const": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "question": "request context{{#focus}} **{{focus}}**{{/focus}}?",
+      "effect": "requested context{{#focus}} **{{focus}}**{{/focus}}",
+      "result": {
+        "schema": null,
+        "serializer": "{{text}}"
+      }
+    },
+    "context_recall": {
+      "description": "Fetch a paged tool result, visual, or owned worker log via Arrival's smart serializer. Large outputs are not dropped — they are shown as abbreviated pointers like `[… elided … — recall job:ab12cd34]` to prevent data dumps; the full sealed result stays in the session graph and is readable here in pages. Use offset/length to page (default/max 5000 chars). A `job:<id>#args` ref reads the original call args, `visual:<id>` reads an image, and `agent:<workerSessionId>` or `job:<id>#log` reads an owned worker's status and execution log.",
+      "opts": {
+        "type": "object",
+        "properties": {
+          "ref": {
+            "type": "string",
+            "description": "A ref: job:<id>, job:<id>#args, job:<id>#log, agent:<workerSessionId>, or visual:<id>."
+          },
+          "offset": {
+            "description": "Character offset to start at. Default 0.",
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "length": {
+            "description": "Characters to return. Default and maximum 5000.",
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "ref"
+        ],
+        "additionalProperties": false
+      },
+      "question": "recall `{{ref}}`?{{#offset}}\noffset `{{offset}}`{{/offset}}{{#length}}\nlength `{{length}}`{{/length}}",
+      "effect": "recalled `{{ref}}`{{#offset}}\noffset `{{offset}}`{{/offset}}{{#length}}\nlength `{{length}}`{{/length}}",
+      "result": {
+        "schema": null,
+        "serializer": "{{#ok}}{{text}}{{#value}}\n{{value}}{{/value}}{{/ok}}{{^ok}}{{text}}{{/ok}}"
+      }
+    },
     "edit_file": {
-      "description": "Replace an exact stretch of text in an existing file. Requires the user's confirmation.",
+      "description": "Replace an exact stretch of text in an existing file. Requires the user's confirmation. The old text must appear exactly once unless replace_all is true.",
       "opts": {
         "type": "object",
         "properties": {
@@ -15,19 +241,19 @@
           },
           "old_string": {
             "type": "string",
-            "description": "The exact text to replace."
+            "description": "The exact text to replace, including whitespace. Must not be empty — use write_file to create or replace a whole file."
           },
           "new_string": {
             "type": "string",
-            "description": "The replacement text."
+            "description": "The replacement text. Empty deletes the old text."
           },
           "replace_all": {
-            "type": "boolean",
-            "description": "Replace every occurrence."
+            "description": "Replace every occurrence instead of failing when the old text is not unique.",
+            "type": "boolean"
           },
           "description": {
-            "type": "string",
-            "description": "Optional one-line summary of what this edit does."
+            "description": "Optional one-line summary of what this file does. Shown on the collapsed row instead of the file; the file is on expand. Omit when already obvious.",
+            "type": "string"
           }
         },
         "required": [
@@ -35,7 +261,7 @@
           "old_string",
           "new_string"
         ],
-        "additionalProperties": true
+        "additionalProperties": false
       },
       "question": "{{#replace_all}}all-{{/replace_all}}edit **{{path}}**?{{#old_string}}\n**{{old_string}}**{{/old_string}}{{#new_string}}\n**{{new_string}}**{{/new_string}}",
       "effect": "{{#replace_all}}all-{{/replace_all}}edited **{{path}}**{{#old_string}}\n**{{old_string}}**{{/old_string}}{{#new_string}}\n**{{new_string}}**{{/new_string}}",
@@ -59,23 +285,33 @@
       }
     },
     "fff_search": {
-      "description": "Fuzzy file search under the project root (typo-resistant, frecency-ranked).",
+      "description": "Fuzzy file search under the project root (typo-resistant, frecency-ranked). Use glob for exact patterns like **/*.ts.",
       "opts": {
         "type": "object",
         "properties": {
           "query": {
             "type": "string",
-            "description": "Filename or path fragments."
+            "description": "Filename or path fragments. Spaces AND. 'src/' scopes to a directory."
           },
           "cwd": {
-            "type": "string",
-            "description": "Directory to search, relative to the project root. Defaults to the project root."
+            "description": "Directory to search, relative to the project root. Defaults to the project root.",
+            "type": "string"
+          },
+          "path": {
+            "description": "Alias of cwd.",
+            "type": "string"
+          },
+          "limit": {
+            "description": "Maximum matches. Defaults to 40.",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
           }
         },
         "required": [
           "query"
         ],
-        "additionalProperties": true
+        "additionalProperties": false
       },
       "question": "search **{{query}}**{{#cwd}} in **{{cwd}}**{{/cwd}}?",
       "effect": "searched **{{query}}**{{#cwd}} in **{{cwd}}**{{/cwd}}",
@@ -99,23 +335,33 @@
       }
     },
     "glob": {
-      "description": "Find files under the project root whose paths match a glob pattern.",
+      "description": "Find files under the project root whose paths match a glob pattern (exact glob, not fuzzy). Use fff_search to find files by name/intent; use grep to search inside files.",
       "opts": {
         "type": "object",
         "properties": {
           "pattern": {
             "type": "string",
-            "description": "Glob, e.g. '**/*.ts'."
+            "description": "Glob, e.g. '**/*.ts' or 'src/**/*.json'."
           },
           "cwd": {
-            "type": "string",
-            "description": "Directory to search, relative to the project root. Defaults to the project root."
+            "description": "Directory to search, relative to the project root. Defaults to the project root.",
+            "type": "string"
+          },
+          "path": {
+            "description": "Alias of cwd.",
+            "type": "string"
+          },
+          "limit": {
+            "description": "Maximum paths to return. Defaults to 500.",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
           }
         },
         "required": [
           "pattern"
         ],
-        "additionalProperties": true
+        "additionalProperties": false
       },
       "question": "glob `{{pattern}}`{{#cwd}} in **{{cwd}}**{{/cwd}}?",
       "effect": "glob `{{pattern}}`{{#cwd}} in **{{cwd}}**{{/cwd}}",
@@ -139,7 +385,7 @@
       }
     },
     "grep": {
-      "description": "Search file contents under the project root (indexed). mode is plain (literal, default), regex, or fuzzy.",
+      "description": "Search file contents under the project root (indexed). mode is plain (literal, default), regex, or fuzzy. glob/path constrain which files are opened. before/after add context lines.",
       "opts": {
         "type": "object",
         "properties": {
@@ -148,18 +394,40 @@
             "description": "Text, regex, or fuzzy query depending on mode."
           },
           "path": {
-            "type": "string",
-            "description": "Directory or file to search. Defaults to the project root."
+            "description": "Directory or file to search. Defaults to the project root.",
+            "type": "string"
           },
           "glob": {
-            "type": "string",
-            "description": "Only search paths matching this glob."
+            "description": "Only search paths matching this glob, e.g. '*.ts' or 'src/**/*.ts'.",
+            "type": "string"
+          },
+          "mode": {
+            "description": "plain (default), regex, or fuzzy.",
+            "type": "string"
+          },
+          "limit": {
+            "description": "Maximum matches to return. Defaults to 50.",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "before": {
+            "description": "Context lines before each match.",
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "after": {
+            "description": "Context lines after each match.",
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
           }
         },
         "required": [
           "pattern"
         ],
-        "additionalProperties": true
+        "additionalProperties": false
       },
       "question": "grep **{{pattern}}**{{#path}} in **{{path}}**{{/path}}?{{#glob}}\nglob `{{glob}}`{{/glob}}",
       "effect": "grep **{{pattern}}**{{#path}} in **{{path}}**{{/path}}{{#glob}}\nglob `{{glob}}`{{/glob}}",
@@ -182,6 +450,25 @@
         "serializer": "{{text}}"
       }
     },
+    "job_stop": {
+      "description": "List or stop background work. Omit job_id to list the jobs still running (commands, agents, workflows). Pass job_id — the id returned when that work went to the background — to stop that one job. Stopping is permanent. Do not use kill or pkill.",
+      "opts": {
+        "type": "object",
+        "properties": {
+          "job_id": {
+            "description": "Background job id. Omit to list.",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "question": "{{#job_id}}stop job `{{job_id}}`?{{/job_id}}{{^job_id}}list background jobs?{{/job_id}}",
+      "effect": "{{#job_id}}stopped job `{{job_id}}`{{/job_id}}{{^job_id}}listed background jobs{{/job_id}}",
+      "result": {
+        "schema": null,
+        "serializer": "{{#ok}}{{#text}}{{text}}{{/text}}{{#value.jobs}}{{.}}\n{{/value.jobs}}{{/ok}}{{^ok}}{{text}}{{/ok}}"
+      }
+    },
     "list_dir": {
       "description": "List the entries of a directory under the project root. Directories end with '/'.",
       "opts": {
@@ -192,14 +479,16 @@
             "description": "Directory path, relative to the project root. Use '.' for the root."
           },
           "depth": {
+            "description": "How many levels to descend. Defaults to 1.",
             "type": "integer",
-            "description": "How many levels to descend. Defaults to 1."
+            "minimum": 1,
+            "maximum": 9007199254740991
           }
         },
         "required": [
           "path"
         ],
-        "additionalProperties": true
+        "additionalProperties": false
       },
       "question": "list **{{path}}**?{{#depth}}\ndepth `{{depth}}`{{/depth}}",
       "effect": "listed **{{path}}**{{#depth}}\ndepth `{{depth}}`{{/depth}}",
@@ -232,18 +521,22 @@
             "description": "File path, relative to the project root."
           },
           "offset": {
+            "description": "First line to return, 1-based.",
             "type": "integer",
-            "description": "First line to return, 1-based."
+            "minimum": 1,
+            "maximum": 9007199254740991
           },
           "limit": {
+            "description": "How many lines to return from offset.",
             "type": "integer",
-            "description": "How many lines to return from offset."
+            "minimum": 1,
+            "maximum": 9007199254740991
           }
         },
         "required": [
           "path"
         ],
-        "additionalProperties": true
+        "additionalProperties": false
       },
       "question": "Read **{{path}}**?",
       "effect": "Read **{{path}}**",
@@ -267,39 +560,39 @@
       }
     },
     "scheme_repl": {
-      "description": "Evaluate a Scheme expression. Inner tool calls use the normal tool execution and approval flow.",
+      "description": "Evaluate a Scheme program once. `description` is optional and must be one line when set — the transcript shows it in place of the program, which is only visible on expand. Omit it and the program is the collapsed row. Use scheme_watch only for requested recurring monitoring. Live bound-tool catalog is projected at list time.",
       "opts": {
         "type": "object",
         "properties": {
           "expr": {
             "type": "string",
-            "description": "Scheme expression."
-          },
-          "period": {
-            "type": "string",
-            "description": "Repeat interval: \"N minutes\", \"N hours\", or \"N days\". Omit to run once. expr must call (meta-reactivity/done-condition pred [result]) on a reachable path. Each iteration has no inner-call or time limit unless maxInternalCalls or timeoutMs is set; idle time between iterations does not count."
-          },
-          "background": {
-            "type": "boolean",
-            "description": "If true, return without waiting for the program to finish; deliver its result later as a notification."
+            "description": "Scheme program. Multiple top-level forms are evaluated in order."
           },
           "timeoutMs": {
+            "description": "Optional execution timeout in milliseconds (per iteration for scheme_watch). Omit for no time limit. Does not schedule repetitions.",
             "type": "integer",
-            "description": "Optional per-tick timeout in milliseconds. Omit for no time limit."
+            "minimum": 1,
+            "maximum": 9007199254740991
           },
           "maxInternalCalls": {
+            "description": "Optional inner tool-call budget (per iteration for scheme_watch). Omit for no limit.",
             "type": "integer",
-            "description": "Optional inner tool-call budget. Omit for no limit."
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "background": {
+            "description": "If true, return without waiting for the program to finish; results arrive later as notifications. Applies to the whole program, not individual inner calls. Defaults to false (wait for results). Does not schedule repetitions.",
+            "type": "boolean"
           },
           "description": {
-            "type": "string",
-            "description": "Optional one-line summary of what this expression does."
+            "description": "Optional one-line summary of what this expression does. Shown on the collapsed row instead of the expression; the expression is on expand. Omit when already obvious.",
+            "type": "string"
           }
         },
         "required": [
           "expr"
         ],
-        "additionalProperties": true
+        "additionalProperties": false
       },
       "question": "eval `{{expr}}`?",
       "effect": "eval `{{expr}}`",
@@ -326,32 +619,83 @@
         "serializer": "{{#ok}}{{#value}}{{.}}\n{{/value}}{{/ok}}{{^ok}}{{text}}{{/ok}}"
       }
     },
+    "scheme_watch": {
+      "description": "Monitor over time by re-evaluating a sandboxed Scheme program at the required period. `description` is optional and must be one line when set — the transcript shows it in place of the program, which is only visible on expand. Omit it and the program is the collapsed row. Use only when the user requests ongoing monitoring or repeated checks, for example watching GitHub comments for new activity. Use scheme_repl for one-shot work, including agent requests; background execution alone does not require a watcher. The harness schedules checks without a new model turn per check, saving context and tokens compared with a conversational loop.\nAll scheme_repl symbols, tools, calling conventions, and worker APIs are available here; see scheme_repl for their shared definitions and live catalog. Watcher-only additions:\n(meta-reactivity/done-condition pred [result]) ends the watcher when pred is true. Each iteration must call it on a reachable path; quoted forms, unapplied lambdas, and unreachable branches do not count. Use a predicate matching the requested stopping condition, not constant true just to satisfy validation. For ongoing monitoring until cancelled, use #f.\n(meta-reactivity/added|removed|changed list [:identity fn]) tracks differences across iterations.\nUse the shared (self/notify message) to send an update without ending the watcher. For “wake me when something new appears,” notify on the event and then set the done condition true. For “keep notifying me about new comments,” notify on new events and keep the done condition false. Use background: true for notifications to arrive in the conversation while monitoring continues; inside a worker request, updates attach to that request.\nEach iteration runs in a fresh Scheme scope; reactivity state persists across iterations. There is no inner-call or time limit unless maxInternalCalls or timeoutMs is set. Idle time between checks does not count. An iteration stops at its first error.",
+      "opts": {
+        "type": "object",
+        "properties": {
+          "expr": {
+            "type": "string",
+            "description": "Scheme program. Multiple top-level forms are evaluated in order."
+          },
+          "timeoutMs": {
+            "description": "Optional execution timeout in milliseconds (per iteration for scheme_watch). Omit for no time limit. Does not schedule repetitions.",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "maxInternalCalls": {
+            "description": "Optional inner tool-call budget (per iteration for scheme_watch). Omit for no limit.",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "background": {
+            "description": "If true, return without waiting for the program to finish; results arrive later as notifications. Applies to the whole program, not individual inner calls. Defaults to false (wait for results). Does not schedule repetitions.",
+            "type": "boolean"
+          },
+          "description": {
+            "description": "Optional one-line summary of what this expression does. Shown on the collapsed row instead of the expression; the expression is on expand. Omit when already obvious.",
+            "type": "string"
+          },
+          "period": {
+            "type": "string",
+            "pattern": "^([1-9]\\d*) (minutes|hours|days)$",
+            "description": "Required monitoring interval: \"N minutes\", \"N hours\", or \"N days\". Use only for requested ongoing monitoring or repeated checks over time; choose an appropriate cadence if unspecified. Not a timeout, delay, or agent polling option. Ordinary work belongs in scheme_repl. Each iteration must reach (meta-reactivity/done-condition stop? [result]); true ends the watcher."
+          }
+        },
+        "required": [
+          "expr",
+          "period"
+        ],
+        "additionalProperties": false
+      },
+      "question": "watch `{{expr}}`{{#period}} every **{{period}}**{{/period}}?",
+      "effect": "watched `{{expr}}`{{#period}} every **{{period}}**{{/period}}",
+      "result": {
+        "schema": null,
+        "serializer": "{{#ok}}{{#value}}{{.}}\n{{/value}}{{/ok}}{{^ok}}{{text}}{{/ok}}"
+      }
+    },
     "shell": {
-      "description": "Run a command in the project workspace through /bin/sh. Requires confirmation, separately from file writes.",
+      "description": "Run a command through /bin/sh. Each call is a fresh shell — cwd and env do not persist. Prefer cwd over `cd dest && cmd`. Independent work: parallel shell calls. Sequential fail-fast: one call with &&. Requires confirmation, separately from file writes.",
       "opts": {
         "type": "object",
         "properties": {
           "command": {
             "type": "string",
+            "minLength": 1,
             "description": "The shell command to run."
           },
           "cwd": {
-            "type": "string",
-            "description": "Working directory, relative to the project root."
+            "description": "Working directory for this call. Relative to the project root (`./scripts`, `../bin`) or absolute (`/etc`). Prefer this over `cd dest &&`. Omitted or `.` is the project root.",
+            "type": "string"
           },
           "timeoutMs": {
+            "description": "Optional per-call timeout in milliseconds. Defaults to 30000; capped at 600000.",
             "type": "integer",
-            "description": "Optional per-call timeout in milliseconds."
+            "minimum": 1,
+            "maximum": 9007199254740991
           },
           "description": {
-            "type": "string",
-            "description": "Optional one-line summary of what this command does."
+            "description": "Optional one-line summary of what this command does. Shown on the collapsed row instead of the command; the command is on expand. Omit when already obvious.",
+            "type": "string"
           }
         },
         "required": [
           "command"
         ],
-        "additionalProperties": true
+        "additionalProperties": false
       },
       "question": "run `{{command}}`?{{#cwd}}\nin **{{cwd}}**{{/cwd}}",
       "effect": "ran `{{command}}`{{#cwd}}\nin **{{cwd}}**{{/cwd}}",
@@ -396,76 +740,28 @@
         "serializer": "{{#ok}}exit {{value.exitCode}}{{#value.stdout}}\n{{value.stdout}}{{/value.stdout}}{{#value.stderr}}\nstderr {{value.stderr}}{{/value.stderr}}{{/ok}}{{^ok}}{{text}}{{/ok}}"
       }
     },
-    "write_file": {
-      "description": "Create a file under the project root, or replace one entirely. Replacing an existing file requires overwriteExisting. Requires the user's confirmation.",
+    "task__after": {
+      "description": "Record that taskId depends on the task named by after. Both tasks must already exist. This records the prerequisite for planning; it does not start tasks or block task__start. Returns false as an acknowledgement on success.",
       "opts": {
         "type": "object",
         "properties": {
-          "path": {
+          "taskId": {
             "type": "string",
-            "description": "File path, relative to the project root."
+            "description": "ID of the dependent task."
           },
-          "content": {
+          "after": {
             "type": "string",
-            "description": "The file's complete new contents."
-          },
-          "overwriteExisting": {
-            "type": "boolean",
-            "description": "Set true to replace an existing file."
-          },
-          "description": {
-            "type": "string",
-            "description": "Optional one-line summary of what this write does."
+            "description": "ID of its prerequisite task."
           }
         },
         "required": [
-          "path",
-          "content"
+          "taskId",
+          "after"
         ],
-        "additionalProperties": true
+        "additionalProperties": false
       },
-      "question": "{{#existed}}update{{/existed}}{{^existed}}create{{/existed}} **{{path}}**?{{#content}}\n**{{content}}**{{/content}}",
-      "effect": "{{#existed}}updated{{/existed}}{{^existed}}created{{/existed}} **{{path}}**{{#content}}\n**{{content}}**{{/content}}",
-      "result": {
-        "schema": {
-          "type": "object",
-          "properties": {
-            "ok": {
-              "type": "boolean"
-            },
-            "text": {
-              "type": "string",
-              "description": "Door or payload string."
-            }
-          },
-          "required": [
-            "ok"
-          ]
-        },
-        "serializer": "{{text}}"
-      }
-    },
-    "web_search": {
-      "description": "Search the public web. Returns ranked titles, URLs, and snippets.",
-      "opts": {
-        "type": "object",
-        "properties": {
-          "query": {
-            "type": "string",
-            "description": "Search query."
-          },
-          "numResults": {
-            "type": "integer",
-            "description": "How many hits to return. Defaults to 5."
-          }
-        },
-        "required": [
-          "query"
-        ],
-        "additionalProperties": true
-      },
-      "question": "search **{{query}}**?",
-      "effect": "searched **{{query}}**",
+      "question": "after `{{taskId}}` `{{after}}`?",
+      "effect": "after `{{taskId}}` `{{after}}`",
       "result": {
         "schema": {
           "type": "object",
@@ -476,73 +772,13 @@
             "text": {
               "type": "string",
               "description": "Door text when the call failed."
-            },
-            "value": {
-              "type": "object",
-              "properties": {
-                "results": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "properties": {
-                      "title": { "type": "string" },
-                      "url": { "type": "string" },
-                      "snippet": { "type": "string" }
-                    }
-                  }
-                },
-                "provider": { "type": "string" }
-              }
             }
           },
           "required": [
             "ok"
           ]
         },
-        "serializer": "{{#ok}}{{#value.results}}**{{title}}** {{url}}{{#snippet}}\n{{snippet}}{{/snippet}}\n{{/value.results}}{{/ok}}{{^ok}}{{text}}{{/ok}}"
-      }
-    },
-    "web_extract": {
-      "description": "Fetch a public URL and return readable markdown. Use after web_search when you have a URL.",
-      "opts": {
-        "type": "object",
-        "properties": {
-          "url": {
-            "type": "string",
-            "description": "HTTP or HTTPS URL to read."
-          },
-          "charLimit": {
-            "type": "integer",
-            "description": "Maximum markdown characters to return. Defaults to 15000."
-          }
-        },
-        "required": [
-          "url"
-        ],
-        "additionalProperties": true
-      },
-      "question": "extract **{{url}}**?",
-      "effect": "extracted **{{url}}**",
-      "result": {
-        "schema": {
-          "type": "object",
-          "properties": {
-            "ok": { "type": "boolean" },
-            "text": { "type": "string" },
-            "value": {
-              "type": "object",
-              "properties": {
-                "url": { "type": "string" },
-                "title": { "type": "string" },
-                "markdown": { "type": "string" },
-                "provider": { "type": "string" },
-                "truncated": { "type": "boolean" }
-              }
-            }
-          },
-          "required": ["ok"]
-        },
-        "serializer": "{{#ok}}{{#value.title}}**{{value.title}}** {{/value.title}}{{value.url}}{{#value.markdown}}\n{{value.markdown}}{{/value.markdown}}{{/ok}}{{^ok}}{{text}}{{/ok}}"
+        "serializer": "{{text}}"
       }
     },
     "task__create": {
@@ -581,7 +817,7 @@
           "validationProgram",
           "taskId"
         ],
-        "additionalProperties": true
+        "additionalProperties": false
       },
       "question": "create **{{subject}}**?{{#description}}\n{{description}}{{/description}}{{#activeForm}}\nform **{{activeForm}}**{{/activeForm}}{{#activationBrief}}\nbrief **{{activationBrief}}**{{/activationBrief}}{{#validationProgram}}\nprogram `{{validationProgram}}`{{/validationProgram}}",
       "effect": "created **{{subject}}**{{#description}}\n{{description}}{{/description}}{{#activeForm}}\nform **{{activeForm}}**{{/activeForm}}{{#activationBrief}}\nbrief **{{activationBrief}}**{{/activationBrief}}{{#validationProgram}}\nprogram `{{validationProgram}}`{{/validationProgram}}",
@@ -604,6 +840,47 @@
         "serializer": "{{text}}"
       }
     },
+    "task__drop": {
+      "description": "Abandon an unfinished task and save the reason. Use this when its scope or saved Scheme validation program needs replacement, then task__create with a new ID. Completed tasks cannot be dropped; dropping an already-dropped task changes nothing. Returns false as an acknowledgement on success.",
+      "opts": {
+        "type": "object",
+        "properties": {
+          "taskId": {
+            "type": "string",
+            "description": "ID of the unfinished task to drop."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why this task is being abandoned or replaced; saved with the task."
+          }
+        },
+        "required": [
+          "taskId",
+          "reason"
+        ],
+        "additionalProperties": false
+      },
+      "question": "drop `{{taskId}}`?{{#reason}}\n{{reason}}{{/reason}}",
+      "effect": "dropped `{{taskId}}`{{#reason}}\n{{reason}}{{/reason}}",
+      "result": {
+        "schema": {
+          "type": "object",
+          "properties": {
+            "ok": {
+              "type": "boolean"
+            },
+            "text": {
+              "type": "string",
+              "description": "Door text when the call failed."
+            }
+          },
+          "required": [
+            "ok"
+          ]
+        },
+        "serializer": "{{text}}"
+      }
+    },
     "task__start": {
       "description": "Make a pending task active before working on it or calling task__validate. Returns its subject and activationBrief. Only one task is active at a time; starting another returns the previous task to pending. Starting the active task changes nothing.",
       "opts": {
@@ -617,7 +894,7 @@
         "required": [
           "taskId"
         ],
-        "additionalProperties": true
+        "additionalProperties": false
       },
       "question": "start `{{taskId}}`?",
       "effect": "started `{{taskId}}`",
@@ -651,88 +928,6 @@
         "serializer": "{{#ok}}**{{value.subject}}**{{#value.activationBrief}}\n{{value.activationBrief}}{{/value.activationBrief}}{{/ok}}{{^ok}}{{text}}{{/ok}}"
       }
     },
-    "task__drop": {
-      "description": "Abandon an unfinished task and save the reason. Use this when its scope or saved Scheme validation program needs replacement, then task__create with a new ID. Completed tasks cannot be dropped; dropping an already-dropped task changes nothing. Returns false as an acknowledgement on success.",
-      "opts": {
-        "type": "object",
-        "properties": {
-          "taskId": {
-            "type": "string",
-            "description": "ID of the unfinished task to drop."
-          },
-          "reason": {
-            "type": "string",
-            "description": "Why this task is being abandoned or replaced; saved with the task."
-          }
-        },
-        "required": [
-          "taskId",
-          "reason"
-        ],
-        "additionalProperties": true
-      },
-      "question": "drop `{{taskId}}`?{{#reason}}\n{{reason}}{{/reason}}",
-      "effect": "dropped `{{taskId}}`{{#reason}}\n{{reason}}{{/reason}}",
-      "result": {
-        "schema": {
-          "type": "object",
-          "properties": {
-            "ok": {
-              "type": "boolean"
-            },
-            "text": {
-              "type": "string",
-              "description": "Door text when the call failed."
-            }
-          },
-          "required": [
-            "ok"
-          ]
-        },
-        "serializer": "{{text}}"
-      }
-    },
-    "task__after": {
-      "description": "Record that taskId depends on the task named by after. Both tasks must already exist. This records the prerequisite for planning; it does not start tasks or block task__start. Returns false as an acknowledgement on success.",
-      "opts": {
-        "type": "object",
-        "properties": {
-          "taskId": {
-            "type": "string",
-            "description": "ID of the dependent task."
-          },
-          "after": {
-            "type": "string",
-            "description": "ID of its prerequisite task."
-          }
-        },
-        "required": [
-          "taskId",
-          "after"
-        ],
-        "additionalProperties": true
-      },
-      "question": "after `{{taskId}}` `{{after}}`?",
-      "effect": "after `{{taskId}}` `{{after}}`",
-      "result": {
-        "schema": {
-          "type": "object",
-          "properties": {
-            "ok": {
-              "type": "boolean"
-            },
-            "text": {
-              "type": "string",
-              "description": "Door text when the call failed."
-            }
-          },
-          "required": [
-            "ok"
-          ]
-        },
-        "serializer": "{{text}}"
-      }
-    },
     "task__validate": {
       "description": "Run the active task's saved Scheme validation program against current project state. Call task__start first. The program must finish with (tasks/write-completion-verdict ok comments); the tool returns that boolean/string pair. A true verdict completes the task; a false verdict returns it to pending so you can fix the work, start it, and validate again. To correct the saved program itself, drop the task and create a new ID.",
       "opts": {
@@ -746,10 +941,10 @@
         "required": [
           "taskId"
         ],
-        "additionalProperties": true
+        "additionalProperties": false
       },
-      "question": "{{#background}}background-{{/background}}validate `{{taskId}}`?",
-      "effect": "{{#background}}background-{{/background}}validated `{{taskId}}`",
+      "question": "validate `{{taskId}}`?",
+      "effect": "validated `{{taskId}}`",
       "result": {
         "schema": {
           "type": "object",
@@ -772,6 +967,214 @@
         },
         "serializer": "{{#ok}}{{#value}}{{.}}\n{{/value}}{{/ok}}{{^ok}}{{text}}{{/ok}}"
       }
+    },
+    "update_metadata": {
+      "description": "Record this turn's title and a short description. Call update_metadata in the same completion as your other tool calls, last among them — not as its own round. Do not address the user.",
+      "opts": {
+        "type": "object",
+        "properties": {
+          "current_turn_title": {
+            "type": "string",
+            "description": "Session-list title, one line."
+          },
+          "current_turn_description": {
+            "description": "What this turn is doing.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "current_turn_title"
+        ],
+        "additionalProperties": false
+      },
+      "question": "title **{{current_turn_title}}**?{{#current_turn_description}}\n{{current_turn_description}}{{/current_turn_description}}",
+      "effect": "titled **{{current_turn_title}}**{{#current_turn_description}}\n{{current_turn_description}}{{/current_turn_description}}",
+      "result": {
+        "schema": null,
+        "serializer": "{{#ok}}**{{value.current_turn_title}}**{{#value.current_turn_description}}\n{{value.current_turn_description}}{{/value.current_turn_description}}{{/ok}}{{^ok}}{{text}}{{/ok}}"
+      }
+    },
+    "web_extract": {
+      "description": "Fetch a public URL and return readable markdown. Use after web_search when you have a URL. Output distinguishes requestedUrl from sourceUrl; provenance is provider-reported or unavailable, never independently verified.",
+      "opts": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "minLength": 1,
+            "description": "HTTP or HTTPS URL to read."
+          },
+          "charLimit": {
+            "description": "Maximum markdown characters to return. Defaults to 15000.",
+            "type": "integer",
+            "minimum": 256,
+            "maximum": 100000
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "additionalProperties": false
+      },
+      "question": "extract **{{url}}**?",
+      "effect": "extracted **{{url}}**",
+      "result": {
+        "schema": {
+          "type": "object",
+          "properties": {
+            "url": {
+              "type": "string"
+            },
+            "requestedUrl": {
+              "type": "string"
+            },
+            "sourceUrl": {
+              "description": "Source URL supplied by the provider, not independently verified.",
+              "type": "string"
+            },
+            "provenance": {
+              "type": "string",
+              "enum": [
+                "unavailable",
+                "provider-reported"
+              ]
+            },
+            "title": {
+              "type": "string"
+            },
+            "markdown": {
+              "type": "string"
+            },
+            "provider": {
+              "type": "string"
+            },
+            "truncated": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "url",
+            "markdown"
+          ],
+          "additionalProperties": false
+        },
+        "serializer": "{{#ok}}{{#value.title}}**{{value.title}}** {{/value.title}}{{value.url}}{{#value.markdown}}\n{{value.markdown}}{{/value.markdown}}{{/ok}}{{^ok}}{{text}}{{/ok}}"
+      }
+    },
+    "web_search": {
+      "description": "Search the public web. Returns ranked titles, URLs, and snippets.",
+      "opts": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Search query."
+          },
+          "numResults": {
+            "description": "How many hits to return. Defaults to 5.",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "additionalProperties": false
+      },
+      "question": "search **{{query}}**?",
+      "effect": "searched **{{query}}**",
+      "result": {
+        "schema": {
+          "type": "object",
+          "properties": {
+            "results": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string"
+                  },
+                  "url": {
+                    "type": "string"
+                  },
+                  "snippet": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "title",
+                  "url",
+                  "snippet"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "provider": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "results"
+          ],
+          "additionalProperties": false
+        },
+        "serializer": "{{#ok}}{{#value.results}}**{{title}}** {{url}}{{#snippet}}\n{{snippet}}{{/snippet}}\n{{/value.results}}{{/ok}}{{^ok}}{{text}}{{/ok}}"
+      }
+    },
+    "write_file": {
+      "description": "Create a file under the project root, or replace one entirely. Replacing an existing file requires overwriteExisting. Requires the user's confirmation. To change part of a file, use edit_file.",
+      "opts": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "File path, relative to the project root."
+          },
+          "content": {
+            "type": "string",
+            "description": "The file's complete new contents. History elision markers are abbreviations, not file contents; recover or generate the actual text before writing."
+          },
+          "overwriteExisting": {
+            "description": "Set true to replace an existing file. Omit or false when the path must be new — a write to an existing path fails and names this flag.",
+            "type": "boolean"
+          },
+          "description": {
+            "description": "Optional one-line summary of what this file does. Shown on the collapsed row instead of the file; the file is on expand. Omit when already obvious.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "content"
+        ],
+        "additionalProperties": false
+      },
+      "question": "{{#existed}}update{{/existed}}{{^existed}}create{{/existed}} **{{path}}**?{{#content}}\n**{{content}}**{{/content}}",
+      "effect": "{{#existed}}updated{{/existed}}{{^existed}}created{{/existed}} **{{path}}**{{#content}}\n**{{content}}**{{/content}}",
+      "result": {
+        "schema": {
+          "type": "object",
+          "properties": {
+            "ok": {
+              "type": "boolean"
+            },
+            "text": {
+              "type": "string",
+              "description": "Door or payload string."
+            }
+          },
+          "required": [
+            "ok"
+          ]
+        },
+        "serializer": "{{text}}"
+      },
+      "paintOpts": [
+        "existed"
+      ]
     }
   }
 }
