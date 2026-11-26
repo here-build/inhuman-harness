@@ -1,4 +1,4 @@
-import type { CatalogEntry } from "@/tool-catalog";
+import type { CatalogEntry } from "#harness/tool-catalog/index.js";
 
 import { toolResultOf, type AgentBehavior } from "./host.js";
 

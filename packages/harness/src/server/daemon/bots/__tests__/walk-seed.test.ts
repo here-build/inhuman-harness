@@ -5,13 +5,19 @@ import { join } from "node:path";
 
 import { prompt } from "@inhuman.tools/harness-commons";
 import { SessionRoot } from "@inhuman.tools/harness-model";
+import {
+  createMachineRuntimePlugin,
+  MACHINE_RUNTIME_BOTS,
+  MACHINE_RUNTIME_PLUGIN_NAME,
+} from "@inhuman.tools/plugin-machine-runtime";
 import { describe, expect, it, onTestFinished } from "vitest";
 
-import { NAMED_AGENT_BOTS, namedAgentInventory } from "@/builtin-tools";
-import { bindSessionCatalog, catalogRecipe } from "@/tool-catalog";
+import { catalogEntryFromTool } from "#harness/builtin-tools/catalog-entry.js";
+import { namedAgentInventory } from "#harness/builtin-tools/index.js";
+import { bindSessionCatalog, catalogRecipe } from "#harness/tool-catalog/index.js";
 
-import { NAMED_AGENTS_PLUGIN_NAME } from "../../../system-plugins/named-agents/agent-catalog.js";
-import { namedAgentsInstall } from "../../../system-plugins/named-agents/agent-stdlib.js";
+import { localRuntimePlugins } from "../../../__tests__/helpers/local-plugins.js";
+import { compilePluginInstall } from "../../../toolkit/plugin-registry.js";
 import {
   bindProjectRecipes,
   KernelToolCatalog,
@@ -26,28 +32,27 @@ import { projectBotsDir } from "../paths.js";
 
 describe("named agents compile and walk", () => {
   it("stdlib compiles; overlay shadows that workspace", async () => {
+    const machinePlugin = createMachineRuntimePlugin();
+    const machineInstall = compilePluginInstall(MACHINE_RUNTIME_PLUGIN_NAME, machinePlugin.definition);
     expect({
       compile: {
-        install: namedAgentsInstall.pluginName,
-        recipes: namedAgentsInstall.compiledRecipes.map((recipe) => ({
+        install: machineInstall.pluginName,
+        recipes: machineInstall.compiledRecipes.map((recipe) => ({
           name: recipe.spec.name,
           category: recipe.category,
           scope: recipe.spec.recipeScope,
         })),
-        implementer: namedAgentsInstall.compiledRecipes.find((recipe) => recipe.spec.name === "implementer")?.spec
-          .invokes,
+        implementer: machineInstall.compiledRecipes.find((recipe) => recipe.spec.name === "implementer")?.spec.invokes,
       },
       inventory: {
-        door: namedAgentInventory(namedAgentsInstall.compiledRecipes).includes("(agent/ask spec message)"),
-        quick: namedAgentInventory(namedAgentsInstall.compiledRecipes).includes("quick-search"),
-        reviewer: namedAgentInventory(namedAgentsInstall.compiledRecipes).includes(
-          "persistent reviewer for this session",
-        ),
+        door: namedAgentInventory(machineInstall.compiledRecipes).includes("(agent/ask spec message)"),
+        quick: namedAgentInventory(machineInstall.compiledRecipes).includes("quick-search"),
+        reviewer: namedAgentInventory(machineInstall.compiledRecipes).includes("persistent reviewer for this session"),
       },
     }).toEqual({
       compile: {
-        install: NAMED_AGENTS_PLUGIN_NAME,
-        recipes: NAMED_AGENT_BOTS.map((bot) => ({
+        install: MACHINE_RUNTIME_PLUGIN_NAME,
+        recipes: MACHINE_RUNTIME_BOTS.map((bot) => ({
           name: bot.name,
           category: "internal",
           scope: "session",
@@ -58,6 +63,10 @@ describe("named agents compile and walk", () => {
     });
 
     const catalog = new KernelToolCatalog();
+    const machineEntries = machinePlugin.tools.map((tool) =>
+      catalogEntryFromTool(tool, { kind: "pack", pluginName: MACHINE_RUNTIME_PLUGIN_NAME }),
+    );
+    catalog.syncHostAndRuntimePlugins(new Set([MACHINE_RUNTIME_PLUGIN_NAME]), machineEntries, [machineInstall]);
     expect({
       compiled: {
         description: catalog.recipe("quick-search")?.spec.description.includes("agent/ask") === true,
@@ -141,7 +150,7 @@ describe("named agents compile and walk", () => {
         tools: ["glob"],
       }),
     );
-    const kernel = new KernelDaemon(system);
+    const kernel = new KernelDaemon({ root: system, runtimePlugins: localRuntimePlugins() });
     await kernel.ready;
     const project = new ProjectDaemon(kernel, liveWorkspace);
     await project.ready;

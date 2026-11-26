@@ -48,8 +48,8 @@ import { SessionOwnershipError } from "@inhuman.tools/turn/runtime";
 import { resolveOwnedWorker } from "@inhuman.tools/turn/tool-runtime";
 import { runInAction, when } from "mobx";
 
-import { agentCallSupportsNotify, type CatalogRecipe, invokeDenied } from "@/tool-catalog";
-import { isModelOriginContext, pluginCallContextOf } from "@/tool-runtime";
+import { agentCallSupportsNotify, type CatalogRecipe, invokeDenied } from "#harness/tool-catalog/index.js";
+import { isModelOriginContext, pluginCallContextOf } from "#harness/tool-runtime/index.js";
 
 import { recipePin } from "./plugin-bots.js";
 import { renderBotCallWorkerPrompt } from "../../system-plugins/named-agents/agent-catalog.js";
@@ -178,6 +178,17 @@ function inheritWorkerRuntimeKv(worker: SessionRoot, host: AgentRuntimeHost): vo
   if (delegatesPermissionMode(worker)) projectWorkerPermissions(worker, host.caller);
 }
 
+function applyModelKv(
+  worker: SessionRoot,
+  parsedModel: { readonly connection: string; readonly model: string } | undefined,
+): void {
+  if (parsedModel == null) return;
+  worker.applyKvs([
+    { form: "kv-set", key: "connection", value: parsedModel.connection },
+    { form: "kv-set", key: "model", value: parsedModel.model },
+  ]);
+}
+
 /** A worker that cannot pin its bot's behavior still runs, without it. */
 async function workerPin(
   recipe: CatalogRecipe,
@@ -251,7 +262,9 @@ async function resolveWorker(
     // session-scope bot follows its desk instead (`projectWorkerPermissions`).
     if (bot.recipeScope !== "session") {
       runInAction(() => {
-        worker.root.standingPermissionMode = botPermissionMode(host.kernel.doc.root, bot.name);
+        worker.root.standingPermissionMode = host.kernel.clampPermissionMode(
+          botPermissionMode(host.kernel.doc.root, bot.name),
+        );
       });
     }
   }
@@ -312,10 +325,7 @@ async function resolveOneShotWorker(
         sealCall(opts.job, "bad_model", 'model must be "connection/model"');
         return id;
       }
-      worker.root.applyKvs([
-        { form: "kv-set", key: "connection", value: parsed.connection },
-        { form: "kv-set", key: "model", value: parsed.model },
-      ]);
+      applyModelKv(worker.root, parsed);
     }
   }
   host.kernel.internSession(id, worker.doc, worker);
@@ -540,12 +550,7 @@ async function continueAgentCall(
       worker.root.agent.spec.depth = hop.depth;
       worker.root.agent.spec.botDepth = hop.botDepth;
     }
-    if (parsedModel != null) {
-      worker.root.applyKvs([
-        { form: "kv-set", key: "connection", value: parsedModel.connection },
-        { form: "kv-set", key: "model", value: parsedModel.model },
-      ]);
-    }
+    applyModelKv(worker.root, parsedModel);
   });
   stampWorker(job, worker, host.caller.sessionId, () => {
     job.workerSessionId = workerId;
@@ -577,6 +582,7 @@ export async function executeAgentCall(
       sealCall(job, "spec_required", "spec required");
       return;
     }
+    let parsedModel: { readonly connection: string; readonly model: string } | undefined;
     {
       const ref = job.argString("model").trim();
       if (ref !== "") {
@@ -585,6 +591,7 @@ export async function executeAgentCall(
           sealCall(job, "bad_model", pinned);
           return;
         }
+        parsedModel = parseModelRef(ref);
       }
     }
     let namedWorkerId: string;
@@ -609,6 +616,7 @@ export async function executeAgentCall(
           toolsOnly: grant.toolsOnly,
         });
         inheritWorkerRuntimeKv(worker.root, host);
+        applyModelKv(worker.root, parsedModel);
         host.kernel.internSession(id, worker.doc, worker);
         namedWorkerId = id;
       }

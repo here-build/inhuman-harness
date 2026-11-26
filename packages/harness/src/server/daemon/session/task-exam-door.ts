@@ -1,4 +1,4 @@
-import { ExamProgramError } from "@/extensions/surface-error";
+import { ExamProgramError } from "#harness/extensions/surface-error.js";
 
 export function taskExamDoor(error: ExamProgramError, name: string, raw: unknown, verbose = true): string | null {
   if (name !== "task__create" && name !== "task__validate") return null;

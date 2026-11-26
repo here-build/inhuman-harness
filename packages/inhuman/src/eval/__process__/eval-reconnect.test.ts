@@ -17,14 +17,22 @@ describe("eval CLI reconnect", () => {
       const { kernel, workspace } = await openWorld();
       execFileSync("mkfifo", [join(workspace, "hang.fifo")]);
       const client = await Client.start(kernel, workspace);
-      const admitted = (await client.request("eval", {
+      const admitted = await client.control.sessions.eval({
+        sessionId: client.sessionId,
         requestId: "req-mid",
         expr: '(read_file "hang.fifo")',
         policy: "yolo",
-      })) as { ok: true; turnId: string; programId: string };
-      await when(() => evalProgramOf(findEvalTurnByRequestId(client.sessionRoot, "req-mid")!) != null, {
-        timeout: TIMEOUT,
       });
+      if (!admitted.ok) throw new Error(`expected admitted eval, got ${admitted.code}: ${admitted.text}`);
+      await when(
+        () => {
+          const found = findEvalTurnByRequestId(client.sessionRoot, "req-mid");
+          return found != null && evalProgramOf(found) != null;
+        },
+        {
+          timeout: TIMEOUT,
+        },
+      );
       const sessionId = client.sessionId;
       await client[Symbol.asyncDispose]();
       const again = await Client.connect(kernel, workspace, sessionId);
@@ -33,11 +41,12 @@ describe("eval CLI reconnect", () => {
       });
       const turn = findEvalTurnByRequestId(again.sessionRoot, "req-mid");
       const program = evalProgramOf(turn!);
-      const reused = (await again.request("eval", {
+      const reused = await again.control.sessions.eval({
+        sessionId: again.sessionId,
         requestId: "req-mid",
         expr: '(read_file "hang.fifo")',
         policy: "yolo",
-      })) as { ok: true; turnId: string; programId: string };
+      });
       expect({
         completed: program?.completed ?? true,
         programId: program?.uuid,
@@ -47,7 +56,7 @@ describe("eval CLI reconnect", () => {
         programId: admitted.programId,
         reused: { ok: true, turnId: admitted.turnId, programId: admitted.programId },
       });
-      await again.request("turn/cancel", { requestId: "req-mid" });
+      await again.control.sessions.cancelEval({ sessionId: again.sessionId, requestId: "req-mid" });
     },
     TIMEOUT,
   );

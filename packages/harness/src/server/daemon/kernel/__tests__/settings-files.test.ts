@@ -1,19 +1,24 @@
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { skillListOutput, skillWriteOutput, skillReadOutput } from "@inhuman.tools/harness-contract";
-import { describe, expect, it } from "vitest";
+import { isRpcContractError } from "@inhuman.tools/rpc-core";
+import { describe, expect, it, onTestFinished } from "vitest";
 
+import { createKernelTestClients } from "../../../__tests__/rpc-test-helper.js";
 import { parseConfigJson } from "../../../schemas/well-known.js";
+import { defaultBotsHome, overlayBotDir, projectBotsDir } from "../../bots/index.js";
 import { ProjectDaemon } from "../../project/ProjectDaemon.js";
 import { KernelDaemon } from "../KernelDaemon.js";
 import { applyConfigSet, applyPluginSet } from "../settings-config.js";
 import {
+  assertLocalFsRoot,
   listSkillFiles,
   readBotAuthoring,
+  removeBotFile,
   removeSkillFile,
   skillBody,
+  skillBodyFromSource,
   writeBotFile,
   writeSkillFile,
 } from "../settings-files.js";
@@ -37,7 +42,6 @@ describe("settings files", () => {
     expect(skills).toEqual([
       { name: "undo", description: "Skill undo", location, invoke: "skill:undo", scope: "project" },
     ]);
-    expect(skillListOutput.parse({ skills })).toEqual({ skills });
   });
 
   it("retains canonical invokes for duplicate names across project and home", () => {
@@ -69,7 +73,6 @@ describe("settings files", () => {
         scope: "home",
       },
     ]);
-    expect(skillListOutput.parse({ skills })).toEqual({ skills });
   });
 
   it("refuses a skill name that leaves the root", () => {
@@ -118,32 +121,81 @@ describe("settings files", () => {
   });
 });
 
-it("skill list, write and read agree on the qualified invocation when a host command owns the bare name", async () => {
+it("skill upsert, listSkillFiles, and session sync agree on the qualified invocation when a host command owns the bare name", async () => {
   const root = mkdtempSync(join(tmpdir(), "harness-skill-rpc-k-"));
   const workspace = mkdtempSync(join(tmpdir(), "harness-skill-rpc-p-"));
   await using kernel = new KernelDaemon(root);
   await kernel.ready;
   using project = new ProjectDaemon(kernel, workspace);
   await project.ready;
-  const written = skillWriteOutput.parse(
-    await kernel.handleRequest("skill/write", {
-      project: project.path,
-      scope: "project",
-      name: "compact",
-      description: "Local compact skill",
-      body: "Summarize the work.",
-    }),
-  );
-  const listed = skillListOutput
-    .parse(await kernel.handleRequest("skill/list", { project: project.path }))
-    .skills.find((skill) => skill.name === "compact");
-  const read = skillReadOutput.parse(
-    await kernel.handleRequest("skill/read", { project: project.path, scope: "project", name: "compact" }),
-  );
-  expect({ write: written.invoke, list: listed?.invoke, read: read.invoke, body: read.body }).toEqual({
-    write: "skill:compact",
-    list: "skill:compact",
-    read: "skill:compact",
+  const clients = createKernelTestClients(kernel);
+  onTestFinished(() => clients.dispose());
+  using session = await project.session("s-skill");
+
+  const upserted = await clients.control.projects.skills.upsert({
+    projectId: project.path,
+    name: "compact",
+    description: "Local compact skill",
     body: "Summarize the work.",
   });
+  const listed = listSkillFiles(project.path, null, new Set(Object.keys(kernel.doc.root.commands))).find(
+    (skill) => skill.name === "compact",
+  );
+  const sessionSkill = session.root.skills.find((skill) => skill.name === "compact");
+  const scmRow = await kernel.db.get("scm_resources", upserted.skillId);
+  expect({
+    list: listed?.invoke,
+    session: sessionSkill?.invoke,
+    body: listed ? skillBody(listed.location) : null,
+    scmBody: scmRow ? skillBodyFromSource(scmRow.source) : null,
+  }).toEqual({
+    list: "skill:compact",
+    session: "skill:compact",
+    body: "Summarize the work.",
+    scmBody: "Summarize the work.",
+  });
+
+  await expect(
+    clients.control.projects.skills.upsert({
+      projectId: project.path,
+      name: "../escape",
+      description: "bad",
+      body: "bad",
+    }),
+  ).rejects.toSatisfy((error: unknown) => isRpcContractError(error));
+});
+
+it("refuses URI schemes and relative paths across local FS skill and bot helpers (#02)", () => {
+  const prevHome = process.env.INHUMAN_HOME;
+  const isolatedHome = mkdtempSync(join(tmpdir(), "harness-home-guard-"));
+  onTestFinished(() => {
+    if (prevHome === undefined) delete process.env.INHUMAN_HOME;
+    else process.env.INHUMAN_HOME = prevHome;
+    rmSync(isolatedHome, { recursive: true, force: true });
+  });
+  process.env.INHUMAN_HOME = isolatedHome;
+
+  for (const badPath of ["server://kernel/t1", "server://project/p1", "relative/dir", ""]) {
+    expect(() => assertLocalFsRoot(badPath, "test")).toThrow(/expected an absolute local path/);
+    expect(() => writeSkillFile(badPath, "review", "desc", "body")).toThrow(/expected an absolute local path/);
+    expect(() => removeSkillFile(badPath, "review")).toThrow(/expected an absolute local path/);
+    expect(() => listSkillFiles(badPath, null)).toThrow(/expected an absolute local path/);
+    expect(() => skillBody(badPath)).toThrow(/expected an absolute local path/);
+    expect(() =>
+      writeBotFile(badPath, {
+        name: "scribe",
+        description: "Writes notes",
+        instructions: "Brief.",
+        recipeScope: "project",
+        tools: [],
+        skills: [],
+        keepAlive: false,
+      }),
+    ).toThrow(/expected an absolute local path/);
+    expect(() => removeBotFile(badPath, "scribe")).toThrow(/expected an absolute local path/);
+    expect(() => readBotAuthoring(badPath, "scribe")).toThrow(/expected an absolute local path/);
+    expect(() => projectBotsDir(badPath)).toThrow(/expected an absolute local path/);
+    expect(() => overlayBotDir(badPath, [])).toThrow(/expected an absolute local path/);
+  }
+  expect(() => defaultBotsHome("server://kernel/t1")).toThrow(/expected a local kernel root/);
 });

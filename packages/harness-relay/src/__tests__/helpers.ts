@@ -1,6 +1,8 @@
 import { env as baseEnv } from "cloudflare:workers";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 
+import { handle } from "../index.js";
+
 export const CLIENT_ID = "client_test";
 export const DEV_SECRET = "dev-secret";
 export const ORIGIN = "https://harness.test";
@@ -29,6 +31,32 @@ export async function makeIssuer() {
         .setExpirationTime(opts.expiresIn ?? "5m")
         .sign(privateKey),
   };
+}
+
+export async function loginDevSession(
+  env: Env,
+  sub: string,
+  email = "ok@example.com",
+): Promise<{ cookie: string; token: string }> {
+  const res = await handle(
+    new Request(`${ORIGIN}/auth/dev`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ token: DEV_SECRET, sub, email }),
+    }),
+    env,
+  );
+  if (!res.ok) {
+    throw new Error(`loginDevSession failed (${res.status}): ${await res.text()}`);
+  }
+  const setCookie = res.headers.getSetCookie().find((cookie) => cookie.includes("session_token="));
+  if (!setCookie) throw new Error("loginDevSession missing session cookie");
+  const body = (await res.json()) as { token: string };
+  return { cookie: setCookie.split(";")[0]!, token: body.token };
+}
+
+export async function loginDevCookie(env: Env, sub: string, email = "ok@example.com"): Promise<string> {
+  return (await loginDevSession(env, sub, email)).cookie;
 }
 
 let n = 0;

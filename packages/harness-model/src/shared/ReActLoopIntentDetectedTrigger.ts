@@ -9,15 +9,6 @@ import { Model, model as modelDecorator, state } from "@inhuman.tools/model";
 
 import { reActLoopIntentDetectedTriggerFlagsSchema } from "../schemas/re-act-loop-intent-detected-trigger.js";
 
-export {
-  parseTextOnlyContinueVote,
-  RE_ACT_LOOP_INTENT_DETECTED_TRIGGER_RESPONSE_SCHEMA,
-  RE_ACT_LOOP_INTENT_DETECTED_TRIGGER_RESPONSE_SCHEMA_JSON,
-  RE_ACT_LOOP_INTENT_DETECTED_TRIGGER_STREAK_MAX,
-  shouldIntentContinue,
-  type ReActLoopIntentDetectedTriggerVote,
-} from "@inhuman.tools/continuation";
-
 export type ReActLoopIntentDetectedTriggerFlags = {
   readonly enabled: boolean;
   readonly models: Readonly<Record<string, boolean>>;

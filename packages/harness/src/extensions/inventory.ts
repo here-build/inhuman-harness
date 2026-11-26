@@ -3,6 +3,7 @@ import { join } from "node:path";
 
 import { z } from "zod";
 
+import { activePluginArtifactCache } from "./cache.js";
 import { buildPluginGraph } from "./graph.js";
 import { isPackageFormSpecifier, packageNameOfSpecifier } from "./import-paths.js";
 import { jailedInside } from "./jail.js";
@@ -44,8 +45,6 @@ function readJsonFile(path: string, immutable: boolean): unknown {
   const text = immutable || isImmutablePluginRoot(path) ? readPluginText(path, true) : readFileSync(path, "utf8");
   return JSON.parse(text) as unknown;
 }
-
-const bundledInventoryCache = new Map<string, PluginInventory>();
 
 function assembleInventory(
   presence: readonly InventoryNode[],
@@ -133,12 +132,13 @@ export function readBundledPluginInventory(
   disabled: ReadonlySet<string>,
   options?: { readonly immutable?: boolean },
 ): PluginInventory {
+  const cache = activePluginArtifactCache();
   const allImmutable = options?.immutable === true || packages.every((pkg) => isImmutablePluginRoot(pkg.rootPath));
   const cacheKey = allImmutable
     ? `${packages.map((p) => `${p.npmName}\0${p.rootPath}`).join("\n")}::${[...disabled].sort().join("\0")}`
     : null;
   if (cacheKey !== null) {
-    const cached = bundledInventoryCache.get(cacheKey);
+    const cached = cache.bundledInventoryCache.get(cacheKey);
     if (cached !== undefined) return cached;
   }
 
@@ -172,7 +172,7 @@ export function readBundledPluginInventory(
   const load = presence.filter((node) => !disabled.has(node.pluginName));
   const result = assembleInventory(presence, load, disabled, options?.immutable === true);
   if (cacheKey !== null) {
-    bundledInventoryCache.set(cacheKey, result);
+    cache.bundledInventoryCache.set(cacheKey, result);
   }
   return result;
 }

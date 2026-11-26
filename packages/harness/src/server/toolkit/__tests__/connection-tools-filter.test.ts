@@ -2,8 +2,8 @@ import { ConnectionSpec, DriverSpec } from "@inhuman.tools/expectations";
 import { SessionRoot } from "@inhuman.tools/harness-model";
 import { describe, expect, it } from "vitest";
 
-import { McpConnectionToolCatalogHost } from "@/runtime";
-import { bindSessionCatalog } from "@/tool-catalog";
+import { McpConnectionToolCatalogHost } from "#harness/runtime/index.js";
+import { bindSessionCatalog } from "#harness/tool-catalog/index.js";
 
 import { KernelToolCatalog, sessionCatalog } from "../tool-table.js";
 

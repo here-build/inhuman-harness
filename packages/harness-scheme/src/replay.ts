@@ -10,7 +10,7 @@ import { watchHost } from "@inhuman.tools/scheme-watch";
 import type { BoundTool } from "@inhuman.tools/substrate/bound-tool";
 import { DoorSession } from "@inhuman.tools/substrate/doors";
 
-import { programHostOf, type SchemeReplHost } from "./env.js";
+import { machineRuntimeSchemeCapability, programHostOf, webToolsSchemeCapability, type SchemeReplHost } from "./env.js";
 
 function toolsFrom(job: ProgrammaticJob): Map<string, BoundTool> {
   const tools = new Map<string, BoundTool>();
@@ -35,6 +35,7 @@ export async function replayScheme(job: ProgrammaticJob, trace: EvalTrace, signa
     doors: new DoorSession(() => {}),
     signal,
     evalProgram: typeof source === "string",
+    extraCapabilities: [machineRuntimeSchemeCapability, webToolsSchemeCapability],
     admit() {
       throw new Error("replay does not admit");
     },

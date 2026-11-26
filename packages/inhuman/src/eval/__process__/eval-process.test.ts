@@ -11,6 +11,8 @@ import { fileURLToPath } from "node:url";
 import { HarnessDaemon } from "@inhuman.tools/harness/testkit";
 import { describe, expect, it, onTestFinished } from "vitest";
 
+import { clientExtraRpcPlanes, clientRuntimePlugins } from "../../cli/daemon-boot.js";
+
 const TIMEOUT = 60_000;
 const bin = fileURLToPath(new URL("../../../dist/bin.js", import.meta.url));
 
@@ -31,7 +33,10 @@ async function hangingChild(label: string, disposeDaemon: boolean) {
   });
   await writeFile(join(kernel, "config.json"), JSON.stringify({ connections: {} }));
   execFileSync("mkfifo", [join(workspace, "hang.fifo")]);
-  const daemon = new HarnessDaemon(kernel);
+  const daemon = new HarnessDaemon(kernel, {
+    runtimePlugins: clientRuntimePlugins(),
+    extraRpcPlanes: clientExtraRpcPlanes(),
+  });
   await daemon.listen();
   if (disposeDaemon) {
     onTestFinished(async () => {

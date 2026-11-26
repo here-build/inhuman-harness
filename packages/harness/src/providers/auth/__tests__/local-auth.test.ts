@@ -257,8 +257,8 @@ async function owned(mode: AuthMode = "ok"): Promise<OwnedAuth> {
 describe("local auth endpoint", () => {
   it("exchanges authorization-code + PKCE, refreshes, and reads userinfo", async () => {
     const server = await owned();
-    const pkce = mintOidcPkce(server.profile);
-    expect(pkce.challenge).toBe(pkceChallenge(pkce.verifier));
+    const pkce = await mintOidcPkce(server.profile);
+    expect(pkce.challenge).toBe(await pkceChallenge(pkce.verifier));
     expect(pkce.url).toContain("code_challenge_method=S256");
     expect(pkce.url).toContain("audience=local");
 
@@ -296,7 +296,7 @@ describe("local auth endpoint", () => {
 
   it("rejects a PKCE verifier that does not match the challenge", async () => {
     const server = await owned();
-    const pkce = mintOidcPkce(server.profile);
+    const pkce = await mintOidcPkce(server.profile);
     const authorize = new URL(pkce.url);
     authorize.searchParams.set("redirect_uri", REDIRECT);
     const redirected = await fetch(authorize, { redirect: "manual" });
@@ -306,6 +306,25 @@ describe("local auth endpoint", () => {
     await expect(exchangeOidcCode(server.profile, code, "wrong-verifier", REDIRECT)).rejects.toThrow(
       /token exchange failed \(400\)/,
     );
+  });
+
+  it("preserves existing query params when synthesizing verification_uri_complete", async () => {
+    const device = await requestDeviceCode({
+      driver: "query-test",
+      clientId: "cid",
+      deviceCodeUrl: "https://auth.example/device",
+      tokenUrl: "https://auth.example/token",
+      scope: "",
+      fetch: async () =>
+        Response.json({
+          device_code: "dc-1",
+          user_code: "WXYZ-1234",
+          verification_uri: "https://auth.example/activate?org=test",
+          expires_in: 300,
+          interval: 5,
+        }),
+    });
+    expect(device.verificationUriComplete).toBe("https://auth.example/activate?org=test&user_code=WXYZ-1234");
   });
 
   it("polls device-code through authorization_pending then stores tokens", async () => {

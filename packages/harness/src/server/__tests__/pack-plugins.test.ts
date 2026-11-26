@@ -7,8 +7,9 @@ import { KernelDocument } from "@inhuman.tools/harness-model";
 import { mkdir, mkdtemp, readJson, writeFile, writeJson } from "fs-extra";
 import { describe, expect, it } from "vitest";
 
-import { buildPluginGraph, PackPluginCatalogHost } from "@/extensions";
+import { buildPluginGraph, PackPluginCatalogHost } from "#harness/extensions/index.js";
 
+import { localRuntimePlugins } from "./helpers/local-plugins.js";
 import { reflectKernel } from "../daemon/kernel/fs-reflection/reflectKernel.js";
 import { KernelDaemon } from "../daemon/kernel/KernelDaemon.js";
 import { KernelToolCatalog } from "../toolkit/tool-table.js";
@@ -156,7 +157,7 @@ describe("pack plugins", () => {
     });
     await writePlugin(system, "leftover-plug", { commands: { ping: PING } });
 
-    using kernel = new KernelDaemon(system);
+    using kernel = new KernelDaemon({ root: system, runtimePlugins: localRuntimePlugins() });
     await kernel.ready;
     expect({
       host,
@@ -185,11 +186,11 @@ describe("pack plugins", () => {
       },
     }).toEqual({
       host: {
-        missing: 0,
-        catalogA: undefined,
-        catalogB: undefined,
+        missing: 1,
+        catalogA: { kind: "pack", pluginName: "demo-pack" },
+        catalogB: { kind: "pack", pluginName: "other-pack" },
         catalogBAfterDispose: undefined,
-        catalogAAfter: undefined,
+        catalogAAfter: { kind: "pack", pluginName: "demo-pack" },
       },
       ghost: {
         presence: [],
@@ -200,8 +201,8 @@ describe("pack plugins", () => {
       kernel: {
         missingJs: false,
         readFile: true,
-        demoPack: [],
-        demoPing: undefined,
+        demoPack: ["./plugin.js"],
+        demoPing: "ping?",
         taskCreate:
           "create **{{subject}}**?{{#description}}\n{{description}}{{/description}}{{#activeForm}}\nform **{{activeForm}}**{{/activeForm}}{{#activationBrief}}\nbrief **{{activationBrief}}**{{/activationBrief}}{{#validationProgram}}\nprogram `{{validationProgram}}`{{/validationProgram}}",
         leftoverPlug: undefined,

@@ -23,34 +23,52 @@ function runKind(kind: Kind, runSignal = signal) {
     : extractWithFailover({ ...extractRequest, signal: runSignal }, 0);
 }
 
-function success(kind: Kind): Response {
+function mcpResponse(init: RequestInit | undefined, text: string): Response {
+  const msg = JSON.parse(String(init?.body)) as {
+    id?: string | number;
+    method?: string;
+    params?: { protocolVersion?: string };
+  };
+  if (msg.method === "initialize") {
+    return Response.json({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        protocolVersion: msg.params?.protocolVersion ?? "2025-11-25",
+        capabilities: {},
+        serverInfo: { name: "test-mcp", version: "1.0.0" },
+      },
+    });
+  }
+  if (msg.method === "notifications/initialized") {
+    return Response.json({});
+  }
   return Response.json({
+    jsonrpc: "2.0",
+    id: msg.id,
     result: {
-      content: [
-        {
-          type: "text",
-          text:
-            kind === "search"
-              ? JSON.stringify({
-                  results: [
-                    {
-                      title: "Good",
-                      url: "https://example.com",
-                      snippet: "ok",
-                    },
-                  ],
-                })
-              : JSON.stringify({
-                  results: [{ url: "https://example.com", text: "ok" }],
-                }),
-        },
-      ],
+      content: [{ type: "text", text }],
     },
   });
 }
 
-function mcpText(text: string): Response {
-  return Response.json({ result: { content: [{ type: "text", text }] } });
+function success(init: RequestInit | undefined, kind: Kind): Response {
+  return mcpResponse(
+    init,
+    kind === "search"
+      ? JSON.stringify({
+          results: [
+            {
+              title: "Good",
+              url: "https://example.com",
+              snippet: "ok",
+            },
+          ],
+        })
+      : JSON.stringify({
+          results: [{ url: "https://example.com", text: "ok" }],
+        }),
+  );
 }
 
 describe("keyless ring", () => {
@@ -63,21 +81,24 @@ describe("keyless ring", () => {
     ),
     { kind: "extract" as const, failure: "empty" as const },
   ])("$kind fails over on $failure", async ({ kind, failure }) => {
-    const fetchMock = vi
-      .fn()
-      .mockImplementationOnce(async () => {
+    const hosts: string[] = [];
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const host = new URL(String(input)).host;
+      if (hosts.at(-1) !== host) hosts.push(host);
+      if (host === "mcp.exa.ai") {
         if (failure === "network") throw new TypeError("fetch failed: connect timeout");
         if (failure === "malformed") return new Response("not MCP");
-        if (failure === "empty") return mcpText(" ");
+        if (failure === "empty") return mcpResponse(init, " ");
         return new Response("temporary failure", { status: Number(failure) });
-      })
-      .mockImplementationOnce(async () => success(kind));
+      }
+      return success(init, kind);
+    });
     vi.stubGlobal("fetch", fetchMock);
     expect(await runKind(kind)).toMatchObject({
       ok: true,
       vendor: "parallel",
     });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(hosts).toEqual(["mcp.exa.ai", "search.parallel.ai"]);
   });
 
   it.each(
@@ -137,19 +158,20 @@ describe("keyless ring", () => {
         named: !result.ok && ringOrder(0).every((vendor) => result.error.includes(`${vendor}:`)),
       }).toEqual({
         result: { ok: false, vendor: "keyless", throttled: false },
-        fetches: 5,
+        fetches: 4,
         named: true,
       });
       return;
     }
     if (name === "preserves cancellation without hopping") {
       const controller = new AbortController();
+      const abortReason = new DOMException("aborted", "AbortError");
       const fetchMock = vi.fn(async () => {
-        controller.abort();
+        controller.abort(abortReason);
         throw controller.signal.reason;
       });
       vi.stubGlobal("fetch", fetchMock);
-      await expect(runKind(kind, controller.signal)).rejects.toBe(controller.signal.reason);
+      await expect(runKind(kind, controller.signal)).rejects.toBe(abortReason);
       expect(fetchMock).toHaveBeenCalledTimes(1);
       return;
     }
@@ -189,13 +211,13 @@ describe("keyless ring", () => {
         if (url.includes("mcp.exa.ai") || url.includes("search.parallel.ai")) {
           return new Response("rate limit", { status: 429 });
         }
-        if (url.includes("firecrawl")) {
+        if (url.includes("api.keenable.ai")) {
           if (kind === "extract") {
-            return Response.json({ data: { markdown: "# F", metadata: { title: "F" } } }, { status: 200 });
+            return Response.json({ url: "https://example.com", title: "K", markdown: "# K" }, { status: 200 });
           }
           return Response.json(
             {
-              data: [{ title: "F", url: "https://f.test", description: "ok" }],
+              results: [{ title: "K", url: "https://k.test", snippet: "ok" }],
             },
             { status: 200 },
           );
@@ -209,27 +231,47 @@ describe("keyless ring", () => {
         hops: seen.map((url) => new URL(url).host),
       }).toEqual({
         order: {
-          from0: ["exa", "parallel", "firecrawl", "keenable", "tavily"],
-          from2: ["firecrawl", "keenable", "tavily", "exa", "parallel"],
+          from0: ["exa", "parallel", "keenable", "tavily"],
+          from2: ["keenable", "tavily", "exa", "parallel"],
         },
         result:
           kind === "search"
             ? {
                 ok: true,
-                vendor: "firecrawl",
-                hits: [{ title: "F", url: "https://f.test", snippet: "ok" }],
+                vendor: "keenable",
+                hits: [{ title: "K", url: "https://k.test", snippet: "ok" }],
               }
             : {
                 ok: true,
-                vendor: "firecrawl",
+                vendor: "keenable",
                 requestedUrl: "https://example.com",
+                sourceUrl: "https://example.com",
                 url: "https://example.com",
-                title: "F",
-                markdown: "# F",
+                title: "K",
+                markdown: "# K",
                 truncated: false,
               },
-        hops: ["mcp.exa.ai", "search.parallel.ai", "api.firecrawl.dev"],
+        hops: ["mcp.exa.ai", "search.parallel.ai", "api.keenable.ai"],
       });
     },
   );
+
+  it.each(
+    (["search", "extract"] as const).flatMap((kind) => [
+      { kind, status: 401 as const },
+      { kind, status: 403 as const },
+    ]),
+  )("$kind HTTP $status fails over to subsequent keyless vendors (#11)", async ({ kind, status }) => {
+    const hosts: string[] = [];
+    vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+      const host = new URL(String(input)).host;
+      if (hosts.at(-1) !== host) hosts.push(host);
+      if (host === "mcp.exa.ai") {
+        return new Response("auth required", { status });
+      }
+      return success(init, kind);
+    });
+    expect(await runKind(kind)).toMatchObject({ ok: true, vendor: "parallel" });
+    expect(hosts).toEqual(["mcp.exa.ai", "search.parallel.ai"]);
+  });
 });

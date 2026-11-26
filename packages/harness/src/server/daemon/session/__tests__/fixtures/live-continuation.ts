@@ -16,6 +16,7 @@ import type { SerializedModelRow } from "@inhuman.tools/model";
 import { when } from "mobx";
 import { onTestFinished } from "vitest";
 
+import { localRuntimePlugins } from "../../../../__tests__/helpers/local-plugins.js";
 import { installScriptedModel, scriptedConnectionId, useKeepFirstCompact } from "../../../../testkit/scripted-model.js";
 import { KernelDaemon } from "../../../kernel/KernelDaemon.js";
 import { ProjectDaemon } from "../../../project/ProjectDaemon.js";
@@ -74,7 +75,8 @@ export async function liveSession(
   const system = await mkdtemp(join(tmpdir(), "harness-continuation-k-"));
   const workspace = workspacePath ?? (await mkdtemp(join(tmpdir(), "harness-continuation-p-")));
   for (const [name, text] of Object.entries(files)) await writeFile(join(workspace, name), text);
-  let kernel = new KernelDaemon(system);
+  const runtimePlugins = localRuntimePlugins();
+  let kernel = new KernelDaemon({ root: system, runtimePlugins });
   await kernel.ready;
   const model = installScriptedModel(kernel);
   if (cut != null) {
@@ -99,7 +101,7 @@ export async function liveSession(
       }
     });
     kernel[Symbol.dispose]();
-    kernel = new KernelDaemon(system);
+    kernel = new KernelDaemon({ root: system, runtimePlugins });
     await kernel.ready;
   }
   const script = cut == null ? model : installScriptedModel(kernel);
@@ -118,8 +120,7 @@ export async function liveSession(
         : []),
     ]);
   });
-  await session.handleRequest("kv/set", { key: "connection", value: scriptedConnectionId() });
-  await session.handleRequest("kv/set", { key: "model", value: "grok-4.6" });
+  await session.patchSettings({ connectionId: scriptedConnectionId(), model: "grok-4.6" });
   return { kernel, project, session, model: script };
 }
 
@@ -143,6 +144,5 @@ export function replicaOf(session: Awaited<ReturnType<typeof liveSession>>["sess
 
 export async function configureJudge(live: Awaited<ReturnType<typeof liveSession>>) {
   live.kernel.doc.root.reActLoopIntentDetectedTrigger.enabled = true;
-  await live.session.handleRequest("kv/set", { key: "judgeConnection", value: scriptedConnectionId() });
-  await live.session.handleRequest("kv/set", { key: "judgeModel", value: "grok-4.6" });
+  await live.kernel.patchConfig({ judgeConnectionId: scriptedConnectionId(), judgeModel: "grok-4.6" });
 }

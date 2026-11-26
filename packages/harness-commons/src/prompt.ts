@@ -42,10 +42,6 @@ export const prompt: typeof promptLiteral & {
   user: userLiteral,
 });
 
-export function asPrompt(text: string): Prompt {
-  return text as Prompt;
-}
-
 export function asSystemPrompt(text: string): SystemPrompt {
   return text as SystemPrompt;
 }

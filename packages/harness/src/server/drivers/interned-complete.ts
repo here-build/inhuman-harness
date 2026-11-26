@@ -2,6 +2,7 @@
  * Session/research port: intern the row, then `connection.complete`.
  * `KernelDaemon` has no `complete()`.
  */
+import { invariant } from "@inhuman.tools/error-with-invariant";
 import { ConnectionMiss } from "@inhuman.tools/expectations/driver";
 import type { Orchestrator } from "@inhuman.tools/expectations/executor";
 import {
@@ -10,7 +11,6 @@ import {
   type CompleteRequest,
   type CompleteResult,
 } from "@inhuman.tools/harness-provider-sdk";
-import invariant from "tiny-invariant";
 
 export async function internedComplete(orch: Orchestrator, req: CompleteRequest): Promise<CompleteResult> {
   if (!Object.hasOwn(orch.connections, req.connectionId)) {

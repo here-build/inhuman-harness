@@ -1,36 +1,27 @@
 import { step } from "@inhuman.tools/harness-diagnostics";
 import type { WebSearchResult } from "@inhuman.tools/harness-model";
-import { action, computed, type IReactionDisposer, observable, reaction } from "mobx";
-import invariant from "tiny-invariant";
 import { z } from "zod";
 
 import {
-  accessTokenExpiring,
-  authorizeInBrowser,
-  exchangeOidcCode,
   identityFromClaims,
-  jwtPayload,
-  mergeOidcIdentity,
-  mintOidcPkce,
-  OIDC_REFRESH_BACKOFF_MS,
-  refreshOidcToken,
-  secretsFromIdentity,
-  secretsFromTokens,
+  OidcConnectionBase,
+  type OidcAdoptArgs,
+  type OidcAdoptBags,
+  type OidcAdoptCallback,
   type OidcIdentity,
-} from "@/providers/auth";
+  type OidcProfile,
+} from "#harness/providers/auth/index.js";
 import {
   describeHttpFailure,
   grokCacheAffinity,
   getGrokAccount,
-  OpenAiCompatDriverConnection,
-  openaiCompatLiveState,
   wrapFetchFailure,
   type AccountSnapshot,
   type CacheAffinity,
   type CacheAffinityRequest,
   type CacheFlavor,
-} from "@/providers/openai-compat";
-import { searchSignal } from "@/providers/web/wire";
+} from "#harness/providers/openai-compat/index.js";
+import { searchSignal } from "#harness/providers/web/wire/index.js";
 
 import {
   chooseClientVersion,
@@ -43,8 +34,8 @@ import { openaiCompatConfigurationSchema } from "../openai-compat/schema.js";
 
 export { GROK_CLIENT_VERSION } from "./client-version.js";
 
-export class GrokDriverConnection extends OpenAiCompatDriverConnection {
-  static oidcProfile = {
+export class GrokDriverConnection extends OidcConnectionBase {
+  static override oidcProfile: OidcProfile = {
     driver: "grok",
     clientId: "b1a00492-073a-47ea-816f-4c329264a828",
     authorizeUrl: "https://auth.x.ai/oauth2/authorize",
@@ -70,45 +61,19 @@ export class GrokDriverConnection extends OpenAiCompatDriverConnection {
   ];
 
   static override async adopt(
-    args: {
-      name?: string;
-      settings?: Record<string, unknown>;
-      signal?: AbortSignal;
-    },
-    callback: (kind: "UI", body: string) => Promise<Readonly<Record<string, unknown>>>,
-  ): Promise<{
-    readonly name?: string;
-    readonly settings: Record<string, unknown>;
-    readonly secrets: Record<string, string>;
-  }> {
-    const profile = GrokDriverConnection.oidcProfile;
-    const minted = mintOidcPkce(profile);
-    const authorized = await authorizeInBrowser((body) => callback("UI", body), {
-      authUrl: minted.url,
-      description: profile.loginHint,
-      paste: "Browser on another machine? Paste the address it ended on",
-      signal: args.signal,
-    });
-    invariant("code" in authorized, `${profile.driver} sign-in needs the browser callback (paste the redirect URL)`);
-    invariant(
-      minted.state === "" || authorized.state === "" || minted.state === authorized.state,
-      `${profile.driver} sign-in state mismatch`,
-    );
-    const tokens = await exchangeOidcCode(profile, authorized.code, minted.verifier, authorized.redirectUri);
-    return {
-      name: typeof args.name === "string" ? args.name : undefined,
-      settings: { ...(args.settings ?? {}), baseUrl: profile.baseUrl },
-      secrets: secretsFromTokens(tokens),
-    };
+    this: typeof GrokDriverConnection,
+    args: OidcAdoptArgs,
+    callback: OidcAdoptCallback,
+  ): Promise<OidcAdoptBags> {
+    return this.adoptOidc(this.oidcProfile, args, callback);
   }
 
-  #refreshStop: IReactionDisposer | null = null;
   #writeSettings: ((patch: Readonly<Record<string, unknown>>) => void) | null = null;
   #clientVersion = GROK_CLIENT_VERSION;
   #versionDirty = false;
   #publishedFlight: Promise<string | null> | null = null;
 
-  constructor(...args: ConstructorParameters<typeof OpenAiCompatDriverConnection>) {
+  constructor(...args: ConstructorParameters<typeof OidcConnectionBase>) {
     super(...args);
     const chosen = chooseClientVersion(this.settings);
     this.#clientVersion = chosen.version;
@@ -120,134 +85,8 @@ export class GrokDriverConnection extends OpenAiCompatDriverConnection {
     this.#flushClientVersion();
   }
 
-  @observable.shallow override accessor state = {
-    ...openaiCompatLiveState(),
-    identity: undefined as OidcIdentity | undefined,
-  };
-
-  @computed
-  override get expiring(): boolean {
-    this.readSecrets();
-    return accessTokenExpiring(this.secretField("expiresAt"), this.nowMs);
-  }
-
-  @computed
-  override get needsAuth(): boolean {
-    this.readSecrets();
-    if (this.secretField("apiKey") === undefined) return true;
-    if (this.lastChallenge !== "none" && this.secretField("refreshToken") === undefined) return true;
-    if (this.refreshFailedAtMs != null) return true;
-    return false;
-  }
-
-  @computed
-  override get fresh(): boolean {
-    this.readSecrets();
-    return (
-      this.secretField("apiKey") !== undefined && this.lastChallenge === "none" && !this.expiring && !this.needsAuth
-    );
-  }
-
-  override async bootstrap(): Promise<void> {
-    this.startFreshnessWatch();
-    await this.refreshSession();
-    await super.bootstrap();
-    await this.hydrateAccount();
-  }
-
-  protected startFreshnessWatch(): void {
-    if (this.#refreshStop !== null) return;
-    this.#refreshStop = reaction(
-      () => {
-        this.readSecrets();
-        const backoffOk =
-          this.refreshFailedAtMs == null || this.nowMs - this.refreshFailedAtMs >= OIDC_REFRESH_BACKOFF_MS;
-        const eligible =
-          (this.expiring || this.lastChallenge !== "none") &&
-          this.secretField("refreshToken") !== undefined &&
-          !this.needsAuth &&
-          backoffOk;
-        return eligible ? this.nowMs : 0;
-      },
-      (whenMs) => {
-        if (whenMs !== 0) void this.refreshSession();
-      },
-      { fireImmediately: true },
-    );
-  }
-
-  async hydrateAccount(): Promise<void> {
-    const profile = GrokDriverConnection.oidcProfile;
-    const access = this.secretField("apiKey");
-    if (access === undefined) {
-      this.reportLive();
-      return;
-    }
-    try {
-      const jwt = identityFromClaims(jwtPayload(this.secretField("idToken")) ?? jwtPayload(access));
-      const stored: OidcIdentity = {
-        accountId: this.secretField("accountId"),
-        displayName: this.secretField("displayName"),
-        email: this.secretField("email"),
-        plan: this.secretField("plan"),
-      };
-      const userinfo = profile.userinfoUrl === "" ? {} : await this.#userinfo(profile.userinfoUrl);
-      const merged = mergeOidcIdentity(jwt, stored, userinfo, await this.probeAccount());
-      this.mergeSecrets(secretsFromIdentity(merged));
-      await this.refreshAccount();
-    } catch {
-      this.reportLive();
-    }
-  }
-
-  async #userinfo(url: string): Promise<OidcIdentity> {
-    const res = await this.handshakeFetch(url, {
-      headers: { accept: "application/json" },
-    });
-    if (!res.ok) return {};
-    try {
-      return identityFromClaims(asRecord(await res.json()));
-    } catch {
-      return {};
-    }
-  }
-
-  override async [Symbol.asyncDispose](): Promise<void> {
-    this.#refreshStop?.();
-    this.#refreshStop = null;
-    await super[Symbol.asyncDispose]();
-  }
-
-  protected override async refreshGrant(): Promise<void> {
-    const profile = GrokDriverConnection.oidcProfile;
-    const refreshToken = this.secretField("refreshToken");
-    if (refreshToken === undefined) return;
-    if (!(this.expiring || this.lastChallenge !== "none")) return;
-    step(`refresh start: connection=${this.connectionId}`);
-    try {
-      this.depositSecrets(secretsFromTokens(await refreshOidcToken(profile, refreshToken)));
-      step(`refresh ok: connection=${this.connectionId}`);
-    } catch {
-      this.noteRefreshFailed();
-      step(`refresh fail: connection=${this.connectionId}`);
-    }
-  }
-
-  @action
-  protected override reportLive(): void {
-    super.reportLive();
-    this.state.catalogName = "Grok";
-    this.state.identity = this.#liveIdentity();
-    this.state.keyMask = "";
-  }
-
-  #liveIdentity(): OidcIdentity {
-    const jwt = identityFromClaims(jwtPayload(this.secretField("idToken")) ?? jwtPayload(this.secretField("apiKey")));
-    return {
-      displayName: this.secretField("displayName") ?? jwt.displayName,
-      email: this.secretField("email") ?? jwt.email,
-      plan: this.secretField("plan") ?? jwt.plan,
-    };
+  protected override catalogTitle(): string {
+    return "Grok";
   }
 
   protected override authHeaders(): Record<string, string> {
@@ -265,15 +104,11 @@ export class GrokDriverConnection extends OpenAiCompatDriverConnection {
    * version is the proxy's floor, not a failed turn: read the lockstepped crate,
    * keep it when it is newer, and retry the same request once.
    */
-  override async authorizedFetch(
-    ...args: Parameters<OpenAiCompatDriverConnection["authorizedFetch"]>
-  ): Promise<Response> {
+  override async authorizedFetch(...args: Parameters<OidcConnectionBase["authorizedFetch"]>): Promise<Response> {
     return this.#fetchAllowingVersion(() => super.authorizedFetch(...args));
   }
 
-  override async handshakeFetch(
-    ...args: Parameters<OpenAiCompatDriverConnection["handshakeFetch"]>
-  ): Promise<Response> {
+  override async handshakeFetch(...args: Parameters<OidcConnectionBase["handshakeFetch"]>): Promise<Response> {
     return this.#fetchAllowingVersion(() => super.handshakeFetch(...args));
   }
 
@@ -392,7 +227,7 @@ export class GrokDriverConnection extends OpenAiCompatDriverConnection {
   }
 
   /** grok-build: GET `{proxy}/user?include=subscription` → firstName/lastName/email/subscriptionTier. */
-  protected async probeAccount(): Promise<OidcIdentity> {
+  protected override async probeAccount(): Promise<OidcIdentity> {
     const token = this.secrets.get("apiKey");
     if (typeof token !== "string" || token.length === 0) return {};
     const res = await this.handshakeFetch(`${this.settings.baseUrl}/user?include=subscription`, {

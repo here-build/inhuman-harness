@@ -22,6 +22,8 @@ import {
 import { mkdtemp, writeJson } from "fs-extra";
 import { describe, expect, it } from "vitest";
 
+import { localRuntimePlugins } from "./helpers/local-plugins.js";
+import { createKernelTestClients } from "./rpc-test-helper.js";
 import { KernelDaemon } from "../daemon/kernel/KernelDaemon.js";
 import { ProjectDaemon } from "../daemon/project/ProjectDaemon.js";
 
@@ -69,19 +71,20 @@ describe("SessionUnit", () => {
 
     const system = await seedDemoPackKernel();
     const workspace = await mkdtemp(join(tmpdir(), "harness-pack-p-"));
-    const kernel = new KernelDaemon(system);
+    const kernel = new KernelDaemon({ root: system, runtimePlugins: localRuntimePlugins() });
     await kernel.ready;
     const project = new ProjectDaemon(kernel, workspace);
     await project.ready;
+    const clients = createKernelTestClients(kernel);
     try {
       const session = await project.session("s1");
-      await session.handleRequest("kv/set", { key: "connection", value: "c1" });
-      await session.handleRequest("turn", { prompt: "hello" });
+      await clients.runtime.sessions.patchSettings({ sessionId: "s1", connectionId: "c1" });
+      await clients.runtime.turns.start({ sessionId: "s1", prompt: "hello" });
 
       const admitted = session.root.head!;
       admitted.reducerExited = true;
       session.root.agent.spec.instructions = prompt.system`${NEW_CONSTITUTION}`;
-      await session.handleRequest("turn", { prompt: "again" });
+      await clients.runtime.turns.start({ sessionId: "s1", prompt: "again" });
       const inherited = session.root.head!;
 
       await writeJson(join(system, "config.json"), {
@@ -89,9 +92,10 @@ describe("SessionUnit", () => {
         plugins: { "demo-pack": { enabled: false } },
       });
       await waitFor(() => kernel.doc.root.plugins["demo-pack"]?.enabled === false);
+      await kernel.flushPackPlugins();
 
       inherited.reducerExited = true;
-      await session.handleRequest("turn", { prompt: "after drop" });
+      await clients.runtime.turns.start({ sessionId: "s1", prompt: "after drop" });
       const afterDrop = session.root.head!;
 
       const completion = new CompletionExpectation({
@@ -103,11 +107,11 @@ describe("SessionUnit", () => {
       afterDrop.queue.splice(0);
       afterDrop.reducerExited = true;
 
-      const compactResult = await session.handleRequest("compact", {});
+      const compactResult = await clients.runtime.sessions.compact({ sessionId: "s1" });
       const compactTurn = session.root.head!;
 
       compactTurn.reducerExited = true;
-      await session.handleRequest("turn", { prompt: "after compact" });
+      await clients.runtime.turns.start({ sessionId: "s1", prompt: "after compact" });
       const afterCompact = session.root.head!;
 
       const mcpDriver = kernel.doc.root.drivers["mcp-stdio"];
@@ -116,8 +120,11 @@ describe("SessionUnit", () => {
         github: new ConnectionSpec({ driver: mcpDriver!, name: "github" }),
       };
       afterCompact.reducerExited = true;
-      await session.handleRequest("turn", { prompt: "after mcp" });
+      await clients.runtime.turns.start({ sessionId: "s1", prompt: "after mcp" });
       const afterMcp = session.root.head!;
+
+      const replHasDemoPing = (turn: SessionTurn): boolean =>
+        (turn.tools.entries.find((tool) => tool.name === "scheme_repl")?.description ?? "").includes("demo_ping");
 
       expect({
         env,
@@ -125,6 +132,7 @@ describe("SessionUnit", () => {
           toolsDefinition: admitted.toolsDefinition !== null,
           reloadTools: admitted.reloadTools,
           tools: admitted.tools.entries.map((tool) => tool.name),
+          demoPingInRepl: replHasDemoPing(admitted),
           mcpConnections: admitted.tools.mcpConnections,
         },
         inherited: {
@@ -140,7 +148,7 @@ describe("SessionUnit", () => {
         afterDrop: {
           toolsDefinition: afterDrop.toolsDefinition,
           sameTools: afterDrop.tools === admitted.tools,
-          stillHasDemoPing: afterDrop.tools.entries.some((tool) => tool.name === "demo_ping"),
+          stillHasDemoPing: replHasDemoPing(afterDrop),
           hasGrep: afterDrop.tools.entries.some((tool) => tool.name === "grep"),
         },
         compactTurn: {
@@ -148,12 +156,13 @@ describe("SessionUnit", () => {
           toolsDefinition: compactTurn.toolsDefinition,
           reloadTools: compactTurn.reloadTools,
           sameTools: compactTurn.tools === admitted.tools,
-          stillHasDemoPing: compactTurn.tools.entries.some((tool) => tool.name === "demo_ping"),
+          stillHasDemoPing: replHasDemoPing(compactTurn),
         },
         afterCompact: {
           toolsDefinition: afterCompact.toolsDefinition !== null,
           tools: afterCompact.tools.entries.map((tool) => tool.name),
-          admittedStillHasDemoPing: admitted.tools.entries.some((tool) => tool.name === "demo_ping"),
+          stillHasDemoPing: replHasDemoPing(afterCompact),
+          admittedStillHasDemoPing: replHasDemoPing(admitted),
         },
         afterMcp: {
           toolsDefinition: afterMcp.toolsDefinition !== null,
@@ -171,6 +180,7 @@ describe("SessionUnit", () => {
           toolsDefinition: true,
           reloadTools: false,
           tools: expect.arrayContaining(["write_file", "scheme_repl", "shell"]),
+          demoPingInRepl: true,
           mcpConnections: [],
         },
         inherited: {
@@ -186,20 +196,21 @@ describe("SessionUnit", () => {
         afterDrop: {
           toolsDefinition: null,
           sameTools: true,
-          stillHasDemoPing: false,
+          stillHasDemoPing: true,
           hasGrep: false,
         },
         compactTurn: {
-          result: { ok: true, compacted: false },
+          result: { accepted: true },
           toolsDefinition: null,
           reloadTools: true,
           sameTools: true,
-          stillHasDemoPing: false,
+          stillHasDemoPing: true,
         },
         afterCompact: {
           toolsDefinition: true,
           tools: expect.not.arrayContaining(["demo_ping"]),
-          admittedStillHasDemoPing: false,
+          stillHasDemoPing: false,
+          admittedStillHasDemoPing: true,
         },
         afterMcp: {
           toolsDefinition: true,
@@ -209,6 +220,7 @@ describe("SessionUnit", () => {
         },
       });
     } finally {
+      clients.dispose();
       project[Symbol.dispose]();
       kernel[Symbol.dispose]();
     }

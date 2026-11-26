@@ -78,8 +78,6 @@
     "@inhuman.tools/expectations": "workspace:^",
     "@inhuman.tools/statusline": "workspace:^",
     "mobx": "6.16.1",
-    "nanoid": "6.0.2",
-    "tiny-invariant": "^1.3.3",
     "type-fest": "5.10.0",
     "zod": "^4.6.7"
   },

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 
+import { AsyncDisposableClass, DisposableClass, disposableGuard } from "@inhuman.tools/harness-commons";
 import { type BlobRef } from "@inhuman.tools/harness-model";
 
 import {
@@ -36,7 +37,7 @@ function sha256Hex(bytes: Uint8Array): string {
  * Purely asynchronous in-memory {@link BlobBucket} simulating object storage (S3/R2/GCS) for
  * server tests and remote-backed installations without implementing {@link BlobBucketSync}.
  */
-export class MemoryAsyncBlobBucket implements BlobBucket, Disposable {
+export class MemoryAsyncBlobBucket extends DisposableClass implements BlobBucket {
   readonly #objects = new Map<string, StoredBlob>();
 
   get size(): number {
@@ -84,7 +85,7 @@ export class MemoryAsyncBlobBucket implements BlobBucket, Disposable {
     return { keys: sorted, next: null };
   }
 
-  [Symbol.dispose](): void {
+  protected override dispose(): void {
     this.#objects.clear();
   }
 }
@@ -101,16 +102,19 @@ export interface AsyncCachedBlobBucketOptions {
  * `putSync` stores an immediate defensive copy in RAM marked dirty and schedules an asynchronous
  * write to `remote`. Dirty entries are pinned against LRU eviction until `remote.put` finishes.
  */
-export class AsyncCachedBlobBucket implements BlobBucket, BlobBucketSync, AsyncDisposable, Disposable {
+export class AsyncCachedBlobBucket
+  extends AsyncDisposableClass
+  implements BlobBucket, BlobBucketSync, AsyncDisposable, Disposable
+{
   readonly #remote: BlobBucket;
   readonly #maxCacheBytes: number;
   readonly #cache = new Map<string, CacheEntry>();
   readonly #pendingUploads = new Set<Promise<void>>();
   #uploadErrors: unknown[] = [];
   #cachedBytes = 0;
-  #disposed = false;
 
   constructor(options: AsyncCachedBlobBucketOptions) {
+    super();
     this.#remote = options.remote;
     const maxBytes = options.maxCacheBytes ?? DEFAULT_MAX_CACHE_BYTES;
     if (!Number.isFinite(maxBytes) || maxBytes < 0) {
@@ -135,17 +139,16 @@ export class AsyncCachedBlobBucket implements BlobBucket, BlobBucketSync, AsyncD
     return count;
   }
 
-  get disposed(): boolean {
-    return this.#disposed;
-  }
-
+  @disposableGuard
   putSync(bytes: Uint8Array, mime: string): BlobRef {
-    this.#assertNotDisposed();
     const sha256 = sha256Hex(bytes);
     const key = blobKeyOf(sha256);
     const existing = this.#cache.get(key);
     if (existing !== undefined) {
       this.#touch(key, existing);
+      if (existing.dirty && existing.pendingUpload === null) {
+        this.#scheduleUpload(existing.bytes, existing.mime, existing);
+      }
       return { sha256, bytes: bytes.byteLength, mime };
     }
 
@@ -181,8 +184,8 @@ export class AsyncCachedBlobBucket implements BlobBucket, BlobBucketSync, AsyncD
   }
 
   /** Pre-loads a set of blob keys from `remote` into the bounded cache for sync access. */
+  @disposableGuard
   async warm(keys: readonly string[]): Promise<void> {
-    this.#assertNotDisposed();
     const unique = new Set(keys);
     await Promise.all(
       [...unique].map(async (key) => {
@@ -194,7 +197,7 @@ export class AsyncCachedBlobBucket implements BlobBucket, BlobBucketSync, AsyncD
           return;
         }
         const [bytes, stat] = await Promise.all([this.#remote.get(key), this.#remote.head(key)]);
-        if (this.#disposed || bytes === null || sha256Hex(bytes) !== sha256) return;
+        if (this.closed || bytes === null || sha256Hex(bytes) !== sha256) return;
         // Preserve any concurrent putSync entry written while awaiting remote.
         if (this.#cache.has(key)) {
           const concurrent = this.#cache.get(key)!;
@@ -215,8 +218,15 @@ export class AsyncCachedBlobBucket implements BlobBucket, BlobBucketSync, AsyncD
     );
   }
 
-  /** Awaits all pending write-behind uploads to `remote` and enforces clean LRU eviction. */
+  /** Awaits all pending write-behind uploads to `remote`, retrying failed dirty entries, and enforces clean LRU eviction. */
   async flush(): Promise<void> {
+    if (this.#uploadErrors.length === 0) {
+      for (const entry of this.#cache.values()) {
+        if (entry.dirty && entry.pendingUpload === null) {
+          this.#scheduleUpload(entry.bytes, entry.mime, entry);
+        }
+      }
+    }
     while (this.#pendingUploads.size > 0) {
       await Promise.allSettled(this.#pendingUploads);
     }
@@ -272,26 +282,23 @@ export class AsyncCachedBlobBucket implements BlobBucket, BlobBucketSync, AsyncD
   }
 
   [Symbol.dispose](): void {
-    if (this.#disposed) return;
-    this.#disposed = true;
-    this.#cache.clear();
-    this.#cachedBytes = 0;
-    this.#uploadErrors = [];
+    if (this._disposed) return;
+    this._disposed = true;
+    this.#clearCache();
   }
 
-  async [Symbol.asyncDispose](): Promise<void> {
-    if (this.#disposed) return;
+  protected override async disposeAsync(): Promise<void> {
     try {
       await this.flush();
     } finally {
-      this[Symbol.dispose]();
+      this.#clearCache();
     }
   }
 
-  #assertNotDisposed(): void {
-    if (this.#disposed) {
-      throw new Error("AsyncCachedBlobBucket has been disposed");
-    }
+  #clearCache(): void {
+    this.#cache.clear();
+    this.#cachedBytes = 0;
+    this.#uploadErrors = [];
   }
 
   #touch(key: string, entry: CacheEntry): void {

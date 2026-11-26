@@ -12,6 +12,7 @@ import { publishKernelSeat, SessionOverview, sessionIsOccupied } from "@inhuman.
 import { runInAction, when } from "mobx";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
+import { createKernelTestClients, createTestExtraRpcPlanes } from "../../../__tests__/rpc-test-helper.js";
 import { HarnessDaemon } from "../../server/HarnessDaemon.js";
 import { KernelDaemon } from "../KernelDaemon.js";
 
@@ -28,7 +29,7 @@ describe("kernel lifetime", () => {
     const daemon = new HarnessDaemon(system);
     const kernel = await daemon.kernel();
     const session = await (await daemon.project(workspace)).session("s");
-    kernel.doc.root.termContinue.k = "last";
+    kernel.doc.root.lastUsedConnectionModel.k = "last";
     session.root.mode = "plan";
     await daemon[Symbol.asyncDispose]();
     expect([...kernel.runtime.acquired]).toEqual([]);
@@ -37,7 +38,7 @@ describe("kernel lifetime", () => {
     onTestFinished(() => restored[Symbol.dispose]());
     await restored.ready;
     expect({
-      kernel: restored.doc.root.termContinue.k,
+      kernel: restored.doc.root.lastUsedConnectionModel.k,
       session: (await restored.acquireSession("s"))?.root.mode,
     }).toEqual({ kernel: "last", session: "plan" });
   });
@@ -101,26 +102,34 @@ describe("kernel lifetime", () => {
     expect(load).not.toHaveBeenCalled();
   });
 
-  it("project/pick registers a directory chosen locally and refuses remote callers", async () => {
+  it("local.filesystem.pickDirectory returns picked path locally, refuses remote callers, and projects.create persists it", async () => {
     const system = await scratch("k");
     const workspace = await scratch("picked");
     const kernel = new KernelDaemon(system);
     onTestFinished(() => kernel[Symbol.dispose]());
     await kernel.ready;
 
-    kernel.setDirectoryPicker(async () => workspace);
-    const picked = await kernel.handleRequest("project/pick", {}, { requestId: 1, connectionId: "local-1" });
-    expect(picked).toEqual({ ok: true, path: workspace });
+    let nextPick: string | null = workspace;
+    const extraRpcPlanes = createTestExtraRpcPlanes({ pickDirectory: async () => nextPick });
+    const clients = createKernelTestClients(kernel, { extraRpcPlanes });
+    const remoteClients = createKernelTestClients(kernel, { remote: true, extraRpcPlanes });
+    onTestFinished(() => {
+      clients.dispose();
+      remoteClients.dispose();
+    });
+
+    const picked = await clients.local.filesystem.pickDirectory({});
+    expect(picked).toEqual({ picked: true, path: workspace });
+    if (!picked.picked) throw new Error("expected picked path");
+    await clients.control.projects.create({ kind: "local", workspacePath: picked.path });
     expect(kernel.hasProject(workspace)).toBe(true);
     expect(Object.keys(kernel.doc.root.projects)).toContain(workspace);
 
-    kernel.setDirectoryPicker(async () => null);
-    const cancelled = await kernel.handleRequest("project/pick", {}, { requestId: 2, connectionId: "local-1" });
-    expect(cancelled).toEqual({ ok: false });
+    nextPick = null;
+    const cancelled = await clients.local.filesystem.pickDirectory({});
+    expect(cancelled).toEqual({ picked: false });
 
-    await expect(
-      kernel.handleRequest("project/pick", {}, { requestId: 3, connectionId: "remote-1", remote: true }),
-    ).rejects.toThrow(/only available locally/);
+    await expect(remoteClients.local.filesystem.pickDirectory({})).rejects.toThrow(/remote connection/);
 
     // Persist and restore even when the picked project has zero sessions.
     kernel[Symbol.dispose]();
@@ -179,9 +188,6 @@ describe("kernel lifetime", () => {
     runInAction(() => {
       kernel.doc.root.sessions["orphan-session"] = new SessionOverview({ title: "Orphan" });
       kernel.doc.root.botsRoster["orphan-global"] = "orphan-worker";
-      kernel.doc.root.termContinue["tab-orphan"] = "orphan-session";
-      kernel.doc.root.termContinue["tab-live"] = "live-session";
-      kernel.doc.root.termContinue["tab-synthetic"] = "synthetic-id";
       project.root.sessions["orphan-session"] = "";
       project.root.botsRoster["orphan-project"] = "orphan-project-worker";
     });
@@ -201,7 +207,6 @@ describe("kernel lifetime", () => {
       hasLiveProjectSession: "live-session" in restoredProject.root.sessions,
       hasOrphanProjectSession: "orphan-session" in restoredProject.root.sessions,
       hasOrphanProjectBot: "orphan-project" in restoredProject.root.botsRoster,
-      termContinue: { ...restored.doc.root.termContinue },
     }).toEqual({
       hasLiveGlance: true,
       hasOrphanGlance: false,
@@ -209,10 +214,6 @@ describe("kernel lifetime", () => {
       hasLiveProjectSession: true,
       hasOrphanProjectSession: false,
       hasOrphanProjectBot: false,
-      termContinue: {
-        "tab-live": "live-session",
-        "tab-synthetic": "synthetic-id",
-      },
     });
   });
 });

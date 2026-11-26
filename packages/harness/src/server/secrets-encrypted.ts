@@ -1,5 +1,7 @@
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 
+import { AsyncDisposableClass, DisposableClass, disposableGuard } from "@inhuman.tools/harness-commons";
+import { fail } from "@inhuman.tools/harness-diagnostics";
 import type { AsyncSecretsStoreBackend, EncryptedSecretRecord, SecretsStoreBackend } from "@inhuman.tools/scope-plane";
 
 import type { ConnectionSecrets, SecretsVaultPort } from "./secrets.js";
@@ -74,22 +76,21 @@ function validateKeyRing(keyRing: SecretsKeyRing): void {
   }
 }
 
-export class MemorySecretsBackend implements SecretsStoreBackend {
+export class MemorySecretsBackend extends DisposableClass implements SecretsStoreBackend {
   readonly #records = new Map<string, EncryptedSecretRecord>();
-  #disposed = false;
 
   getRecord(tenantId: string, kernelId: string, connectionId: string): EncryptedSecretRecord | undefined {
     const found = this.#records.get(backendKey(tenantId, kernelId, connectionId));
     return found === undefined ? undefined : copyRecord(found);
   }
 
+  @disposableGuard
   putRecord(record: EncryptedSecretRecord): void {
-    if (this.#disposed) throw new Error("MemorySecretsBackend: disposed");
     this.#records.set(backendKey(record.tenantId, record.kernelId, record.connectionId), copyRecord(record));
   }
 
   deleteRecord(tenantId: string, kernelId: string, connectionId: string): void {
-    if (this.#disposed) return;
+    if (this.disposed) return;
     this.#records.delete(backendKey(tenantId, kernelId, connectionId));
   }
 
@@ -103,9 +104,7 @@ export class MemorySecretsBackend implements SecretsStoreBackend {
     return out;
   }
 
-  [Symbol.dispose](): void {
-    if (this.#disposed) return;
-    this.#disposed = true;
+  protected override dispose(): void {
     this.#records.clear();
   }
 }
@@ -131,7 +130,7 @@ function isAsyncBackend(backend: SecretsStoreBackend | AsyncSecretsStoreBackend)
   return Symbol.asyncDispose in backend && !(Symbol.dispose in backend);
 }
 
-export class EncryptedSecretsVault implements SecretsVaultPort {
+export class EncryptedSecretsVault extends AsyncDisposableClass implements SecretsVaultPort {
   readonly #backend: SecretsStoreBackend | AsyncSecretsStoreBackend;
   readonly #isAsyncBackend: boolean;
   readonly #keyRing: SecretsKeyRing;
@@ -141,9 +140,10 @@ export class EncryptedSecretsVault implements SecretsVaultPort {
   #warmedCache: Map<string, EncryptedSecretRecord> | null = null;
   #writeQueue: Promise<void> = Promise.resolve();
   #pendingWrites = 0;
-  #disposed = false;
+  #lastWriteError: unknown = undefined;
 
   constructor(options: EncryptedSecretsVaultOptions) {
+    super();
     if (options.tenantId.trim() === "") throw new SecretsAuthError("EncryptedSecretsVault requires tenantId");
     if (options.kernelId.trim() === "") throw new SecretsAuthError("EncryptedSecretsVault requires kernelId");
     validateKeyRing(options.keyRing);
@@ -156,7 +156,7 @@ export class EncryptedSecretsVault implements SecretsVaultPort {
   }
 
   async warm(): Promise<void> {
-    if (this.#disposed) return;
+    if (this.closed) return;
     await this.flush();
     const cache = new Map<string, EncryptedSecretRecord>();
     const asyncBackend = this.#backend as AsyncSecretsStoreBackend;
@@ -179,6 +179,11 @@ export class EncryptedSecretsVault implements SecretsVaultPort {
 
   async flush(): Promise<void> {
     await this.#writeQueue;
+    if (this.#lastWriteError !== undefined) {
+      const error = this.#lastWriteError;
+      this.#lastWriteError = undefined;
+      throw error;
+    }
   }
 
   #enqueueAsyncWrite(op: () => Promise<void> | void): void {
@@ -187,10 +192,18 @@ export class EncryptedSecretsVault implements SecretsVaultPort {
     };
     const next = this.#pendingWrites === 0 ? run() : this.#writeQueue.then(run);
     this.#pendingWrites += 1;
-    const tracked = next.finally(() => {
-      this.#pendingWrites -= 1;
-    });
-    this.#writeQueue = tracked.catch(() => {});
+    const tracked = next
+      .then(
+        () => undefined,
+        (error: unknown) => {
+          fail("encrypted secrets vault write", error);
+          this.#lastWriteError ??= error;
+        },
+      )
+      .finally(() => {
+        this.#pendingWrites -= 1;
+      });
+    this.#writeQueue = tracked;
   }
 
   #getRecordSync(id: string): EncryptedSecretRecord | undefined {
@@ -243,15 +256,15 @@ export class EncryptedSecretsVault implements SecretsVaultPort {
     }
   }
 
+  @disposableGuard
   readConnectionSecrets(id: string): ConnectionSecrets {
-    if (this.#disposed) throw new Error("EncryptedSecretsVault: disposed");
     const record = this.#getRecordSync(id);
     if (record === undefined) return {};
     return this.#decryptRecord(id, record);
   }
 
+  @disposableGuard
   writeConnectionSecrets(id: string, secrets: ConnectionSecrets): void {
-    if (this.#disposed) throw new Error("EncryptedSecretsVault: disposed");
     const cleaned = cleanSecrets(secrets);
     if (Object.keys(cleaned).length === 0) {
       this.deleteConnectionSecrets(id);
@@ -295,7 +308,7 @@ export class EncryptedSecretsVault implements SecretsVaultPort {
   }
 
   deleteConnectionSecrets(id: string): void {
-    if (this.#disposed) return;
+    if (this.closed) return;
     this.#warmedCache?.delete(id);
     if (this.#isAsyncBackend) {
       this.#enqueueAsyncWrite(() =>
@@ -309,8 +322,8 @@ export class EncryptedSecretsVault implements SecretsVaultPort {
     }
   }
 
+  @disposableGuard
   rewrapConnectionSecrets(id: string): boolean {
-    if (this.#disposed) throw new Error("EncryptedSecretsVault: disposed");
     const existing = this.#getRecordSync(id);
     if (existing === undefined) return false;
     const secrets = this.#decryptRecord(id, existing);
@@ -318,8 +331,8 @@ export class EncryptedSecretsVault implements SecretsVaultPort {
     return true;
   }
 
+  @disposableGuard
   rewrapAll(): number {
-    if (this.#disposed) throw new Error("EncryptedSecretsVault: disposed");
     let ids: string[];
     if (this.#warmedCache !== null) {
       ids = [...this.#warmedCache.keys()];
@@ -339,8 +352,8 @@ export class EncryptedSecretsVault implements SecretsVaultPort {
     return count;
   }
 
+  @disposableGuard
   async rewrapAllAsync(): Promise<number> {
-    if (this.#disposed) throw new Error("EncryptedSecretsVault: disposed");
     if (this.#warmedCache === null) {
       await this.warm();
     }
@@ -350,8 +363,8 @@ export class EncryptedSecretsVault implements SecretsVaultPort {
   }
 
   [Symbol.dispose](): void {
-    if (this.#disposed) return;
-    this.#disposed = true;
+    if (this._disposed) return;
+    this._disposed = true;
     this.#warmedCache?.clear();
     this.#warmedCache = null;
     if (!this.#ownsBackend) return;
@@ -363,20 +376,24 @@ export class EncryptedSecretsVault implements SecretsVaultPort {
     }
   }
 
-  async [Symbol.asyncDispose](): Promise<void> {
-    if (this.#disposed) {
-      await this.#writeQueue.catch(() => {});
-      return;
-    }
-    await this.#writeQueue.catch(() => {});
-    this.#disposed = true;
-    this.#warmedCache?.clear();
-    this.#warmedCache = null;
-    if (!this.#ownsBackend) return;
-    if (Symbol.asyncDispose in this.#backend) {
-      await (this.#backend as AsyncSecretsStoreBackend)[Symbol.asyncDispose]();
-    } else if (Symbol.dispose in this.#backend) {
-      (this.#backend as SecretsStoreBackend)[Symbol.dispose]();
+  override [Symbol.asyncDispose](): Promise<void> {
+    if (this._disposed) return this.flush();
+    return super[Symbol.asyncDispose]();
+  }
+
+  protected override async disposeAsync(): Promise<void> {
+    try {
+      await this.flush();
+    } finally {
+      this.#warmedCache?.clear();
+      this.#warmedCache = null;
+      if (this.#ownsBackend) {
+        if (Symbol.asyncDispose in this.#backend) {
+          await (this.#backend as AsyncSecretsStoreBackend)[Symbol.asyncDispose]();
+        } else if (Symbol.dispose in this.#backend) {
+          (this.#backend as SecretsStoreBackend)[Symbol.dispose]();
+        }
+      }
     }
   }
 }

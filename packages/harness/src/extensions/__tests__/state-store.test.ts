@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -35,4 +35,23 @@ test("project and global logs outlive the directory; private ones do not", () =>
     project: second.open(project, "project", "abi", REDUCER, new Map()).log.map((action) => toJS(action)),
     pocket: second.open(pocket, "private", "abi", REDUCER, new Map()).log,
   }).toEqual({ files: 1, project: [{ type: "put", n: 1 }], pocket: [] });
+});
+
+test("KernelStateStore.load fails closed on corrupted JSON or non-array log (#17)", () => {
+  const root = mkdtempSync(join(tmpdir(), "plugin-state-bad-"));
+  temps.push(root);
+  const store = new KernelStateStore(
+    () => root,
+    () => undefined,
+  );
+  const owner = { plugin: "memo", scope: "global" as const, scopeId: "kernel", namespace: "state" };
+  store.save(owner, [new Dict({ type: "ok" })]);
+  const [file] = readdirSync(join(root, "plugin-state"));
+  const filePath = join(root, "plugin-state", file!);
+
+  writeFileSync(filePath, "{broken json");
+  expect(store.load(owner)).toBeUndefined();
+
+  writeFileSync(filePath, JSON.stringify({ log: { not: "an-array" } }));
+  expect(store.load(owner)).toBeUndefined();
 });

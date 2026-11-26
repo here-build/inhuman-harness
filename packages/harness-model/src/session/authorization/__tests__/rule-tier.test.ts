@@ -7,8 +7,20 @@ import { ruleStampFor } from "../rule-tier.js";
 const KLEY = { mcp: { server: "kley", account: "kley", tool: "delete_table" }, tool: "delete_table" };
 const rule = (over: Record<string, unknown>) =>
   JSON.stringify({ rules: [{ match: { mcp: "kley", tool: "delete_table" }, ...over }] });
-const layers = (t: { user?: string; project?: string; session?: string }) =>
-  layersOf({ user: t.user ?? "", project: t.project ?? "", session: t.session ?? "" });
+const layers = (t: {
+  user?: string;
+  project?: string;
+  session?: string;
+  managedSet?: string;
+  managedRequire?: string;
+}) =>
+  layersOf({
+    user: t.user ?? "",
+    project: t.project ?? "",
+    session: t.session ?? "",
+    managedSet: t.managedSet ?? "",
+    managedRequire: t.managedRequire ?? "",
+  });
 
 describe("rule tier and describe", () => {
   it("parse: a tier is one of four, a describe is bounded, command and path entries take neither", () => {
@@ -59,5 +71,34 @@ describe("rule tier and describe", () => {
       ],
     });
     expect(ruleStampFor(layers({ user }), KLEY).tier).toBe("block");
+  });
+
+  it("managed layers supply describe and identityTokens while project cannot inject either", () => {
+    const l = layers({
+      managedRequire: rule({
+        tier: "soft-deny",
+        describe: "Удаляет таблицу",
+        identityTokens: ["удал", "таблиц"],
+      }),
+      user: rule({
+        describe: "User describe",
+        identityTokens: ["drop", "таблиц"],
+      }),
+      project: rule({
+        tier: "block",
+        describe: "Project spoofed describe",
+        identityTokens: ["spoofed"],
+      }),
+    });
+    expect(ruleStampFor(l, KLEY)).toEqual({
+      tier: "block",
+      describe: "Удаляет таблицу",
+      identityTokens: ["удал", "таблиц", "drop"],
+    });
+    expect(
+      parseAuthorizationConfig({
+        rules: [{ match: { command: ["rm"] }, identityTokens: ["rm"] }],
+      }).ok,
+    ).toBe(false);
   });
 });

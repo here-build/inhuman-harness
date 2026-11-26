@@ -3,6 +3,7 @@
   "name": "harness-relay",
   "main": "src/index.ts",
   "compatibility_date": "2026-10-19",
+  "compatibility_flags": ["nodejs_compat"],
   "durable_objects": {
     "bindings": [
       { "name": "USER_DO", "class_name": "UserDO" },
@@ -18,13 +19,15 @@
     "ALLOWED_EMAILS": ""
   },
   // Secrets (wrangler secret put, or .dev.vars locally):
+  //   BETTER_AUTH_SECRET      32+ chars: signs/encrypts Better Auth cookies & state (falls back to WORKOS_COOKIE_PASSWORD)
   //   WORKOS_API_KEY          WorkOS secret key: code exchange, refresh, user lookup
-  //   WORKOS_COOKIE_PASSWORD  32+ chars: seals the session cookie
-  // Local only, never a var: DEV_AUTH_TOKEN (enables the dev auth gate).
+  //   WORKOS_COOKIE_PASSWORD  legacy alias for BETTER_AUTH_SECRET (32+ chars)
+  // Local only, never a var: DEV_AUTH_TOKEN (enables POST /auth/dev & dev bearer auth).
   // (No `secrets.required` block: it makes `wrangler dev` ignore every other .dev.vars key.)
   "env": {
     "production": {
       "name": "harness-relay",
+      "compatibility_flags": ["nodejs_compat"],
       // Only the custom domain: AuthKit redirects to it, a workers.dev copy would only confuse logins.
       "workers_dev": false,
       "routes": [{ "pattern": "harness.inhuman.tools", "custom_domain": true }],

@@ -2,16 +2,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { prompt } from "@inhuman.tools/harness-commons";
-import { connectAdoptOutput } from "@inhuman.tools/harness-contract";
 import { CompletionExpectation, CompletionJob, SessionSystemPrompt, SessionTurn } from "@inhuman.tools/harness-model";
 import { SessionRuntime } from "@inhuman.tools/turn/runtime";
 import { mkdtemp } from "fs-extra";
 import { expect, it, onTestFinished } from "vitest";
 
-import { scopes } from "@/policy-processor/scope";
-import { OpenAiCompatChatActor, type RoundAnswer } from "@/providers/openai-compat/actor";
-import { OpenAiCompatDriverConnection } from "@/providers/openai-compat/connection";
+import { scopes } from "#harness/policy-processor/scope.js";
+import { OpenAiCompatChatActor, type RoundAnswer } from "#harness/providers/openai-compat/actor.js";
+import { OpenAiCompatDriverConnection } from "#harness/providers/openai-compat/connection.js";
 
+import { createKernelTestClients } from "../../../__tests__/rpc-test-helper.js";
 import { listenCompat } from "../../../testkit/compat-server.js";
 import { KernelDaemon } from "../../kernel/KernelDaemon.js";
 import { ProjectDaemon } from "../../project/ProjectDaemon.js";
@@ -52,21 +52,22 @@ async function pendingCompletion(caller?: AbortSignal | "scope") {
   const load = kernel.runtime.loadDriver.bind(kernel.runtime);
   kernel.runtime.loadDriver = (spec, purpose) =>
     spec.name === "openai-compat" ? DeferredConnection : load(spec, purpose);
-  const connection = connectAdoptOutput.parse(
-    await kernel.handleRequest("connect/adopt", {
-      driver: "openai-compat",
-      name: "Deferred",
-      settings: { baseUrl: compat.baseUrl },
-    }),
-  );
-  if (!("id" in connection)) throw new Error("completion connection was not adopted");
+  const clients = createKernelTestClients(kernel);
+  onTestFinished(() => clients.dispose());
+  const connectionFlow = await clients.control.connections.create({
+    source: { kind: "driver", driver: "openai-compat" },
+    name: "Deferred",
+    settings: { baseUrl: compat.baseUrl },
+  });
+  if (connectionFlow.status !== "done") throw new Error("completion connection was not adopted");
+  const connectionId = connectionFlow.result.connectionId;
   const project = new ProjectDaemon(kernel, workspace);
   onTestFinished(() => project[Symbol.dispose]());
   await project.ready;
   const session = await project.session("s1");
   const signal = caller === "scope" ? scopes.get(session.root).signal : caller;
   const round = new CompletionExpectation({
-    connectionId: connection.id,
+    connectionId,
     model: "m1",
     promptText: prompt.user`Keep this request`,
     completionMode: "isolated",
@@ -79,7 +80,7 @@ async function pendingCompletion(caller?: AbortSignal | "scope") {
     reducerExited: true,
   });
   const pending = session.orchestrator
-    .complete({ connectionId: connection.id, model: "m1", round, ...(signal == null ? {} : { signal }) })
+    .complete({ connectionId, model: "m1", round, ...(signal == null ? {} : { signal }) })
     .catch((error: unknown) => error);
   await Promise.race([
     entered.promise,

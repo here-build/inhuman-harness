@@ -8,8 +8,8 @@ import {
   sourceNousConnectionId,
   NOUS_GATEWAY_CONNECTION_ID,
   NOUS_GATEWAY_DRIVER_NAME,
-} from "@/providers/nous";
-import { FIRECRAWL_NOUS_GATEWAY_URL, WEB_EXTRACT_CAN, WEB_SEARCH_CAN } from "@/providers/web/wire";
+} from "#harness/providers/nous/index.js";
+import { FIRECRAWL_NOUS_GATEWAY_URL, WEB_EXTRACT_CAN, WEB_SEARCH_CAN } from "#harness/providers/web/wire/index.js";
 
 import { pickWebExtractConnection, pickWebSearchConnection, projectKeylessConnection } from "../pick.js";
 import { KEYLESS_CONNECTION_ID, WEB_EXTRACT_PIN_KV, WEB_SEARCH_PIN_KV } from "../types.js";
@@ -130,6 +130,28 @@ describe("pickWebSearchConnection", () => {
     };
     expect(pickWebSearchConnection(byokFirst)).toBe("exa");
     expect(pickWebExtractConnection(byokFirst)).toBe("exa");
+  });
+
+  it("skips disabled connections (configuration.enabled === false) even when pinned (#11)", () => {
+    const disabledExa = spec([WEB_SEARCH_CAN, WEB_EXTRACT_CAN]);
+    disabledExa.configuration = { enabled: false };
+    const disabledPinned = spec([WEB_SEARCH_CAN, WEB_EXTRACT_CAN]);
+    disabledPinned.configuration = { enabled: false };
+
+    const kernel = {
+      kvs: {
+        [WEB_SEARCH_PIN_KV]: "pinned-disabled",
+        [WEB_EXTRACT_PIN_KV]: "pinned-disabled",
+      } as Record<string, string>,
+      drivers: {} as Record<string, DriverSpec>,
+      connections: {
+        "pinned-disabled": disabledPinned,
+        exa: disabledExa,
+        tavily: spec([WEB_SEARCH_CAN, WEB_EXTRACT_CAN]),
+      },
+    };
+    expect(pickWebSearchConnection(kernel)).toBe("tavily");
+    expect(pickWebExtractConnection(kernel)).toBe("tavily");
   });
 });
 

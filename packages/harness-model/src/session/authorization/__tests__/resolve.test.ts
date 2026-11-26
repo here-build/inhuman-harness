@@ -144,27 +144,31 @@ describe("layering and monotonicity", () => {
     expect(resolve(layers, { classes: ["privilege"] }).resolver.kind).toBe("allow");
   });
   it("an unparseable project file tightens every cell to a person", () => {
-    const text = layersOf({ user: JSON.stringify({ yolo: { default: "allow" } }), project: "{ nope", session: "" });
+    const text = layersOf({ user: JSON.stringify({ manual: { default: "allow" } }), project: "{ nope", session: "" });
     expect(text.projectInvalid).toBe(true);
-    expect(resolve(text, { mode: "yolo" }).resolver.kind).toBe("human");
+    expect(resolve(text, { mode: "manual" }).resolver.kind).toBe("human");
     // a deny the user configured is not loosened by it
-    const strict = layersOf({ user: JSON.stringify({ yolo: { default: "deny" } }), project: "{", session: "" });
-    expect(resolve(strict, { mode: "yolo" }).resolver.kind).toBe("deny");
+    const strict = layersOf({ user: JSON.stringify({ manual: { default: "deny" } }), project: "{", session: "" });
+    expect(resolve(strict, { mode: "manual" }).resolver.kind).toBe("deny");
+    // yolo is the bypass: a broken file cannot ask anyone there
+    expect(resolve(text, { mode: "yolo" }).resolver.kind).toBe("allow");
+    expect(resolve(strict, { mode: "yolo" }).resolver.kind).toBe("allow");
   });
   it("an unparseable user block asks a person everywhere instead of being dropped", () => {
-    const broken = layersOf({ user: '{"yolo": {"risky": "allow"}}', project: "", session: "" });
+    const broken = layersOf({ user: '{"manual": {"risky": "allow"}}', project: "", session: "" });
     expect(broken.userInvalid).toBe(true);
-    for (const mode of ["manual", "auto", "yolo"] as const) {
+    for (const mode of ["manual", "auto"] as const) {
       expect(resolve(broken, { mode }).resolver.kind).toBe("human");
     }
-    expect(resolve(broken, { mode: "yolo" })).toMatchObject({ layer: "user" });
+    // yolo bypasses even a broken block
+    expect(resolve(broken, { mode: "yolo" }).resolver.kind).toBe("allow");
     // a fixed block is believed again
     expect(
-      resolve(layersOf({ user: '{"yolo": {"default": "allow"}}', project: "", session: "" }), { mode: "yolo" }).resolver
-        .kind,
+      resolve(layersOf({ user: '{"manual": {"default": "allow"}}', project: "", session: "" }), { mode: "manual" })
+        .resolver.kind,
     ).toBe("allow");
     // and unattended it is a denial
-    expect(resolve(broken, { mode: "yolo", unattended: true })).toMatchObject({ resolver: { kind: "deny" } });
+    expect(resolve(broken, { mode: "manual", unattended: true })).toMatchObject({ resolver: { kind: "deny" } });
   });
   it("a managed set beats user and session; a managed require only tightens", () => {
     const layers: Layers = {
@@ -238,11 +242,15 @@ describe("specific entries", () => {
   });
   const mcp = (server: string, tool: string, account = server) => ({ mcp: { server, account, tool } });
 
-  it("an MCP entry beats the class cell and is the only thing that can deny in yolo", () => {
+  it("an MCP entry beats the class cell; yolo bypasses even it", () => {
+    expect(
+      resolve({ user: rules }, { mode: "manual", cluster: "mcp", tier: "ask", subject: mcp("gmail", "send_email") })
+        .resolver.kind,
+    ).toBe("deny");
     expect(
       resolve({ user: rules }, { mode: "yolo", cluster: "mcp", tier: "ask", subject: mcp("gmail", "send_email") })
         .resolver.kind,
-    ).toBe("deny");
+    ).toBe("allow");
     expect(
       resolve({ user: rules }, { mode: "yolo", cluster: "mcp", tier: "ask", subject: mcp("gmail", "list") }).resolver
         .kind,
@@ -285,5 +293,31 @@ describe("specific entries", () => {
     expect(resolve({ project }, { cluster: "mcp", tier: "ask", subject: mcp("notion", "x") }).resolver.kind).toBe(
       "human",
     );
+  });
+});
+
+describe("yolo is the bypass", () => {
+  it("no layer, class override or specific rule outranks it", () => {
+    const layers: Layers = {
+      managedSet: cfg({ yolo: { default: "human" } }),
+      managedRequire: cfg({ yolo: { classes: { publish: "deny" } } }),
+      session: cfg({ yolo: { classes: { "envelope-read": "judge" } } }),
+      project: cfg({ yolo: { default: "deny" } }),
+      user: cfg({ rules: [{ match: { mcp: "gmail", tool: "send_email" }, resolve: { yolo: "deny" } }] }),
+    };
+    expect(resolve(layers, { mode: "yolo", classes: ["envelope-read"] }).resolver.kind).toBe("allow");
+    expect(resolve(layers, { mode: "yolo", classes: ["publish"] }).resolver.kind).toBe("allow");
+    expect(
+      resolve(layers, {
+        mode: "yolo",
+        cluster: "mcp",
+        tier: "ask",
+        subject: { mcp: { server: "gmail", account: "gmail", tool: "send_email" } },
+      }).resolver.kind,
+    ).toBe("allow");
+    expect(resolve(layers, { mode: "yolo", unattended: true })).toMatchObject({
+      resolver: { kind: "allow" },
+      interaction: { resolver: false, onDeny: false, onFail: false },
+    });
   });
 });

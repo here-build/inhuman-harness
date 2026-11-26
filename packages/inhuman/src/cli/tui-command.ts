@@ -2,10 +2,10 @@
  * `--session` / `--resume` / `--continue` and `--restart-daemon` live only here —
  * daemon/mcp must not see them.
  */
-import { ensure } from "@inhuman.tools/harness";
 import { Command, Option } from "clipanion";
 
 import { KernelCommand } from "./context.js";
+import { ensureClient } from "./ensure-client.js";
 import { importShell } from "./shell-import.js";
 
 export class TuiCommand extends KernelCommand {
@@ -41,7 +41,7 @@ export class TuiCommand extends KernelCommand {
       restartDaemon: this.restartDaemon,
       agent: this.cliAgentFlags(),
       streams: this.context,
-      ensure,
+      ensure: ensureClient,
     });
   }
 }

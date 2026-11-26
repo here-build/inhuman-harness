@@ -1,16 +1,13 @@
-import { clearCookie, getCookie, setCookie } from "./auth/cookies.js";
-import { buildDevCredential, DEV_COOKIE, parseDevCredential } from "./auth/dev.js";
+import { Hono, type Context } from "hono";
+
+import { createRelayAuth, hasAuthSecret, type AuthDeps } from "./auth/better-auth.js";
 import {
   authenticateBrowser,
   authenticateDaemon,
-  checkAllowed,
-  logoutCookies,
-  sealSession,
-  SESSION_COOKIE,
-  type AuthDeps,
+  isSameOriginMutation,
+  isSameOriginPost,
   type AuthResult,
 } from "./auth/index.js";
-import { authorizationUrl, exchangeCode } from "./auth/workos.js";
 import { isMachineId } from "./machine-id.js";
 import { renderPicker } from "./picker.js";
 import { machineStub, userStub } from "./stubs.js";
@@ -18,10 +15,17 @@ import { machineStub, userStub } from "./stubs.js";
 export { MachineDO } from "./machine-do.js";
 export { UserDO } from "./user-do.js";
 
-const STATE_COOKIE = "relay_state";
+interface RelayBindings {
+  readonly env: Env;
+  readonly deps: AuthDeps;
+}
 
-const text = (status: number, body: string, headers?: HeadersInit) => new Response(body, { status, headers });
-const redirect = (location: string, cookies: string[] = []) => {
+interface BrowserBindings extends RelayBindings {
+  readonly sub: string;
+  readonly email?: string;
+}
+
+const redirect = (location: string, cookies: string[] = []): Response => {
   const h = new Headers({ location });
   for (const c of cookies) h.append("set-cookie", c);
   return new Response(null, { status: 303, headers: h });
@@ -37,107 +41,232 @@ export function forward(req: Request, facts: { sub: string; machine: string; rol
   return new Request(req, { headers });
 }
 
-function withCookie(res: Response, cookie?: string): Response {
-  if (!cookie) return res;
-  const headers = new Headers(res.headers);
-  headers.append("set-cookie", cookie);
-  // An upgrade response carries the socket and has no body to copy.
-  if (res.status === 101) return new Response(null, { status: 101, webSocket: res.webSocket, headers });
-  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
-}
+const unauthorized = (c: Context, auth: Extract<AuthResult, { ok: false }>): Response =>
+  c.text(auth.status === 401 ? "unauthorized" : "forbidden", auth.status);
 
-export async function handle(req: Request, env: Env, deps: AuthDeps = {}): Promise<Response> {
-  const url = new URL(req.url);
-  const { pathname } = url;
+const SIGN_IN_HTML = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sign in — Harness Relay</title></head><body>
+<h1>Sign in</h1>
+<form method="post" action="/api/auth/sign-in/email">
+  <label>Email <input name="email" type="email" required></label>
+  <label>Password <input name="password" type="password" required></label>
+  <button type="submit">Sign in</button>
+</form>
+</body></html>`;
 
-  if (pathname === "/auth/login" && req.method === "GET") return login(url, env);
-  if (pathname === "/auth/callback" && req.method === "GET") return callback(req, url, env, deps);
-  if (pathname === "/auth/logout" && req.method === "POST") return redirect("/", logoutCookies(url));
-  // Public: the daemon learns which WorkOS client to run the device flow against.
-  if (pathname === "/api/config" && req.method === "GET")
-    return Response.json({ workosClientId: env.WORKOS_CLIENT_ID });
+const browserApp = new Hono<{ Bindings: BrowserBindings }>();
 
-  const daemon = /^\/d\/([^/]+)\/(control|room\/.+)$/.exec(pathname);
-  if (daemon) {
-    const machine = daemon[1]!;
-    if (!isMachineId(machine)) return text(400, "bad machine id");
-    if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") return text(426, "expected websocket");
-    const auth = await authenticateDaemon(req, env, deps);
-    if (!auth.ok) return text(auth.status, auth.status === 401 ? "unauthorized" : "forbidden");
-    if (daemon[2] === "control") {
-      const name = (url.searchParams.get("name") ?? "").trim().slice(0, 100) || machine;
-      await userStub(env, auth.sub).registerMachine(machine, name);
-    }
-    return machineStub(env, auth.sub, machine).fetch(forward(req, { sub: auth.sub, machine, role: "daemon" }));
-  }
+browserApp.all("/", async (c) => {
+  if (c.req.method !== "GET") return c.text("method not allowed", 405);
+  const { env, sub, email } = c.env;
+  const machines = await userStub(env, sub).listMachines();
+  const profile = email ? undefined : await userStub(env, sub).getProfile();
+  const known = email ?? profile?.email;
+  return c.html(renderPicker(machines, known));
+});
 
-  if (pathname === "/" || pathname === "/api/machines" || pathname.startsWith("/m/")) {
-    const auth = await authenticateBrowser(req, env, deps);
-    if (!auth.ok) return pathname === "/" && auth.status === 401 ? redirect("/auth/login") : unauthorized(auth);
-    const res = await browserRoute(req, url, env, auth.sub, auth.email);
-    return withCookie(res, auth.setCookie);
-  }
+browserApp.all("/api/machines", async (c) => {
+  if (c.req.method !== "GET") return c.text("method not allowed", 405);
+  const { env, sub } = c.env;
+  const machines = await userStub(env, sub).listMachines();
+  return c.json(machines);
+});
 
-  return text(404, "not found");
-}
+const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
-const unauthorized = (auth: Extract<AuthResult, { ok: false }>) =>
-  text(auth.status, auth.status === 401 ? "unauthorized" : "forbidden");
-
-async function browserRoute(req: Request, url: URL, env: Env, sub: string, email?: string): Promise<Response> {
-  const { pathname } = url;
-  if (pathname === "/" || pathname === "/api/machines") {
-    if (req.method !== "GET") return text(405, "method not allowed");
-    const machines = await userStub(env, sub).listMachines();
-    if (pathname === "/api/machines") return Response.json(machines);
-    const profile = email ? undefined : await userStub(env, sub).getProfile();
-    const known = email ?? profile?.email;
-    return new Response(renderPicker(machines, known), { headers: { "content-type": "text/html; charset=utf-8" } });
-  }
-  const m = /^\/m\/([^/]+)\/(?:app(?:\/|$)|file$|room\/)/.exec(pathname);
-  if (!m) return text(404, "not found");
-  const machine = m[1]!;
-  if (!isMachineId(machine)) return text(400, "bad machine id");
+async function forwardToMachine(c: Context<{ Bindings: BrowserBindings }>): Promise<Response> {
+  const { env, sub } = c.env;
+  const machine = c.req.param("machine") ?? "";
+  if (!isMachineId(machine)) return c.text("bad machine id", 400);
+  const url = new URL(c.req.url);
   // The app's asset URLs are relative; they need the trailing slash.
-  if (pathname === `/m/${machine}/app` && (req.method === "GET" || req.method === "HEAD")) {
-    return new Response(null, { status: 308, headers: { location: `${pathname}/${url.search}` } });
+  if (url.pathname === `/m/${machine}/app` && (c.req.method === "GET" || c.req.method === "HEAD")) {
+    return new Response(null, { status: 308, headers: { location: `${url.pathname}/${url.search}` } });
   }
-  const origin = req.headers.get("origin");
-  if (req.headers.get("upgrade") && origin && origin !== url.origin) return text(403, "bad origin");
+  const origin = c.req.header("origin");
+  if (c.req.header("upgrade") && origin && origin !== url.origin) return c.text("bad origin", 403);
+  if (
+    url.pathname.startsWith(`/m/${machine}/rpc/`) &&
+    MUTATING_METHODS.has(c.req.method.toUpperCase()) &&
+    !isSameOriginMutation(c.req.raw, url)
+  ) {
+    return c.text("forbidden", 403);
+  }
   // Only machines the user's daemon registered; no DO is created for arbitrary ids.
-  if (!(await userStub(env, sub).hasMachine(machine))) return text(404, "unknown machine");
-  return machineStub(env, sub, machine).fetch(forward(req, { sub, machine, role: "browser" }));
+  if (!(await userStub(env, sub).hasMachine(machine))) return c.text("unknown machine", 404);
+  return machineStub(env, sub, machine).fetch(forward(c.req.raw, { sub, machine, role: "browser" }));
 }
 
-function login(url: URL, env: Env): Response {
-  // Dev gate: only reachable while DEV_AUTH_TOKEN is set.
-  const devToken = url.searchParams.get("dev_token");
-  if (devToken !== null) {
-    const credential = buildDevCredential(
-      devToken,
-      url.searchParams.get("sub") ?? "",
-      url.searchParams.get("email") ?? "",
-    );
-    if (!parseDevCredential(credential, env.DEV_AUTH_TOKEN)) return text(401, "unauthorized");
-    return redirect("/", [setCookie(url, DEV_COOKIE, encodeURIComponent(credential))]);
+browserApp.all("/m/:machine/app", forwardToMachine);
+browserApp.all("/m/:machine/app/*", forwardToMachine);
+browserApp.all("/m/:machine/file", forwardToMachine);
+browserApp.all("/m/:machine/rpc/*", (c) => {
+  const pathname = new URL(c.req.url).pathname;
+  if (!/^\/m\/[^/]+\/rpc\//.test(pathname)) {
+    return c.text("not found", 404);
   }
-  if (!env.WORKOS_CLIENT_ID) return text(500, "WORKOS_CLIENT_ID is not configured");
-  const state = crypto.randomUUID();
-  return redirect(authorizationUrl(env.WORKOS_CLIENT_ID, `${url.origin}/auth/callback`, state), [
-    setCookie(url, STATE_COOKIE, state, { path: "/auth", maxAge: 600 }),
-  ]);
+  return forwardToMachine(c);
+});
+browserApp.all("/m/:machine/assets/*", (c) => {
+  const pathname = new URL(c.req.url).pathname;
+  if (!/^\/m\/[^/]+\/assets\//.test(pathname)) {
+    return c.text("not found", 404);
+  }
+  return forwardToMachine(c);
+});
+browserApp.all("/m/:machine/room/*", (c) => {
+  const pathname = new URL(c.req.url).pathname;
+  if (!/^\/m\/[^/]+\/room\//.test(pathname)) {
+    return c.text("not found", 404);
+  }
+  return forwardToMachine(c);
+});
+browserApp.notFound((c) => c.text("not found", 404));
+
+const app = new Hono<{ Bindings: RelayBindings }>();
+
+app.all("/api/auth/*", (c) => {
+  const { env, deps } = c.env;
+  if (!hasAuthSecret(env)) return c.text("auth secret is not configured", 500);
+  return createRelayAuth(env, new URL(c.req.url).origin, deps).handler(c.req.raw);
+});
+
+app.get("/auth/login", (c) => login(c, new URL(c.req.url), c.env.env, c.env.deps));
+app.get("/auth/callback", (c) => callback(c, new URL(c.req.url), c.env.env, c.env.deps));
+app.post("/auth/dev", (c) => devLogin(c, new URL(c.req.url), c.env.env, c.env.deps));
+app.post("/auth/logout", (c) => logout(c, new URL(c.req.url), c.env.env, c.env.deps));
+app.get("/api/config", (c) =>
+  c.json({
+    authProvider: "better-auth",
+    authBasePath: "/api/auth",
+    workosClientId: c.env.env.WORKOS_CLIENT_ID,
+  }),
+);
+
+async function handleDaemonUpgrade(
+  c: Context<{ Bindings: RelayBindings }>,
+  kind: "control" | "room",
+): Promise<Response> {
+  const { env, deps } = c.env;
+  const machine = c.req.param("machine") ?? "";
+  if (!isMachineId(machine)) return c.text("bad machine id", 400);
+  if (c.req.header("upgrade")?.toLowerCase() !== "websocket") return c.text("expected websocket", 426);
+  const auth = await authenticateDaemon(c.req.raw, env, deps);
+  if (!auth.ok) return unauthorized(c, auth);
+  if (kind === "control") {
+    const name = (c.req.query("name") ?? "").trim().slice(0, 100) || machine;
+    await userStub(env, auth.sub).registerMachine(machine, name);
+  }
+  return machineStub(env, auth.sub, machine).fetch(forward(c.req.raw, { sub: auth.sub, machine, role: "daemon" }));
 }
 
-async function callback(req: Request, url: URL, env: Env, deps: AuthDeps): Promise<Response> {
-  const state = url.searchParams.get("state");
-  const code = url.searchParams.get("code");
-  const expected = getCookie(req, STATE_COOKIE);
-  if (!code || !state || state !== expected) return text(400, "bad login state");
-  const tokens = await exchangeCode(env, code, deps.fetch);
-  if (!tokens) return text(401, "login failed");
-  if (!(await checkAllowed(env, tokens.user.id, tokens.user.email, deps))) return text(403, "forbidden");
-  const sealed = await sealSession(env, { accessToken: tokens.accessToken, refreshToken: tokens.refreshToken });
-  return redirect("/", [setCookie(url, SESSION_COOKIE, sealed), clearCookie(url, STATE_COOKIE, "/auth")]);
+app.all("/d/:machine/control", (c) => handleDaemonUpgrade(c, "control"));
+app.all("/d/:machine/room/*", (c) => {
+  const pathname = new URL(c.req.url).pathname;
+  const match = /^\/d\/[^/]+\/room\/(.+)$/.exec(pathname);
+  if (match === null) {
+    return c.text("not found", 404);
+  }
+  return handleDaemonUpgrade(c, "room");
+});
+
+async function handleBrowser(c: Context<{ Bindings: RelayBindings }>): Promise<Response> {
+  const { env, deps } = c.env;
+  const auth = await authenticateBrowser(c.req.raw, env, deps);
+  if (!auth.ok) {
+    const pathname = new URL(c.req.url).pathname;
+    return pathname === "/" && auth.status === 401 ? redirect("/auth/login") : unauthorized(c, auth);
+  }
+  return browserApp.fetch(c.req.raw, { env, deps, sub: auth.sub, email: auth.email });
+}
+
+app.all("/", handleBrowser);
+app.all("/api/machines", handleBrowser);
+app.all("/m/*", handleBrowser);
+app.notFound((c) => c.text("not found", 404));
+
+export function handle(req: Request, env: Env, deps: AuthDeps = {}): Promise<Response> {
+  return Promise.resolve(app.fetch(req, { env, deps }));
+}
+
+async function login(c: Context, url: URL, env: Env, deps: AuthDeps): Promise<Response> {
+  if (url.searchParams.has("dev_token")) {
+    return new Response("dev_token in query string is forbidden; use POST /auth/dev", {
+      status: 405,
+      headers: { allow: "POST" },
+    });
+  }
+  if (!env.WORKOS_CLIENT_ID) {
+    return c.html(SIGN_IN_HTML);
+  }
+  if (!hasAuthSecret(env)) return c.text("auth secret is not configured", 500);
+  const auth = createRelayAuth(env, url.origin, deps);
+  const res = await auth.api.signInSocial({
+    body: { provider: "workos", callbackURL: "/" },
+    headers: c.req.raw.headers,
+    asResponse: true,
+  });
+  const payload = (await res.json().catch(() => ({}))) as { url?: string };
+  if (!res.ok || typeof payload.url !== "string" || payload.url === "") {
+    return new Response(JSON.stringify(payload), { status: res.status || 500, headers: res.headers });
+  }
+  return redirect(payload.url, res.headers.getSetCookie());
+}
+
+async function callback(c: Context, url: URL, env: Env, deps: AuthDeps): Promise<Response> {
+  if (!hasAuthSecret(env)) return c.text("auth secret is not configured", 500);
+  const target = new URL(url.toString());
+  target.pathname = "/api/auth/callback/workos";
+  return createRelayAuth(env, url.origin, deps).handler(
+    new Request(target, { method: c.req.raw.method, headers: c.req.raw.headers }),
+  );
+}
+
+async function devLogin(c: Context, url: URL, env: Env, deps: AuthDeps): Promise<Response> {
+  if (!env.DEV_AUTH_TOKEN) return c.text("unauthorized", 401);
+  if (!hasAuthSecret(env)) return c.text("auth secret is not configured", 500);
+  if (!isSameOriginPost(c.req.raw, url)) return c.text("forbidden", 403);
+
+  const contentType = c.req.header("content-type")?.toLowerCase() ?? "";
+  let body: Record<string, unknown>;
+  let isForm = false;
+  if (contentType.includes("application/x-www-form-urlencoded")) {
+    isForm = true;
+    const params = new URLSearchParams(await c.req.text());
+    body = {
+      token: params.get("token") ?? params.get("dev_token") ?? "",
+      sub: params.get("sub") ?? "",
+      email: params.get("email") ?? "",
+    };
+  } else {
+    body = ((await c.req.json().catch(() => ({}))) ?? {}) as Record<string, unknown>;
+  }
+
+  const headers = new Headers(c.req.raw.headers);
+  headers.set("content-type", "application/json");
+  headers.delete("content-length");
+  const authRes = await createRelayAuth(env, url.origin, deps).handler(
+    new Request(`${url.origin}/api/auth/dev-login`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+    }),
+  );
+  if (isForm && authRes.ok) {
+    return redirect("/", authRes.headers.getSetCookie());
+  }
+  return authRes;
+}
+
+async function logout(c: Context, url: URL, env: Env, deps: AuthDeps): Promise<Response> {
+  if (!isSameOriginPost(c.req.raw, url)) return c.text("forbidden", 403);
+  if (!hasAuthSecret(env)) return redirect("/");
+  const signOutRes = await createRelayAuth(env, url.origin, deps).api.signOut({
+    headers: c.req.raw.headers,
+    asResponse: true,
+  });
+  return redirect("/", signOutRes.headers.getSetCookie());
 }
 
 export default {

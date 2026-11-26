@@ -150,8 +150,6 @@ export const envCapability = z.custom<EnvCapability>(
   { message: "must be Arrival EnvCapability" },
 );
 
-export { REASONING_EFFORTS };
-
 const nonempty = z.string().trim().min(1);
 
 export const botMcpBindingDef = z
@@ -248,6 +246,12 @@ export interface WorkspaceEnvPort {
   resolveCanonicalPath?(absoluteOrLogicalPath: string): Promise<string | null> | string | null;
   resolveCanonicalPathSync?(absoluteOrLogicalPath: string): string | null;
   probeWriteTarget?(absoluteOrLogicalPath: string): WriteAdmitProbe;
+  readModuleFile?(moduleRoot: string, relativePosixKey: string): Promise<string>;
+  captureEnv?(): Record<string, string>;
+  loadInstructions?(): readonly { readonly path: string; readonly text: string }[];
+  runStatusline?(spec: string): Promise<string>;
+  watchStatusline?(onChange: () => void): (() => void) | undefined;
+  isGitShellCommand?(command: string): boolean;
 }
 
 export type ProjectPluginKind = "local" | "remote" | "virtual";
@@ -326,3 +330,5 @@ export const inhumanShape = {
   toolContext,
   envCapability,
 } as const;
+
+export { REASONING_EFFORTS } from "@inhuman.tools/harness-contract";

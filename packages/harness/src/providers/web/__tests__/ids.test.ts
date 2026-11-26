@@ -19,7 +19,7 @@ describe("existing wire IDs", () => {
     }).toEqual({
       search: "web-search",
       extract: "web-extract",
-      ring: ["exa", "parallel", "firecrawl", "keenable", "tavily"],
+      ring: ["exa", "parallel", "keenable", "tavily"],
       firecrawl: "https://api.firecrawl.dev",
       gateway: "https://firecrawl-gateway.nousresearch.com",
     });

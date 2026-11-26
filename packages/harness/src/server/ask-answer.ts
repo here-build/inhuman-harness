@@ -57,7 +57,7 @@ export type AckAnswerResult =
   | { readonly ok: false; readonly reason: "not-pending" | "subject-not-offered" | "scope-unavailable" };
 
 export type AskAnswerResult =
-  | { readonly ok: true; readonly grant?: GrantRow }
+  | { readonly ok: true; readonly grant?: GrantRow; readonly ack?: GrantRow }
   | {
       readonly ok: false;
       readonly reason:
@@ -74,6 +74,12 @@ export type AnswerEnv = {
   readonly persist?: (row: GrantRow) => void;
   /** The bot this session is, for bot-scope grants. */
   readonly bot?: string;
+  /** Restrict which grant/ack scopes may be stored from this answer (absent = all scopes). */
+  readonly allowedScopes?: readonly GrantScope[];
+  /** Reject widening `readRoots` from this answer (untrusted client contour). */
+  readonly forbidWiden?: boolean;
+  /** Ignore MCP `persist` tool hiding from this answer (untrusted client contour). */
+  readonly forbidPersist?: boolean;
 };
 
 let counter = 0;
@@ -116,10 +122,13 @@ export function applyAskAnswer(
     ack = made.row;
   }
   const widening = answer.allow && answer.widen != null && answer.widen !== "" && comment === "";
-  if (widening && !desk.addReadRoot(answer.widen!)) return { ok: false, reason: "folder-not-allowed" };
+  if (widening && (env.forbidWiden === true || !desk.addReadRoot(answer.widen!))) {
+    return { ok: false, reason: "folder-not-allowed" };
+  }
   runInAction(() => {
     if (comment !== "") leaf.approvalComment = comment;
     if (
+      env.forbidPersist !== true &&
       !answer.allow &&
       answer.persist != null &&
       comment === "" &&
@@ -133,7 +142,11 @@ export function applyAskAnswer(
     if (answer.allow && leaf.ackPending) leaf.stampAck("satisfied", "human");
     leaf.humanApprove = answer.allow;
   });
-  return grant === undefined ? { ok: true } : { ok: true, grant };
+  return {
+    ok: true,
+    ...(grant === undefined ? {} : { grant }),
+    ...(ack === undefined ? {} : { ack }),
+  };
 }
 
 /**
@@ -180,6 +193,9 @@ function makeRow(
   store: AskStore,
   env: AnswerEnv,
 ): { readonly ok: true; readonly row: GrantRow } | { readonly ok: false; readonly reason: "scope-unavailable" } {
+  if (env.allowedScopes !== undefined && !env.allowedScopes.includes(store.scope)) {
+    return { ok: false, reason: "scope-unavailable" };
+  }
   if (store.scope !== "session" && env.persist === undefined) return { ok: false, reason: "scope-unavailable" };
   if (store.scope === "bot" && env.bot === undefined) return { ok: false, reason: "scope-unavailable" };
   const ttl =

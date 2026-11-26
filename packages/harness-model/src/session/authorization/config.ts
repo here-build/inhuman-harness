@@ -124,6 +124,8 @@ const specificRule = z
     tier: z.enum(RULE_TIERS).optional(),
     /** What the call does, in the owner's words. Shown to the judge as trusted context, never as permission. */
     describe: z.string().min(1).max(500).optional(),
+    /** Trusted action-identity terms / localized stems accepted by soft-deny quote & proposal verification. */
+    identityTokens: z.array(z.string().trim().min(1).max(80)).max(32).optional(),
     resolve: z.object({ manual: cell, auto: cell, yolo: cell, unattended: cell }).partial().strict().optional(),
     /** Force an acknowledgement for this call even when it would run. Same as an `acknowledge` entry. */
     needsAcknowledgement: z.boolean().optional(),
@@ -132,9 +134,10 @@ const specificRule = z
   .strict()
   .refine(
     (rule) =>
-      (rule.tier === undefined && rule.describe === undefined) || !("command" in rule.match || "path" in rule.match),
+      (rule.tier === undefined && rule.describe === undefined && rule.identityTokens === undefined) ||
+      !("command" in rule.match || "path" in rule.match),
     {
-      message: "tier and describe apply to MCP and tool entries, not to command or path entries",
+      message: "tier, describe and identityTokens apply to MCP and tool entries, not to command or path entries",
       path: ["tier"],
     },
   )
@@ -168,7 +171,7 @@ const ackFlag = z
     match: ackMatch,
     /** Shown on the prompt: "emails leave the company". */
     why: z.string().max(200).optional(),
-    /** Modes in which the flag prompts. Absent: every mode, yolo and full-auto included. */
+    /** Modes in which the flag prompts. Absent: every mode but yolo (the bypass); full-auto included. */
     modes: z.array(z.enum(MODES)).min(1).optional(),
     remove: z.boolean().optional(),
   })

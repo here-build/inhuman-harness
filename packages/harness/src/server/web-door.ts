@@ -1,7 +1,7 @@
 /* eslint-disable security/detect-non-literal-fs-filename -- door record and log paths are inside the caller's kernel root */
 import { spawn } from "node:child_process";
 import { closeSync, openSync } from "node:fs";
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 export type DoorRecord = { readonly pid: number; readonly port: number; readonly url: string };
@@ -39,7 +39,10 @@ export async function readDoorRecord(kernel: string): Promise<DoorRecord | undef
 }
 
 export async function writeDoorRecord(kernel: string, record: DoorRecord): Promise<void> {
-  await writeFile(doorRecordPath(kernel), `${JSON.stringify(record)}\n`);
+  await mkdir(kernel, { recursive: true, mode: 0o700 });
+  const recordPath = doorRecordPath(kernel);
+  await writeFile(recordPath, `${JSON.stringify(record)}\n`, { mode: 0o600 });
+  await chmod(recordPath, 0o600);
 }
 
 /** Remove the record only if it is still ours: a newer door may have replaced it. */

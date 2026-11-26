@@ -8,7 +8,7 @@ import { ChunkedWebSocket } from "@inhuman.tools/chunked-websocket/client";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocketServer, type RawData, type WebSocket as RawSocket } from "ws";
 
-import { memoryCredentialsStore } from "@/connections/credentials";
+import { memoryCredentialsStore } from "#harness/connections/credentials.js";
 
 import { REMOTE_TOKENS_ID, RemoteAccess } from "../remote-access.js";
 import { RemoteConnector } from "../remote-connector.js";
@@ -101,6 +101,7 @@ async function startRelay() {
 
 type DaemonSocket = {
   readonly url: string;
+  readonly headers: Record<string, string | string[] | undefined>;
   readonly ws: RawSocket;
   readonly got: Array<{ data: Buffer; isBinary: boolean }>;
   closed: boolean;
@@ -120,7 +121,7 @@ async function startDaemon() {
       return;
     }
     wss.handleUpgrade(req, socket, head, (ws) => {
-      const entry: DaemonSocket = { url: req.url ?? "", ws, got: [], closed: false };
+      const entry: DaemonSocket = { url: req.url ?? "", headers: req.headers, ws, got: [], closed: false };
       ws.on("message", (data, isBinary) => entry.got.push({ data: data as Buffer, isBinary }));
       ws.on("close", () => {
         entry.closed = true;
@@ -174,6 +175,7 @@ async function rig(
     staticDir?: string;
     roots?: string[];
     keepaliveMs?: number;
+    localToken?: string | (() => string | undefined);
   } = {},
 ) {
   const relay = await startRelay();
@@ -190,6 +192,7 @@ async function rig(
     backoff: FAST,
     random: () => 1,
     ...(options.keepaliveMs === undefined ? {} : { keepaliveMs: options.keepaliveMs }),
+    ...(options.localToken === undefined ? {} : { localToken: options.localToken }),
   });
   cleanups.push(() => connector.stop());
   return { relay, daemon, remote, credentials, connector };
@@ -246,6 +249,14 @@ describe("connector control socket", () => {
     const second = await until(() => r.relay.controls()[1], "second control");
     expect(second.auth).toBe("Bearer tok-3");
     expect(r.connector.running).toBe(true);
+  });
+
+  it("authenticates room socket to local daemon with bearer token and omits spoofable x-harness-remote header (#03)", async () => {
+    const r = await rig({ localToken: () => "daemon-remote-secret" });
+    const ctl = await control(r);
+    const { daemonSide } = await openRoom(r, ctl, "/kernel");
+    expect(daemonSide.headers.authorization).toBe("Bearer daemon-remote-secret");
+    expect(daemonSide.headers["x-harness-remote"]).toBeUndefined();
   });
 });
 
@@ -311,24 +322,26 @@ describe("room bridge", () => {
       upToDate: true,
     });
     const text = bigText(1_200_000);
+    const reqText = '{"i":"a:1","p":{"u":"/kernel/ping","b":{"json":{}}}}';
+    const resText = '{"i":"a:1","p":{"b":{"json":{"ok":true}}}}';
     relaySide.ws.send(largePlane);
     relaySide.ws.send(text);
-    relaySide.ws.send('{"jsonrpc":"2.0","id":"a:1","method":"m"}');
+    relaySide.ws.send(reqText);
     await until(() => daemonSide.got.length === 3, "daemon frames");
     expect(daemonSide.got[0]?.isBinary).toBe(false);
     expect(daemonSide.got[0]!.data.toString("utf8") === largePlane).toBe(true);
     expect(daemonSide.got[1]?.isBinary).toBe(false);
     expect(daemonSide.got[1]!.data.toString("utf8") === text).toBe(true);
-    expect(daemonSide.got[2]!.data.toString()).toBe('{"jsonrpc":"2.0","id":"a:1","method":"m"}');
+    expect(daemonSide.got[2]!.data.toString()).toBe(reqText);
 
     daemonSide.ws.send(largePlane);
     daemonSide.ws.send(text);
-    daemonSide.ws.send('{"jsonrpc":"2.0","id":"a:1","result":1}');
+    daemonSide.ws.send(resText);
     await until(() => relaySide.got.filter((g) => g !== " ping").length === 3, "relay frames");
     const back = relaySide.got.filter((g) => g !== " ping");
     expect(back[0] === largePlane).toBe(true);
     expect(back[1] === text).toBe(true);
-    expect(back[2]).toBe('{"jsonrpc":"2.0","id":"a:1","result":1}');
+    expect(back[2]).toBe(resText);
   });
 
   it("drops the daemon's ping keepalive and binary frames while forwarding presence and relay queries", async () => {
@@ -527,6 +540,20 @@ describe("tunnel HTTP", () => {
     expect(ctl.got.length).toBe(count);
     const ends = ctl.got.slice(seen).filter((g) => typeof g === "string" && g.includes('"end"'));
     expect(ends).toHaveLength(0);
+  });
+
+  it("ignores malformed or invalid-shape control frames without throwing (#17)", async () => {
+    const fx = fixtures();
+    const r = await rig({ roots: [fx.project] });
+    const ctl = await control(r);
+    // Malformed JSON and invalid schema payloads must be safely discarded.
+    ctl.ws.send("{not-valid-json");
+    r.relay.sendControl(ctl, { t: "open", room: 123 });
+    r.relay.sendControl(ctl, { t: "req", id: "bad", method: 99, url: null });
+    r.relay.sendControl(ctl, { t: "cancel", id: -5 });
+    // Subsequent valid request still succeeds cleanly.
+    const ok = await call(r, ctl, 21, `/file?path=${encodeURIComponent(fx.big)}`);
+    expect(ok.head.status).toBe(200);
   });
 });
 

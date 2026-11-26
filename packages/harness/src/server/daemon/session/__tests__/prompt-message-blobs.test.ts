@@ -16,11 +16,11 @@ import {
   SessionSystemPrompt,
   SessionTurn,
 } from "@inhuman.tools/harness-model";
-import { bindBlobReader, type CompleteRequest, type CompleteResult } from "@inhuman.tools/harness-provider-sdk";
-import { bindBlobWriter } from "@inhuman.tools/turn/tool-runtime";
-import { afterEach, describe, expect, it } from "vitest";
+import { runWithBlobReader, type CompleteRequest, type CompleteResult } from "@inhuman.tools/harness-provider-sdk";
+import { runWithBlobWriter } from "@inhuman.tools/turn/tool-runtime";
+import { describe, expect, it } from "vitest";
 
-import { historyBehind, keepFloors, projectModelHistory, sliceCompactEat, Transcript } from "@/context";
+import { historyBehind, keepFloors, projectModelHistory, sliceCompactEat, Transcript } from "#harness/context/index.js";
 
 import { ambientCutoff, startAmbientCompact } from "../ambient-compact.js";
 import { promptMessageOf } from "../prompt-message-of.js";
@@ -29,48 +29,54 @@ import { assessTextOnlyContinueIntern } from "../re-act-loop-intent-detected-tri
 const sha256Of = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
 const serializedBytes = (doc: SessionDocument): number => Buffer.byteLength(JSON.stringify(doc.toNodeRows()), "utf8");
 
-/** An in-memory bucket behind both ports, as the kernel binds them to the directory bucket. */
-function seatMemoryBucket(): Map<string, { readonly bytes: Uint8Array; readonly mime: string }> {
+/** Runs `fn` with an in-memory bucket bound to both ALS ports, as the kernel binds them. */
+function withMemoryBucket<T>(
+  fn: (objects: Map<string, { readonly bytes: Uint8Array; readonly mime: string }>) => T,
+): T {
   const objects = new Map<string, { readonly bytes: Uint8Array; readonly mime: string }>();
-  bindBlobWriter((bytes, mime) => {
-    const sha256 = sha256Of(bytes);
-    objects.set(sha256, { bytes: Uint8Array.from(bytes), mime });
-    return { sha256, bytes: bytes.byteLength, mime };
-  });
-  bindBlobReader((sha256) => objects.get(sha256)?.bytes ?? null);
-  return objects;
+  return runWithBlobWriter(
+    (bytes, mime) => {
+      const sha256 = sha256Of(bytes);
+      objects.set(sha256, { bytes: Uint8Array.from(bytes), mime });
+      return { sha256, bytes: bytes.byteLength, mime };
+    },
+    () =>
+      runWithBlobReader(
+        (sha256) => objects.get(sha256)?.bytes ?? null,
+        () => fn(objects),
+      ),
+  );
 }
-
-afterEach(() => {
-  bindBlobWriter(null);
-  bindBlobReader(null);
-});
 
 describe("promptMessageOf", () => {
   it("keeps a body within the inline limit on the message", () => {
-    const objects = seatMemoryBucket();
-    const atLimit = "a".repeat(BLOB_INLINE_MAX_CHARS);
-    const message = promptMessageOf("user", atLimit);
-    expect({
-      role: message.role,
-      content: message.content === atLimit,
-      json: message.contentBlobJson,
-      body: message.body.kind,
-      puts: objects.size,
-    }).toEqual({ role: "user", content: true, json: null, body: "inline", puts: 0 });
+    const res = withMemoryBucket((objects) => {
+      const atLimit = "a".repeat(BLOB_INLINE_MAX_CHARS);
+      const message = promptMessageOf("user", atLimit);
+      return {
+        role: message.role,
+        content: message.content === atLimit,
+        json: message.contentBlobJson,
+        body: message.body.kind,
+        puts: objects.size,
+      };
+    });
+    expect(res).toEqual({ role: "user", content: true, json: null, body: "inline", puts: 0 });
   });
 
   it("moves a larger body to the bucket: the head stays in content, the reference beside it", () => {
-    const objects = seatMemoryBucket();
     const text = `${"line of the transcript prefix\n".repeat(1_000)}tail`;
-    const message = promptMessageOf("user", text);
     const bytes = Buffer.from(text, "utf8");
-    expect({
-      content: message.content,
-      blob: parseStoredBlob(message.contentBlobJson),
-      body: message.body.kind,
-      stored: objects.get(sha256Of(bytes))?.mime,
-    }).toEqual({
+    const res = withMemoryBucket((objects) => {
+      const message = promptMessageOf("user", text);
+      return {
+        content: message.content,
+        blob: parseStoredBlob(message.contentBlobJson),
+        body: message.body.kind,
+        stored: objects.get(sha256Of(bytes))?.mime,
+      };
+    });
+    expect(res).toEqual({
       content: text.slice(0, BLOB_HEAD_CHARS),
       blob: {
         sha256: sha256Of(bytes),
@@ -124,69 +130,70 @@ describe("the summarizer's prefix", () => {
   }
 
   it("never enters the document; the wire reads it back whole through the blob reader", async () => {
-    const objects = seatMemoryBucket();
-    const { doc, turn, cutoff, sliced } = homedRounds();
-    try {
-      const before = serializedBytes(doc);
-      const storedText = (): string => {
-        const first = [...objects.values()].at(0);
-        return Buffer.from(first?.bytes ?? []).toString("utf8");
-      };
-      /** What the summarizer's request saw while it was live. */
-      const live: Array<{ grew: number; user: string; head: string; wireWhole: boolean }> = [];
-      await startAmbientCompact({
-        home: turn,
-        cutoff,
-        prefix: sliced.prefix,
-        focus: "keep the cutoff",
-        connectionId: "c1",
-        model: "summarizer",
-        inflight: new Map(),
-        complete: (req: CompleteRequest): Promise<CompleteResult> => {
-          const user = req.round.promptMessages[1]!;
-          const wire = [
-            ...projectModelHistory(req.round, { readBlob: (sha256) => objects.get(sha256)?.bytes ?? null }),
-          ];
-          live.push({
-            grew: serializedBytes(doc) - before,
-            user: user.body.kind,
-            head: user.content,
-            // The projection hands the model the whole prefix, not the head the document keeps.
-            wireWhole: wire[1]?.content === storedText(),
-          });
-          req.round.succeed("settled", "SNAPSHOT", "null", { result: { text: "SNAPSHOT" } });
-          return Promise.resolve({ text: "SNAPSHOT" });
-        },
-      });
-      const text = storedText();
-      expect({
-        objects: objects.size,
-        startsWithPrefix: text.startsWith("older older"),
-        endsWithFocus: text.endsWith("Emphasize:\nkeep the cutoff"),
-        bytes: text.length > 2 * BIG,
-        live: live.length,
-        seen: live[0],
-      }).toEqual({
-        objects: 1,
-        startsWithPrefix: true,
-        endsWithFocus: true,
-        bytes: true,
-        live: 1,
-        seen: {
-          grew: expect.any(Number),
-          user: "blob",
-          head: text.slice(0, BLOB_HEAD_CHARS),
-          wireWhole: true,
-        },
-      });
-      // The document grew by a head and a reference, not by 300 000 characters.
-      expect(live[0]?.grew).toBeLessThan(10_000);
-      // The settled run keeps its result and a one-line reference; the replaced message holds a head only.
-      const after = serializedBytes(doc);
-      expect(after - before).toBeLessThan(10_000);
-    } finally {
-      doc.destroy();
-    }
+    await withMemoryBucket(async (objects) => {
+      const { doc, turn, cutoff, sliced } = homedRounds();
+      try {
+        const before = serializedBytes(doc);
+        const storedText = (): string => {
+          const first = [...objects.values()].at(0);
+          return Buffer.from(first?.bytes ?? []).toString("utf8");
+        };
+        /** What the summarizer's request saw while it was live. */
+        const live: Array<{ grew: number; user: string; head: string; wireWhole: boolean }> = [];
+        await startAmbientCompact({
+          home: turn,
+          cutoff,
+          prefix: sliced.prefix,
+          focus: "keep the cutoff",
+          connectionId: "c1",
+          model: "summarizer",
+          inflight: new Map(),
+          complete: (req: CompleteRequest): Promise<CompleteResult> => {
+            const user = req.round.promptMessages[1]!;
+            const wire = [
+              ...projectModelHistory(req.round, { readBlob: (sha256) => objects.get(sha256)?.bytes ?? null }),
+            ];
+            live.push({
+              grew: serializedBytes(doc) - before,
+              user: user.body.kind,
+              head: user.content,
+              // The projection hands the model the whole prefix, not the head the document keeps.
+              wireWhole: wire[1]?.content === storedText(),
+            });
+            req.round.succeed("settled", "SNAPSHOT", "null", { result: { text: "SNAPSHOT" } });
+            return Promise.resolve({ text: "SNAPSHOT" });
+          },
+        });
+        const text = storedText();
+        expect({
+          objects: objects.size,
+          startsWithPrefix: text.startsWith("older older"),
+          endsWithFocus: text.endsWith("Emphasize:\nkeep the cutoff"),
+          bytes: text.length > 2 * BIG,
+          live: live.length,
+          seen: live[0],
+        }).toEqual({
+          objects: 1,
+          startsWithPrefix: true,
+          endsWithFocus: true,
+          bytes: true,
+          live: 1,
+          seen: {
+            grew: expect.any(Number),
+            user: "blob",
+            head: text.slice(0, BLOB_HEAD_CHARS),
+            wireWhole: true,
+          },
+        });
+        // The document grew by a head and a reference, not by 300 000 characters.
+        expect(live[0]?.grew).toBeLessThan(10_000);
+        // The settled run keeps its result and a one-line reference; the replaced message holds a head only.
+        const after = serializedBytes(doc);
+        expect(after - before).toBeLessThan(10_000);
+      } finally {
+        doc.destroy();
+      }
+    });
   });
 
   it("stays inline when no bucket is seated: the document holds the text as it did", async () => {
@@ -217,32 +224,33 @@ describe("the summarizer's prefix", () => {
 
 describe("the continue intern", () => {
   it("builds its two messages through the same door: a clipped speech stays inline", async () => {
-    const objects = seatMemoryBucket();
-    const doc = SessionDocument.create("intern-blobs", "");
-    try {
-      const turn = new SessionTurn({ turnTail: new SessionSystemPrompt(), prompt: prompt.user`hi`, queue: [] });
-      doc.root.head = turn;
-      let messages: Array<[role: string, kind: string]> = [];
-      await assessTextOnlyContinueIntern({
-        speech: "I will write the tests now. ".repeat(2_000),
-        wire: { connection: "c1", model: "judge", key: "c1\njudge" },
-        haltKeys: new Set(),
-        home: turn,
-        signal: new AbortController().signal,
-        complete: (req) => {
-          messages = req.round.promptMessages.map((message) => [message.role, message.body.kind]);
-          return Promise.reject(new Error("stop here"));
-        },
-      });
-      expect({ messages, puts: objects.size }).toEqual({
-        messages: [
-          ["system", "inline"],
-          ["user", "inline"],
-        ],
-        puts: 0,
-      });
-    } finally {
-      doc.destroy();
-    }
+    await withMemoryBucket(async (objects) => {
+      const doc = SessionDocument.create("intern-blobs", "");
+      try {
+        const turn = new SessionTurn({ turnTail: new SessionSystemPrompt(), prompt: prompt.user`hi`, queue: [] });
+        doc.root.head = turn;
+        let messages: Array<[role: string, kind: string]> = [];
+        await assessTextOnlyContinueIntern({
+          speech: "I will write the tests now. ".repeat(2_000),
+          wire: { connection: "c1", model: "judge", key: "c1\njudge" },
+          haltKeys: new Set(),
+          home: turn,
+          signal: new AbortController().signal,
+          complete: (req) => {
+            messages = req.round.promptMessages.map((message) => [message.role, message.body.kind]);
+            return Promise.reject(new Error("stop here"));
+          },
+        });
+        expect({ messages, puts: objects.size }).toEqual({
+          messages: [
+            ["system", "inline"],
+            ["user", "inline"],
+          ],
+          puts: 0,
+        });
+      } finally {
+        doc.destroy();
+      }
+    });
   });
 });

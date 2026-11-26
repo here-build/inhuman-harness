@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { memoryCredentialsStore } from "@/connections/credentials";
+import { memoryCredentialsStore } from "#harness/connections/credentials.js";
 
 import {
   DEFAULT_RELAY_URL,
@@ -92,10 +92,10 @@ function setup(
     hostname: () => "box.local",
     clock: time.clock,
   });
-  const forms: string[] = [];
-  const ui = (body: string) => {
-    forms.push(body);
-    return Promise.resolve({ kind: "accept" });
+  const forms: unknown[] = [];
+  const ui = (step: unknown) => {
+    forms.push(step);
+    return Promise.resolve({ kind: "opened" as const, url: "https://auth.example/device" });
   };
   return { remote, credentials, workos, time, ui, forms };
 }
@@ -106,11 +106,12 @@ describe("RemoteAccess login", () => {
     expect(t.remote.status().loggedIn).toBe(false);
     const done = await t.remote.login(t.ui);
     expect(t.forms).toEqual([
-      JSON.stringify({
+      {
         kind: "open-url",
         url: "https://auth.example/device?user_code=ABCD-EFGH",
-        description: "Approve this machine for remote access in the browser, then continue",
-      }),
+        description: "Approve this machine for remote access in the browser, then continue (code: ABCD-EFGH)",
+        code: "ABCD-EFGH",
+      },
     ]);
     expect(t.workos.calls[0]).toEqual({ url: WORKOS_DEVICE_CODE_URL, form: { client_id: "client_test" } });
     expect(t.workos.calls[1]).toEqual({

@@ -7,30 +7,35 @@
  * method has to carry the decorator again.
  */
 export abstract class DisposableClass implements Disposable {
-  #disposed = false;
+  protected _disposed = false;
 
   get disposed(): boolean {
-    return this.#disposed;
+    return this._disposed;
   }
 
   [Symbol.dispose](): void {
-    if (this.#disposed) return;
-    this.#disposed = true;
+    if (this._disposed) return;
+    this._disposed = true;
     this.dispose();
   }
 
   protected abstract dispose(): void;
 }
 
-export function disposableGuard<This extends { readonly disposed: boolean }, Args extends unknown[], Result>(
-  method: (this: This, ...args: Args) => Result,
-  context: ClassMethodDecoratorContext<This, (this: This, ...args: Args) => Result>,
-): (this: This, ...args: Args) => Result {
+export function disposableGuard<
+  This extends { readonly disposed: boolean; readonly disposing?: boolean },
+  Fn extends (this: This, ...args: any[]) => any,
+>(method: Fn, context: ClassMethodDecoratorContext<This, Fn>): Fn {
   const name = String(context.name);
-  return function (this: This, ...args: Args): Result {
-    if (this.disposed) throw new Error(`${name}: disposed`);
-    return method.call(this, ...args);
-  };
+  const isAsync = method.constructor.name === "AsyncFunction";
+  return function (this: This, ...args: unknown[]): unknown {
+    if (this.disposed || this.disposing === true) {
+      const error = new Error(`${name}: disposed`);
+      if (isAsync) return Promise.reject(error);
+      throw error;
+    }
+    return method.apply(this, args);
+  } as unknown as Fn;
 }
 
 /**
@@ -38,34 +43,44 @@ export function disposableGuard<This extends { readonly disposed: boolean }, Arg
  * onto a single in-flight teardown promise, and calls `disposeAsync`.
  */
 export abstract class AsyncDisposableClass implements AsyncDisposable {
-  #disposed = false;
-  #disposing: Promise<void> | null = null;
+  protected _disposed = false;
+  protected _disposing: Promise<void> | null = null;
 
   get disposed(): boolean {
-    return this.#disposed;
+    return this._disposed;
   }
 
   get disposing(): boolean {
-    return this.#disposing !== null && !this.#disposed;
+    return this._disposing !== null && !this._disposed;
   }
 
-  protected markDisposed(): boolean {
-    if (this.#disposed) return false;
-    this.#disposed = true;
-    return true;
+  get closed(): boolean {
+    return this._disposed || this._disposing !== null;
   }
 
   [Symbol.asyncDispose](): Promise<void> {
-    if (this.#disposed) return Promise.resolve();
-    this.#disposing ??= (async () => {
+    if (this._disposed) return Promise.resolve();
+    if (this._disposing !== null) return this._disposing;
+    let settle!: () => void;
+    let fail!: (error: unknown) => void;
+    const promise = new Promise<void>((resolve, reject) => {
+      settle = resolve;
+      fail = reject;
+    });
+    this._disposing = promise;
+    void (async () => {
       try {
         await this.disposeAsync();
-      } finally {
-        this.#disposed = true;
-        this.#disposing = null;
+        this._disposed = true;
+        this._disposing = null;
+        settle();
+      } catch (error) {
+        this._disposed = true;
+        this._disposing = null;
+        fail(error);
       }
     })();
-    return this.#disposing;
+    return promise;
   }
 
   protected abstract disposeAsync(): Promise<void>;

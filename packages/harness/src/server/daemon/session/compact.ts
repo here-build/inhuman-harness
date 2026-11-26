@@ -13,7 +13,7 @@ import {
   loadCompactProgram as loadSessionCompactProgram,
   type CompactProgram as LoadedCompactProgram,
   type CompactStrategyResolve,
-} from "@/session";
+} from "#harness/session/index.js";
 
 import { defaultCompactStrategySource, packageStrategyPath, resolveCompactStrategyPath } from "../../defaults/index.js";
 
@@ -28,8 +28,14 @@ const resolve: CompactStrategyResolve = {
  * The loaded strategy. `source` is what `applyCompact` executes; `sourcePath`
  * is the module root for `(require …)`.
  */
-export function loadCompactProgram(spec?: string, kernelFsRoot?: string): LoadedCompactProgram {
-  const loaded = loadSessionCompactProgram(spec, kernelFsRoot, resolve);
+export function loadCompactProgram(
+  spec?: string,
+  kernelFsRoot?: string,
+  opts?: { readonly allowExternalPaths?: boolean },
+): LoadedCompactProgram {
+  const resolveWithOpts: CompactStrategyResolve =
+    opts === undefined ? resolve : { ...resolve, resolvePath: (s, root) => resolveCompactStrategyPath(s, root, opts) };
+  const loaded = loadSessionCompactProgram(spec, kernelFsRoot, resolveWithOpts);
   return loaded.sourcePath == null
     ? loaded
     : { ...loaded, moduleLoader: pinModuleLoader(programSourceLoader(dirname(loaded.sourcePath))) };

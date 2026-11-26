@@ -7,12 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { prompt } from "@inhuman.tools/harness-commons";
-import {
-  SessionDocument,
-  SessionSystemPrompt,
-  SessionTurn,
-  SystemToolJob,
-} from "@inhuman.tools/harness-model";
+import { SessionDocument, SessionSystemPrompt, SessionTurn, SystemToolJob } from "@inhuman.tools/harness-model";
 import { loadSessionNodesFromKv } from "@inhuman.tools/scope-plane";
 import { SqliteKvStore } from "@inhuman.tools/scope-plane-sqlite";
 import { runInAction } from "mobx";
@@ -200,7 +195,7 @@ describe("local SQLite/runtime integration", () => {
     });
   });
 
-  it("overlapping flushSession and stale checkpoint commit never regress humanApprove or pending_asks", async () => {
+  it("overlapping flushSession and stale checkpoint commit never regress humanApprove or pending_approvals", async () => {
     const system = await openKernel("race-k");
     const workspace = await openKernel("race-p");
     const kernel = new KernelDaemon(system);
@@ -261,7 +256,7 @@ describe("local SQLite/runtime integration", () => {
 
     await kernel.flushSession(session.doc, { checkpoint: staleCheckpoint });
 
-    const pendingAsks = await kernel.db.scan("pending_asks", { where: { sessionId: "race" } });
+    const pendingApprovals = await kernel.db.scan("pending_approvals", { where: { sessionId: "race" } });
     const loaded = await loadSessionNodesFromKv(kernel.db, "race");
     if (loaded === undefined) throw new Error("missing session rows");
     const restored = SessionDocument.fromNodeRows(loaded.rows, {
@@ -271,8 +266,98 @@ describe("local SQLite/runtime integration", () => {
     });
     onTestFinished(() => restored.destroy());
     const restoredLeaf = restored.getNode(leaf.uuid);
-    expect(pendingAsks).toEqual([]);
+    expect(pendingApprovals).toEqual([]);
     expect(restoredLeaf instanceof SystemToolJob ? restoredLeaf.humanApprove : undefined).toBe(true);
     expect(restored.root.findRunningTurn()?.approvalHead ?? null).toBeNull();
+  });
+
+  it("collectPendingApprovals / flushSession publishes soft-deny leaves and judge-escalated asks while excluding blocks", async () => {
+    const system = await openKernel("soft-deny-k");
+    const workspace = await openKernel("soft-deny-p");
+    const kernel = new KernelDaemon(system);
+    onTestFinished(() => kernel[Symbol.dispose]());
+    await kernel.ready;
+    const project = new ProjectDaemon(kernel, workspace);
+    await project.ready;
+    const session = await project.session("soft-deny-sess");
+
+    const softDenyLeaf = new SystemToolJob({
+      toolCallId: "sd-call-1",
+      name: "shell",
+      argsJson: JSON.stringify({ command: "rm -rf tmp" }),
+    });
+    const blockLeaf = new SystemToolJob({
+      toolCallId: "block-call-1",
+      name: "shell",
+      argsJson: JSON.stringify({ command: "cat .env" }),
+    });
+    const grantedAskLeaf = new SystemToolJob({
+      toolCallId: "granted-ask-call-1",
+      name: "write_file",
+      argsJson: JSON.stringify({ path: "src/b.ts", content: "x" }),
+    });
+    const judgeAskLeaf = new SystemToolJob({
+      toolCallId: "judge-ask-call-1",
+      name: "write_file",
+      argsJson: JSON.stringify({ path: "src/c.ts", content: "y" }),
+    });
+
+    runInAction(() => {
+      session.root.standingPermissionMode = "auto";
+      session.root.authorizationUserJson = JSON.stringify({
+        version: 2,
+        auto: {
+          default: {
+            "soft-deny": "human",
+            ask: { judge: {}, onDeny: "human", onFail: "human" },
+          },
+        },
+      });
+      session.root.head = new SessionTurn({
+        turnTail: new SessionSystemPrompt(),
+        prompt: prompt.user`run cleanup`,
+        queue: [softDenyLeaf, blockLeaf, grantedAskLeaf, judgeAskLeaf],
+      });
+      softDenyLeaf.stampPolicy("deny", "Needs explicit human approval", null, {
+        classesJson: '["workspace-write"]',
+        votesJson: JSON.stringify([{ disposition: "deny", class: "workspace-write", ruleId: "soft-deny" }]),
+      });
+      blockLeaf.stampPolicy("block", "Blocked secret read", null, {
+        classesJson: '["workspace-read"]',
+        votesJson: JSON.stringify([{ disposition: "block", class: "workspace-read", ruleId: "block" }]),
+      });
+      grantedAskLeaf.stampPolicy("ask", null, null, {
+        classesJson: '["workspace-write"]',
+        votesJson: JSON.stringify([{ disposition: "ask", class: "workspace-write", ruleId: "write" }]),
+        grantedBy: "grant-1",
+      });
+      judgeAskLeaf.stampPolicy("ask", null, null, {
+        classesJson: '["workspace-write"]',
+        votesJson: JSON.stringify([{ disposition: "ask", class: "workspace-write", ruleId: "write" }]),
+      });
+    });
+
+    await kernel.flushSession(session.doc);
+    let pendingApprovals = await kernel.db.scan("pending_approvals", { where: { sessionId: "soft-deny-sess" } });
+    // softDenyLeaf is queued for human confirmation; blockLeaf, grantedAskLeaf, and judgeAskLeaf are NOT yet escalated.
+    expect(pendingApprovals.map((row) => ({ approvalId: row.approvalId, kind: row.kind }))).toEqual([
+      { approvalId: softDenyLeaf.uuid, kind: "ask" },
+    ]);
+
+    // Judge denies the pending ask -> escalates to human in pending_approvals.
+    runInAction(() => {
+      judgeAskLeaf.classifierResult = "deny";
+    });
+    await kernel.flushSession(session.doc);
+    pendingApprovals = await kernel.db.scan("pending_approvals", { where: { sessionId: "soft-deny-sess" } });
+    expect(pendingApprovals.map((row) => row.approvalId).sort()).toEqual([judgeAskLeaf.uuid, softDenyLeaf.uuid].sort());
+
+    runInAction(() => {
+      softDenyLeaf.humanApprove = true;
+      judgeAskLeaf.humanApprove = false;
+    });
+    await kernel.flushSession(session.doc);
+    pendingApprovals = await kernel.db.scan("pending_approvals", { where: { sessionId: "soft-deny-sess" } });
+    expect(pendingApprovals).toEqual([]);
   });
 });

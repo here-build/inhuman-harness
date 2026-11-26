@@ -1,9 +1,10 @@
 import { AskAgentSpec, SessionRoot } from "@inhuman.tools/harness-model";
 import { describe, expect, it } from "vitest";
 
-import { bindSessionCatalog } from "@/tool-catalog";
-import { workerToolAllowed } from "@/tool-runtime";
+import { bindSessionCatalog } from "#harness/tool-catalog/index.js";
+import { workerToolAllowed } from "#harness/tool-runtime/index.js";
 
+import { localToolCatalog } from "../../../__tests__/helpers/local-plugins.js";
 import { KernelToolCatalog } from "../../../toolkit/tool-table.js";
 import { inheritedToolGrant } from "../agent-runtime.js";
 
@@ -16,7 +17,7 @@ function childOf(caller: SessionRoot, catalog: KernelToolCatalog): SessionRoot {
 
 describe("inheritCallerTools", () => {
   it("gives a restricted worker's child that worker's wires, not the session's full set", () => {
-    const catalog = new KernelToolCatalog();
+    const catalog = localToolCatalog();
     const caller = new SessionRoot({ sessionId: "caller", path: "/tmp" });
     caller.agent.spec = new AskAgentSpec({ name: "analyze", tools: ["read_file"], toolsOnly: true });
     bindSessionCatalog(caller, catalog);
@@ -29,7 +30,7 @@ describe("inheritCallerTools", () => {
   });
 
   it("passes the live catalog on for an unrestricted caller", () => {
-    const catalog = new KernelToolCatalog();
+    const catalog = localToolCatalog();
     const caller = new SessionRoot({ sessionId: "main", path: "/tmp" });
     bindSessionCatalog(caller, catalog);
     const child = childOf(caller, catalog);

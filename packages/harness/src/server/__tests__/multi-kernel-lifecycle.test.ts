@@ -1,7 +1,4 @@
 import { existsSync } from "node:fs";
-import { mkdtemp } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 
 import { KERNEL_SCOPE_ID, type ShapeDeltaFrame } from "@inhuman.tools/harness-contract";
 import { grantLabel, type GrantRow } from "@inhuman.tools/harness-model";
@@ -11,11 +8,11 @@ import { SqliteKvStore } from "@inhuman.tools/scope-plane-sqlite";
 import { runInAction } from "mobx";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
-import { DbStateStore, jsonToVal, type OwnerParts } from "@/extensions";
+import { DbStateStore, jsonToVal, type OwnerParts } from "#harness/extensions/index.js";
 
+import { createKernelTestClients, createTestExtraRpcPlanes, isRpcContractError } from "./rpc-test-helper.js";
 import { MemoryBlobBucket } from "../blobs/memory-bucket.js";
 import { vacuumDatabaseBlobs } from "../blobs/vacuum.js";
-import { RpcInvalidParams } from "../contract.js";
 import { MultiKernelRegistry } from "../multi-kernel-registry.js";
 
 function makeGlobalCommandGrant(id: string, argv0: string): GrantRow {
@@ -34,7 +31,6 @@ function makeGlobalCommandGrant(id: string, argv0: string): GrantRow {
 
 describe("MultiKernelRegistry & server-contour KernelDaemon", () => {
   it("isolates config, grants, kvs, secrets, virtual projects, sessions, and UpdateLaneHub deltas across tenants with zero FS", async () => {
-    const tmpBase = await mkdtemp(join(tmpdir(), "harness-multi-kernel-nofs-"));
     const db = new SqliteKvStore(":memory:");
     const laneHub = new UpdateLaneHub(db);
     const registry = new MultiKernelRegistry({
@@ -45,7 +41,7 @@ describe("MultiKernelRegistry & server-contour KernelDaemon", () => {
     });
     onTestFinished(async () => {
       await registry[Symbol.asyncDispose]();
-      laneHub.dispose();
+      laneHub[Symbol.dispose]();
       await db.close();
     });
 
@@ -103,25 +99,30 @@ describe("MultiKernelRegistry & server-contour KernelDaemon", () => {
     const [leaseA, leaseB] = await Promise.all([registry.acquire("tenant-a"), registry.acquire("tenant-b")]);
     const kernelA = leaseA.kernel;
     const kernelB = leaseB.kernel;
+    const clientsA = createKernelTestClients(kernelA, { extraRpcPlanes: createTestExtraRpcPlanes() });
+    const clientsB = createKernelTestClients(kernelB);
+    onTestFinished(() => {
+      clientsA.dispose();
+      clientsB.dispose();
+    });
 
     expect(kernelA.contour).toBe("server");
     expect(kernelB.contour).toBe("server");
     expect(kernelA.doc.root.kernelId).toBe("tenant-a");
     expect(kernelB.doc.root.kernelId).toBe("tenant-b");
-    expect(existsSync(join(tmpBase, "server:"))).toBe(false);
     expect(existsSync(kernelA.root)).toBe(false);
     expect(existsSync(kernelB.root)).toBe(false);
 
-    // Server contour blocks local FS install/remove while keeping config/set live.
-    await expect(kernelA.handleRequest("plugin/install", { spec: "left-pad" })).rejects.toBeInstanceOf(
-      RpcInvalidParams,
-    );
-    await expect(kernelA.handleRequest("plugin/remove", { name: "toolkit", confirm: true })).rejects.toBeInstanceOf(
-      RpcInvalidParams,
-    );
+    // Server contour blocks local FS install/remove while keeping control.kernel.patchConfig live.
+    const installErr = await clientsA.local.plugins.install({ spec: "left-pad" }).catch((error: unknown) => error);
+    expect(isRpcContractError(installErr)).toBe(true);
+    expect(installErr).toMatchObject({ code: "FORBIDDEN" });
+    const removeErr = await clientsA.local.plugins.remove({ plugin: "toolkit" }).catch((error: unknown) => error);
+    expect(isRpcContractError(removeErr)).toBe(true);
+    expect(removeErr).toMatchObject({ code: "FORBIDDEN" });
 
-    await kernelA.handleRequest("config/set", { defaultPermissionMode: "yolo" });
-    await kernelB.handleRequest("config/set", { defaultPermissionMode: "manual" });
+    await clientsA.control.kernel.patchConfig({ defaultPermissionMode: "yolo" });
+    await clientsB.control.kernel.patchConfig({ defaultPermissionMode: "manual" });
     kernelA.addPersistentGrant(makeGlobalCommandGrant("g-a", "git"));
     kernelB.addPersistentGrant(makeGlobalCommandGrant("g-b", "rg"));
     kernelA.writeKvs([{ form: "kv-set", key: "model", value: "model-alpha" }]);
@@ -189,20 +190,23 @@ describe("MultiKernelRegistry & server-contour KernelDaemon", () => {
 
     const aRowIds = new Set(scopeARows.map((r) => r.id));
     const bRowIds = new Set(scopeBRows.map((r) => r.id));
-    for (const delta of tenantADeltas) {
-      for (const upsert of delta.upserts) {
-        const id = String(upsert["id"]);
-        expect(aRowIds.has(id)).toBe(true);
-        expect(bRowIds.has(id)).toBe(false);
-      }
-    }
-    for (const delta of tenantBDeltas) {
-      for (const upsert of delta.upserts) {
-        const id = String(upsert["id"]);
-        expect(bRowIds.has(id)).toBe(true);
-        expect(aRowIds.has(id)).toBe(false);
-      }
-    }
+    const deltaAIds = tenantADeltas.flatMap((delta) => delta.upserts.map((upsert) => String(upsert["id"])));
+    const deltaBIds = tenantBDeltas.flatMap((delta) => delta.upserts.map((upsert) => String(upsert["id"])));
+    expect({
+      aNonEmpty: deltaAIds.length > 0,
+      bNonEmpty: deltaBIds.length > 0,
+      aOutsideOwn: deltaAIds.filter((id) => !aRowIds.has(id)),
+      aLeaksB: deltaAIds.filter((id) => bRowIds.has(id)),
+      bOutsideOwn: deltaBIds.filter((id) => !bRowIds.has(id)),
+      bLeaksA: deltaBIds.filter((id) => aRowIds.has(id)),
+    }).toEqual({
+      aNonEmpty: true,
+      bNonEmpty: true,
+      aOutsideOwn: [],
+      aLeaksB: [],
+      bOutsideOwn: [],
+      bLeaksA: [],
+    });
     const recentAIds = tenantASessionDeltas.flatMap((d) => d.upserts.map((u) => String(u["sessionId"])));
     const recentBIds = tenantBSessionDeltas.flatMap((d) => d.upserts.map((u) => String(u["sessionId"])));
     expect(recentAIds).toContain("sess-tenant-a");
@@ -231,28 +235,39 @@ describe("MultiKernelRegistry & server-contour KernelDaemon", () => {
     const [leaseA, leaseB] = await Promise.all([registry.acquire("tenant-a"), registry.acquire("tenant-b")]);
     const kernelA = leaseA.kernel;
     const kernelB = leaseB.kernel;
+    const clientsA = createKernelTestClients(kernelA);
+    const clientsB = createKernelTestClients(kernelB);
+    onTestFinished(() => {
+      clientsA.dispose();
+      clientsB.dispose();
+    });
 
     const projA = kernelA.project("kley://ws-a");
     const projB = kernelB.project("kley://ws-b");
     await Promise.all([projA.ready, projB.ready]);
-    const sessA = await projA.session("sess-a");
-    const sessB = await projB.session("sess-b");
+    await Promise.all([projA.session("sess-a"), projB.session("sess-b")]);
 
     const bytesA = Buffer.from("tenant-a-secret-payload");
     const bytesB = Buffer.from("tenant-b-secret-payload");
     const refA = kernelA.blobs.write(bytesA, "text/plain");
     const refB = kernelB.blobs.write(bytesB, "text/plain");
+    kernelA.recordSessionBlob("sess-a", refA.sha256, bytesA.byteLength);
+    kernelB.recordSessionBlob("sess-b", refB.sha256, bytesB.byteLength);
 
-    // SessionDaemon RPC `blob/get` reads exclusively from its own kernel's BlobStore
-    await expect(sessA.handleRequest("blob/get", { sha256: refA.sha256 })).resolves.toMatchObject({
-      sha256: refA.sha256,
-      text: "tenant-a-secret-payload",
-    });
-    await expect(sessA.handleRequest("blob/get", { sha256: refB.sha256 })).rejects.toBeInstanceOf(RpcInvalidParams);
-    await expect(sessB.handleRequest("blob/get", { sha256: refB.sha256 })).resolves.toMatchObject({
-      sha256: refB.sha256,
-      text: "tenant-b-secret-payload",
-    });
+    // HTTP `/assets/sessions/:sessionId/blobs/:sha256` reads exclusively from its own kernel's BlobStore
+    const resOwnA = await clientsA.fetchAsset(`/assets/sessions/sess-a/blobs/${refA.sha256}`);
+    expect(resOwnA.status).toBe(200);
+    expect(await resOwnA.text()).toBe("tenant-a-secret-payload");
+
+    const resCrossHash = await clientsA.fetchAsset(`/assets/sessions/sess-a/blobs/${refB.sha256}`);
+    expect(resCrossHash.status).toBe(404);
+
+    const resCrossSess = await clientsA.fetchAsset(`/assets/sessions/sess-b/blobs/${refB.sha256}`);
+    expect(resCrossSess.status).toBe(404);
+
+    const resOwnB = await clientsB.fetchAsset(`/assets/sessions/sess-b/blobs/${refB.sha256}`);
+    expect(resOwnB.status).toBe(200);
+    expect(await resOwnB.text()).toBe("tenant-b-secret-payload");
 
     kernelA.visuals.write("sess-a", "vis-shared", Buffer.from("png-a"));
     kernelB.visuals.write("sess-b", "vis-shared", Buffer.from("png-b"));
@@ -293,7 +308,6 @@ describe("MultiKernelRegistry & server-contour KernelDaemon", () => {
     });
 
     // Vacuum scoped by kernelId only retains referenced blobs of that kernel
-    kernelA.recordSessionBlob("sess-a", refA.sha256, bytesA.byteLength);
     const orphanA = kernelA.blobs.write(Buffer.from("orphan-a"), "text/plain");
     const deleted = await vacuumDatabaseBlobs(
       db,
@@ -340,15 +354,17 @@ describe("MultiKernelRegistry & server-contour KernelDaemon", () => {
     });
     onTestFinished(async () => {
       await registry[Symbol.asyncDispose]();
-      laneHub.dispose();
+      laneHub[Symbol.dispose]();
       await db.close();
     });
 
     const leaseA1 = await registry.acquire("tenant-a");
     const leaseB = await registry.acquire("tenant-b");
     const firstKernelA = leaseA1.kernel;
+    const firstClientsA = createKernelTestClients(firstKernelA);
+    onTestFinished(() => firstClientsA.dispose());
 
-    await firstKernelA.handleRequest("config/set", { defaultPermissionMode: "yolo" });
+    await firstClientsA.control.kernel.patchConfig({ defaultPermissionMode: "yolo" });
     firstKernelA.addPersistentGrant(makeGlobalCommandGrant("grant-cold", "npm"));
     firstKernelA.writeKvs([{ form: "kv-set", key: "model", value: "cold-model" }]);
 
@@ -374,7 +390,7 @@ describe("MultiKernelRegistry & server-contour KernelDaemon", () => {
     });
     expect(firstKernelA.disposed).toBe(true);
     expect(leaseB.kernel.disposed).toBe(false);
-    await expect(db.count("sessions")).resolves.toBeGreaterThanOrEqual(0);
+    await expect(db.count("sessions")).resolves.toBe(1);
 
     // Re-acquire tenant-a -> cold re-hydrates full state from SQLite
     const leaseA2 = await registry.acquire("tenant-a");
@@ -422,7 +438,7 @@ describe("MultiKernelRegistry & server-contour KernelDaemon", () => {
 
     await regOwn[Symbol.asyncDispose]();
     expect(kernel2.disposed).toBe(true);
-    await expect(sharedDb.count("sessions")).rejects.toThrow(/closed/);
+    await expect(sharedDb.count("sessions")).rejects.toThrow("count: disposed");
   });
 
   it("isolates per-kernel stores with resolveStore, deduplicates concurrent acquires, and closes owned stores on eviction", async () => {
@@ -464,7 +480,7 @@ describe("MultiKernelRegistry & server-contour KernelDaemon", () => {
     leaseA1[Symbol.dispose]();
     leaseA2[Symbol.dispose]();
     expect(await registry.evict("tenant-a:user-1")).toBe(true);
-    await expect(storeA.scan("sessions")).rejects.toThrow(/closed/);
+    await expect(storeA.scan("sessions")).rejects.toThrow("scan: disposed");
     await expect(storeB.scan("sessions")).resolves.toEqual([]);
 
     leaseB[Symbol.dispose]();

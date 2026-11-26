@@ -18,8 +18,8 @@ import {
 } from "@inhuman.tools/harness-model";
 import { describe, expect, it, onTestFinished } from "vitest";
 
-import { BACKGROUND_TOOL, IN_FLIGHT_TOOL } from "@/context";
-import { bindSessionCatalog, KernelToolCatalog } from "@/tool-catalog";
+import { BACKGROUND_TOOL, IN_FLIGHT_TOOL } from "#harness/context/index.js";
+import { bindSessionCatalog, KernelToolCatalog } from "#harness/tool-catalog/index.js";
 
 import { bindCompletionFace, OpenAiCompatActor, OpenAiCompatDriverConnection, toolsFor } from "../index.js";
 import { listenCompat } from "./compat-server.js";

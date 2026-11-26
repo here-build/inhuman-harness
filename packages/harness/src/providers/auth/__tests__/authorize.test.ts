@@ -4,6 +4,7 @@
  */
 import { createServer } from "node:net";
 
+import type { FlowAnswer, FlowStep } from "@inhuman.tools/rpc-core/flow";
 import { describe, expect, it } from "vitest";
 
 import { authorizeInBrowser, type BrowserAuthorizeUi } from "../authorize.js";
@@ -11,18 +12,18 @@ import { callbackOf, hitCallback, parkedUrl } from "./browser.js";
 
 const AUTH_URL = "https://auth.example/authorize?client_id=x&state=s1";
 
-/** A parked body's callback must be dead once the sign-in settles. */
-async function expectClosed(body: string): Promise<void> {
-  await expect(fetch(callbackOf(parkedUrl(body)))).rejects.toThrow();
+/** A flow step's callback must be dead once the sign-in settles. */
+async function expectClosed(step: FlowStep): Promise<void> {
+  await expect(fetch(callbackOf(parkedUrl(step)))).rejects.toThrow();
 }
 
-function recording(answer: (body: string) => Promise<Record<string, unknown>> | Record<string, unknown>) {
-  const bodies: string[] = [];
-  const ui: BrowserAuthorizeUi = async (body) => {
-    bodies.push(body);
-    return answer(body);
+function recording(answer: (step: FlowStep) => Promise<FlowAnswer> | FlowAnswer) {
+  const steps: FlowStep[] = [];
+  const ui: BrowserAuthorizeUi = async (step) => {
+    steps.push(step);
+    return answer(step);
   };
-  return { ui, bodies };
+  return { ui, bodies: steps };
 }
 
 async function freePort(): Promise<number> {
@@ -40,15 +41,15 @@ describe("authorizeInBrowser", () => {
     const paste = recording((body) => hitCallback(body, { code: "c", state: "s1" }));
     await authorizeInBrowser(paste.ui, { authUrl: AUTH_URL, description: "Sign in", paste: "Key" });
     const url = parkedUrl(plain.bodies[0]!);
-    const plainDef = JSON.parse(plain.bodies[0]!) as Record<string, unknown>;
-    const pasteDef = JSON.parse(paste.bodies[0]!) as Record<string, unknown>;
+    const plainStep = plain.bodies[0]!;
+    const pasteStep = paste.bodies[0]!;
     expect({
       host: url.host,
       callback: callbackOf(url).pathname,
       challenge: url.searchParams.get("client_id"),
-      plainInput: "input" in plainDef,
-      pasteInput: pasteDef.name === "Key" && pasteDef.input === "password",
-      described: plainDef.description === "Sign in",
+      plainInput: plainStep.kind === "open-url" && plainStep.input !== undefined,
+      pasteInput: pasteStep.kind === "open-url" && pasteStep.title === "Key" && pasteStep.input === "password",
+      described: plainStep.description === "Sign in",
     }).toEqual({
       host: "auth.example",
       callback: "/callback",
@@ -140,7 +141,7 @@ describe("authorizeInBrowser", () => {
     const abort = new AbortController();
     const run = recording(
       () =>
-        new Promise<Record<string, unknown>>(() => {
+        new Promise<FlowAnswer>(() => {
           setTimeout(() => abort.abort(), 20);
         }),
     );
@@ -152,23 +153,55 @@ describe("authorizeInBrowser", () => {
   });
 
   it("an already-aborted signal never parks", async () => {
-    const run = recording(() => ({ kind: "opened" }));
+    const run = recording(() => ({ kind: "opened", url: AUTH_URL }));
     await expect(
       authorizeInBrowser(run.ui, { authUrl: AUTH_URL, description: "d", signal: AbortSignal.abort() }),
     ).rejects.toMatchObject({ name: "AbortError" });
     expect(run.bodies).toEqual([]);
   });
 
+  it("strictly rejects missing or mismatched state when expectedState is configured (callback and pasted URL)", async () => {
+    const missingCallback = recording((body) => hitCallback(body, { code: "c" }));
+    await expect(
+      authorizeInBrowser(missingCallback.ui, { authUrl: AUTH_URL, description: "d", expectedState: "s1" }),
+    ).rejects.toThrow(/state mismatch/);
+    await expectClosed(missingCallback.bodies[0]!);
+
+    const wrongCallback = recording((body) => hitCallback(body, { code: "c", state: "wrong" }));
+    await expect(
+      authorizeInBrowser(wrongCallback.ui, { authUrl: AUTH_URL, description: "d", expectedState: "s1" }),
+    ).rejects.toThrow(/state mismatch/);
+    await expectClosed(wrongCallback.bodies[0]!);
+
+    const missingPaste = recording((body) => {
+      const cb = callbackOf(parkedUrl(body)).toString();
+      return { kind: "text", input: `${cb}?code=c` };
+    });
+    await expect(
+      authorizeInBrowser(missingPaste.ui, { authUrl: AUTH_URL, description: "d", paste: "URL", expectedState: "s1" }),
+    ).rejects.toThrow(/state mismatch/);
+    await expectClosed(missingPaste.bodies[0]!);
+
+    const wrongPaste = recording((body) => {
+      const cb = callbackOf(parkedUrl(body)).toString();
+      return { kind: "text", input: `${cb}?code=c&state=other` };
+    });
+    await expect(
+      authorizeInBrowser(wrongPaste.ui, { authUrl: AUTH_URL, description: "d", paste: "URL", expectedState: "s1" }),
+    ).rejects.toThrow(/state mismatch/);
+    await expectClosed(wrongPaste.bodies[0]!);
+  });
+
   it("latest sign-in wins a fixed port: the old wait is cancelled, the new one binds", async () => {
     const port = await freePort();
     const listen = { port, host: "127.0.0.1" };
-    let parkedFirst: (body: string) => void = () => undefined;
-    const firstParked = new Promise<string>((resolve) => {
+    let parkedFirst: (step: FlowStep) => void = () => undefined;
+    const firstParked = new Promise<FlowStep>((resolve) => {
       parkedFirst = resolve;
     });
-    const first = recording((body) => {
-      parkedFirst(body);
-      return { kind: "opened", url: parkedUrl(body).toString() };
+    const first = recording((step) => {
+      parkedFirst(step);
+      return { kind: "opened", url: parkedUrl(step).toString() };
     });
     const abandoned = authorizeInBrowser(first.ui, { authUrl: AUTH_URL, description: "d", listen }).catch(
       (error: unknown) => error,
@@ -181,5 +214,58 @@ describe("authorizeInBrowser", () => {
       retried: { code: "retry", state: "s1", redirectUri: `http://127.0.0.1:${port}/callback` },
     });
     await expectClosed(second.bodies[0]!);
+  });
+
+  it("refuses loopback listener when allowLoopback is false without parking UI (#05)", async () => {
+    const run = recording(() => ({ kind: "opened", url: AUTH_URL }));
+    await expect(
+      authorizeInBrowser(run.ui, { authUrl: AUTH_URL, description: "d", allowLoopback: false }),
+    ).rejects.toThrow(/only available in local contour/);
+    expect(run.bodies).toEqual([]);
+  });
+
+  it("isolates fixed-port holder supersession per holders map (#05)", async () => {
+    const portA = await freePort();
+    const portB = await freePort();
+    const holdersA = new Map<string, () => void>();
+    const holdersB = new Map<string, () => void>();
+
+    let releaseA: (value: FlowAnswer) => void = () => undefined;
+    let parkedA: () => void = () => undefined;
+    const readyA = new Promise<void>((resolve) => {
+      parkedA = resolve;
+    });
+    const first = authorizeInBrowser(
+      () =>
+        new Promise((resolve) => {
+          releaseA = resolve;
+          parkedA();
+        }),
+      {
+        authUrl: AUTH_URL,
+        description: "a",
+        paste: "Key",
+        listen: { port: portA, host: "127.0.0.1" },
+        holders: holdersA,
+      },
+    );
+    await readyA;
+
+    // A concurrent sign-in with its own holders map must NOT abort `first`, even if key is shared on same port.
+    const samePortKeyRace = authorizeInBrowser(async () => ({ kind: "text", input: "pasted-b" }), {
+      authUrl: AUTH_URL,
+      description: "b",
+      paste: "Key",
+      listen: { port: portB, host: "127.0.0.1" },
+      holders: holdersB,
+    });
+    expect(await samePortKeyRace).toEqual({ pasted: "pasted-b" });
+
+    // Even if holdersB is forced onto portA (before listen), it still wouldn't touch holdersA.
+    expect(holdersA.size).toBe(1);
+    expect(holdersB.size).toBe(0);
+    releaseA({ kind: "text", input: "pasted-a" });
+    expect(await first).toEqual({ pasted: "pasted-a" });
+    expect(holdersA.size).toBe(0);
   });
 });

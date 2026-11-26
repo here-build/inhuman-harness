@@ -1,6 +1,12 @@
 import type { InhumanPlugin } from "@inhuman.tools/plugin-sdk";
 
-import { readBundledPluginInventory, warmPluginDirectory, type PluginPackage } from "@/extensions";
+import {
+  PluginArtifactCache,
+  readBundledPluginInventory,
+  runWithPluginArtifactCache,
+  warmPluginDirectory,
+  type PluginPackage,
+} from "#harness/extensions/index.js";
 
 import { KERNEL_SEED_PACKAGES, resolveSeedPackageRoot } from "./daemon/kernel/kernel-package.js";
 import { botRevisions } from "./daemon/session/plugin-bots.js";
@@ -26,6 +32,7 @@ export type HostRuntimePluginCatalogOptions = {
  * files from disk.
  */
 export class HostRuntimePluginCatalog {
+  readonly cache = new PluginArtifactCache();
   readonly bundledPlugins: readonly BundledPluginSpec[];
   readonly runtimePlugins: Readonly<Record<string, InhumanPlugin>>;
   #warmed = false;
@@ -53,39 +60,43 @@ export class HostRuntimePluginCatalog {
   }
 
   async warm(): Promise<this> {
-    for (const pkg of this.bundledPlugins) {
-      try {
-        warmPluginDirectory(pkg.rootPath);
-      } catch {
-        /* tolerate malformed optional bundled package during warm; inventory filters invalid manifests */
+    return await runWithPluginArtifactCache(this.cache, async () => {
+      for (const pkg of this.bundledPlugins) {
+        try {
+          warmPluginDirectory(pkg.rootPath);
+        } catch {
+          /* tolerate malformed optional bundled package during warm; inventory filters invalid manifests */
+        }
       }
-    }
-    const inventory = readBundledPluginInventory(this.bundledPlugins, new Set(), { immutable: true });
-    const packages: PluginPackage[] = inventory.plugins.map((plugin) => ({
-      name: plugin.pluginName,
-      root: plugin.rootPath,
-      foreground: true,
-      immutable: true,
-    }));
-    await botRevisions(packages);
-    const names = new Set<string>(inventory.plugins.map((plugin) => plugin.pluginName));
-    for (const name of Object.keys(this.runtimePlugins)) {
-      names.add(name);
-    }
-    this.#knownNames = names;
-    this.#warmed = true;
-    return this;
+      const inventory = readBundledPluginInventory(this.bundledPlugins, new Set(), { immutable: true });
+      const packages: PluginPackage[] = inventory.plugins.map((plugin) => ({
+        name: plugin.pluginName,
+        root: plugin.rootPath,
+        foreground: true,
+        immutable: true,
+      }));
+      await botRevisions(packages);
+      const names = new Set<string>(inventory.plugins.map((plugin) => plugin.pluginName));
+      for (const name of Object.keys(this.runtimePlugins)) {
+        names.add(name);
+      }
+      this.#knownNames = names;
+      this.#warmed = true;
+      return this;
+    });
   }
 
   #ensureNames(): Set<string> {
     if (this.#knownNames !== null) return this.#knownNames;
-    const inventory = readBundledPluginInventory(this.bundledPlugins, new Set(), { immutable: this.#warmed });
-    const names = new Set<string>(inventory.plugins.map((plugin) => plugin.pluginName));
-    for (const name of Object.keys(this.runtimePlugins)) {
-      names.add(name);
-    }
-    this.#knownNames = names;
-    return names;
+    return runWithPluginArtifactCache(this.cache, () => {
+      const inventory = readBundledPluginInventory(this.bundledPlugins, new Set(), { immutable: this.#warmed });
+      const names = new Set<string>(inventory.plugins.map((plugin) => plugin.pluginName));
+      for (const name of Object.keys(this.runtimePlugins)) {
+        names.add(name);
+      }
+      this.#knownNames = names;
+      return names;
+    });
   }
 
   has(name: string): boolean {
@@ -99,10 +110,12 @@ export class HostRuntimePluginCatalog {
   kernelOptions(): {
     readonly bundledPlugins: readonly BundledPluginSpec[];
     readonly runtimePlugins: Readonly<Record<string, InhumanPlugin>>;
+    readonly pluginCache: PluginArtifactCache;
   } {
     return {
       bundledPlugins: this.bundledPlugins,
       runtimePlugins: this.runtimePlugins,
+      pluginCache: this.cache,
     };
   }
 }

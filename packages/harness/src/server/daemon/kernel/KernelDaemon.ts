@@ -1,18 +1,20 @@
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
+import type { IncomingMessage } from "node:http";
 import { join } from "node:path";
-import { Writable } from "node:stream";
+import type { Duplex } from "node:stream";
 import { isDeepStrictEqual } from "node:util";
 
 import { DefaultedMap } from "@here.build/collections";
 import { disposeKernelConnections, dropConnection } from "@inhuman.tools/expectations/executor";
-import { asUserPrompt } from "@inhuman.tools/harness-commons";
-import { contract, encodeUiDefinition, KERNEL_SCOPE_ID, projectScopeId } from "@inhuman.tools/harness-contract";
+import { asSystemPrompt, asUserPrompt, disposableGuard } from "@inhuman.tools/harness-commons";
+import { KERNEL_SCOPE_ID, projectScopeId } from "@inhuman.tools/harness-contract";
 import {
+  rowPairId,
   splitRowPairId,
+  type ConnectionRow,
   type KernelStateRow,
-  type PendingAskRowInsert,
   type ProjectKind,
   type ProjectRow,
   type ProjectRowInsert,
@@ -20,6 +22,7 @@ import {
   type ScmResourceRow,
   type SessionRow,
   type ShapeSubscribeFrame,
+  type StoredGrantRowInsert,
 } from "@inhuman.tools/harness-contract/schema";
 import { fail, step } from "@inhuman.tools/harness-diagnostics";
 import {
@@ -27,29 +30,50 @@ import {
   DEFAULT_COMPACT_TRIGGERS,
   DEFAULT_COMPACT_KEEP_TURNS,
   bindSessionProjections,
+  capClassMode,
+  clampPermissionMode,
+  fencedSubtree,
+  grantLabel,
   InstalledPlugin,
-  PluginProjectionRegistry,
   KernelDocument,
   HOST_QUEUE_VERBS,
+  layerConfig,
+  layerErrors,
+  parseAllowedPermissionModes,
+  parseAuthorizationConfig,
+  parseGrantRows,
+  PluginProjectionRegistry,
   ProjectDocument,
+  projectBotSpecs,
   projectPluginSpec,
+  ProjectRoot,
+  rowKind,
   SessionDocument,
   SessionTurn,
   sessionIsOccupied,
-  projectBotSpecs,
-  fencedSubtree,
-  grantLabel,
-  rowKind,
+  SHA256_HEX,
+  withClassMode,
+  type AuthorizationConfig,
   type GrantRow,
-  parseAuthorizationConfig,
-  parseGrantRows,
+  type GrantScope,
   type SessionRoot,
 } from "@inhuman.tools/harness-model";
 import { applyKv, type KvProposal, type PermissionMode } from "@inhuman.tools/harness-model/shared";
 import { runWithBlobReader, runWithVisualReader } from "@inhuman.tools/harness-provider-sdk";
+import { liveModelsOf } from "@inhuman.tools/harness-scheme";
 import { daemonSocketPath } from "@inhuman.tools/harness-sdk/paths";
 import type { DocumentContainer, ModelNodeDelta, SerializedModelRow } from "@inhuman.tools/model";
-import type { InhumanPlugin } from "@inhuman.tools/plugin-sdk";
+import type { ActionFn, InhumanPlugin } from "@inhuman.tools/plugin-sdk";
+import { parseSkillMarkdown, qualifySkills, type DiscoveredSkill } from "@inhuman.tools/project-skills";
+import type { ControlContract } from "@inhuman.tools/rpc-control";
+import type { InferContractRouterInputs, InferContractRouterOutputs } from "@inhuman.tools/rpc-core";
+import {
+  FlowCancelledError,
+  isFlowCancelled,
+  type FlowPromptFn,
+  type RpcRequestContext,
+} from "@inhuman.tools/rpc-core/server";
+import type { RuntimeContract } from "@inhuman.tools/rpc-runtime";
 import {
   CommitDiffShapeSource,
   commitScopeNodesInBatch,
@@ -67,37 +91,53 @@ import {
 } from "@inhuman.tools/scope-plane";
 import { SqliteKvStore } from "@inhuman.tools/scope-plane-sqlite";
 import {
-  glanceAskLine,
   sessionColumns,
   sessionSummary,
   observeSessionSummary,
   type SessionSummary,
 } from "@inhuman.tools/turn/runtime";
-import type { SessionCheckpoint, SessionReceipt } from "@inhuman.tools/turn/session-runtime";
+import {
+  collectPendingApprovals,
+  type SessionCheckpoint,
+  type SessionReceipt,
+} from "@inhuman.tools/turn/session-runtime";
 import { bindWorkerSessionLoader, runWithBlobWriter } from "@inhuman.tools/turn/tool-runtime";
 import fs from "fs-extra";
 import { autorun, comparer, observable, reaction, runInAction, type IReactionDisposer } from "mobx";
+import type { WebSocketServer } from "ws";
 
-import { NAMED_AGENT_BOTS } from "@/builtin-tools";
-import { allocateConnectionId, openDriverRegistry, type DriverRegistry } from "@/connections";
+import { allocateConnectionId, openDriverRegistry, type DriverRegistry } from "#harness/connections/index.js";
 import {
   BehaviorKernel,
   DbStateStore,
   KernelStateStore,
   PackPluginCatalogHost,
+  PluginArtifactCache,
   readBundledPluginInventory,
+  readPluginText,
+  Refusal,
+  resolvePluginSkills,
+  runWithPluginArtifactCache,
+  toJS,
   type PackPluginRow,
-} from "@/extensions";
-import { installPlugin, installedNpmName, packageNameOf, type InstallStreams } from "@/extensions/install";
-import { scopes } from "@/policy-processor/scope";
+} from "#harness/extensions/index.js";
+import { pluginManifestSchema } from "#harness/extensions/schemas/index.js";
+import { scopes, type DescribeToolCallHook } from "#harness/policy-processor/scope.js";
 import {
   adoptMcp,
+  MCP_STDIO_DRIVER,
   logoutMcpHttp,
-  addConnectionAlwaysAllow,
-  addConnectionToolExclude,
+  parseMcpToolRules,
   searchOfficialRegistry,
-} from "@/providers/mcp";
-import { graphEligibleSessionIds, isConversationSession, ProductionRuntime } from "@/runtime";
+} from "#harness/providers/mcp/index.js";
+import { currentEgressPolicy, publicHttpUrl, runWithEgressPolicy, type EgressPolicy } from "#harness/providers/ssrf.js";
+import {
+  graphEligibleSessionIds,
+  isConversationSession,
+  isPrivatePluginConnection,
+  ProductionRuntime,
+} from "#harness/runtime/index.js";
+import type { CatalogEntry } from "#harness/tool-catalog/index.js";
 
 import { internLookedAt, probeCompletionCatalog, warmCompletionCatalog } from "./completion-catalog.js";
 import { duplicateConnectionOf, loginConnection, requireConnection, settingsBag, toListRow } from "./connection-rpc.js";
@@ -107,65 +147,95 @@ import {
   linkSeedPackage,
   resolveSeedPackageRoot,
 } from "./kernel-package.js";
-import {
-  disposeNativeDirectoryPicker,
-  pickNativeDirectory,
-  warmNativeDirectoryPicker,
-  type DirectoryPicker,
-} from "./pick-directory.js";
-import { RemoteAccess, remoteLoggedIn } from "./remote-access.js";
+import { RemoteAccess, remoteLoggedIn, type RemoteStatus } from "./remote-access.js";
 import { RemoteConnector } from "./remote-connector.js";
 import { WEB_STATIC_DIR_ENV } from "./remote-http.js";
 import { applyConfigSet, applyPluginSet } from "./settings-config.js";
 import {
+  formatBotAuthoringMarkdown,
+  formatSkillMarkdown,
   listSkillFiles,
   readBotAuthoring,
+  readBotAuthoringFromSource,
   removeBotFile,
   removeSkillFile,
-  skillBody,
+  type SkillFile,
   skillsHome,
+  validateBotName,
+  validateSkillName,
   writeBotFile,
   writeSkillFile,
 } from "./settings-files.js";
-import { adjustJson } from "../../adjust-json.js";
-import type { BlobBucketSync } from "../../blobs/bucket.js";
+import { blobKeyOf, type BlobBucketSync } from "../../blobs/bucket.js";
 import { FsBlobBucket } from "../../blobs/fs-bucket.js";
 import { MemoryBlobBucket } from "../../blobs/memory-bucket.js";
-import { BlobStore, bindBlobBucket } from "../../blobs/store.js";
-import { PRODUCT_PROVIDERS } from "../../composition.js";
-import { DaemonRpcMethod, isAbortError, isUiCancelled, RequestHost, RpcInvalidParams } from "../../contract.js";
+import { BlobStore } from "../../blobs/store.js";
+import { providersForContour } from "../../composition.js";
 import { KernelReflector } from "./fs-reflection/KernelReflector.js";
 import { projectKernelConfigToRoot, reflectKernel } from "./fs-reflection/reflectKernel.js";
-import { defaultCompactSource } from "../../defaults/index.js";
+import { defaultCompactSource, resolveCompactStrategyPath } from "../../defaults/index.js";
+import {
+  WEB_EXTRACT_PIN_KV,
+  WEB_SEARCH_KEYLESS_FALLBACK_KV,
+  WEB_SEARCH_PIN_KV,
+} from "../../drivers/web-search/types.js";
+import { isAbortError, rpcBadRequest, rpcConflict, rpcInvariant } from "../../rpc/errors.js";
+import { createKernelHttpRpc, type ExtraRpcPlanesFactory, type KernelHttpRpc } from "../../rpc/handler.js";
 import { parseConfigJson, parseKvBag, connectionSliceSchema, type ConfigJson } from "../../schemas/well-known.js";
-import { FsSecretsVault, MemorySecretsVault, type SecretsVaultPort } from "../../secrets.js";
+import {
+  FsSecretsVault,
+  MemorySecretsVault,
+  PrivateOverlaySecretsVault,
+  type SecretsVaultPort,
+} from "../../secrets.js";
 import {
   HOST_PLUGINS,
-  LOCAL_ENV_PLUGIN_NAME,
-  SHELL_PLUGIN_NAME,
+  SERVER_DISALLOWED_PLUGINS,
   SYSTEM_PLUGIN_NAMES,
-  TOGGLEABLE_HOST_PLUGINS,
-  TOOLKIT_PLUGIN_NAME,
-  expandPluginNames,
   projectHostPluginSpecs,
 } from "../../system-plugins/index.js";
+import {
+  compilePluginInstall,
+  SYSTEM_BOT_PLUGIN_NAMES,
+  type InstalledPluginRecord,
+} from "../../toolkit/plugin-registry.js";
 import { catalogEntryFromTool } from "../../toolkit/tool-entry.js";
 import { KernelToolCatalog } from "../../toolkit/tool-table.js";
-import { attachPlane, PresenceRoom, type PlaneSocket } from "../../transport/plane.js";
+import { acceptPlane, type AcceptOptions } from "../../transport/accept.js";
+import { PlaneHost } from "../../transport/plane-host.js";
+import { attachPlane, PresenceRoom } from "../../transport/plane.js";
+import { adjustJson } from "../../util/adjust-json.js";
 import {
   botChangeNotice,
   BotsWatcher,
   defaultBotsHome,
   overlayBotDir,
+  overlayBotSources,
   projectBotsDir,
   queueBotNotice,
+  type BotMarkdownSource,
 } from "../bots/index.js";
 import { formatBotMarkdown } from "../bots/parse-bot-markdown.js";
+import { DbProjectResources, LocalProjectResources, type ProjectResourcesPort } from "../project/project-resources.js";
+import { hydrateProjectRootFromRow, projectRowFromRoot } from "../project/project-state.js";
 import { ProjectDaemon } from "../project/ProjectDaemon.js";
+import { type ImageProcessorPort } from "../session/image-processor.js";
 import { pluginAbiCatalog } from "../session/plugin-abi.js";
 import { botRevisions, pluginBotRecipes, reportProblem, type PluginProblems } from "../session/plugin-bots.js";
+import { readProjectAuthorization } from "../session/project-authorization.js";
 import type { SessionDaemon } from "../session/SessionDaemon.js";
-import { bindVisualStore, FsVisualStore, MemoryVisualStore, type VisualStorePort } from "../session/visual-store.js";
+import { defaultSharpImageProcessor } from "../session/sharp-image-processor.js";
+import {
+  BlobBackedVisualStore,
+  extractVisualSha256,
+  FsVisualStore,
+  type VisualStorePort,
+} from "../session/visual-store.js";
+
+type RuntimeInputs = InferContractRouterInputs<RuntimeContract>;
+type RuntimeOutputs = InferContractRouterOutputs<RuntimeContract>;
+type ControlInputs = InferContractRouterInputs<ControlContract>;
+type ControlOutputs = InferContractRouterOutputs<ControlContract>;
 
 const KERNEL_PACKAGE = {
   name: "harness-kernel",
@@ -176,8 +246,14 @@ const KERNEL_PACKAGE = {
 /** Shutdown waits this long for parks and pending writes before tearing down anyway. */
 const SHUTDOWN_DEADLINE_MS = 5_000;
 
-/** Seeded pack rows. `named-agents` is pack-shaped but not a `HOST_PLUGINS` key. */
-const HOST_PACK_PLUGINS = new Set<string>([...Object.keys(HOST_PLUGINS), ...SYSTEM_PLUGIN_NAMES]);
+/** Drivers forbidden on `"server"` contour: host subprocess (`mcp-stdio`) and client-only loopback OAuth (`chatgpt`, `grok`) (#01, #05). */
+const SERVER_BLOCKED_DRIVERS = new Set<string>([MCP_STDIO_DRIVER, "chatgpt", "grok"]);
+
+function serverSkillLocation(scope: "home" | "project", scopeId: string, name: string): string {
+  return scope === "home"
+    ? `server://skill/home/${encodeURIComponent(name)}`
+    : `server://skill/project/${encodeURIComponent(scopeId)}/${encodeURIComponent(name)}`;
+}
 
 async function createOnly(write: () => Promise<void>): Promise<void> {
   try {
@@ -187,7 +263,61 @@ async function createOnly(write: () => Promise<void>): Promise<void> {
   }
 }
 
+function assertServerConnectionUrls(
+  contour: KernelContour,
+  settings: Readonly<Record<string, unknown>> | undefined,
+  allowlist: readonly string[] | undefined,
+): void {
+  if (contour !== "server" || settings === undefined) return;
+  for (const key of ["baseUrl", "url", "apiUrl"] as const) {
+    const value = settings[key];
+    if (typeof value !== "string" || value.trim() === "") continue;
+    try {
+      publicHttpUrl(value.trim(), { allowlist });
+    } catch (error) {
+      throw rpcBadRequest(error instanceof Error ? error.message : String(error));
+    }
+  }
+}
+
+function serializeManagedAuthLayer(label: string, config: AuthorizationConfig | undefined): string {
+  if (config === undefined) return "";
+  const raw = JSON.stringify(config);
+  const parsed = parseAuthorizationConfig(raw);
+  if (!parsed.ok) {
+    throw new Error(`KernelDaemon: invalid managedAuthorization.${label}: ${parsed.errors.join("; ")}`);
+  }
+  return raw;
+}
+
+function toStoredGrantRow(kernelId: string, row: GrantRow): StoredGrantRowInsert {
+  return {
+    id: row.id,
+    kernelId,
+    kind: rowKind(row),
+    scope: row.scope,
+    scopeKey: row.scopeKey,
+    sessionId: row.scope === "session" ? row.scopeKey : null,
+    subjectJson: JSON.stringify(row.subject),
+    label: row.label,
+    source: row.source,
+    createdAtMs: row.createdAtMs,
+    expiresAtMs: row.expiresAtMs,
+  };
+}
+
 export type KernelContour = "local" | "server";
+
+export type ManagedAuthorizationOptions = {
+  readonly set?: AuthorizationConfig;
+  readonly require?: AuthorizationConfig;
+  readonly allowedPermissionModes?: readonly PermissionMode[];
+  readonly allowedGrantScopes?: readonly GrantScope[];
+};
+
+export type KernelClientPolicy = {
+  readonly allowedKvKeys?: readonly string[];
+};
 
 export type KernelDaemonOptions = {
   readonly contour?: KernelContour;
@@ -204,11 +334,26 @@ export type KernelDaemonOptions = {
   readonly ownsBlobs?: boolean;
   readonly visuals?: VisualStorePort;
   readonly ownsVisuals?: boolean;
+  readonly imageProcessor?: ImageProcessorPort;
   readonly bundledPlugins?: ReadonlyArray<{ readonly npmName: string; readonly rootPath: string }>;
   readonly runtimePlugins?: Readonly<Record<string, InhumanPlugin>>;
+  readonly pluginCache?: PluginArtifactCache;
+  readonly nativeMcpToolConnection?: string;
+  readonly nativeMcpToolConnections?: readonly string[];
+  readonly managedAuthorization?: ManagedAuthorizationOptions;
+  readonly clientPolicy?: KernelClientPolicy;
+  readonly describeToolCall?: DescribeToolCallHook;
+  /** In-memory bearer token used by RemoteConnector to prove remote role to local HTTPServer (#03). */
+  readonly remoteDaemonToken?: () => string;
+  /** Operator-configured internal hostnames, wildcards, or CIDRs permitted on `"server"` contour (#06). */
+  readonly egressAllowlist?: readonly string[];
+  /** Optional host-composed extra RPC planes (e.g. `@inhuman.tools/rpc-local` on CLI local daemons). */
+  readonly extraRpcPlanes?: ExtraRpcPlanesFactory;
+  /** Process shutdown hook invoked by host-mounted `local.daemon.shutdown`. */
+  readonly onShutdown?: () => void;
 };
 
-export class KernelDaemon extends RequestHost implements Disposable, AsyncDisposable {
+export class KernelDaemon extends PlaneHost {
   readonly contour: KernelContour;
   readonly kernelId: string;
   readonly root: string;
@@ -217,16 +362,31 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
   readonly secrets: SecretsVaultPort;
   readonly blobs: BlobStore;
   readonly visuals: VisualStorePort;
+  readonly imageProcessor: ImageProcessorPort;
   readonly runtimePlugins: Readonly<Record<string, InhumanPlugin>>;
+  readonly pluginCache: PluginArtifactCache;
+  readonly managedAuthSetJson: string;
+  readonly managedAuthRequireJson: string;
+  readonly allowedPermissionModesJson: string;
+  readonly allowedPermissionModes: readonly PermissionMode[] | undefined;
+  readonly allowedGrantScopes: readonly GrantScope[] | undefined;
+  readonly clientPolicy: KernelClientPolicy | undefined;
+  readonly describeToolCall: DescribeToolCallHook | undefined;
+  readonly #egressPolicy: EgressPolicy | undefined;
+  readonly #extraRpcPlanes: ExtraRpcPlanesFactory | undefined;
+  readonly #onShutdown: (() => void) | undefined;
   readonly #ownsDb: boolean;
   readonly #ownsLaneHub: boolean;
   readonly #ownsSecrets: boolean;
   readonly #ownsBlobs: boolean;
   readonly #ownsVisuals: boolean;
   readonly #bundledPlugins?: ReadonlyArray<{ readonly npmName: string; readonly rootPath: string }>;
+  readonly projectResources: ProjectResourcesPort;
   readonly #pendingProjectKinds = new Map<string, ProjectKind>();
+  readonly #pendingProjectIds = new Map<string, string>();
   doc!: KernelDocument;
   #room!: PresenceRoom;
+  #rpc: KernelHttpRpc | null = null;
   readonly #flushStops = new Map<string, () => void>();
   /** In-flight document writers; shutdown waits for them before releasing. */
   readonly #drains = new Set<Promise<void>>();
@@ -236,6 +396,7 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
   readonly #occupancyWatch = new Map<string, () => void>();
   readonly #attaching = new Set<string>();
   readonly #reservations = observable.set<string>();
+  readonly #sessionSocketSeats = observable.map<string, number>();
   readonly #eligibilityEpoch = observable.box(0);
   #eligibilityWatch: IReactionDisposer | null = null;
   #globalHost: ProjectDaemon | undefined;
@@ -265,14 +426,15 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
   #disposePluginBots: IReactionDisposer | null = null;
   #disposeBotRevisions: IReactionDisposer | null = null;
   #disposeLookedAt: IReactionDisposer | null = null;
+  #disposeConnectionSync: IReactionDisposer | null = null;
   #botRevisionEpoch = 0;
   #pluginBotErrors = "";
-  /** Bot-load text and ABI-load text stay apart. `plugin.problem` is the merge. */
+  /** Bot-load, ABI-load, and pack-load text stay apart. `plugin.problem` is the merge. */
   readonly #pluginBotProblem = new Map<string, string>();
   readonly #pluginAbiProblem = new Map<string, string>();
-  #closed = false;
-  #disposedSync = false;
-  #disposingPromise: Promise<void> | null = null;
+  readonly #pluginPackProblem = new Map<string, string>();
+  readonly #lastAbiEntriesByPlugin = new Map<string, readonly CatalogEntry[]>();
+  #syncCleaned = false;
   readonly #dbStateStore: DbStateStore | null = null;
   readonly #projectsCache = new Map<string, ProjectRow>();
   readonly #scmCache = new Map<string, ScmResourceRow>();
@@ -281,656 +443,1270 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
   readonly #storedSessionIds = new Set<string>();
   readonly #sessionNodeRowLengths = new Map<string, Map<string, number>>();
   readonly #bootProjectScopeIds = new Set<string>();
+  readonly #syncedPersistentGrantIds = new Set<string>();
+  readonly #approvalCreatedAt = new Map<string, Map<string, number>>();
+  readonly #recordedBlobs = new Set<string>();
+  #connectionsSyncDigest = "";
   readonly #writeChains = new Map<string, Promise<void>>();
-  /**
-   * Serializes mutating `execute`. A second write door races.
-   * PARK_RELEASE: `ui()` drops this chain while the browser is open —
-   * otherwise `term-continue/set` on the next TUI boot waits forever.
-   */
-  #writeChain: Promise<void> = Promise.resolve();
   readonly #loginAttempts = new Map<string, object>();
-  #pickDirectory: DirectoryPicker = pickNativeDirectory;
-  #pickingProject: Promise<string | null> | null = null;
-  override rpcMethods = [
-    DaemonRpcMethod.fromContract(contract.kernel.termContinue.set, (args) => {
-      this.doc.root.termContinue[args.key] = args.sessionId;
-      return { ok: true as const };
-    }),
-    DaemonRpcMethod.fromContract(contract.kernel.termContinue.clear, (args) => {
-      delete this.doc.root.termContinue[args.key];
-      return { ok: true as const };
-    }),
-    DaemonRpcMethod.fromContract(contract.kernel.connect.drop, async (args) => {
-      if (args.confirm !== true) {
+  readonly #oauthHolders = new Map<string, () => void>();
+
+  httpRpc(): KernelHttpRpc {
+    this.#rpc ??= createKernelHttpRpc(this, {
+      ...(this.#extraRpcPlanes === undefined ? {} : { extraRpcPlanes: this.#extraRpcPlanes }),
+      ...(this.#onShutdown === undefined ? {} : { requestShutdown: this.#onShutdown }),
+    });
+    return this.#rpc;
+  }
+
+  handleRpcRequest(request: Request, context: RpcRequestContext): Promise<Response | undefined> {
+    return runWithEgressPolicy(this.#effectiveEgressPolicy(), () => this.httpRpc().handleRpc(request, context));
+  }
+
+  handleAssetRequest(request: Request): Promise<Response> {
+    return this.httpRpc().handleAsset(request);
+  }
+
+  async resolveSession(sessionId: string): Promise<SessionDaemon | undefined> {
+    await this.ready;
+    if (!this.hasStoredSession(sessionId)) {
+      const row = await this.db.get("sessions", sessionId);
+      if (row !== undefined && row.kernelId !== this.kernelId) return undefined;
+      if (row === undefined) {
+        const nodeRows = await this.db.scan("session_nodes", { where: { sessionId }, limit: 1 });
+        if (nodeRows[0] === undefined || nodeRows[0].kernelId !== this.kernelId) return undefined;
+      }
+    }
+    const doc = this.sessionDoc(sessionId) ?? (await this.acquireSession(sessionId));
+    if (doc == null) return undefined;
+    if (doc.root.agent.spec.recipeScope === "global") {
+      return await this.globalSession(sessionId);
+    }
+    const project = this.project(doc.root.path);
+    await project.ready;
+    return await project.session(sessionId);
+  }
+
+  async createSession(
+    input: RuntimeInputs["sessions"]["create"],
+    options?: { readonly isClient?: boolean },
+  ): Promise<RuntimeOutputs["sessions"]["create"]> {
+    await this.ready;
+    const requestedId = input.sessionId?.trim();
+    const sessionId = requestedId !== undefined && requestedId !== "" ? requestedId : randomUUID();
+    if (this.hasStoredSession(sessionId) || this.sessionDoc(sessionId) !== undefined) {
+      throw rpcConflict(`session "${sessionId}" already exists`);
+    }
+    const existingRow = await this.db.get("sessions", sessionId);
+    if (existingRow !== undefined) {
+      throw rpcConflict(`session "${sessionId}" already exists`);
+    }
+    const existingNodes = await this.db.scan("session_nodes", { where: { sessionId }, limit: 1 });
+    if (existingNodes.length > 0) {
+      throw rpcConflict(`session "${sessionId}" already exists`);
+    }
+
+    let project: ProjectDaemon;
+    if (input.scope.kind === "global") {
+      rpcInvariant(this.#globalHost !== undefined, "global host missing");
+      project = this.#globalHost;
+    } else {
+      const projectKey = this.resolveProjectKey(input.scope.projectId);
+      rpcInvariant(projectKey !== undefined, `unknown project ${input.scope.projectId}`, "NOT_FOUND");
+      const cached = this.getCachedProject(projectKey);
+      rpcInvariant(
+        cached === undefined || cached.kernelId === this.kernelId,
+        `unknown project ${input.scope.projectId}`,
+        "NOT_FOUND",
+      );
+      project = this.project(projectKey);
+      await project.ready;
+    }
+
+    const session = await project.session(sessionId);
+    if (input.bot !== undefined) {
+      const recipe = (input.scope.kind === "global" ? this.catalog : project.effectiveCatalog)
+        .allRecipes()
+        .find((entry) => entry.spec.name === input.bot);
+      rpcInvariant(recipe !== undefined, `unknown bot ${input.bot}`, "NOT_FOUND");
+      const scopeValue =
+        recipe.spec.recipeScope === "global" || recipe.spec.recipeScope === "project"
+          ? recipe.spec.recipeScope
+          : "session";
+      runInAction(() => {
+        session.root.agent.spec.adoptNamedRecipe({
+          name: recipe.spec.name,
+          recipeScope: scopeValue,
+          keepAlive: recipe.spec.keepAlive,
+          description: recipe.spec.description,
+          instructions: asSystemPrompt(
+            recipe.spec.instructions || recipe.spec.description || session.root.agent.spec.instructions,
+          ),
+          reasoningEffort: recipe.spec.reasoningEffort,
+          behaviorPinJson: recipe.spec.behavior == null ? null : JSON.stringify(recipe.spec.behavior),
+        });
+      });
+    }
+    if (input.title !== undefined) {
+      await session.rename(input.title);
+    }
+    if (input.settings !== undefined) {
+      await session.patchSettings(input.settings, { isClient: options?.isClient });
+    }
+    await this.flushSession(session.doc, { force: true });
+    return { sessionId };
+  }
+
+  async patchConfig(input: ControlInputs["kernel"]["patchConfig"]): Promise<ControlOutputs["kernel"]["patchConfig"]> {
+    await this.ready;
+    if (this.contour === "server") {
+      rpcInvariant(
+        input.statusline === undefined && input.statuslineRefresh === undefined,
+        "kernel.patchConfig: statusline is not allowed on server contour",
+      );
+      if (input.compact !== undefined && input.compact.trim() !== "") {
         try {
-          await this.ui(encodeUiDefinition({ kind: "confirm", title: `Remove ${args.id}?` }));
+          resolveCompactStrategyPath(input.compact, this.root, { allowExternalPaths: false });
         } catch (error) {
-          if (isUiCancelled(error)) return { ok: false };
-          throw error;
+          throw rpcBadRequest(`kernel.patchConfig: compact: ${error instanceof Error ? error.message : String(error)}`);
         }
       }
-      this.adjustConfig((config) => {
-        RpcInvalidParams.invariant(args.id in config.connections, `connect/drop: unknown connection ${args.id}`);
-        delete config.connections[args.id];
-      });
-      this.secrets.deleteConnectionSecrets(args.id);
-      step(`memo-clear: connection=${args.id}`);
-      await dropConnection(this.doc.root, args.id);
-      return { ok: true };
-    }),
-    DaemonRpcMethod.fromContract(contract.kernel.connect.adopt, async ({ driver, name, settings, secrets }) => {
-      step(`connect/adopt ${driver}`);
-      const spec = this.doc.root.drivers[driver];
-      RpcInvalidParams.invariant(
-        spec !== undefined && spec.importPath.trim() !== "",
-        `connect/adopt: unknown driver ${driver}`,
+      if (input.autoModeClassifier !== undefined && input.autoModeClassifier.trim() !== "") {
+        try {
+          resolveCompactStrategyPath(input.autoModeClassifier, this.root, { allowExternalPaths: false });
+        } catch (error) {
+          throw rpcBadRequest(
+            `kernel.patchConfig: autoModeClassifier: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+      }
+    }
+    if (input.defaultPermissionMode !== undefined) {
+      rpcInvariant(
+        this.isPermissionModeAllowed(input.defaultPermissionMode),
+        `kernel.patchConfig: permission mode "${input.defaultPermissionMode}" is not allowed`,
       );
-      const signal = this.requestSignal();
-      let bags;
+    }
+    if (input.authorization != null) {
+      const parsed = parseAuthorizationConfig(input.authorization);
+      if (!parsed.ok) throw rpcBadRequest(`kernel.patchConfig: authorization: ${parsed.errors.join("; ")}`);
+    }
+    this.adjustConfig((config) => applyConfigSet(config, input));
+
+    const kvProposals: KvProposal[] = [];
+    const pushKv = (key: string, value: string | null | undefined): void => {
+      if (value === undefined) return;
+      kvProposals.push(value === null ? { form: "kv-clear", key } : { form: "kv-set", key, value });
+    };
+    pushKv("model", input.defaultModel);
+    pushKv("connection", input.defaultConnectionId);
+    pushKv("reasoningEffort", input.defaultReasoningEffort);
+    pushKv("context", input.defaultContext);
+    pushKv("judgeConnection", input.judgeConnectionId);
+    pushKv("judgeModel", input.judgeModel);
+    pushKv(WEB_SEARCH_PIN_KV, input.webSearchConnectionId);
+    pushKv(WEB_EXTRACT_PIN_KV, input.webExtractConnectionId);
+    if (input.webKeylessFallback !== undefined) {
+      pushKv(
+        WEB_SEARCH_KEYLESS_FALLBACK_KV,
+        input.webKeylessFallback === null ? null : input.webKeylessFallback ? "true" : "false",
+      );
+    }
+    if (kvProposals.length > 0) {
+      this.writeKvs(kvProposals);
+    }
+    await this.flushKernel();
+    return { ok: true };
+  }
+
+  async createProject(input: ControlInputs["projects"]["create"]): Promise<ControlOutputs["projects"]["create"]> {
+    await this.ready;
+    const rawWorkspace = (input.workspacePath ?? input.projectId ?? "").trim();
+    rpcInvariant(rawWorkspace !== "", "projects.create: workspacePath or projectId is required");
+    const requestedId = input.projectId?.trim();
+    const existingById =
+      requestedId !== undefined && requestedId !== "" ? this.getCachedProject(requestedId) : undefined;
+    if (existingById !== undefined) {
+      rpcInvariant(
+        existingById.kernelId === this.kernelId,
+        `projects.create: project ${requestedId} belongs to another kernel`,
+        "FORBIDDEN",
+      );
+    }
+    const existingRow =
+      existingById ??
+      this.listCachedProjects().find((row) => row.workspacePath === rawWorkspace || row.projectId === rawWorkspace);
+    if (this.contour === "server") {
+      rpcInvariant(input.kind !== "local", 'projects.create: kind "local" is not allowed on server contour');
+    }
+    const kind: ProjectKind = this.contour === "server" ? "virtual" : (input.kind ?? existingRow?.kind ?? "local");
+    const resolvedWorkspace = this.#resolveConfiguredWorkspace(rawWorkspace, kind);
+    const { validatedConfigs } = this.#validateProjectPluginInput(input.enabledPlugins, input.pluginConfigs);
+
+    this.#pendingProjectKinds.set(resolvedWorkspace, kind);
+    if (requestedId !== undefined && requestedId !== "") {
+      this.#pendingProjectIds.set(resolvedWorkspace, requestedId);
+    }
+    let project: ProjectDaemon;
+    try {
+      project = this.project(resolvedWorkspace);
+      await project.ready;
+    } finally {
+      this.#pendingProjectKinds.delete(resolvedWorkspace);
+      if (requestedId !== undefined && requestedId !== "") {
+        this.#pendingProjectIds.delete(resolvedWorkspace);
+      }
+    }
+
+    const projectId = requestedId || existingRow?.projectId || project.projectId || projectScopeId(project.path);
+    const title = input.title ?? project.title ?? "";
+    const pluginsConfigured = input.enabledPlugins !== undefined ? true : project.root.pluginsConfigured;
+    const enabledPlugins =
+      input.enabledPlugins !== undefined ? [...input.enabledPlugins] : [...project.root.enabledPlugins];
+    const nextPluginConfigs = validatedConfigs ?? this.#readExistingPluginConfigs(project);
+    this.#assertEnabledProjectPluginConfigs(pluginsConfigured, enabledPlugins, nextPluginConfigs);
+
+    await project.applyConfiguration({
+      projectId,
+      kind,
+      title,
+      pluginsConfigured,
+      enabledPlugins,
+      pluginConfigs: nextPluginConfigs,
+    });
+    return { projectId };
+  }
+
+  async patchProject(input: ControlInputs["projects"]["patch"]): Promise<ControlOutputs["projects"]["patch"]> {
+    await this.ready;
+    const project = await this.#requireProjectDaemon(input.projectId);
+    const nextWorkspace =
+      input.workspacePath !== undefined
+        ? this.#resolveConfiguredWorkspace(input.workspacePath, project.kind)
+        : undefined;
+    const { validatedConfigs } = this.#validateProjectPluginInput(input.enabledPlugins, input.pluginConfigs);
+    const pluginsConfigured = input.enabledPlugins !== undefined ? true : project.root.pluginsConfigured;
+    const enabledPlugins =
+      input.enabledPlugins !== undefined ? [...input.enabledPlugins] : [...project.root.enabledPlugins];
+    const nextPluginConfigs = validatedConfigs ?? this.#readExistingPluginConfigs(project);
+    this.#assertEnabledProjectPluginConfigs(pluginsConfigured, enabledPlugins, nextPluginConfigs);
+
+    if (input.defaultPermissionMode !== undefined && input.defaultPermissionMode !== null) {
+      rpcInvariant(
+        this.isPermissionModeAllowed(input.defaultPermissionMode),
+        `projects.patch: permission mode "${input.defaultPermissionMode}" is not allowed`,
+      );
+    }
+
+    await project.applyConfiguration({
+      projectId: project.projectId || projectScopeId(project.path),
+      kind: project.kind,
+      title: input.title ?? project.title,
+      pluginsConfigured,
+      enabledPlugins,
+      pluginConfigs: nextPluginConfigs,
+    });
+
+    if (input.defaultPermissionMode !== undefined) {
+      const nextPermissionMode = input.defaultPermissionMode;
+      runInAction(() => {
+        project.root.defaultPermissionMode =
+          nextPermissionMode === null ? "" : this.clampPermissionMode(nextPermissionMode);
+      });
+    }
+    const kvProposals: KvProposal[] = [];
+    const pushKv = (key: string, value: string | null | undefined): void => {
+      if (value === undefined) return;
+      kvProposals.push(value === null ? { form: "kv-clear", key } : { form: "kv-set", key, value });
+    };
+    pushKv("model", input.defaultModel);
+    pushKv("connection", input.defaultConnectionId);
+    pushKv("reasoningEffort", input.defaultReasoningEffort);
+    pushKv("context", input.defaultContext);
+    if (kvProposals.length > 0) {
+      project.writeKvs(kvProposals);
+    }
+    if (nextWorkspace !== undefined && nextWorkspace !== project.path && project.kind !== "local") {
+      runInAction(() => {
+        project.root.path = nextWorkspace;
+      });
+    }
+    await this.flushProjectDoc(project.path, { force: true });
+    return { ok: true };
+  }
+
+  async deleteProject(projectRef: string): Promise<ControlOutputs["projects"]["delete"]> {
+    await this.ready;
+    const resolvedKey = this.resolveProjectKey(projectRef);
+    const cachedRow =
+      this.getCachedProject(projectRef) ?? (resolvedKey !== undefined ? this.getCachedProject(resolvedKey) : undefined);
+    const workspaceKey = resolvedKey ?? cachedRow?.workspacePath ?? undefined;
+    if (workspaceKey === undefined && cachedRow === undefined) {
+      return { deleted: false };
+    }
+    if (this.#globalHost !== undefined && workspaceKey === this.#globalHost.path) {
+      throw rpcBadRequest("projects.delete: cannot delete global host");
+    }
+
+    const projectId = cachedRow?.projectId ?? (workspaceKey !== undefined ? projectScopeId(workspaceKey) : projectRef);
+    if (workspaceKey !== undefined) {
+      const liveProject = this.#projects.has(workspaceKey) ? this.#projects.get(workspaceKey) : undefined;
+      if (liveProject !== undefined) {
+        this.#projects.delete(workspaceKey);
+        await liveProject[Symbol.asyncDispose]();
+      }
+      const doc = this.#projectDocs.get(workspaceKey);
+      if (doc !== undefined) {
+        this.#flushStops.get(`scope:${projectScopeId(workspaceKey)}`)?.();
+        this.#flushStops.delete(`scope:${projectScopeId(workspaceKey)}`);
+        this.#projectDocs.delete(workspaceKey);
+        doc.awareness.destroy();
+        doc.destroy();
+      }
+      runInAction(() => {
+        delete this.doc.root.projects[workspaceKey];
+      });
+    }
+    for (const row of this.#projectsCache.values()) {
+      if (row.projectId === projectId || (workspaceKey !== undefined && row.workspacePath === workspaceKey)) {
+        this.#projectsCache.delete(row.projectId);
+      }
+    }
+    const scopeIds = new Set<string>([projectScopeId(projectId)]);
+    if (workspaceKey !== undefined) scopeIds.add(projectScopeId(workspaceKey));
+    const scopeNodes = (
+      await Promise.all(
+        [...scopeIds].map((scopeId) => this.db.scan("scope_nodes", { where: { kernelId: this.kernelId, scopeId } })),
+      )
+    ).flat();
+    await this.#enqueueWrite(`meta:project-delete:${projectId}`, "project delete", async () => {
+      await this.db.batch((tx) => {
+        tx.delete("projects", projectId);
+        if (cachedRow !== undefined && cachedRow.projectId !== projectId) {
+          tx.delete("projects", cachedRow.projectId);
+        }
+        for (const node of scopeNodes) {
+          tx.delete("scope_nodes", node.id);
+        }
+      });
+    });
+    await this.flushKernel();
+    return { deleted: true };
+  }
+
+  async setProjectClassMode(
+    projectRef: string,
+    classId: ControlInputs["projects"]["setClassMode"]["classId"],
+    mode: ControlInputs["projects"]["setClassMode"]["mode"],
+  ): Promise<ControlOutputs["projects"]["setClassMode"]> {
+    await this.ready;
+    const project = await this.#requireProjectDaemon(projectRef);
+    step(`projects.setClassMode ${project.projectId} ${classId} ${mode ?? "clear"}`);
+    const effectiveMode = mode === null ? null : capClassMode(classId, mode);
+    const next = withClassMode(layerConfig(project.root.authorizationJson), classId, effectiveMode);
+    const json = Object.keys(next).length === 0 ? "" : JSON.stringify(next);
+    project.writeAuthorizationOverlay(json);
+    await this.flushProjectDoc(project.path, { force: true });
+    return { effectiveMode };
+  }
+
+  async createConnection(
+    input: ControlInputs["connections"]["create"],
+    prompt: FlowPromptFn,
+    signal: AbortSignal,
+  ): Promise<{ readonly connectionId: string }> {
+    await this.ready;
+    assertServerConnectionUrls(this.contour, input.settings, this.#effectiveEgressPolicy()?.allowlist);
+
+    let driver: string;
+    let adoptedName: string | undefined;
+    let adoptedSettings: Record<string, unknown>;
+    let adoptedSecrets: Record<string, string>;
+
+    if (input.source.kind === "driver") {
+      driver = input.source.driver;
+      step(`connections.create driver=${driver}`);
+      rpcInvariant(
+        !(this.contour === "server" && SERVER_BLOCKED_DRIVERS.has(driver)),
+        `connections.create: ${driver} driver is not allowed on server contour`,
+        "FORBIDDEN",
+      );
+      const spec = this.doc.root.drivers[driver];
+      rpcInvariant(spec !== undefined && spec.importPath.trim() !== "", `connections.create: unknown driver ${driver}`);
       try {
-        bags = await this.runtime.adopt(
+        const bags = await this.runtime.adopt(
           driver,
           this.doc.root.drivers,
-          { name, settings, signal, secrets },
-          (kind, body) => {
-            RpcInvalidParams.invariant(kind === "UI", `unknown callback ${kind}`);
-            return this.ui(body);
+          {
+            name: input.name,
+            settings: input.settings,
+            signal,
+            secrets: input.secrets,
+            allowLoopback: this.contour === "local",
+            oauthHolders: this.#oauthHolders,
           },
+          prompt,
         );
+        adoptedName = bags.name;
+        adoptedSettings = bags.settings ?? {};
+        adoptedSecrets = bags.secrets ?? {};
       } catch (error) {
-        if (isUiCancelled(error) || isAbortError(error)) return { ok: false as const };
-        if (error instanceof RpcInvalidParams) throw error;
+        if (isFlowCancelled(error) || signal.aborted) {
+          throw error instanceof FlowCancelledError ? error : new FlowCancelledError();
+        }
+        if (error instanceof Error && "code" in error) throw error;
         fail(`${driver} adopt`, error);
-        RpcInvalidParams.invariant(false, error instanceof Error ? error.message : `${driver} adopt failed`);
+        throw rpcBadRequest(error instanceof Error ? error.message : `${driver} adopt failed`);
       }
-      if (signal.aborted) return { ok: false as const };
-      this.rejectDuplicateConnection("connect/adopt", driver, bags.settings ?? {}, {
-        ...bags.secrets,
-        ...(secrets ?? {}),
-      });
-      let id = "";
-      this.adjustConfig((config) => {
-        const slice = connectionSliceSchema.parse({
-          driver,
-          name: (bags.name ?? name ?? driver).trim() || driver,
-          settings: bags.settings ?? {},
-        });
-        id = allocateConnectionId(new Set(Object.keys(config.connections)), slice.name);
-        config.connections[id] = slice;
-      });
-      const secretBag = { ...bags.secrets, ...(secrets ?? {}) };
-      if (Object.keys(secretBag).length > 0) this.secrets.writeConnectionSecrets(id, secretBag);
-      warmCompletionCatalog(this, this, id);
-      return { id };
-    }),
-    DaemonRpcMethod.fromContract(contract.kernel.mcpServer.adopt, async ({ name, input, settings, secrets }) => {
-      step("mcp-server/adopt");
-      const signal = this.requestSignal();
-      let bags;
+    } else {
+      step("connections.create mcp");
       try {
-        bags = await adoptMcp({ name, settings, input, signal }, (kind, body) => {
-          RpcInvalidParams.invariant(kind === "UI", `unknown callback ${kind}`);
-          return this.ui(body);
-        });
-      } catch (error) {
-        if (isUiCancelled(error) || isAbortError(error)) return { ok: false as const };
-        fail("mcp-server adopt", error);
-        RpcInvalidParams.invariant(false, error instanceof Error ? error.message : "mcp-server adopt failed");
-      }
-      if (signal.aborted) return { ok: false as const };
-      RpcInvalidParams.invariant(
-        this.doc.root.drivers[bags.driver] !== undefined,
-        `mcp-server/adopt: unknown driver ${bags.driver}`,
-      );
-      this.rejectDuplicateConnection("mcp-server/adopt", bags.driver, bags.settings ?? {}, {
-        ...bags.secrets,
-        ...(secrets ?? {}),
-      });
-      let id = "";
-      this.adjustConfig((config) => {
-        const slice = connectionSliceSchema.parse({
-          driver: bags.driver,
-          name: (bags.name ?? name ?? bags.driver).trim() || bags.driver,
-          settings: bags.settings ?? {},
-        });
-        id = allocateConnectionId(new Set(Object.keys(config.connections)), slice.name);
-        config.connections[id] = slice;
-      });
-      const secretBag = { ...bags.secrets, ...(secrets ?? {}) };
-      if (Object.keys(secretBag).length > 0) this.secrets.writeConnectionSecrets(id, secretBag);
-      return { id };
-    }),
-    DaemonRpcMethod.fromContract(contract.kernel.mcpServer.search, async ({ query, limit }) => {
-      step("mcp-server/search");
-      try {
-        return { servers: await searchOfficialRegistry(query, { limit, signal: this.requestSignal() }) };
-      } catch (error) {
-        if (isAbortError(error)) return { servers: [] };
-        fail("mcp-server/search", error);
-        RpcInvalidParams.invariant(false, error instanceof Error ? error.message : "The registry didn’t answer.");
-      }
-    }),
-    DaemonRpcMethod.fromContract(contract.kernel.connect.list, (args) => {
-      const rows = [];
-      for (const [id, spec] of Object.entries(this.connections)) {
-        if (args.abilityClaim && !spec.driver.abilityClaim.includes(args.abilityClaim)) continue;
-        rows.push(toListRow(id, spec));
-      }
-      return { connections: rows };
-    }),
-    DaemonRpcMethod.fromContract(contract.kernel.connect.models, async (args) => {
-      step(`connect/models ${args.id ?? "*"}`);
-      return {
-        connections: await probeCompletionCatalog(this, this, args.id),
-      };
-    }),
-    DaemonRpcMethod.fromContract(contract.kernel.connect.get, (args) => {
-      const spec = requireConnection(this.connections, args.id, "connect/get");
-      return { ...toListRow(args.id, spec), settings: settingsBag(spec) };
-    }),
-    DaemonRpcMethod.fromContract(contract.kernel.connect.setEnabled, (args) => {
-      this.adjustConfig((config) => {
-        const row = config.connections[args.id];
-        RpcInvalidParams.invariant(row !== undefined, `connect/set-enabled: unknown connection ${args.id}`);
-        row.settings.enabled = args.enabled;
-      });
-      return { ok: true };
-    }),
-    DaemonRpcMethod.fromContract(contract.kernel.connect.alwaysAllow, (args) => {
-      this.adjustConfig((config) => {
-        RpcInvalidParams.invariant(
-          args.id in config.connections,
-          `connect/always-allow: unknown connection ${args.id}`,
-        );
-        addConnectionAlwaysAllow(config, args.id, args.tool);
-      });
-      return { ok: true as const };
-    }),
-    DaemonRpcMethod.fromContract(contract.kernel.grant.list, (args) => {
-      return { rows: this.#grantRows({ ...args, kind: args.kind ?? "grant" }) };
-    }),
-    DaemonRpcMethod.fromContract(contract.kernel.grant.add, (args) => {
-      return this.#addGrant({ ...args, kind: args.kind ?? "grant" });
-    }),
-    DaemonRpcMethod.fromContract(contract.kernel.grant.revoke, (args) => {
-      return { ok: this.revokeGrant(args.id, args.sessionId) };
-    }),
-    DaemonRpcMethod.fromContract(contract.kernel.ack.list, (args) => {
-      return { rows: this.#grantRows({ ...args, kind: "ack" }) };
-    }),
-    DaemonRpcMethod.fromContract(contract.kernel.ack.add, (args) => {
-      return this.#addGrant({ ...args, kind: "ack" });
-    }),
-    DaemonRpcMethod.fromContract(contract.kernel.ack.revoke, (args) => {
-      return { ok: this.revokeGrant(args.id, args.sessionId) };
-    }),
-    DaemonRpcMethod.fromContract(contract.kernel.connect.excludeTool, (args) => {
-      this.adjustConfig((config) => {
-        RpcInvalidParams.invariant(
-          args.id in config.connections,
-          `connect/exclude-tool: unknown connection ${args.id}`,
-        );
-        addConnectionToolExclude(config, args.id, args.tool);
-      });
-      return { ok: true as const };
-    }),
-    DaemonRpcMethod.fromContract(contract.kernel.connect.login, async (args) => {
-      step(`connect/login ${args.id}`);
-      const signal = this.requestSignal();
-      let attempt: object | undefined;
-      try {
-        const spec = requireConnection(this.connections, args.id, "connect/login");
-        attempt = {};
-        this.#loginAttempts.set(args.id, attempt);
-        const driver = spec.driver.name;
-        const settings = settingsBag(spec);
-        const beforeSettings = structuredClone(settings);
-        const assertCurrent = (config = this.#config()): void => {
-          if (signal.aborted) throw new DOMException("Sign-in cancelled", "AbortError");
-          RpcInvalidParams.invariant(
-            this.#loginAttempts.get(args.id) === attempt,
-            "A newer sign-in attempt replaced this one. Try again.",
-          );
-          const row = config.connections[args.id];
-          RpcInvalidParams.invariant(
-            row?.driver === driver &&
-              this.connections[args.id] === spec &&
-              isDeepStrictEqual(row.settings, beforeSettings),
-            "Connection changed during sign-in. Try again.",
-          );
-        };
-        if (spec.driver.abilityClaim.includes("completion")) {
-          // Re-run the driver's sign-in ceremony without allocating another connection.
-          // Do not pass old secrets: key-based drivers must ask for a replacement too.
-          const bags = await this.runtime.adopt(
-            driver,
-            this.doc.root.drivers,
-            { name: spec.name, settings, signal, reauthenticate: true },
-            (kind, body) => {
-              RpcInvalidParams.invariant(kind === "UI", `unknown callback ${kind}`);
-              return this.ui(body);
-            },
-          );
-          if (signal.aborted) return { ok: false as const };
-          this.adjustConfig((config) => {
-            assertCurrent(config);
-            const row = config.connections[args.id]!;
-            row.settings = { ...row.settings, ...bags.settings };
-          });
-          this.secrets.writeConnectionSecrets(args.id, { ...bags.secrets });
-          await dropConnection(this.doc.root, args.id);
-          // The picker is still looking at the same id, so awareness does not
-          // change. Warm the replacement handle explicitly after dropping it.
-          await probeCompletionCatalog(this, this, args.id);
-          return { ok: true as const };
-        }
-        const result = await loginConnection(args.id, this.connections, {
-          signal,
-          ui: (body) => this.ui(body),
-          writeSecrets: (id, secrets) => {
-            assertCurrent();
-            this.secrets.writeConnectionSecrets(id, { ...secrets });
+        const bags = await adoptMcp(
+          {
+            name: input.name,
+            settings: input.settings,
+            input: input.source.input,
+            signal,
+            allowStdio: this.contour === "local",
+            allowLoopback: this.contour === "local",
+            oauthHolders: this.#oauthHolders,
           },
-          readSecrets: (id) => this.secrets.readConnectionSecrets(id),
-        });
-        assertCurrent();
-        step(`memo-clear: connection=${args.id}`);
-        await dropConnection(this.doc.root, args.id);
-        return result;
+          prompt,
+        );
+        driver = bags.driver;
+        adoptedName = bags.name;
+        adoptedSettings = bags.settings ?? {};
+        adoptedSecrets = bags.secrets ?? {};
       } catch (error) {
-        if (isUiCancelled(error) || isAbortError(error)) return { ok: false as const };
-        if (error instanceof RpcInvalidParams) throw error;
-        fail("connect/login", error);
-        RpcInvalidParams.invariant(false, error instanceof Error ? error.message : "connect/login failed");
-      } finally {
-        if (attempt != null && this.#loginAttempts.get(args.id) === attempt) this.#loginAttempts.delete(args.id);
+        if (isFlowCancelled(error) || signal.aborted) {
+          throw error instanceof FlowCancelledError ? error : new FlowCancelledError();
+        }
+        if (error instanceof Error && "code" in error) throw error;
+        fail("mcp-server adopt", error);
+        throw rpcBadRequest(error instanceof Error ? error.message : "mcp-server adopt failed");
       }
-    }),
-    DaemonRpcMethod.fromContract(contract.kernel.connect.logout, (args) => {
-      step(`connect/logout ${args.id}`);
-      requireConnection(this.connections, args.id, "connect/logout");
-      logoutMcpHttp(args.id, {
-        writeSecrets: (connectionId, secrets) => this.secrets.writeConnectionSecrets(connectionId, { ...secrets }),
-      });
-      step(`memo-clear: connection=${args.id}`);
-      void dropConnection(this.doc.root, args.id).catch((error: unknown) => fail("connect/logout", error));
-      return { ok: true as const };
-    }),
-    DaemonRpcMethod.fromContract(contract.kernel.plugin.set, async (args) => {
-      const known =
-        this.doc.root.plugins[args.name] != null ||
-        args.name === LOCAL_ENV_PLUGIN_NAME ||
-        TOGGLEABLE_HOST_PLUGINS.has(args.name) ||
-        Object.hasOwn(this.runtimePlugins, args.name);
-      RpcInvalidParams.invariant(known, `plugin/set: unknown plugin ${args.name}`);
-      this.adjustConfig((config) => applyPluginSet(config, args));
-      await this.#reconcileOpenProjects();
-      return { ok: true as const };
-    }),
-    DaemonRpcMethod.fromContract(contract.kernel.plugin.install, async (args) => {
-      RpcInvalidParams.invariant(
-        this.contour === "local",
-        "plugin/install: server contour uses host-installed runtime plugins only",
+      rpcInvariant(
+        !(this.contour === "server" && driver === MCP_STDIO_DRIVER),
+        `connections.create: ${MCP_STDIO_DRIVER} driver is not allowed on server contour`,
+        "FORBIDDEN",
       );
-      let spec = args.spec?.trim() ?? "";
-      if (spec === "") {
-        try {
-          const answered = await this.ui(
-            encodeUiDefinition({
-              kind: "input",
-              name: "Plugin package or path",
-              description: "npm package, path, or file: URL",
-            }),
+      rpcInvariant(this.doc.root.drivers[driver] !== undefined, `connections.create: unknown driver ${driver}`);
+    }
+
+    if (signal.aborted) {
+      throw new FlowCancelledError();
+    }
+    assertServerConnectionUrls(this.contour, adoptedSettings, this.#effectiveEgressPolicy()?.allowlist);
+    const mergedSecrets = { ...adoptedSecrets, ...(input.secrets ?? {}) };
+    this.rejectDuplicateConnection("connections.create", driver, adoptedSettings, mergedSecrets);
+
+    let connectionId = "";
+    this.adjustConfig((config) => {
+      const slice = connectionSliceSchema.parse({
+        driver,
+        name: (adoptedName ?? input.name ?? driver).trim() || driver,
+        settings: adoptedSettings,
+      });
+      connectionId = allocateConnectionId(new Set(Object.keys(config.connections)), slice.name);
+      config.connections[connectionId] = slice;
+    });
+    if (Object.keys(mergedSecrets).length > 0) {
+      this.secrets.writeConnectionSecrets(connectionId, mergedSecrets);
+    }
+    if (input.source.kind === "driver") {
+      warmCompletionCatalog(this, this, connectionId);
+    }
+    await this.#syncConnectionsToDbAsync();
+    return { connectionId };
+  }
+
+  async patchConnection(input: ControlInputs["connections"]["patch"]): Promise<ControlOutputs["connections"]["patch"]> {
+    await this.ready;
+    this.adjustConfig((config) => {
+      const row = config.connections[input.connectionId];
+      rpcInvariant(row !== undefined, `connections.patch: unknown connection ${input.connectionId}`, "NOT_FOUND");
+      rpcInvariant(
+        !(this.contour === "server" && row.driver === MCP_STDIO_DRIVER),
+        `connections.patch: ${MCP_STDIO_DRIVER} driver is not allowed on server contour`,
+        "FORBIDDEN",
+      );
+      if (input.name !== undefined) {
+        row.name = input.name;
+      }
+      let nextSettings = { ...row.settings };
+      if (input.settings !== undefined) {
+        nextSettings = { ...nextSettings, ...input.settings };
+      }
+      if (input.enabled !== undefined) {
+        nextSettings.enabled = input.enabled;
+      }
+      if (input.excludedTools !== undefined) {
+        const existingRules = parseMcpToolRules(nextSettings.tools) ?? [];
+        const positive = existingRules.filter((rule) => !rule.trim().startsWith("!"));
+        const excludes = input.excludedTools.map((tool) => `!${tool}`);
+        const combined = [...positive, ...excludes];
+        if (combined.length === 0) {
+          delete nextSettings.tools;
+        } else {
+          nextSettings.tools = combined;
+        }
+      }
+      if (input.settings !== undefined || input.enabled !== undefined || input.excludedTools !== undefined) {
+        assertServerConnectionUrls(this.contour, nextSettings, this.#effectiveEgressPolicy()?.allowlist);
+        const schema = this.runtime.registry.get(row.driver)?.connection.configurationSchema;
+        if (schema !== undefined) {
+          const parsed = schema.safeParse(nextSettings);
+          rpcInvariant(
+            parsed.success,
+            `connections.patch: invalid settings for ${row.driver}: ${
+              parsed.success ? "" : parsed.error.issues.map((issue) => issue.message).join("; ")
+            }`,
           );
-          spec = answered.kind === "text" ? answered.input.trim() : "";
-        } catch (error) {
-          if (isUiCancelled(error) || isAbortError(error)) return { ok: false as const };
-          throw error;
         }
+        row.settings = nextSettings;
       }
-      if (spec === "") return { ok: false as const };
-      const npmName = installedNpmName(spec) ?? packageNameOf(spec);
-      const captured = captureInstallStreams();
-      const code = await installPlugin(captured.streams, this.root, spec);
-      if (code !== 0) {
-        const detail = captured.stderr().trim();
-        RpcInvalidParams.invariant(false, detail === "" ? `plugin/install: ${spec} failed` : detail);
+    });
+    await this.#syncConnectionsToDbAsync();
+    return { ok: true };
+  }
+
+  async deleteConnection(connectionId: string): Promise<ControlOutputs["connections"]["delete"]> {
+    await this.ready;
+    if (this.connections[connectionId] === undefined && !(connectionId in this.#config().connections)) {
+      return { deleted: false };
+    }
+    this.adjustConfig((config) => {
+      if (connectionId in config.connections) {
+        delete config.connections[connectionId];
       }
-      // install writes package.json and config on its own. Reflect before the
-      // caller reads the document, instead of waiting for the file watcher.
-      this.adjustConfig(() => {});
-      const plugin = Object.values(this.doc.root.plugins).find((row) => row.sourceNpm === npmName);
-      RpcInvalidParams.invariant(plugin != null, `plugin/install: ${spec} did not appear`);
-      return { name: plugin.pluginName, npmName };
-    }),
-    DaemonRpcMethod.fromContract(contract.kernel.plugin.remove, async (args) => {
-      RpcInvalidParams.invariant(
-        this.contour === "local",
-        "plugin/remove: server contour uses host-installed runtime plugins only",
+    });
+    this.secrets.deleteConnectionSecrets(connectionId);
+    step(`memo-clear: connection=${connectionId}`);
+    await dropConnection(this.doc.root, connectionId);
+    await this.#syncConnectionsToDbAsync();
+    return { deleted: true };
+  }
+
+  async startConnectionAuth(
+    connectionId: string,
+    prompt: FlowPromptFn,
+    signal: AbortSignal,
+  ): Promise<{ readonly authenticated: true }> {
+    await this.ready;
+    step(`connections.startAuth ${connectionId}`);
+    let attempt: object | undefined;
+    try {
+      const spec = requireConnection(this.connections, connectionId, "connections.startAuth");
+      attempt = {};
+      this.#loginAttempts.set(connectionId, attempt);
+      const driver = spec.driver.name;
+      rpcInvariant(
+        !(this.contour === "server" && SERVER_BLOCKED_DRIVERS.has(driver)),
+        `connections.startAuth: ${driver} driver is not allowed on server contour`,
+        "FORBIDDEN",
       );
-      const isBuiltIn =
-        args.name === LOCAL_ENV_PLUGIN_NAME ||
-        TOGGLEABLE_HOST_PLUGINS.has(args.name) ||
-        SYSTEM_PLUGIN_NAMES.has(args.name) ||
-        Object.hasOwn(this.runtimePlugins, args.name);
-      RpcInvalidParams.invariant(!isBuiltIn, `plugin/remove: built-in plugin ${args.name} cannot be removed`);
-      const plugin = this.doc.root.plugins[args.name];
-      RpcInvalidParams.invariant(plugin != null, `plugin/remove: unknown plugin ${args.name}`);
-      if (args.confirm === false) {
-        try {
-          await this.ui(encodeUiDefinition({ kind: "confirm", title: `Remove ${args.name}?` }));
-        } catch (error) {
-          if (isUiCancelled(error) || isAbortError(error)) return { ok: false };
-          throw error;
-        }
-      }
-      const current = this.doc.root.plugins[args.name];
-      RpcInvalidParams.invariant(current != null, `plugin/remove: unknown plugin ${args.name}`);
-      const npmName = current.sourceNpm;
-      adjustJson(join(this.root, "package.json"), (raw) => withoutDependency(raw, npmName));
-      if (npmName !== "") {
-        rmSync(join(this.root, "node_modules", ...npmName.split("/")), { recursive: true, force: true });
-      }
-      this.adjustConfig((config) => {
-        delete config.plugins[args.name];
-      });
-      return { ok: true };
-    }),
-    DaemonRpcMethod.fromContract(contract.kernel.connect.update, (args) => {
-      this.adjustConfig((config) => {
-        const row = config.connections[args.id];
-        RpcInvalidParams.invariant(row !== undefined, `connect/update: unknown connection ${args.id}`);
-        if (args.name !== undefined) row.name = args.name;
-        if (args.settings !== undefined) row.settings = { ...row.settings, ...args.settings };
-      });
-      return { ok: true as const };
-    }),
-    DaemonRpcMethod.fromContract(contract.kernel.config.set, (args) => {
-      if (args.authorization != null) {
-        const parsed = parseAuthorizationConfig(args.authorization);
-        if (!parsed.ok) throw new RpcInvalidParams(`config/set: authorization: ${parsed.errors.join("; ")}`);
-      }
-      this.adjustConfig((config) => applyConfigSet(config, args));
-      return { ok: true as const };
-    }),
-    DaemonRpcMethod.fromContract(contract.kernel.skill.list, (args) => {
-      const project = this.#knownProject(args.project);
-      return { skills: listSkillFiles(project, skillsHome(), this.#reservedSkillCommands()) };
-    }),
-    DaemonRpcMethod.fromContract(contract.kernel.skill.write, (args) => {
-      const root = args.scope === "home" ? this.#skillsHome() : this.#knownProject(args.project);
-      RpcInvalidParams.invariant(root != null, "skill/write: no directory for that scope");
-      const location = writeSkillFile(root, args.name, args.description, args.body);
-      const listed = listSkillFiles(
-        args.scope === "project" ? root : null,
-        args.scope === "home" ? root : skillsHome(),
-        this.#reservedSkillCommands(),
-      );
-      const row = listed.find((skill) => skill.location === location || skill.name === args.name);
-      return (
-        row ?? {
-          name: args.name,
-          description: args.description,
-          location,
-          invoke: this.#reservedSkillCommands().has(args.name) ? `skill:${args.name}` : args.name,
-          scope: args.scope,
-        }
-      );
-    }),
-    DaemonRpcMethod.fromContract(contract.kernel.skill.remove, (args) => {
-      const root = args.scope === "home" ? this.#skillsHome() : this.#knownProject(args.project);
-      RpcInvalidParams.invariant(root != null, "skill/remove: no directory for that scope");
-      removeSkillFile(root, args.name);
-      return { ok: true as const };
-    }),
-    DaemonRpcMethod.fromContract(contract.kernel.skill.read, (args) => {
-      const root = args.scope === "home" ? this.#skillsHome() : this.#knownProject(args.project);
-      RpcInvalidParams.invariant(root != null, "skill/read: no directory for that scope");
-      const listed = listSkillFiles(
-        args.scope === "project" ? root : null,
-        args.scope === "home" ? root : skillsHome(),
-        this.#reservedSkillCommands(),
-      );
-      const row = listed.find((skill) => skill.name === args.name && skill.scope === args.scope);
-      RpcInvalidParams.invariant(row != null, `skill/read: unknown skill ${args.name}`);
-      return { ...row, body: skillBody(row.location) };
-    }),
-    DaemonRpcMethod.fromContract(contract.kernel.remote.login, async ({ name }) => {
-      RpcInvalidParams.invariant(
-        this.contour === "local" && this.#connector != null,
-        "remote: only available in local contour",
-      );
-      step("remote/login");
-      const signal = this.requestSignal();
-      try {
-        const done = await this.#remote.login((body) => this.ui(body), {
-          signal,
-          ...(name === undefined ? {} : { name }),
+      const settings = settingsBag(spec);
+      const beforeSettings = structuredClone(settings);
+      const assertCurrent = (config = this.#config()): void => {
+        if (signal.aborted) throw new FlowCancelledError("Sign-in cancelled");
+        rpcInvariant(
+          this.#loginAttempts.get(connectionId) === attempt,
+          "A newer sign-in attempt replaced this one. Try again.",
+          "CONFLICT",
+        );
+        const row = config.connections[connectionId];
+        rpcInvariant(
+          row?.driver === driver &&
+            this.connections[connectionId] === spec &&
+            isDeepStrictEqual(row.settings, beforeSettings),
+          "Connection changed during sign-in. Try again.",
+          "CONFLICT",
+        );
+      };
+      if (spec.driver.abilityClaim.includes("completion")) {
+        const bags = await this.runtime.adopt(
+          driver,
+          this.doc.root.drivers,
+          {
+            name: spec.name,
+            settings,
+            signal,
+            reauthenticate: true,
+            allowLoopback: this.contour === "local",
+            oauthHolders: this.#oauthHolders,
+          },
+          prompt,
+        );
+        if (signal.aborted) throw new FlowCancelledError();
+        this.adjustConfig((config) => {
+          assertCurrent(config);
+          const row = config.connections[connectionId]!;
+          row.settings = { ...row.settings, ...bags.settings };
         });
-        this.#connector.start();
-        return { ok: true as const, ...done };
-      } catch (error) {
-        if (isUiCancelled(error) || isAbortError(error)) return { ok: false as const };
-        fail("remote/login", error);
-        RpcInvalidParams.invariant(false, error instanceof Error ? error.message : "remote/login failed");
+        this.secrets.writeConnectionSecrets(connectionId, { ...bags.secrets });
+        await dropConnection(this.doc.root, connectionId);
+        await probeCompletionCatalog(this, this, connectionId);
+        await this.#syncConnectionsToDbAsync();
+        return { authenticated: true };
       }
-    }),
-    DaemonRpcMethod.fromContract(contract.kernel.remote.status, () =>
-      this.#remote.status(this.#connector?.connected ?? false),
-    ),
-    DaemonRpcMethod.fromContract(contract.kernel.remote.logout, async () => {
-      RpcInvalidParams.invariant(
-        this.contour === "local" && this.#connector != null,
-        "remote: only available in local contour",
+      rpcInvariant(
+        this.contour === "local",
+        "connections.startAuth: OAuth browser callback is only available in local contour",
+        "FORBIDDEN",
       );
-      step("remote/logout");
-      const done = this.#remote.logout();
-      await this.#connector.stop();
-      return { ok: true as const, ...done };
-    }),
-    DaemonRpcMethod.fromContract(contract.kernel.bot.write, (args) => {
-      const dir = this.#botDir(args.scope, args.project);
-      const prior = readBotAuthoring(dir, args.name);
-      writeBotFile(dir, {
-        name: args.name,
-        description: args.description,
-        instructions: args.instructions,
-        recipeScope: args.recipeScope,
-        tools: args.tools,
-        skills: args.skills,
-        keepAlive: args.keepAlive,
+      await loginConnection(connectionId, this.connections, {
+        signal,
+        allowLoopback: this.contour === "local",
+        oauthHolders: this.#oauthHolders,
+        ui: prompt,
+        writeSecrets: (id, secrets) => {
+          assertCurrent();
+          this.secrets.writeConnectionSecrets(id, { ...secrets });
+        },
+        readSecrets: (id) => this.secrets.readConnectionSecrets(id),
+      });
+      assertCurrent();
+      step(`memo-clear: connection=${connectionId}`);
+      await dropConnection(this.doc.root, connectionId);
+      await this.#syncConnectionsToDbAsync();
+      return { authenticated: true };
+    } catch (error) {
+      if (isFlowCancelled(error) || isAbortError(error) || signal.aborted) {
+        throw error instanceof FlowCancelledError ? error : new FlowCancelledError();
+      }
+      if (error instanceof Error && "code" in error) throw error;
+      fail("connections.startAuth", error);
+      throw rpcBadRequest(error instanceof Error ? error.message : "connections.startAuth failed");
+    } finally {
+      if (attempt != null && this.#loginAttempts.get(connectionId) === attempt) {
+        this.#loginAttempts.delete(connectionId);
+      }
+    }
+  }
+
+  async logoutConnection(connectionId: string): Promise<ControlOutputs["connections"]["logout"]> {
+    await this.ready;
+    step(`connections.logout ${connectionId}`);
+    requireConnection(this.connections, connectionId, "connections.logout");
+    logoutMcpHttp(connectionId, {
+      writeSecrets: (id, secrets) => this.secrets.writeConnectionSecrets(id, { ...secrets }),
+    });
+    step(`memo-clear: connection=${connectionId}`);
+    await dropConnection(this.doc.root, connectionId).catch((error: unknown) => fail("connections.logout", error));
+    await this.#syncConnectionsToDbAsync();
+    return { ok: true };
+  }
+
+  async refreshConnectionModels(connectionId: string): Promise<ControlOutputs["connections"]["refreshModels"]> {
+    await this.ready;
+    step(`connections.refreshModels ${connectionId}`);
+    await probeCompletionCatalog(this, this, connectionId);
+    await this.#syncConnectionsToDbAsync();
+    return { probed: true };
+  }
+
+  async refreshAllConnectionModels(): Promise<ControlOutputs["connections"]["refreshAllModels"]> {
+    await this.ready;
+    step("connections.refreshAllModels");
+    const rows = await probeCompletionCatalog(this, this);
+    await this.#syncConnectionsToDbAsync();
+    return { probedIds: rows.map((row) => row.id) };
+  }
+
+  async createGrant(input: ControlInputs["grants"]["create"]): Promise<ControlOutputs["grants"]["create"]> {
+    await this.ready;
+    const result = this.#addGrant({
+      kind: input.kind ?? "grant",
+      scope: input.scope,
+      scopeKey: input.scopeKey,
+      subject: input.subject,
+      ttlMs: input.ttlMs,
+    });
+    if (!result.ok) return result;
+    return { ok: true, grantId: result.row.id, row: result.row };
+  }
+
+  async revokeGrantById(grantId: string): Promise<ControlOutputs["grants"]["revoke"]> {
+    await this.ready;
+    return { revoked: this.revokeGrant(grantId) };
+  }
+
+  async patchPlugin(input: ControlInputs["plugins"]["patch"]): Promise<ControlOutputs["plugins"]["patch"]> {
+    await this.ready;
+    if (this.contour === "server") {
+      rpcInvariant(
+        !SERVER_DISALLOWED_PLUGINS.has(input.plugin),
+        `plugins.patch: plugin ${input.plugin} is not allowed on server contour`,
+        "FORBIDDEN",
+      );
+    }
+    const known = this.doc.root.plugins[input.plugin] != null || Object.hasOwn(this.runtimePlugins, input.plugin);
+    rpcInvariant(known, `plugins.patch: unknown plugin ${input.plugin}`, "NOT_FOUND");
+    this.adjustConfig((config) =>
+      applyPluginSet(config, {
+        name: input.plugin,
+        enabled: input.enabled,
+        foreground: input.foreground,
+      }),
+    );
+    await this.#packPluginHost?.flush();
+    await this.#reconcileOpenProjects();
+    return { ok: true };
+  }
+
+  async invokePluginAction(
+    scope: "global" | "project",
+    projectId: string | undefined,
+    plugin: string,
+    actionName: string,
+    input: Record<string, unknown>,
+  ): Promise<ControlOutputs["plugins"]["invoke"]> {
+    await this.ready;
+    const project = scope === "project" ? await this.#requireProjectDaemon(projectId ?? "") : this.#globalHost;
+    try {
+      const enabled =
+        project?.doc?.root.pluginsConfigured === true
+          ? project.effectiveEnabledPlugins
+          : this.effectiveEnabledPluginNames();
+      const compiledAction = this.catalog.pluginInstall.plugins
+        .get(plugin)
+        ?.definition.actions.find((entry) => entry.name === actionName);
+      const runtimeAction = this.runtimePlugins[plugin]?.actions.find((entry) => entry.name === actionName);
+      const action = compiledAction ?? runtimeAction;
+      if (action !== undefined) {
+        if (!enabled.has(plugin)) {
+          return { ok: false, error: `plugin ${plugin} is not enabled` };
+        }
+        const parsedInput = action.input != null ? action.input.parse(input) : input;
+        const runAction = action.run as ActionFn;
+        const result = await runAction(parsedInput, {
+          sessionId: "",
+          projectId: scope === "project" ? project?.projectId || project?.path || "" : "",
+          workspacePath: scope === "project" ? (project?.path ?? "") : "",
+          scope,
+        });
+        if (result instanceof Refusal) return { ok: false, error: result.message };
+        return { ok: true, value: result };
+      }
+      if (!enabled.has(plugin)) {
+        return { ok: false, error: `plugin ${plugin} is not enabled` };
+      }
+      const value = await this.behavior.callState({
+        plugin,
+        scope,
+        agentId: "",
+        projectId: scope === "project" ? project?.projectId || project?.path || "" : "",
+        method: actionName,
+        args: { ...input },
+      });
+      if (value instanceof Refusal) return { ok: false, error: value.message };
+      return { ok: true, value: toJS(value) };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  async upsertSkill(
+    scope: "home" | "project",
+    projectRef: string | undefined,
+    name: string,
+    body: { readonly description: string; readonly body: string },
+  ): Promise<{ readonly skillId: string }> {
+    await this.ready;
+    if (this.contour === "server") {
+      const validName = validateSkillName(name);
+      const project = scope === "project" ? this.#knownProject(projectRef) : null;
+      if (scope === "project") {
+        rpcInvariant(project != null, "skills.upsert: project not found", "NOT_FOUND");
+      }
+      const canonicalProjectId =
+        project == null ? this.kernelId : (this.getCachedProject(project)?.projectId ?? project);
+      const scmScope = scope === "home" ? "kernel" : "project";
+      const scmScopeId = scope === "home" ? this.kernelId : canonicalProjectId;
+      const source = formatSkillMarkdown(validName, body.description, body.body);
+      await this.writeServerScmRow(scmScope, scmScopeId, "skill", validName, source);
+      this.#syncOpenSessionSkills();
+      return { skillId: this.#scopedScmId(scmScope, scmScopeId, "skill", validName) };
+    }
+    const root = scope === "home" ? this.#skillsHome() : this.#knownProject(projectRef);
+    rpcInvariant(root != null, "skills.upsert: no directory for that scope");
+    writeSkillFile(root, name, body.description, body.body);
+    const validName = validateSkillName(name);
+    const source = formatSkillMarkdown(validName, body.description, body.body);
+    const scmScope = scope === "home" ? "kernel" : "project";
+    const scmScopeId =
+      scope === "home" ? this.kernelId : (this.getCachedProject(root)?.projectId ?? projectScopeId(root));
+    await this.writeServerScmRow(scmScope, scmScopeId, "skill", validName, source, { swallowError: true });
+    this.#syncOpenSessionSkills();
+    return { skillId: this.#scopedScmId(scmScope, scmScopeId, "skill", validName) };
+  }
+
+  async deleteSkill(
+    scope: "home" | "project",
+    projectRef: string | undefined,
+    name: string,
+  ): Promise<{ readonly deleted: boolean }> {
+    await this.ready;
+    const validName = validateSkillName(name);
+    if (this.contour === "server") {
+      const project = scope === "project" ? this.#knownProject(projectRef) : null;
+      if (scope === "project") {
+        rpcInvariant(project != null, "skills.delete: project not found", "NOT_FOUND");
+      }
+      const canonicalProjectId =
+        project == null ? this.kernelId : (this.getCachedProject(project)?.projectId ?? project);
+      const scmScope = scope === "home" ? "kernel" : "project";
+      const scmScopeId = scope === "home" ? this.kernelId : canonicalProjectId;
+      const existed = this.readServerScmRow(scmScope, scmScopeId, "skill", validName) !== undefined;
+      await this.deleteServerScmRow(scmScope, scmScopeId, "skill", validName);
+      this.#syncOpenSessionSkills();
+      return { deleted: existed };
+    }
+    const root = scope === "home" ? this.#skillsHome() : this.#knownProject(projectRef);
+    rpcInvariant(root != null, "skills.delete: no directory for that scope");
+    const scmScope = scope === "home" ? "kernel" : "project";
+    const scmScopeId =
+      scope === "home" ? this.kernelId : (this.getCachedProject(root)?.projectId ?? projectScopeId(root));
+    const existed =
+      this.readServerScmRow(scmScope, scmScopeId, "skill", validName) !== undefined ||
+      listSkillFiles(scope === "project" ? root : null, scope === "home" ? root : skillsHome()).some(
+        (s) => s.name === validName && s.scope === scope,
+      );
+    removeSkillFile(root, validName);
+    await this.deleteServerScmRow(scmScope, scmScopeId, "skill", validName);
+    this.#syncOpenSessionSkills();
+    return { deleted: existed };
+  }
+
+  async upsertBot(
+    scope: "home" | "project",
+    projectRef: string | undefined,
+    name: string,
+    args: ControlInputs["bots"]["upsert"] extends infer U ? Omit<U, "name"> : never,
+  ): Promise<{ readonly botId: string }> {
+    await this.ready;
+    if (this.contour === "server") {
+      const stem = validateBotName(name);
+      const { scmScope, scmScopeId, projectKey } = this.#serverBotScope(scope, projectRef);
+      const existingSource = (
+        this.readServerScmRow(scmScope, scmScopeId, "bot", stem) ??
+        (projectKey !== undefined && projectKey !== scmScopeId
+          ? this.readServerScmRow(scmScope, projectKey, "bot", stem)
+          : undefined)
+      )?.source;
+      const prior = existingSource == null ? null : readBotAuthoringFromSource(stem, existingSource);
+      const markdown = formatBotAuthoringMarkdown({
+        name: stem,
+        description: args.description ?? "",
+        instructions: args.instructions ?? "",
+        recipeScope: args.recipeScope ?? "session",
+        tools: args.tools ?? [],
+        skills: args.skills ?? [],
+        keepAlive: args.keepAlive ?? false,
         invokes: args.invokes ?? prior?.invokes ?? [],
         reasoningEffort: args.reasoningEffort === undefined ? (prior?.reasoningEffort ?? null) : args.reasoningEffort,
         modelPreferences: args.modelPreferences ?? prior?.modelPreferences ?? [],
         behavior: prior?.behavior ?? null,
         mcp: args.mcp ?? prior?.mcp ?? [],
       });
-      return { ok: true as const };
-    }),
-    DaemonRpcMethod.fromContract(contract.kernel.bot.remove, (args) => {
-      removeBotFile(this.#botDir(args.scope, args.project), args.name);
-      return { ok: true as const };
-    }),
-    DaemonRpcMethod.fromContract(contract.kernel.project.pick, async () => {
-      RpcInvalidParams.invariant(
-        this.contour === "local" && !this.isRemoteRequest(),
-        "project/pick: only available locally",
+      await this.writeServerScmRow(scmScope, scmScopeId, "bot", stem, markdown);
+      if (scope === "home") this.#syncHomeBots(true);
+      else if (projectKey !== undefined && this.#projects.has(projectKey)) {
+        this.#projects.get(projectKey).syncBotsFromServer(true);
+      }
+      return { botId: this.#scopedScmId(scmScope, scmScopeId, "bot", stem) };
+    }
+    const stem = validateBotName(name);
+    const dir = this.#botDir(scope, projectRef);
+    const prior = readBotAuthoring(dir, stem);
+    writeBotFile(dir, {
+      name: stem,
+      description: args.description ?? "",
+      instructions: args.instructions ?? "",
+      recipeScope: args.recipeScope ?? "session",
+      tools: args.tools ?? [],
+      skills: args.skills ?? [],
+      keepAlive: args.keepAlive ?? false,
+      invokes: args.invokes ?? prior?.invokes ?? [],
+      reasoningEffort: args.reasoningEffort === undefined ? (prior?.reasoningEffort ?? null) : args.reasoningEffort,
+      modelPreferences: args.modelPreferences ?? prior?.modelPreferences ?? [],
+      behavior: prior?.behavior ?? null,
+      mcp: args.mcp ?? prior?.mcp ?? [],
+    });
+    const projectKey = scope === "project" ? this.#knownProject(projectRef) : null;
+    const scmScope = scope === "home" ? "kernel" : "project";
+    const scmScopeId =
+      scope === "home" ? this.kernelId : (this.getCachedProject(projectKey!)?.projectId ?? projectScopeId(projectKey!));
+    if (scope === "home") this.#syncHomeBots(false);
+    else if (projectKey != null && this.#projects.has(projectKey)) {
+      this.#projects.get(projectKey).syncBotsFromServer(false);
+    }
+    return { botId: this.#scopedScmId(scmScope, scmScopeId, "bot", stem) };
+  }
+
+  async deleteBot(
+    scope: "home" | "project",
+    projectRef: string | undefined,
+    name: string,
+  ): Promise<{ readonly deleted: boolean }> {
+    await this.ready;
+    const stem = validateBotName(name);
+    if (this.contour === "server") {
+      const { scmScope, scmScopeId, projectKey } = this.#serverBotScope(scope, projectRef);
+      const existed =
+        this.readServerScmRow(scmScope, scmScopeId, "bot", stem) !== undefined ||
+        (projectKey !== undefined && this.readServerScmRow(scmScope, projectKey, "bot", stem) !== undefined);
+      await this.deleteServerScmRow(scmScope, scmScopeId, "bot", stem);
+      if (projectKey !== undefined && projectKey !== scmScopeId) {
+        await this.deleteServerScmRow(scmScope, projectKey, "bot", stem);
+      }
+      if (scope === "home") this.#syncHomeBots(true);
+      else if (projectKey !== undefined && this.#projects.has(projectKey)) {
+        this.#projects.get(projectKey).syncBotsFromServer(true);
+      }
+      return { deleted: existed };
+    }
+    const dir = this.#botDir(scope, projectRef);
+    const existed = readBotAuthoring(dir, stem) !== null || existsSync(join(dir, `${stem}.md`));
+    removeBotFile(dir, stem);
+    const projectKey = scope === "project" ? this.#knownProject(projectRef) : null;
+    const scmScope = scope === "home" ? "kernel" : "project";
+    const scmScopeId =
+      scope === "home" ? this.kernelId : (this.getCachedProject(projectKey!)?.projectId ?? projectScopeId(projectKey!));
+    await this.deleteServerScmRow(scmScope, scmScopeId, "bot", stem);
+    return { deleted: existed };
+  }
+
+  async searchMcpRegistry(query: string, limit?: number): Promise<ControlOutputs["registries"]["searchMcp"]> {
+    await this.ready;
+    step("registries.searchMcp");
+    try {
+      return { servers: await searchOfficialRegistry(query, { limit }) };
+    } catch (error) {
+      if (isAbortError(error)) return { servers: [] };
+      fail("registries.searchMcp", error);
+      throw rpcBadRequest(error instanceof Error ? error.message : "The registry didn’t answer.");
+    }
+  }
+
+  remoteStatus(): RemoteStatus {
+    return this.#remote.status(this.#connector?.connected ?? false);
+  }
+
+  async startRemoteLogin(
+    prompt: FlowPromptFn,
+    signal: AbortSignal,
+    machineName?: string,
+  ): Promise<{ readonly email: string; readonly machineId: string }> {
+    await this.ready;
+    rpcInvariant(
+      this.contour === "local" && this.#connector != null,
+      "remote: only available in local contour",
+      "FORBIDDEN",
+    );
+    step("local.remote.startLogin");
+    try {
+      const done = await this.#remote.login(prompt, {
+        signal,
+        ...(machineName === undefined ? {} : { name: machineName }),
+      });
+      this.#connector.start();
+      this.#syncKernelStateToDb();
+      return done;
+    } catch (error) {
+      if (isFlowCancelled(error) || isAbortError(error) || signal.aborted) {
+        throw error instanceof FlowCancelledError ? error : new FlowCancelledError();
+      }
+      fail("local.remote.startLogin", error);
+      throw rpcBadRequest(error instanceof Error ? error.message : "remote login failed");
+    }
+  }
+
+  async logoutRemote(): Promise<{ readonly wasLoggedIn: boolean }> {
+    await this.ready;
+    rpcInvariant(
+      this.contour === "local" && this.#connector != null,
+      "remote: only available in local contour",
+      "FORBIDDEN",
+    );
+    step("local.remote.logout");
+    const done = this.#remote.logout();
+    await this.#connector.stop();
+    this.#syncKernelStateToDb();
+    return done;
+  }
+
+  async reloadAfterPluginMutation(): Promise<void> {
+    await this.ready;
+    this.adjustConfig(() => {});
+    await this.#packPluginHost?.flush();
+    await this.#reconcileOpenProjects();
+    this.#syncKernelStateToDb();
+  }
+
+  async syncLocalScmEntries(
+    scope: "kernel" | "project",
+    scopeId: string,
+    kind: ScmResourceKind,
+    entries: ReadonlyArray<{ readonly name: string; readonly source: string }>,
+  ): Promise<void> {
+    if (this.closed) return;
+    const byName = new Map<string, string>();
+    for (const entry of entries) {
+      byName.set(entry.name, entry.source);
+    }
+    const existingRows = this.listServerScmRows(scope, scopeId, kind);
+    const deleteIds: string[] = [];
+    for (const row of existingRows) {
+      if (!byName.has(row.name)) {
+        deleteIds.push(row.id);
+        this.#scmCache.delete(row.id);
+      }
+    }
+    const upserts: ScmResourceRow[] = [];
+    const now = Date.now();
+    for (const [name, source] of byName) {
+      const id = this.#scopedScmId(scope, scopeId, kind, name);
+      const sha256 = createHash("sha256").update(source).digest("hex");
+      const prev = this.#scmCache.get(id);
+      if (prev !== undefined && prev.sha256 === sha256) continue;
+      const next: ScmResourceRow = {
+        id,
+        kernelId: this.kernelId,
+        scope,
+        scopeId,
+        kind,
+        name,
+        source,
+        sha256,
+        updatedAtMs: now,
+      };
+      this.#scmCache.set(id, next);
+      upserts.push(next);
+    }
+    if (deleteIds.length === 0 && upserts.length === 0) return;
+    await this.#enqueueWrite(
+      `scm-sync:${scope}:${scopeId}:${kind}`,
+      "local scm sync",
+      () =>
+        this.db
+          .batch((tx) => {
+            for (const id of deleteIds) tx.delete("scm_resources", id);
+            if (upserts.length > 0) tx.setMany("scm_resources", upserts);
+          })
+          .then(() => undefined),
+      { swallowError: true },
+    );
+  }
+
+  #syncLocalHomeSkillsScm(): void {
+    if (this.contour !== "local") return;
+    const home = this.#skillsHome();
+    if (home == null) return;
+    const files = listSkillFiles(null, home, this.#reservedSkillCommands());
+    const entries: Array<{ readonly name: string; readonly source: string }> = [];
+    for (const file of files) {
+      if (file.scope !== "home") continue;
+      try {
+        // eslint-disable-next-line security/detect-non-literal-fs-filename
+        const source = fs.readFileSync(file.location, "utf8");
+        entries.push({ name: file.name, source });
+      } catch {
+        /* ignore transiently unreadable skill */
+      }
+    }
+    void this.syncLocalScmEntries("kernel", this.kernelId, "skill", entries);
+  }
+
+  #syncPersistentGrantsToDb(): void {
+    if (this.closed || this.doc == null) return;
+    const rows = this.persistentGrants().map((row) => toStoredGrantRow(this.kernelId, row));
+    const nextIds = new Set(rows.map((row) => row.id));
+    const staleIds = [...this.#syncedPersistentGrantIds].filter((id) => !nextIds.has(id));
+    if (staleIds.length === 0 && rows.length === 0) return;
+    this.#syncedPersistentGrantIds.clear();
+    for (const id of nextIds) this.#syncedPersistentGrantIds.add(id);
+    void this.#enqueueWrite(
+      "meta:persistent_grants",
+      "persistent grants sync",
+      () =>
+        this.db
+          .batch((tx) => {
+            for (const staleId of staleIds) tx.delete("grants", staleId);
+            if (rows.length > 0) tx.setMany("grants", rows);
+          })
+          .then(() => undefined),
+      { swallowError: true },
+    );
+  }
+
+  #buildConnectionRows(): ConnectionRow[] {
+    if (this.doc == null || this.doc.isDestroyed) return [];
+    const now = Date.now();
+    const out: ConnectionRow[] = [];
+    for (const [connectionId, spec] of Object.entries(this.doc.root.connections)) {
+      if (spec == null || isPrivatePluginConnection(connectionId)) continue;
+      const listRow = toListRow(connectionId, spec);
+      out.push(
+        normalizeHarnessRow("connections", {
+          id: rowPairId(this.kernelId, connectionId),
+          kernelId: this.kernelId,
+          connectionId,
+          name: listRow.name,
+          driver: listRow.driver,
+          abilityClaimJson: JSON.stringify(listRow.abilityClaim),
+          enabled: listRow.enabled,
+          status: listRow.status,
+          toolCount: listRow.toolCount,
+          error: listRow.error,
+          settingsJson: JSON.stringify(settingsBag(spec)),
+          modelsJson: JSON.stringify(liveModelsOf(spec)),
+          modelCapabilitiesJson: JSON.stringify(spec.live.modelCapabilities ?? {}),
+          modelsError: typeof spec.live.modelsError === "string" ? spec.live.modelsError : "",
+          updatedAtMs: now,
+        }),
       );
-      const signal = this.requestSignal();
-      let picking = this.#pickingProject;
-      if (picking == null) {
-        const run = Promise.resolve().then(() => this.#pickDirectory(signal));
-        this.#pickingProject = run;
-        picking = run.finally(() => {
-          if (this.#pickingProject === run) this.#pickingProject = null;
-        });
-      }
-      let picked: string | null;
-      try {
-        picked = await picking;
-      } catch (error) {
-        if (isAbortError(error)) return { ok: false as const };
-        RpcInvalidParams.invariant(false, error instanceof Error ? error.message : "project/pick failed");
-      }
-      if (picked == null || picked.trim() === "" || signal.aborted) return { ok: false as const };
-      let resolved: string;
-      try {
-        resolved = realpathSync(picked.trim());
-        RpcInvalidParams.invariant(statSync(resolved).isDirectory(), `project/pick: not a directory: ${picked}`);
-      } catch (error) {
-        if (error instanceof RpcInvalidParams) throw error;
-        RpcInvalidParams.invariant(false, `project/pick: invalid directory: ${picked}`);
-      }
-      const project = this.project(resolved);
-      await project.ready;
-      return { ok: true as const, path: project.path };
-    }),
-    DaemonRpcMethod.fromContract(contract.kernel.project.configure, async (args) => {
-      const rawWorkspace = args.workspacePath.trim();
-      RpcInvalidParams.invariant(rawWorkspace !== "", "project/configure: workspacePath is required");
-      const existingById = args.projectId !== undefined ? this.getCachedProject(args.projectId) : undefined;
-      if (existingById !== undefined) {
-        RpcInvalidParams.invariant(
-          existingById.kernelId === this.kernelId,
-          `project/configure: project ${args.projectId} belongs to another kernel`,
+    }
+    return out;
+  }
+
+  #syncConnectionsToDbAsync(): Promise<void> {
+    if (this.closed || this.doc == null) return Promise.resolve();
+    const rows = this.#buildConnectionRows();
+    const digest = JSON.stringify(rows.map(({ updatedAtMs: _ts, ...rest }) => rest));
+    if (digest === this.#connectionsSyncDigest) {
+      return this.#writeChains.get("meta:connections") ?? Promise.resolve();
+    }
+    this.#connectionsSyncDigest = digest;
+    return this.#enqueueWrite("meta:connections", "connections sync", () =>
+      this.db
+        .batch((tx) => {
+          tx.retainOnly(
+            "connections",
+            { kernelId: this.kernelId },
+            rows.map((row) => row.id),
+          );
+          if (rows.length > 0) tx.setMany("connections", rows);
+        })
+        .then(() => undefined),
+    );
+  }
+
+  #resolveConfiguredWorkspace(rawWorkspace: string, kind: ProjectKind): string {
+    if (kind !== "local") return rawWorkspace;
+    try {
+      rpcInvariant(existsSync(rawWorkspace), `projects: local directory does not exist: ${rawWorkspace}`);
+      const resolvedWorkspace = realpathSync(rawWorkspace);
+      rpcInvariant(statSync(resolvedWorkspace).isDirectory(), `projects: not a directory: ${rawWorkspace}`);
+      return resolvedWorkspace;
+    } catch (error) {
+      if (error instanceof Error && "code" in error) throw error;
+      throw rpcBadRequest(`projects: invalid local directory: ${rawWorkspace}`);
+    }
+  }
+
+  #validateProjectPluginInput(
+    enabledPlugins: readonly string[] | undefined,
+    pluginConfigs: Readonly<Record<string, Readonly<Record<string, unknown>>>> | undefined,
+  ): { readonly validatedConfigs?: Record<string, Record<string, unknown>> } {
+    const disallowedOnServer = (name: string): boolean => SERVER_DISALLOWED_PLUGINS.has(name);
+    const knownServerPlugins = new Set<string>([
+      ...Object.keys(HOST_PLUGINS).filter((name) => !disallowedOnServer(name)),
+      ...[...SYSTEM_PLUGIN_NAMES].filter((name) => !disallowedOnServer(name)),
+      ...Object.keys(this.runtimePlugins),
+      ...Object.keys(this.doc.root.plugins).filter((name) => !disallowedOnServer(name)),
+    ]);
+
+    if (this.contour === "server" && enabledPlugins !== undefined) {
+      for (const name of enabledPlugins) {
+        rpcInvariant(
+          !disallowedOnServer(name) && knownServerPlugins.has(name),
+          `projects: unknown or disallowed plugin ${name} on server contour`,
+          "FORBIDDEN",
         );
       }
-      const existingRow =
-        existingById ??
-        this.listCachedProjects().find((row) => row.workspacePath === rawWorkspace || row.projectId === rawWorkspace);
-      const kind: ProjectKind = args.kind ?? existingRow?.kind ?? (this.contour === "local" ? "local" : "virtual");
+    }
 
-      let resolvedWorkspace: string;
-      if (kind === "local") {
-        try {
-          RpcInvalidParams.invariant(
-            existsSync(rawWorkspace),
-            `project/configure: local directory does not exist: ${rawWorkspace}`,
-          );
-          resolvedWorkspace = realpathSync(rawWorkspace);
-          RpcInvalidParams.invariant(
-            statSync(resolvedWorkspace).isDirectory(),
-            `project/configure: not a directory: ${rawWorkspace}`,
-          );
-        } catch (error) {
-          if (error instanceof RpcInvalidParams) throw error;
-          RpcInvalidParams.invariant(false, `project/configure: invalid local directory: ${rawWorkspace}`);
-        }
-      } else {
-        resolvedWorkspace = rawWorkspace;
-      }
-
-      const knownServerPlugins = new Set<string>([
-        ...Object.keys(HOST_PLUGINS),
-        ...TOGGLEABLE_HOST_PLUGINS,
-        LOCAL_ENV_PLUGIN_NAME,
-        ...SYSTEM_PLUGIN_NAMES,
-        ...Object.keys(this.runtimePlugins),
-        ...Object.keys(this.doc.root.plugins),
-      ]);
-
-      if (this.contour === "server" && args.enabledPlugins !== undefined) {
-        for (const name of args.enabledPlugins) {
-          RpcInvalidParams.invariant(
-            knownServerPlugins.has(name),
-            `project/configure: unknown or disallowed plugin ${name} on server contour`,
+    let validatedConfigs: Record<string, Record<string, unknown>> | undefined;
+    if (pluginConfigs !== undefined) {
+      validatedConfigs = {};
+      for (const [pluginName, rawCfg] of Object.entries(pluginConfigs)) {
+        if (this.contour === "server") {
+          rpcInvariant(
+            !disallowedOnServer(pluginName),
+            `projects: unknown or disallowed plugin config ${pluginName} on server contour`,
+            "FORBIDDEN",
           );
         }
-      }
-
-      let validatedConfigs: Record<string, Record<string, unknown>> | undefined;
-      if (args.pluginConfigs !== undefined) {
-        validatedConfigs = {};
-        for (const [pluginName, rawCfg] of Object.entries(args.pluginConfigs)) {
-          const plugin =
-            pluginName === LOCAL_ENV_PLUGIN_NAME
-              ? HOST_PLUGINS[TOOLKIT_PLUGIN_NAME]
-              : (this.runtimePlugins[pluginName] ?? HOST_PLUGINS[pluginName]);
-          if (this.contour === "server" && plugin == null && !knownServerPlugins.has(pluginName)) {
-            RpcInvalidParams.invariant(false, `project/configure: unknown plugin config ${pluginName}`);
-          }
-          if (plugin?.projectConfigSchema !== undefined) {
-            const parsed = plugin.projectConfigSchema.safeParse(rawCfg);
-            RpcInvalidParams.invariant(
-              parsed.success,
-              `project/configure: invalid config for ${pluginName}: ${
-                parsed.success ? "" : parsed.error.issues.map((issue) => issue.message).join("; ")
-              }`,
-            );
-            validatedConfigs[pluginName] = parsed.data as Record<string, unknown>;
-          } else {
-            validatedConfigs[pluginName] = { ...rawCfg };
-          }
+        const plugin = this.runtimePlugins[pluginName] ?? HOST_PLUGINS[pluginName];
+        if (this.contour === "server" && plugin == null && !knownServerPlugins.has(pluginName)) {
+          throw rpcBadRequest(`projects: unknown plugin config ${pluginName}`);
         }
-      }
-
-      this.#pendingProjectKinds.set(resolvedWorkspace, kind);
-      let project: ProjectDaemon;
-      try {
-        project = this.project(resolvedWorkspace);
-        await project.ready;
-      } finally {
-        this.#pendingProjectKinds.delete(resolvedWorkspace);
-      }
-
-      const projectId =
-        args.projectId?.trim() || existingRow?.projectId || project.projectId || projectScopeId(project.path);
-      const title = args.title ?? project.title ?? "";
-      const pluginsConfigured = args.enabledPlugins !== undefined ? true : project.root.pluginsConfigured;
-      const enabledPlugins =
-        args.enabledPlugins !== undefined ? [...args.enabledPlugins] : [...project.root.enabledPlugins];
-      const existingConfigs: Record<string, Record<string, unknown>> = {};
-      for (const [k, raw] of Object.entries(project.root.pluginConfigs)) {
-        try {
-          const parsed: unknown = JSON.parse(raw);
-          if (parsed != null && typeof parsed === "object" && !Array.isArray(parsed)) {
-            existingConfigs[k] = { ...(parsed as Record<string, unknown>) };
-          }
-        } catch {
-          // Ignore malformed persisted plugin config JSON when merging.
-        }
-      }
-      const nextPluginConfigs = validatedConfigs ?? existingConfigs;
-
-      if (pluginsConfigured) {
-        for (const pluginName of expandPluginNames(enabledPlugins)) {
-          const plugin = this.runtimePlugins[pluginName] ?? HOST_PLUGINS[pluginName];
-          if (plugin?.projectConfigSchema === undefined) continue;
-          const rawForPlugin =
-            nextPluginConfigs[pluginName] ??
-            (pluginName === TOOLKIT_PLUGIN_NAME || pluginName === SHELL_PLUGIN_NAME
-              ? nextPluginConfigs[LOCAL_ENV_PLUGIN_NAME]
-              : undefined) ??
-            {};
-          const parsed = plugin.projectConfigSchema.safeParse(rawForPlugin);
-          RpcInvalidParams.invariant(
+        if (plugin?.projectConfigSchema !== undefined) {
+          const parsed = plugin.projectConfigSchema.safeParse(rawCfg);
+          rpcInvariant(
             parsed.success,
-            `project/configure: missing or invalid config for enabled plugin ${pluginName}: ${
+            `projects: invalid config for ${pluginName}: ${
               parsed.success ? "" : parsed.error.issues.map((issue) => issue.message).join("; ")
             }`,
           );
+          validatedConfigs[pluginName] = parsed.data as Record<string, unknown>;
+        } else {
+          validatedConfigs[pluginName] = { ...rawCfg };
         }
       }
+    }
+    return { validatedConfigs };
+  }
 
-      await project.applyConfiguration({
-        projectId,
-        kind,
-        title,
-        pluginsConfigured,
-        enabledPlugins,
-        pluginConfigs: nextPluginConfigs,
-      });
+  #readExistingPluginConfigs(project: ProjectDaemon): Record<string, Record<string, unknown>> {
+    const existingConfigs: Record<string, Record<string, unknown>> = {};
+    for (const [k, raw] of Object.entries(project.root.pluginConfigs)) {
+      try {
+        const parsed: unknown = JSON.parse(raw);
+        if (parsed != null && typeof parsed === "object" && !Array.isArray(parsed)) {
+          existingConfigs[k] = { ...(parsed as Record<string, unknown>) };
+        }
+      } catch {
+        // Ignore malformed persisted plugin config JSON when merging.
+      }
+    }
+    return existingConfigs;
+  }
 
-      return {
-        projectId,
-        workspacePath: project.path,
-        kind,
-        title,
-        enabledPlugins: [...project.effectiveEnabledPlugins],
-        pluginConfigs: nextPluginConfigs,
-      };
-    }),
-  ];
+  #assertEnabledProjectPluginConfigs(
+    pluginsConfigured: boolean,
+    enabledPlugins: readonly string[],
+    pluginConfigs: Readonly<Record<string, Readonly<Record<string, unknown>>>>,
+  ): void {
+    if (!pluginsConfigured) return;
+    for (const pluginName of enabledPlugins) {
+      const plugin = this.runtimePlugins[pluginName] ?? HOST_PLUGINS[pluginName];
+      if (plugin?.projectConfigSchema === undefined) continue;
+      const rawForPlugin = pluginConfigs[pluginName] ?? {};
+      const parsed = plugin.projectConfigSchema.safeParse(rawForPlugin);
+      rpcInvariant(
+        parsed.success,
+        `projects: missing or invalid config for enabled plugin ${pluginName}: ${
+          parsed.success ? "" : parsed.error.issues.map((issue) => issue.message).join("; ")
+        }`,
+      );
+    }
+  }
+
+  async #requireProjectDaemon(projectRef: string): Promise<ProjectDaemon> {
+    const key = this.resolveProjectKey(projectRef);
+    rpcInvariant(key !== undefined, `unknown project ${projectRef}`, "NOT_FOUND");
+    const cached = this.getCachedProject(key);
+    rpcInvariant(
+      cached === undefined || cached.kernelId === this.kernelId,
+      `unknown project ${projectRef}`,
+      "NOT_FOUND",
+    );
+    const project = this.project(key);
+    await project.ready;
+    return project;
+  }
 
   constructor(root: string, registry?: DriverRegistry);
   constructor(options: KernelDaemonOptions);
@@ -951,25 +1727,73 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
     this.contour = contour;
     this.kernelId = kernelId;
     this.root = resolvedRoot;
+    this.projectResources =
+      contour === "server"
+        ? new DbProjectResources((scope, scopeId, kind) => this.listServerScmRows(scope, scopeId, kind))
+        : new LocalProjectResources();
     this.runtimePlugins = options.runtimePlugins ?? {};
+    if (contour === "server") {
+      for (const name of Object.keys(this.runtimePlugins)) {
+        if (SERVER_DISALLOWED_PLUGINS.has(name)) {
+          throw new Error(`KernelDaemon(server): plugin ${name} is not allowed on server contour`);
+        }
+      }
+    }
+    this.pluginCache = options.pluginCache ?? new PluginArtifactCache();
     this.#bundledPlugins = options.bundledPlugins;
+    this.managedAuthSetJson = serializeManagedAuthLayer("set", options.managedAuthorization?.set);
+    this.managedAuthRequireJson = serializeManagedAuthLayer("require", options.managedAuthorization?.require);
+    const rawAllowedModes = options.managedAuthorization?.allowedPermissionModes;
+    if (rawAllowedModes !== undefined) {
+      const parsedModes = parseAllowedPermissionModes(JSON.stringify(rawAllowedModes));
+      if (parsedModes === null) {
+        throw new Error(
+          "KernelDaemon: managedAuthorization.allowedPermissionModes must be a non-empty array of valid permission modes",
+        );
+      }
+      this.allowedPermissionModes = parsedModes;
+      this.allowedPermissionModesJson = JSON.stringify(parsedModes);
+    } else {
+      this.allowedPermissionModes = undefined;
+      this.allowedPermissionModesJson = "";
+    }
+    this.allowedGrantScopes = options.managedAuthorization?.allowedGrantScopes;
+    this.clientPolicy = options.clientPolicy;
+    this.describeToolCall = options.describeToolCall;
+    this.#egressPolicy =
+      contour === "server"
+        ? {
+            blockPrivateNetwork: true,
+            ...(options.egressAllowlist === undefined ? {} : { allowlist: options.egressAllowlist }),
+          }
+        : undefined;
     if (contour === "local") {
-      mkdirSync(this.root, { recursive: true });
+      mkdirSync(this.root, { recursive: true, mode: 0o700 });
     }
     this.db =
       options.db ?? (contour === "server" ? new MemoryKvStore() : new SqliteKvStore(join(this.root, "harness.db")));
     this.#ownsDb = options.ownsDb ?? options.db === undefined;
     this.laneHub = options.laneHub ?? new CommitDiffShapeSource(this.db, { defaultKernelId: this.kernelId });
     this.#ownsLaneHub = options.ownsLaneHub ?? options.laneHub === undefined;
-    this.secrets = options.secrets ?? (contour === "server" ? new MemorySecretsVault() : new FsSecretsVault(this.root));
+    const innerSecrets =
+      options.secrets ?? (contour === "server" ? new MemorySecretsVault() : new FsSecretsVault(this.root));
+    this.secrets = new PrivateOverlaySecretsVault(innerSecrets);
     this.#ownsSecrets = options.ownsSecrets ?? options.secrets === undefined;
     const bucket = options.blobBucket ?? (contour === "server" ? new MemoryBlobBucket() : new FsBlobBucket(this.root));
     this.blobs = new BlobStore(bucket, {
       ownsBucket: options.ownsBlobs ?? options.blobBucket === undefined,
     });
     this.#ownsBlobs = true;
-    this.visuals = options.visuals ?? (contour === "server" ? new MemoryVisualStore() : new FsVisualStore(this.root));
+    this.visuals =
+      options.visuals ??
+      (contour === "server"
+        ? new BlobBackedVisualStore({
+            blobs: this.blobs,
+            recordSessionBlob: (sessionId, sha256, byteSize) => this.recordSessionBlob(sessionId, sha256, byteSize),
+          })
+        : new FsVisualStore(this.root));
     this.#ownsVisuals = options.ownsVisuals ?? options.visuals === undefined;
+    this.imageProcessor = options.imageProcessor ?? defaultSharpImageProcessor;
     const dbStateStore =
       contour === "server"
         ? new DbStateStore({
@@ -1003,38 +1827,85 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
         write: (id, secrets) => this.secrets.writeConnectionSecrets(id, { ...secrets }),
       },
     });
-    if (contour === "local") {
-      this.#connector = new RemoteConnector({
-        access: this.#remote,
-        sockPath: daemonSocketPath(realpathOrSelf(this.root)),
-        http: {
-          staticDir: process.env[WEB_STATIC_DIR_ENV],
-          fileRoots: () => Object.keys(this.doc.root.projects),
-        },
-      });
-      if (options.visuals === undefined) {
-        bindVisualStore(this.root);
-      }
-      if (options.blobBucket === undefined) {
-        bindBlobBucket(bucket);
-      }
-    }
-    const effectiveRegistry = options.registry ?? registry ?? openDriverRegistry(PRODUCT_PROVIDERS);
+    this.#extraRpcPlanes = options.extraRpcPlanes;
+    this.#onShutdown = options.onShutdown;
+    this.#connector =
+      contour === "local"
+        ? new RemoteConnector({
+            access: this.#remote,
+            sockPath: daemonSocketPath(realpathOrSelf(this.root)),
+            ...(options.remoteDaemonToken !== undefined ? { localToken: options.remoteDaemonToken } : {}),
+            http: {
+              staticDir: process.env[WEB_STATIC_DIR_ENV],
+              fileRoots: () => Object.keys(this.doc.root.projects),
+              handleRpc: async (request) => {
+                const response = await this.handleRpcRequest(request, {
+                  requestId: randomUUID(),
+                  contour: "local",
+                  remote: true,
+                  principal: { tenantId: "local", kernelId: this.kernelId, role: "operator" },
+                });
+                return (
+                  response ??
+                  new Response(JSON.stringify({ error: "not found" }), {
+                    status: 404,
+                    headers: { "content-type": "application/json; charset=utf-8" },
+                  })
+                );
+              },
+              handleAsset: (request) => this.handleAssetRequest(request),
+            },
+          })
+        : null;
+    const effectiveRegistry = options.registry ?? registry ?? openDriverRegistry(providersForContour(contour));
     this.runtime = new ProductionRuntime({
       registry: effectiveRegistry,
       catalog: this.catalog,
+      ...(this.#egressPolicy === undefined ? {} : { egressPolicy: this.#egressPolicy }),
+      ...(options.nativeMcpToolConnection !== undefined
+        ? { nativeMcpToolConnection: options.nativeMcpToolConnection }
+        : {}),
+      ...(options.nativeMcpToolConnections !== undefined
+        ? { nativeMcpToolConnections: options.nativeMcpToolConnections }
+        : {}),
     });
     // A failed boot must not keep the watchers and autoruns it already built.
-    this.ready = this.#boot().catch((error: unknown) => {
+    this.ready = runWithPluginArtifactCache(this.pluginCache, () =>
+      runWithEgressPolicy(this.#egressPolicy, () => this.#boot()),
+    ).catch((error: unknown) => {
       this[Symbol.dispose]();
       throw error;
     });
   }
 
-  runInStoreContext<T>(fn: () => T): T {
-    return runWithBlobWriter(this.blobs.write, () =>
-      runWithBlobReader(this.blobs.readBytes, () =>
-        runWithVisualReader((sessionId, id) => this.visuals.read(sessionId, id), fn),
+  #effectiveEgressPolicy(): EgressPolicy | undefined {
+    const outer = currentEgressPolicy();
+    if (this.#egressPolicy === undefined) return outer;
+    if (this.#egressPolicy.allowlist !== undefined) return this.#egressPolicy;
+    if (outer?.allowlist !== undefined) {
+      return { ...this.#egressPolicy, allowlist: outer.allowlist };
+    }
+    return this.#egressPolicy;
+  }
+
+  readonly runInContext = <T>(fn: () => T): T => this.runInStoreContext(fn);
+
+  runInStoreContext<T>(fn: () => T, sessionId?: string): T {
+    const writeBlob =
+      sessionId === undefined
+        ? this.blobs.write
+        : (bytes: Uint8Array, mime: string) => {
+            const ref = this.blobs.write(bytes, mime);
+            this.recordSessionBlob(sessionId, ref.sha256, bytes.byteLength);
+            return ref;
+          };
+    return runWithEgressPolicy(this.#effectiveEgressPolicy(), () =>
+      runWithPluginArtifactCache(this.pluginCache, () =>
+        runWithBlobWriter(writeBlob, () =>
+          runWithBlobReader(this.blobs.readBytes, () =>
+            runWithVisualReader((sid, id) => this.visuals.read(sid, id), fn),
+          ),
+        ),
       ),
     );
   }
@@ -1042,20 +1913,31 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
   /** Dispose can land at any await; each one bails rather than build on a closed kernel. */
   async #boot(): Promise<void> {
     await this.secrets.warm?.();
-    if (this.#closed) return;
+    if (this.closed) return;
     await this.#dbStateStore?.warm();
-    if (this.#closed) return;
-    const [kernelState, projects, scmResources, sessions, sessionNodeKeys, scopeNodeKeys, preloadedKernelNodes] =
-      await Promise.all([
-        this.db.get("kernel_state", this.kernelId),
-        this.db.scan("projects", { where: { kernelId: this.kernelId } }),
-        this.db.scan("scm_resources", { where: { kernelId: this.kernelId } }),
-        this.db.scan("sessions", { where: { kernelId: this.kernelId } }),
-        this.db.keys("session_nodes", { kernelId: this.kernelId }),
-        this.db.keys("scope_nodes", { kernelId: this.kernelId }),
-        loadScopeNodesFromKv(this.db, KERNEL_SCOPE_ID, this.kernelId),
-      ]);
-    if (this.#closed) return;
+    if (this.closed) return;
+    const [
+      kernelState,
+      projects,
+      scmResources,
+      sessions,
+      sessionNodeKeys,
+      scopeNodeKeys,
+      persistentGrants,
+      pendingApprovals,
+      preloadedKernelNodes,
+    ] = await Promise.all([
+      this.db.get("kernel_state", this.kernelId),
+      this.db.scan("projects", { where: { kernelId: this.kernelId } }),
+      this.db.scan("scm_resources", { where: { kernelId: this.kernelId } }),
+      this.db.scan("sessions", { where: { kernelId: this.kernelId } }),
+      this.db.keys("session_nodes", { kernelId: this.kernelId }),
+      this.db.keys("scope_nodes", { kernelId: this.kernelId }),
+      this.db.scan("grants", { where: { kernelId: this.kernelId } }),
+      this.db.scan("pending_approvals", { where: { kernelId: this.kernelId } }),
+      loadScopeNodesFromKv(this.db, KERNEL_SCOPE_ID, this.kernelId),
+    ]);
+    if (this.closed) return;
     this.#kernelStateCache = kernelState;
     for (const row of projects) {
       this.#projectsCache.set(row.projectId, row);
@@ -1066,6 +1948,19 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
     for (const row of sessions) {
       this.#sessionsCache.set(row.sessionId, row);
       this.#storedSessionIds.add(row.sessionId);
+    }
+    for (const row of persistentGrants) {
+      if (row.sessionId === null) {
+        this.#syncedPersistentGrantIds.add(row.id);
+      }
+    }
+    for (const row of pendingApprovals) {
+      let map = this.#approvalCreatedAt.get(row.sessionId);
+      if (map === undefined) {
+        map = new Map();
+        this.#approvalCreatedAt.set(row.sessionId, map);
+      }
+      map.set(row.approvalId, row.createdAtMs);
     }
     for (const key of sessionNodeKeys) {
       const pair = splitRowPairId(key);
@@ -1085,14 +1980,19 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
       }
     }
     this.doc = this.#hydrateKernel(preloadedKernelNodes);
-    if (this.#closed) return;
+    if (this.closed) return;
+    runInAction(() => {
+      const clamped = this.clampPermissionMode(this.doc.root.defaultPermissionMode);
+      if (this.doc.root.defaultPermissionMode !== clamped) {
+        this.doc.root.defaultPermissionMode = clamped;
+      }
+    });
     const kernel = this.doc;
     this.runtime.bind(kernel.root, this.contour === "local" ? { moduleRoot: this.root } : undefined);
     this.#room = new PresenceRoom(kernel.awareness);
     if (this.contour === "local") {
       await mkdir(this.root, { recursive: true });
-      if (this.#closed) return;
-      this.#bootHomeBots();
+      if (this.closed) return;
       await createOnly(() =>
         fs.writeJson(join(this.root, "package.json"), KERNEL_PACKAGE, {
           spaces: 2,
@@ -1159,18 +2059,22 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
       }
       this.#syncServerReflection();
     }
-    if (this.#closed) return;
+    if (this.closed) return;
     projectHostPluginSpecs(kernel.root);
-    for (const [name, plugin] of Object.entries(this.runtimePlugins)) {
-      projectPluginSpec(kernel.root, name, plugin.tools);
-    }
-    this.projections.install(HOST_PLUGINS);
-    this.projections.install(this.runtimePlugins);
+    this.projections.install({ ...HOST_PLUGINS, ...this.runtimePlugins });
     this.#packPluginHost = new PackPluginCatalogHost({
       catalog: this.catalog,
       kernelRoot: this.root,
       kernel: kernel.root,
+      projections: this.projections,
+      runtimePlugins: this.runtimePlugins,
+      allowDynamicImport: this.contour === "local",
       onError: (pluginName, error) => fail(`pack plugin ${pluginName}`, error),
+      onProblems: (problems) => {
+        runInAction(() => {
+          this.#applyPluginProblems(this.#pluginPackProblem, problems);
+        });
+      },
     });
     this.#disposePackPluginWatch = autorun(() => {
       const rows: PackPluginRow[] = [];
@@ -1182,13 +2086,16 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
           modules: [...spec.modules],
         });
       }
-      void this.#packPluginHost?.sync(rows);
+      void runWithPluginArtifactCache(this.pluginCache, () => this.#packPluginHost?.sync(rows));
     });
     this.#disposeLookedAt = internLookedAt(this, this);
     let initialAbi: Promise<void> = Promise.resolve();
     this.#disposePluginBots = autorun(() => {
-      this.#syncPluginBots();
-      initialAbi = this.#syncPluginAbi();
+      void this.catalog.compiledRecipes;
+      runWithPluginArtifactCache(this.pluginCache, () => {
+        this.#syncPluginBots();
+        initialAbi = this.#syncPluginAbi();
+      });
     });
     let initialRevisions: Promise<void> = Promise.resolve();
     this.#disposeBotRevisions = reaction(
@@ -1197,9 +2104,9 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
         const enabled = new Set(keys);
         const packages = this.behavior.packages().filter((plugin) => enabled.has(`${plugin.name}\0${plugin.root}`));
         const epoch = ++this.#botRevisionEpoch;
-        initialRevisions = botRevisions(packages)
+        initialRevisions = runWithPluginArtifactCache(this.pluginCache, () => botRevisions(packages))
           .then((revisions) => {
-            if (this.#closed || epoch !== this.#botRevisionEpoch) return;
+            if (this.closed || epoch !== this.#botRevisionEpoch) return;
             runInAction(() => {
               this.catalog.botRevisions = revisions;
             });
@@ -1211,23 +2118,52 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
     );
     if (this.contour === "local") {
       this.#reflector = new KernelReflector(this.root, kernel.root, this.runtime.registry, () => {
-        this.#syncHostAndRuntimePlugins();
-        void this.#reconcileOpenProjects().catch((error: unknown) => fail("plugin reflect reconcile", error));
+        runWithPluginArtifactCache(this.pluginCache, () => {
+          this.#syncHostAndRuntimePlugins();
+          void this.#reconcileOpenProjects().catch((error: unknown) => fail("plugin reflect reconcile", error));
+        });
       });
-      await Promise.all([this.#reflector.ready, initialAbi, initialRevisions]);
-      if (this.#closed) return;
+      await this.#reflector.ready;
+      if (this.closed) return;
+      await Promise.all([initialAbi, initialRevisions, this.#packPluginHost.flush()]);
+      if (this.closed) return;
       this.#syncHostAndRuntimePlugins();
+      this.#bootHomeBots();
       warmCompletionCatalog(this, this);
       this.#homeWatcher = new BotsWatcher(defaultBotsHome(this.root), () => this.#syncHomeBots(true));
     } else {
-      await Promise.all([initialAbi, initialRevisions]);
-      if (this.#closed) return;
+      await Promise.all([initialAbi, initialRevisions, this.#packPluginHost.flush()]);
+      if (this.closed) return;
       this.#syncHostAndRuntimePlugins();
+      this.#syncHomeBots(false);
       warmCompletionCatalog(this, this);
     }
+    this.#syncLocalHomeSkillsScm();
+    await this.#syncConnectionsToDbAsync();
+    this.#syncPersistentGrantsToDb();
+    this.#disposeConnectionSync = autorun(() => {
+      // Touch reactive connection & live catalog fields so Electric `connections` tracks updates.
+      const entries = Object.entries(this.doc.root.connections);
+      for (const [, spec] of entries) {
+        if (spec == null) continue;
+        void spec.name;
+        void spec.driver.name;
+        void spec.readyState;
+        void spec.issue;
+        void spec.error;
+        void spec.configuration;
+        void spec.live.tools;
+        void spec.live.models;
+        void spec.live.modelCapabilities;
+        void spec.live.modelsError;
+      }
+      if (!this.closed) {
+        void this.#syncConnectionsToDbAsync().catch((error: unknown) => fail("connections sync", error));
+      }
+    });
     this.#globalHost = new ProjectDaemon(this, this.root, true);
     await this.#globalHost.ready;
-    if (this.#closed) return;
+    if (this.closed) return;
     const storedWorkspaces = new Set<string>(Object.keys(kernel.root.projects));
     const projectKindsByWorkspace = new Map<string, ProjectKind>();
     for (const row of this.listCachedProjects()) {
@@ -1240,10 +2176,10 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
       storedWorkspaces.add(workspace);
     }
     for (const workspace of storedWorkspaces) {
-      if (this.#closed) return;
+      if (this.closed) return;
       if (workspace === "" || workspace === this.#globalHost.path) continue;
       const storedKind = projectKindsByWorkspace.get(workspace);
-      const mustExistOnDisk = storedKind === "local" || (storedKind === undefined && this.contour === "local");
+      const mustExistOnDisk = this.contour === "local" && (storedKind === "local" || storedKind === undefined);
       if (mustExistOnDisk && !existsSync(workspace)) continue;
       // One unloadable project is that project's failure, not the kernel's.
       await this.project(workspace).ready.catch((error: unknown) => fail(`project ${workspace}`, error));
@@ -1289,11 +2225,6 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
             delete kernel.root.agentCalls[callId];
           }
         }
-        for (const [tabKey, id] of Object.entries(kernel.root.termContinue)) {
-          if (prunedSessions.has(id)) {
-            delete kernel.root.termContinue[tabKey];
-          }
-        }
       }
     });
     if (prunedSessions.size > 0) {
@@ -1304,11 +2235,11 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
     }
     for (const [id, glance] of Object.entries(kernel.root.sessions)) {
       if (glance?.resident !== true) continue;
-      if (this.#closed) break;
+      if (this.closed) break;
       await this.attachSession(id).catch((error: unknown) => fail(`resident ${id}`, error));
     }
     // An attach in flight when dispose ran may have registered a daemon after it.
-    if (!this.#closed) {
+    if (!this.closed) {
       this.#activate();
       if (this.contour === "local" && remoteLoggedIn(this.secrets)) this.#connector?.start();
       if (this.#drains.size > 0) {
@@ -1336,21 +2267,36 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
   #bootHomeBots(): void {
     const home = defaultBotsHome(this.root);
     mkdirSync(home, { recursive: true });
-    for (const bot of NAMED_AGENT_BOTS) {
-      try {
-        writeFileSync(join(home, `${bot.name}.md`), formatBotMarkdown(bot), {
-          flag: "wx",
-        });
-      } catch (error) {
-        if (error instanceof Error && "code" in error && error.code === "EEXIST") continue;
-        throw error;
+    for (const record of this.catalog.pluginInstall.plugins.values()) {
+      if (!SYSTEM_BOT_PLUGIN_NAMES.has(record.pluginName)) continue;
+      for (const bot of record.definition.bots) {
+        try {
+          writeFileSync(join(home, `${bot.name}.md`), formatBotMarkdown(bot), {
+            flag: "wx",
+          });
+        } catch (error) {
+          if (error instanceof Error && "code" in error && error.code === "EEXIST") continue;
+          throw error;
+        }
       }
     }
     this.#syncHomeBots(false);
   }
 
   #syncHomeBots(notice: boolean): void {
-    const { recipes, faces, snap } = overlayBotDir(defaultBotsHome(this.root), this.catalog.compiledRecipes);
+    const sources = this.contour === "server" ? this.listServerBotSources("kernel", this.kernelId) : [];
+    const { recipes, faces, snap } =
+      this.contour === "server"
+        ? overlayBotSources(sources, this.catalog.compiledRecipes)
+        : overlayBotDir(defaultBotsHome(this.root), this.catalog.compiledRecipes);
+    if (this.contour === "local") {
+      void this.syncLocalScmEntries(
+        "kernel",
+        this.kernelId,
+        "bot",
+        [...snap].map(([stem, source]) => ({ name: stem, source })),
+      );
+    }
     projectBotSpecs(this.doc.root, faces);
     try {
       this.catalog.replaceRecipes(recipes);
@@ -1400,36 +2346,20 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
   async #loadPluginAbi(): Promise<void> {
     const epoch = ++this.#abiEpoch;
     const problems: PluginProblems = new Map();
-    const loaded = await pluginAbiCatalog(this.behavior.packages(), this.behavior, problems);
-    if (this.#closed || epoch !== this.#abiEpoch) return;
-    const fresh = new Map(loaded.map((row) => [row.plugin, row.entries]));
+    const loaded = await runWithPluginArtifactCache(this.pluginCache, () =>
+      pluginAbiCatalog(this.behavior.packages(), this.behavior, problems),
+    );
+    if (this.closed || epoch !== this.#abiEpoch) return;
     const plugins = new Set(this.behavior.packages().map((plugin) => plugin.name));
     runInAction(() => {
-      const kept: typeof this.catalog.packEntries = [];
-      const dropped = new Set<string>();
-      for (const entry of this.catalog.packEntries) {
-        if (entry.source.kind !== "pack") {
-          kept.push(entry);
-          continue;
+      for (const existingName of [...this.#lastAbiEntriesByPlugin.keys()]) {
+        if (!plugins.has(existingName)) {
+          this.#lastAbiEntriesByPlugin.delete(existingName);
+          this.doc.root.replacePluginTools(existingName, []);
         }
-        const name = entry.source.pluginName;
-        if (
-          HOST_PACK_PLUGINS.has(name) ||
-          Object.hasOwn(this.runtimePlugins, name) ||
-          (plugins.has(name) && !fresh.has(name))
-        ) {
-          kept.push(entry);
-          continue;
-        }
-        if (!plugins.has(name)) dropped.add(name);
       }
-      const next = [...kept];
       for (const row of loaded) {
-        for (const entry of row.entries) {
-          const at = next.findIndex((prior) => prior.wireName === entry.wireName);
-          if (at === -1) next.push(entry);
-          else next[at] = entry;
-        }
+        this.#lastAbiEntriesByPlugin.set(row.plugin, row.entries);
         this.doc.root.replacePluginTools(
           row.plugin,
           row.entries.map((entry) => ({
@@ -1440,8 +2370,7 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
           })),
         );
       }
-      for (const name of dropped) this.doc.root.replacePluginTools(name, []);
-      this.catalog.packEntries = next;
+      this.catalog.replaceAbiPack([...this.#lastAbiEntriesByPlugin.values()].flat());
       this.#applyPluginProblems(this.#pluginAbiProblem, problems);
     });
     const text = [...problems].map(([plugin, list]) => `${plugin}: ${list.join("; ")}`).join("; ");
@@ -1450,7 +2379,30 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
 
   #syncPluginBots(): void {
     const problems: PluginProblems = new Map();
-    const bots = pluginBotRecipes(this.behavior.packages(), problems);
+    const packages = this.behavior.packages();
+    const slotOwners = new Map<string, string[]>();
+    for (const pkg of packages) {
+      try {
+        const manifest = pluginManifestSchema.safeParse(
+          JSON.parse(readPluginText(join(pkg.root, "plugin.json"), pkg.immutable)),
+        );
+        if (manifest.success) {
+          for (const slot of manifest.data.extensions["tools.inhuman"].exclusiveSlots) {
+            const list = slotOwners.get(slot);
+            if (list === undefined) slotOwners.set(slot, [pkg.name]);
+            else list.push(pkg.name);
+          }
+        }
+      } catch {
+        /* invalid plugin.json is already reported by resolvePackageSurface */
+      }
+    }
+    for (const [slot, owners] of slotOwners) {
+      if (owners.length <= 1) continue;
+      const msg = `exclusive slot "${slot}" claimed by both ${owners.map((o) => `"${o}"`).join(" and ")}`;
+      for (const owner of owners) reportProblem(problems, owner, msg);
+    }
+    const bots = runWithPluginArtifactCache(this.pluginCache, () => pluginBotRecipes(packages, problems));
     for (const name of this.catalog.replaceSurfaceRecipes(bots.map((row) => row.recipe))) {
       const owner = bots.find((row) => row.recipe.spec.name === name)?.plugin ?? "";
       reportProblem(problems, owner, `bot ${name} is shadowed by a recipe of the same name`);
@@ -1458,14 +2410,19 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
     runInAction(() => {
       this.#applyPluginProblems(this.#pluginBotProblem, problems);
     });
+    this.#syncOpenSessionSkills();
     const text = [...problems].map(([plugin, list]) => `${plugin}: ${list.join("; ")}`).join("; ");
     if (text === this.#pluginBotErrors) return;
     this.#pluginBotErrors = text;
     if (text !== "") fail("plugin bots", text);
   }
 
-  /** One channel writes its sentence, including null, then both are merged onto the plugin. */
-  #applyPluginProblems(channel: Map<string, string>, problems: PluginProblems): void {
+  async flushPackPlugins(): Promise<void> {
+    await this.#packPluginHost?.flush();
+  }
+
+  /** Each channel writes its own sentence, including null; all channels merge onto `plugin.problem`. */
+  #applyPluginProblems(channel: Map<string, string>, problems: ReadonlyMap<string, readonly string[]>): void {
     for (const plugin of Object.values(this.doc.root.plugins)) {
       const joined = (problems.get(plugin.pluginName) ?? []).join("; ");
       if (joined === "") channel.delete(plugin.pluginName);
@@ -1476,18 +2433,20 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
   }
 
   #mergedPluginProblem(pluginName: string): string | null {
-    const bot = this.#pluginBotProblem.get(pluginName);
-    const abi = this.#pluginAbiProblem.get(pluginName);
-    if (bot != null && abi != null) return `${bot}; ${abi}`;
-    return bot ?? abi ?? null;
+    const parts = [
+      this.#pluginBotProblem.get(pluginName),
+      this.#pluginAbiProblem.get(pluginName),
+      this.#pluginPackProblem.get(pluginName),
+    ].filter((part): part is string => part != null && part !== "");
+    return parts.length === 0 ? null : parts.join("; ");
   }
 
-  /** Empty means "not asking for a project". An unknown path is refused. */
+  /** Empty means "not asking for a project". An unknown project reference is refused. */
   #knownProject(project: string | undefined): string | null {
     if (project == null || project.trim() === "") return null;
-    const path = project.trim();
-    RpcInvalidParams.invariant(Object.hasOwn(this.doc.root.projects, path), `unknown project ${path}`);
-    return path;
+    const resolved = this.resolveProjectKey(project);
+    rpcInvariant(resolved !== undefined, `unknown project ${project.trim()}`, "NOT_FOUND");
+    return resolved;
   }
 
   #reservedSkillCommands(): ReadonlySet<string> {
@@ -1504,46 +2463,144 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
   }
 
   #skillsHome(): string | null {
-    return skillsHome();
+    return this.contour === "server" ? null : skillsHome();
   }
 
   #botDir(scope: "home" | "project", project: string | undefined): string {
+    rpcInvariant(this.contour === "local", "bot directory is only available on local contour");
     if (scope === "home") return defaultBotsHome(this.root);
     const path = this.#knownProject(project);
-    RpcInvalidParams.invariant(path != null, "project is required");
+    rpcInvariant(path != null, "project is required");
     return projectBotsDir(path);
+  }
+
+  #serverBotScope(
+    scope: "home" | "project",
+    project: string | undefined,
+  ): {
+    readonly scmScope: "kernel" | "project";
+    readonly scmScopeId: string;
+    readonly projectKey?: string;
+  } {
+    if (scope === "home") return { scmScope: "kernel", scmScopeId: this.kernelId };
+    const projectKey = this.#knownProject(project);
+    rpcInvariant(projectKey != null, "project is required");
+    const liveProject = this.#projects.has(projectKey) ? this.#projects.get(projectKey) : undefined;
+    const canonicalId = this.getCachedProject(projectKey)?.projectId ?? liveProject?.projectId ?? projectKey;
+    return { scmScope: "project", scmScopeId: canonicalId, projectKey };
+  }
+
+  #syncOpenSessionSkills(): void {
+    for (const daemon of this.#daemons.values()) {
+      daemon.syncSkills();
+    }
   }
 
   listCachedProjects(): ProjectRow[] {
     return [...this.#projectsCache.values()];
   }
 
-  getCachedProject(projectId: string): ProjectRow | undefined {
-    return this.#projectsCache.get(projectId);
+  getCachedProject(ref: string): ProjectRow | undefined {
+    const direct = this.#projectsCache.get(ref);
+    if (direct !== undefined) return direct;
+    for (const row of this.#projectsCache.values()) {
+      if (row.workspacePath === ref) return row;
+    }
+    if (this.contour === "local") {
+      try {
+        if (existsSync(ref)) {
+          const resolved = realpathSync(ref);
+          for (const row of this.#projectsCache.values()) {
+            if (row.workspacePath === resolved) return row;
+          }
+        }
+      } catch {
+        // Ignore non-FS / invalid path refs during cache lookup.
+      }
+    }
+    return undefined;
+  }
+
+  #staleProjectIdsForRow(row: ProjectRow): string[] {
+    if (row.workspacePath === null || row.workspacePath === "") return [];
+    const stale: string[] = [];
+    for (const existing of this.#projectsCache.values()) {
+      if (
+        existing.kernelId === row.kernelId &&
+        existing.workspacePath === row.workspacePath &&
+        existing.projectId !== row.projectId
+      ) {
+        stale.push(existing.projectId);
+      }
+    }
+    return stale;
   }
 
   async upsertProjectRow(row: ProjectRowInsert): Promise<void> {
     const normalized = normalizeHarnessRow("projects", row);
+    const staleIds = this.#staleProjectIdsForRow(normalized);
+    const queueKey =
+      normalized.workspacePath != null && normalized.workspacePath !== ""
+        ? `scope:${projectScopeId(normalized.workspacePath)}`
+        : "meta:projects";
+    for (const staleId of staleIds) {
+      this.#projectsCache.delete(staleId);
+    }
     this.#projectsCache.set(normalized.projectId, normalized);
-    await this.#enqueueWrite("meta:projects", "project upsert", () =>
-      this.db.set("projects", normalized).then(() => undefined),
-    );
+    await this.#enqueueWrite(queueKey, "project upsert", async () => {
+      await this.db.batch((tx) => {
+        for (const staleId of staleIds) {
+          tx.delete("projects", staleId);
+        }
+        tx.set("projects", normalized);
+      });
+    });
   }
 
-  #scmResourceId(kind: ScmResourceKind, name: string): string {
-    return JSON.stringify([this.kernelId, "kernel", kind, name]);
+  #scopedScmId(scope: "kernel" | "project", scopeId: string, kind: ScmResourceKind, name: string): string {
+    return scope === "kernel"
+      ? JSON.stringify([this.kernelId, "kernel", kind, name])
+      : JSON.stringify([this.kernelId, "project", scopeId, kind, name]);
   }
 
   #readServerScm(kind: ScmResourceKind, name: string): string | undefined {
-    return this.#scmCache.get(this.#scmResourceId(kind, name))?.source;
+    return this.readServerScmRow("kernel", this.kernelId, kind, name)?.source;
   }
 
   #writeServerScm(kind: ScmResourceKind, name: string, source: string): void {
+    void this.writeServerScmRow("kernel", this.kernelId, kind, name, source, { swallowError: true });
+  }
+
+  listServerScmRows(scope: "kernel" | "project", scopeId: string, kind: ScmResourceKind): ScmResourceRow[] {
+    return [...this.#scmCache.values()]
+      .filter(
+        (row) => row.kernelId === this.kernelId && row.scope === scope && row.scopeId === scopeId && row.kind === kind,
+      )
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  readServerScmRow(
+    scope: "kernel" | "project",
+    scopeId: string,
+    kind: ScmResourceKind,
+    name: string,
+  ): ScmResourceRow | undefined {
+    return this.#scmCache.get(this.#scopedScmId(scope, scopeId, kind, name));
+  }
+
+  async writeServerScmRow(
+    scope: "kernel" | "project",
+    scopeId: string,
+    kind: ScmResourceKind,
+    name: string,
+    source: string,
+    options?: { readonly swallowError?: boolean },
+  ): Promise<void> {
     const row: ScmResourceRow = {
-      id: this.#scmResourceId(kind, name),
+      id: this.#scopedScmId(scope, scopeId, kind, name),
       kernelId: this.kernelId,
-      scope: "kernel",
-      scopeId: this.kernelId,
+      scope,
+      scopeId,
       kind,
       name,
       source,
@@ -1551,9 +2608,129 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
       updatedAtMs: Date.now(),
     };
     this.#scmCache.set(row.id, row);
-    void this.#enqueueWrite(`scm:${row.id}`, "scm write", () => this.db.set("scm_resources", row), {
-      swallowError: true,
+    await this.#enqueueWrite(
+      `scm:${row.id}`,
+      "scm write",
+      () => this.db.set("scm_resources", row).then(() => undefined),
+      options,
+    );
+  }
+
+  async deleteServerScmRow(
+    scope: "kernel" | "project",
+    scopeId: string,
+    kind: ScmResourceKind,
+    name: string,
+  ): Promise<void> {
+    const id = this.#scopedScmId(scope, scopeId, kind, name);
+    this.#scmCache.delete(id);
+    await this.#enqueueWrite(`scm:${id}`, "scm delete", () =>
+      this.db.delete("scm_resources", id).then(() => undefined),
+    );
+  }
+
+  listPluginSkills(enabledPlugins?: ReadonlySet<string>): readonly DiscoveredSkill[] {
+    if (this.doc == null || this.doc.isDestroyed) return [];
+    const packages =
+      enabledPlugins === undefined
+        ? this.behavior.packages()
+        : this.behavior.packages().filter((pkg) => enabledPlugins.has(pkg.name));
+    return runWithPluginArtifactCache(this.pluginCache, () =>
+      resolvePluginSkills(packages).map((row) => ({
+        name: row.name,
+        description: row.description,
+        location: row.location,
+        invoke: row.name,
+      })),
+    );
+  }
+
+  readPluginSkillSource(location: string): string | null {
+    if (!location.startsWith("plugin://") || this.doc == null || this.doc.isDestroyed) return null;
+    return runWithPluginArtifactCache(this.pluginCache, () => {
+      const match = resolvePluginSkills(this.behavior.packages()).find((row) => row.location === location);
+      return match?.source ?? null;
     });
+  }
+
+  listServerSkills(
+    projectRef: string | null,
+    reserved: ReadonlySet<string> = this.#reservedSkillCommands(),
+  ): SkillFile[] {
+    const collect = (scope: "project" | "kernel", scopeId: string) =>
+      this.listServerScmRows(scope, scopeId, "skill").flatMap((row) => {
+        const parsed = parseSkillMarkdown(row.source, row.name);
+        if (parsed == null) return [];
+        const skillScope = scope === "kernel" ? "home" : "project";
+        return [
+          {
+            name: parsed.name,
+            description: parsed.description,
+            location: serverSkillLocation(skillScope, scopeId, parsed.name),
+            invoke: parsed.name,
+          },
+        ];
+      });
+    const projectSkills: ReturnType<typeof collect> = [];
+    if (projectRef != null && projectRef.trim() !== "") {
+      const projectKey = this.resolveProjectKey(projectRef) ?? projectRef.trim();
+      if (this.#globalHost == null || projectKey !== this.#globalHost.path) {
+        const liveProject = this.#projects.has(projectKey) ? this.#projects.get(projectKey) : undefined;
+        const canonicalId = this.getCachedProject(projectKey)?.projectId ?? liveProject?.projectId ?? projectKey;
+        const seenNames = new Set<string>();
+        for (const item of collect("project", canonicalId)) {
+          seenNames.add(item.name);
+          projectSkills.push(item);
+        }
+        if (canonicalId !== projectKey) {
+          for (const item of collect("project", projectKey)) {
+            if (!seenNames.has(item.name)) projectSkills.push(item);
+          }
+        }
+      }
+    }
+    const raw = [...projectSkills, ...collect("kernel", this.kernelId)];
+    return qualifySkills(raw, reserved).map((row) => ({
+      ...row,
+      scope: row.location.startsWith("server://skill/home/") ? ("home" as const) : ("project" as const),
+    }));
+  }
+
+  readServerSkillSource(location: string): string | null {
+    const homePrefix = "server://skill/home/";
+    if (location.startsWith(homePrefix)) {
+      const name = decodeURIComponent(location.slice(homePrefix.length));
+      return this.readServerScmRow("kernel", this.kernelId, "skill", name)?.source ?? null;
+    }
+    const projectPrefix = "server://skill/project/";
+    if (location.startsWith(projectPrefix)) {
+      const rest = location.slice(projectPrefix.length);
+      const slash = rest.indexOf("/");
+      if (slash <= 0) return null;
+      const scopeId = decodeURIComponent(rest.slice(0, slash));
+      const name = decodeURIComponent(rest.slice(slash + 1));
+      const direct = this.readServerScmRow("project", scopeId, "skill", name);
+      if (direct !== undefined) return direct.source;
+      const key = this.resolveProjectKey(scopeId);
+      if (key !== undefined) {
+        const canonicalId = this.getCachedProject(key)?.projectId ?? key;
+        return (
+          this.readServerScmRow("project", canonicalId, "skill", name)?.source ??
+          this.readServerScmRow("project", key, "skill", name)?.source ??
+          null
+        );
+      }
+      return null;
+    }
+    return null;
+  }
+
+  listServerBotSources(scope: "kernel" | "project", scopeId: string): BotMarkdownSource[] {
+    return this.listServerScmRows(scope, scopeId, "bot").map((row) => ({
+      stem: row.name,
+      label: `server://bot/${scope}/${row.name}`,
+      source: row.source,
+    }));
   }
 
   #readServerGrantRows(): GrantRow[] {
@@ -1608,8 +2785,16 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
       kvBag,
       compactBody,
       compactSource: "scm://kernel/compact.scm",
-      inventory: readBundledPluginInventory(packages, disabled, { immutable: true }),
+      inventory: runWithPluginArtifactCache(this.pluginCache, () =>
+        readBundledPluginInventory(packages, disabled, { immutable: true }),
+      ),
       registry: this.runtime.registry,
+    });
+    runInAction(() => {
+      const clamped = this.clampPermissionMode(this.doc.root.defaultPermissionMode);
+      if (this.doc.root.defaultPermissionMode !== clamped) {
+        this.doc.root.defaultPermissionMode = clamped;
+      }
     });
   }
 
@@ -1643,9 +2828,10 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
       ]),
     );
     const twin = duplicateConnectionOf({ driver, settings, secrets }, stored);
-    RpcInvalidParams.invariant(
+    rpcInvariant(
       twin === null,
       `${method}: already connected as ${twin ?? ""} (same endpoint and token); sign in with OIDC or use another token for a second connection`,
+      "CONFLICT",
     );
   }
 
@@ -1664,6 +2850,7 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
     });
     reflectKernel(this.root, this.doc.root, this.runtime.registry);
     if (this.doc != null) this.#syncHostAndRuntimePlugins(next);
+    this.#syncPersistentGrantsToDb();
     return next;
   }
 
@@ -1671,22 +2858,22 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
     return this.#pendingProjectKinds.get(workspacePath);
   }
 
+  pendingProjectIdFor(workspacePath: string): string | undefined {
+    return this.#pendingProjectIds.get(workspacePath);
+  }
+
   effectiveEnabledPluginNames(config: ConfigJson = this.#config()): Set<string> {
     const enabled = new Set<string>();
     if (this.doc != null) {
       for (const [key, spec] of Object.entries(this.doc.root.plugins)) {
         const name = spec.pluginName.trim() === "" ? key : spec.pluginName;
-        if (TOGGLEABLE_HOST_PLUGINS.has(name) || Object.hasOwn(this.runtimePlugins, name)) continue;
+        if (Object.hasOwn(this.runtimePlugins, name)) continue;
+        if (this.contour === "server" && SERVER_DISALLOWED_PLUGINS.has(name)) continue;
         if (spec.enabled) enabled.add(name);
       }
     }
-    for (const name of TOGGLEABLE_HOST_PLUGINS) {
-      const explicit = config.plugins[name]?.enabled ?? config.plugins[LOCAL_ENV_PLUGIN_NAME]?.enabled;
-      if (explicit ?? this.contour === "local") {
-        enabled.add(name);
-      }
-    }
     for (const name of Object.keys(this.runtimePlugins)) {
+      if (this.contour === "server" && SERVER_DISALLOWED_PLUGINS.has(name)) continue;
       if (config.plugins[name]?.enabled !== false) {
         enabled.add(name);
       }
@@ -1698,16 +2885,52 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
     if (this.doc == null || this.doc.isDestroyed) return;
     const enabledSet = this.effectiveEnabledPluginNames(config);
     const runtimeNames = new Set(Object.keys(this.runtimePlugins));
+    const candidateRecords: InstalledPluginRecord[] = [];
+    for (const [name, plugin] of Object.entries(this.runtimePlugins)) {
+      if (!enabledSet.has(name)) continue;
+      candidateRecords.push(compilePluginInstall(name, plugin.definition));
+    }
+    const usedSlots = new Set<string>();
+    const usedBots = new Set<string>();
+    for (const existing of this.catalog.pluginInstall.plugins.values()) {
+      if (runtimeNames.has(existing.pluginName)) continue;
+      for (const slot of existing.definition.exclusiveSlots) usedSlots.add(slot);
+      for (const recipe of existing.compiledRecipes) usedBots.add(recipe.spec.name);
+    }
+    const runtimeInstallRecords: InstalledPluginRecord[] = [];
+    const activeRuntimeNames = new Set<string>();
+    for (const record of candidateRecords) {
+      const slotClash = record.definition.exclusiveSlots.find((slot) => usedSlots.has(slot));
+      if (slotClash !== undefined) {
+        fail(`runtime plugin ${record.pluginName}`, new Error(`exclusive slot "${slotClash}" already claimed`));
+        continue;
+      }
+      const botClash = record.compiledRecipes.find((recipe) => usedBots.has(recipe.spec.name));
+      if (botClash !== undefined) {
+        fail(`runtime plugin ${record.pluginName}`, new Error(`compiled bot "${botClash.spec.name}" collides`));
+        continue;
+      }
+      for (const slot of record.definition.exclusiveSlots) usedSlots.add(slot);
+      for (const recipe of record.compiledRecipes) usedBots.add(recipe.spec.name);
+      runtimeInstallRecords.push(record);
+      activeRuntimeNames.add(record.pluginName);
+    }
     const runtimeEntries = Object.entries(this.runtimePlugins).flatMap(([name, plugin]) =>
-      enabledSet.has(name)
+      activeRuntimeNames.has(name)
         ? plugin.tools.map((tool) => catalogEntryFromTool(tool, { kind: "pack", pluginName: name }))
         : [],
     );
 
     runInAction(() => {
-      for (const name of runtimeNames) {
-        const existing = this.doc.root.plugins[name];
+      for (const [name, plugin] of Object.entries(this.runtimePlugins)) {
         const pluginEnabled = enabledSet.has(name);
+        if (activeRuntimeNames.has(name)) {
+          projectPluginSpec(this.doc.root, name, plugin.tools);
+        } else {
+          this.doc.root.replacePluginTools(name, []);
+          delete this.doc.root.pluginSpecs[name];
+        }
+        const existing = this.doc.root.plugins[name];
         const pluginForeground = config.plugins[name]?.foreground !== false;
         if (existing === undefined) {
           this.doc.root.plugins[name] = new InstalledPlugin({
@@ -1733,9 +2956,14 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
       if (!sameEnabled) {
         this.doc.root.enabledPlugins = nextEnabled;
       }
+      const clampedMode = this.clampPermissionMode(this.doc.root.defaultPermissionMode);
+      if (this.doc.root.defaultPermissionMode !== clampedMode) {
+        this.doc.root.defaultPermissionMode = clampedMode;
+      }
     });
 
-    this.catalog.syncHostAndRuntimePlugins(enabledSet, runtimeNames, runtimeEntries);
+    this.catalog.syncHostAndRuntimePlugins(runtimeNames, runtimeEntries, runtimeInstallRecords);
+    this.#syncHomeBots(false);
   }
 
   async #reconcileOpenProjects(): Promise<void> {
@@ -1758,6 +2986,7 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
       const rows = this.#readServerGrantRows();
       this.#writeServerScm("policy", "grants.json", `${JSON.stringify([...rows, row], null, 2)}\n`);
       this.#syncServerReflection();
+      this.#syncPersistentGrantsToDb();
       this.#reconcileGrants();
       return;
     }
@@ -1766,6 +2995,7 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
       return [...rows, row];
     });
     reflectKernel(this.root, this.doc.root, this.runtime.registry);
+    this.#syncPersistentGrantsToDb();
     this.#reconcileGrants();
   }
 
@@ -1782,6 +3012,7 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
         adjustJson<GrantRow[]>(join(this.root, "grants.json"), () => remaining);
         reflectKernel(this.root, this.doc.root, this.runtime.registry);
       }
+      this.#syncPersistentGrantsToDb();
       removed = true;
     }
     for (const session of this.liveSessionRoots()) {
@@ -1789,6 +3020,10 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
       const own = parseGrantRows(session.grantsJson);
       if (!own.some((row) => row.id === id)) continue;
       runInAction(() => session.replaceGrantsJson(JSON.stringify(own.filter((row) => row.id !== id))));
+      const sessionDoc = this.sessionDoc(session.sessionId);
+      if (sessionDoc !== undefined) {
+        void this.#flushSession(sessionDoc).catch((error: unknown) => fail("grant flush", error));
+      }
       removed = true;
     }
     if (removed) this.#reconcileGrants();
@@ -1807,6 +3042,7 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
       adjustJson<GrantRow[]>(join(this.root, "grants.json"), () => live);
       reflectKernel(this.root, this.doc.root, this.runtime.registry);
     }
+    this.#syncPersistentGrantsToDb();
     this.#reconcileGrants();
     return rows.length - live.length;
   }
@@ -1814,29 +3050,6 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
   /** Every live session re-checks which grant covers each ask that is still waiting. */
   #reconcileGrants(): void {
     for (const session of this.liveSessionRoots()) scopes.get(session).reconcileGrants();
-  }
-
-  #grantRows(args: {
-    readonly kind: "grant" | "ack";
-    readonly scope?: GrantRow["scope"];
-    readonly sessionId?: string;
-    readonly projectPath?: string;
-    readonly bot?: string;
-    readonly includeExpired?: boolean;
-  }): GrantRow[] {
-    const now = Date.now();
-    const rows = [...this.persistentGrants()];
-    for (const session of this.liveSessionRoots()) {
-      if (args.sessionId !== undefined && session.sessionId !== args.sessionId) continue;
-      rows.push(...parseGrantRows(session.grantsJson));
-    }
-    return rows.filter((row) => {
-      if (rowKind(row) !== args.kind) return false;
-      if (args.scope !== undefined && row.scope !== args.scope) return false;
-      if (args.projectPath !== undefined && row.scope === "project" && row.scopeKey !== args.projectPath) return false;
-      if (args.bot !== undefined && row.scope === "bot" && row.scopeKey !== args.bot) return false;
-      return args.includeExpired === true || row.expiresAtMs === null || row.expiresAtMs > now;
-    });
   }
 
   #addGrant(args: {
@@ -1879,6 +3092,10 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
       const session = this.liveSessionRoots().find((root) => root.sessionId === key);
       if (session === undefined) return { ok: false, reason: "unknown-session" };
       runInAction(() => session.replaceGrantsJson(JSON.stringify([...parseGrantRows(session.grantsJson), row])));
+      const sessionDoc = this.sessionDoc(session.sessionId);
+      if (sessionDoc !== undefined) {
+        void this.#flushSession(sessionDoc).catch((error: unknown) => fail("grant flush", error));
+      }
       this.#reconcileGrants();
     } else {
       this.addPersistentGrant(row);
@@ -1903,6 +3120,8 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
         permissionMode: this.doc?.root.defaultPermissionMode ?? "manual",
         enabledPluginsJson: JSON.stringify(this.doc?.root.enabledPlugins ?? []),
         kvsJson: JSON.stringify(next),
+        remoteStatusJson: JSON.stringify(this.remoteStatus()),
+        policyWarningsJson: JSON.stringify(this.#kernelPolicyWarnings()),
         updatedAtMs: Date.now(),
       };
       this.#kernelStateCache = nextState;
@@ -1928,30 +3147,19 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
     this.doc.root.stampModelUsage(connection, model);
   }
 
+  clampPermissionMode(mode: PermissionMode): PermissionMode {
+    return clampPermissionMode(mode, this.allowedPermissionModes);
+  }
+
+  isPermissionModeAllowed(mode: PermissionMode): boolean {
+    return this.allowedPermissionModes === undefined || this.allowedPermissionModes.includes(mode);
+  }
+
   writeDefaultPermissionMode(policy: PermissionMode): void {
+    const clamped = this.clampPermissionMode(policy);
     this.adjustConfig((config) => {
-      config.defaultPermissionMode = policy;
+      config.defaultPermissionMode = clamped;
     });
-  }
-
-  override ui(body: string) {
-    this.#writeChain = Promise.resolve();
-    return super.ui(body);
-  }
-
-  protected override queuesExecute(method: string): boolean {
-    return method !== "term-continue/set" && method !== "term-continue/clear" && method !== "project/pick";
-  }
-
-  protected override execute(run: () => unknown | Promise<unknown>) {
-    const bound = this.bindPerform(run);
-    const wrapped = () => this.runInStoreContext(() => bound());
-    const next = this.#writeChain.then(wrapped, wrapped);
-    this.#writeChain = next.then(
-      () => undefined,
-      () => undefined,
-    );
-    return next;
   }
 
   readonly authorizePlaneSubscribe = (frame: ShapeSubscribeFrame): ShapeSubscribeFrame | null => {
@@ -1959,32 +3167,52 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
     if (requestedKernel !== undefined && requestedKernel !== this.kernelId) {
       return null;
     }
+    const withKernel = <T extends ShapeSubscribeFrame>(f: T): T => ({
+      ...f,
+      params: { ...f.params, kernelId: this.kernelId },
+    });
     switch (frame.lane) {
       case "kernel_meta":
-        return { ...frame, params: { ...frame.params, kernelId: this.kernelId } };
+        return withKernel(frame);
+      case "projects":
+        return withKernel(frame);
+      case "connections":
+        return withKernel(frame);
       case "scope_nodes":
-        return { ...frame, params: { ...frame.params, kernelId: this.kernelId } };
+        return withKernel(frame);
       case "session_nodes":
-        return { ...frame, params: { ...frame.params, kernelId: this.kernelId } };
+        return withKernel(frame);
       case "active_sessions":
-        return { ...frame, params: { ...frame.params, kernelId: this.kernelId } };
+        return withKernel(frame);
       case "recent_sessions":
-        return { ...frame, params: { ...frame.params, kernelId: this.kernelId } };
+        return withKernel(frame);
       case "child_sessions":
-        return { ...frame, params: { ...frame.params, kernelId: this.kernelId } };
-      case "pending_asks":
-        return { ...frame, params: { ...frame.params, kernelId: this.kernelId } };
+        return withKernel(frame);
+      case "pending_approvals":
+        return withKernel(frame);
+      case "grants":
+        return withKernel(frame);
+      case "scm_resources":
+        return withKernel(frame);
     }
   };
 
-  protected override attach(socket: PlaneSocket, connectionId: string): ((text: string) => boolean) | void {
-    return attachPlane({
-      socket,
-      connectionId,
-      laneHub: this.laneHub,
-      room: this.#room,
-      authorizeSubscribe: this.authorizePlaneSubscribe,
-    });
+  override accept(
+    socket: Duplex,
+    request: IncomingMessage,
+    head: Buffer,
+    wss: WebSocketServer,
+    _options?: AcceptOptions,
+  ): void {
+    acceptPlane(socket, request, head, wss, (plane, connectionId) =>
+      attachPlane({
+        socket: plane,
+        connectionId,
+        laneHub: this.laneHub,
+        room: this.#room,
+        authorizeSubscribe: this.authorizePlaneSubscribe,
+      }),
+    );
   }
 
   internSession(sessionId: string, session: SessionDocument, daemon?: SessionDaemon): void {
@@ -2003,9 +3231,40 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
     if (this.#activated) this.#watchSessionOccupancy(sessionId, session);
   }
 
+  retainSessionSeat(sessionId: string): () => void {
+    runInAction(() => {
+      this.#sessionSocketSeats.set(sessionId, (this.#sessionSocketSeats.get(sessionId) ?? 0) + 1);
+      this.#eligibilityEpoch.set(this.#eligibilityEpoch.get() + 1);
+    });
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      if (this.closed) return;
+      runInAction(() => {
+        const next = (this.#sessionSocketSeats.get(sessionId) ?? 0) - 1;
+        if (next <= 0) {
+          this.#sessionSocketSeats.delete(sessionId);
+        } else {
+          this.#sessionSocketSeats.set(sessionId, next);
+        }
+        this.#eligibilityEpoch.set(this.#eligibilityEpoch.get() + 1);
+      });
+    };
+  }
+
+  #isSessionOccupied(sessionId: string, session?: SessionDocument): boolean {
+    const doc = session ?? this.runtime.replica(sessionId);
+    return (
+      sessionIsOccupied(this.doc.awareness, sessionId) ||
+      (this.#sessionSocketSeats.get(sessionId) ?? 0) > 0 ||
+      (doc != null && sessionIsOccupied(doc.awareness, sessionId))
+    );
+  }
+
   /** Mint-until-first-seat. Dropped on occupancy or park; workers are not conversation roots. */
   reserveAttachment(sessionId: string): void {
-    if (sessionIsOccupied(this.doc.awareness, sessionId)) {
+    if (this.#isSessionOccupied(sessionId)) {
       this.dropReservation(sessionId);
       return;
     }
@@ -2014,10 +3273,6 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
 
   dropReservation(sessionId: string): void {
     runInAction(() => this.#reservations.delete(sessionId));
-  }
-
-  get disposed(): boolean {
-    return this.#closed;
   }
 
   graphEligibleSessionIds(): ReadonlySet<string> {
@@ -2034,7 +3289,7 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
     const occupied = new Set<string>();
     const running = new Set<string>();
     for (const id of this.runtime.acquired) {
-      if (sessionIsOccupied(this.doc.awareness, id)) occupied.add(id);
+      if (this.#isSessionOccupied(id)) occupied.add(id);
       const live = this.liveSession(id);
       if (live?.orchestrator.activated === true) {
         for (const turn of live.root.liveTurns) {
@@ -2127,10 +3382,10 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
     let scheduled = false;
     const flushNow = (): void => {
       scheduled = false;
-      if (this.#closed) return;
+      if (this.closed) return;
       void this.#flushScope(scopeId, doc).then(
         () => {
-          if (!this.#closed) afterFlush?.();
+          if (!this.closed) afterFlush?.();
           return undefined;
         },
         (error: unknown) => {
@@ -2139,7 +3394,7 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
       );
     };
     const unsub = doc.onPatch(() => {
-      if (scheduled || this.#closed) return;
+      if (scheduled || this.closed) return;
       scheduled = true;
       queueMicrotask(flushNow);
     });
@@ -2155,7 +3410,7 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
     let timer: NodeJS.Timeout | undefined;
     const flushNow = (): void => {
       timer = undefined;
-      if (this.#closed) return;
+      if (this.closed) return;
       const delta = session.peekNodeDelta();
       if (delta.upserts.length === 0 && delta.deletes.length === 0) return;
       void this.#flushSession(session).catch((error: unknown) => {
@@ -2163,7 +3418,7 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
       });
     };
     const unsub = session.onPatch(() => {
-      if (timer !== undefined || this.#closed) return;
+      if (timer !== undefined || this.closed) return;
       timer = setTimeout(flushNow, 50);
       timer.unref();
     });
@@ -2224,7 +3479,8 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
               permissionMode: row.permissionMode ?? prev?.permissionMode ?? "manual",
               running: row.running ?? prev?.running ?? false,
               headTurnId: row.headTurnId !== undefined ? row.headTurnId : (prev?.headTurnId ?? null),
-              parentSessionId: row.parentSessionId !== undefined ? row.parentSessionId : (prev?.parentSessionId ?? null),
+              parentSessionId:
+                row.parentSessionId !== undefined ? row.parentSessionId : (prev?.parentSessionId ?? null),
               parentCallId: row.parentCallId !== undefined ? row.parentCallId : (prev?.parentCallId ?? null),
               depth: row.depth ?? prev?.depth ?? 0,
               revision: checkpoint.revision,
@@ -2236,11 +3492,19 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
         isStale && sessionDoc !== undefined
           ? checkpoint.deletedNodeIds.filter((id) => sessionDoc.getNode(id) === undefined)
           : checkpoint.deletedNodeIds;
-      const pendingAsks = isStale
+      const pendingApprovals = isStale
         ? sessionDoc !== undefined
-          ? collectPendingAsks(sessionDoc.root, now, this.kernelId)
+          ? collectPendingApprovals(sessionDoc.root, {
+              kernelId: this.kernelId,
+              now,
+              previousCreatedAt: this.#approvalCreatedAt.get(checkpoint.sessionId),
+            })
           : undefined
-        : checkpoint.pendingAsks;
+        : checkpoint.pendingApprovals;
+      const sessionGrants =
+        sessionDoc !== undefined
+          ? parseGrantRows(sessionDoc.root.grantsJson).map((entry) => toStoredGrantRow(this.kernelId, entry))
+          : undefined;
 
       await this.db.batch((tx) => {
         tx.set("sessions", nextSessionRow);
@@ -2262,20 +3526,34 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
             tx.set("session_turns", turn);
           }
         }
-        if (pendingAsks !== undefined) {
+        if (pendingApprovals !== undefined) {
           tx.retainOnly(
-            "pending_asks",
+            "pending_approvals",
             { sessionId: checkpoint.sessionId },
-            pendingAsks.map((ask) => ask.jobId),
+            pendingApprovals.map((entry) => entry.approvalId),
           );
-          if (pendingAsks.length > 0) {
-            tx.setMany("pending_asks", pendingAsks);
+          if (pendingApprovals.length > 0) {
+            tx.setMany("pending_approvals", pendingApprovals);
+          }
+        }
+        if (sessionGrants !== undefined) {
+          tx.retainOnly(
+            "grants",
+            { sessionId: checkpoint.sessionId },
+            sessionGrants.map((entry) => entry.id),
+          );
+          if (sessionGrants.length > 0) {
+            tx.setMany("grants", sessionGrants);
           }
         }
         for (const eff of checkpoint.effectRecords) {
           upsertSessionEffectInBatch(tx, eff, this.kernelId);
         }
       });
+
+      if (pendingApprovals !== undefined) {
+        this.#recordApprovalTimes(checkpoint.sessionId, pendingApprovals);
+      }
 
       this.#sessionsCache.set(checkpoint.sessionId, nextSessionRow);
       this.#storedSessionIds.add(checkpoint.sessionId);
@@ -2356,11 +3634,76 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
     }
   }
 
+  #isPersistableProjectRoot(root: ProjectRoot): boolean {
+    const path = root.path.trim();
+    if (path === "") return false;
+    if (this.#globalHost != null && path === this.#globalHost.path) return false;
+    return root.projectId.trim() !== "" || this.#projects.has(path) || this.getCachedProject(path) !== undefined;
+  }
+
+  #prepareProjectRowForBatch(root: ProjectRoot): {
+    readonly nextRow: ProjectRow;
+    readonly staleIds: readonly string[];
+  } {
+    const prevRow =
+      (root.projectId.trim() !== "" ? this.#projectsCache.get(root.projectId.trim()) : undefined) ??
+      (root.path.trim() !== "" ? this.getCachedProject(root.path.trim()) : undefined);
+    const trimmedPath = root.path.trim();
+    const liveProject =
+      trimmedPath !== "" && this.#projects.has(trimmedPath) ? this.#projects.get(trimmedPath) : undefined;
+    const repoAuthorizationJson =
+      liveProject !== undefined
+        ? liveProject.repoAuthorizationJson()
+        : root.kind === "local" && root.path.trim() !== ""
+          ? readProjectAuthorization(root.path.trim())
+          : (prevRow?.repoAuthorizationJson ?? "");
+    const warnings = liveProject !== undefined ? liveProject.policyWarnings() : [];
+    const nextRow = normalizeHarnessRow(
+      "projects",
+      projectRowFromRoot(this.kernelId, root, prevRow, {
+        repoAuthorizationJson,
+        policyWarningsJson: JSON.stringify(warnings),
+      }),
+    );
+    return {
+      nextRow,
+      staleIds: this.#staleProjectIdsForRow(nextRow),
+    };
+  }
+
   #flushScope(
     scopeId: string,
     doc: DocumentContainer<any, any>,
     options?: { readonly force?: boolean },
   ): Promise<void> {
+    const syncProjectRow = (tx: {
+      delete: (table: "projects", key: string) => void;
+      set: (table: "projects", row: ProjectRow) => void;
+    }) => {
+      if (
+        scopeId === KERNEL_SCOPE_ID ||
+        !(doc.root instanceof ProjectRoot) ||
+        !this.#isPersistableProjectRoot(doc.root)
+      ) {
+        return null;
+      }
+      const prepared = this.#prepareProjectRowForBatch(doc.root);
+      for (const staleId of prepared.staleIds) {
+        tx.delete("projects", staleId);
+      }
+      tx.set("projects", prepared.nextRow);
+      return prepared;
+    };
+    const commitCachedProject = (
+      prepared: { readonly nextRow: ProjectRow; readonly staleIds: readonly string[] } | null,
+    ): void => {
+      if (prepared === null) return;
+      for (const staleId of prepared.staleIds) {
+        this.#projectsCache.delete(staleId);
+      }
+      this.#projectsCache.set(prepared.nextRow.projectId, prepared.nextRow);
+    };
+
     if (options?.force === true) {
       return this.#enqueueWrite(`scope:${scopeId}`, "scope flush", async () => {
         if (doc.isDestroyed) return;
@@ -2369,7 +3712,9 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
         const rows = doc.toNodeRows();
         const revision = Math.max(capturedRevision, 1);
         const rootId = doc.root.uuid;
+        let committedProject: { readonly nextRow: ProjectRow; readonly staleIds: readonly string[] } | null = null;
         await this.db.batch((tx) => {
+          committedProject = syncProjectRow(tx);
           commitScopeNodesInBatch(
             tx,
             scopeId,
@@ -2383,6 +3728,7 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
             this.kernelId,
           );
         });
+        commitCachedProject(committedProject);
         if (!doc.isDestroyed) {
           doc.commitSnapshot({
             revision: capturedRevision,
@@ -2396,13 +3742,21 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
       if (doc.isDestroyed) return;
       const delta = doc.peekNodeDelta();
       if (delta.upserts.length === 0 && delta.deletes.length === 0) return;
+      let committedProject: { readonly nextRow: ProjectRow; readonly staleIds: readonly string[] } | null = null;
       await this.db.batch((tx) => {
+        committedProject = syncProjectRow(tx);
         commitScopeNodesInBatch(tx, scopeId, delta, this.kernelId);
       });
+      commitCachedProject(committedProject);
       if (!doc.isDestroyed) {
         doc.commitNodeDelta(delta);
       }
     });
+  }
+
+  #kernelPolicyWarnings(): string[] {
+    if (this.doc == null) return [];
+    return layerErrors(this.doc.root.authorizationJson).map((error) => `user layer: ${error}`);
   }
 
   #buildKernelStateRow(kernel: KernelDocument): KernelStateRow {
@@ -2414,6 +3768,8 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
       permissionMode: root.defaultPermissionMode,
       enabledPluginsJson: JSON.stringify(root.enabledPlugins),
       kvsJson: JSON.stringify(root.kvs),
+      remoteStatusJson: JSON.stringify(this.remoteStatus()),
+      policyWarningsJson: JSON.stringify(this.#kernelPolicyWarnings()),
       updatedAtMs: Date.now(),
     };
   }
@@ -2437,6 +3793,21 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
     );
   }
 
+  #recordApprovalTimes(
+    sessionId: string,
+    rows: ReadonlyArray<{ readonly approvalId: string; readonly createdAtMs: number }>,
+  ): void {
+    if (rows.length === 0) {
+      this.#approvalCreatedAt.delete(sessionId);
+      return;
+    }
+    const next = new Map<string, number>();
+    for (const row of rows) {
+      next.set(row.approvalId, row.createdAtMs);
+    }
+    this.#approvalCreatedAt.set(sessionId, next);
+  }
+
   #flushSession(session: SessionDocument, options?: { readonly force?: boolean }): Promise<void> {
     if (session.isDestroyed) return Promise.resolve();
     const sessionId = session.root.sessionId;
@@ -2446,7 +3817,12 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
       const root = session.root;
       const now = Date.now();
       const face = sessionColumns(root);
-      const pendingAsks = collectPendingAsks(root, now, this.kernelId);
+      const pendingApprovals = collectPendingApprovals(root, {
+        kernelId: this.kernelId,
+        now,
+        previousCreatedAt: this.#approvalCreatedAt.get(sessionId),
+      });
+      const sessionGrants = parseGrantRows(root.grantsJson).map((row) => toStoredGrantRow(this.kernelId, row));
 
       let revision: number;
       let capturedRevision = session.revision;
@@ -2500,14 +3876,23 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
           commitSessionNodesInBatch(tx, sessionId, { ...nodeDelta, monotonicRevision: true }, this.kernelId);
         }
         tx.retainOnly(
-          "pending_asks",
+          "pending_approvals",
           { sessionId },
-          pendingAsks.map((ask) => ask.jobId),
+          pendingApprovals.map((row) => row.approvalId),
         );
-        if (pendingAsks.length > 0) {
-          tx.setMany("pending_asks", pendingAsks);
+        if (pendingApprovals.length > 0) {
+          tx.setMany("pending_approvals", pendingApprovals);
+        }
+        tx.retainOnly(
+          "grants",
+          { sessionId },
+          sessionGrants.map((row) => row.id),
+        );
+        if (sessionGrants.length > 0) {
+          tx.setMany("grants", sessionGrants);
         }
       });
+      this.#recordApprovalTimes(sessionId, pendingApprovals);
       this.#sessionsCache.set(sessionId, sessionRow);
       this.#storedSessionIds.add(sessionId);
       if (force) {
@@ -2529,6 +3914,7 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
   }
 
   recordSessionBlob(sessionId: string, blobId: string, _byteSize?: number): void {
+    this.#recordedBlobs.add(rowPairId(sessionId, blobId));
     void this.#enqueueWrite(
       `session:${sessionId}`,
       "session blob record",
@@ -2549,6 +3935,39 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
           .then(() => undefined),
       { swallowError: true },
     );
+  }
+
+  async hasSessionBlob(sessionId: string, sha256: string): Promise<boolean> {
+    if (!SHA256_HEX.test(sha256)) return false;
+    const key = rowPairId(sessionId, sha256);
+    if (this.#recordedBlobs.has(key)) return true;
+    const direct = await this.db.get("session_blobs", key);
+    if (direct !== undefined && direct.kernelId === this.kernelId && direct.sessionId === sessionId) {
+      this.#recordedBlobs.add(key);
+      return true;
+    }
+    const rows = await this.db.scan("session_blobs", {
+      where: { kernelId: this.kernelId, sessionId, blobId: sha256 },
+      limit: 1,
+    });
+    if (rows.length > 0) {
+      this.#recordedBlobs.add(key);
+      return true;
+    }
+    return false;
+  }
+
+  async readSessionVisualAsset(
+    sessionId: string,
+    visualId: string,
+  ): Promise<{ readonly bytes: Uint8Array; readonly mime: string } | null> {
+    const live = this.liveSession(sessionId);
+    if (live !== undefined) {
+      return await live.readVisualAsset(visualId);
+    }
+    const session = await this.resolveSession(sessionId);
+    if (session === undefined) return null;
+    return await session.readVisualAsset(visualId);
   }
 
   hasStoredSession(sessionId: string): boolean {
@@ -2617,12 +4036,37 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
 
   async loadProjectDoc(
     path: string,
+    options?: {
+      readonly globalHost?: boolean;
+      readonly projectId?: string;
+      readonly kind?: ProjectKind;
+      readonly title?: string;
+    },
   ): Promise<{ readonly doc: DocumentContainer<any, any>; readonly existing: boolean }> {
     const scopeId = projectScopeId(path);
+    const isGlobalHost = options?.globalHost === true || (this.#globalHost != null && path === this.#globalHost.path);
     const held = this.#projectDocs.get(path);
     if (held !== undefined) {
       this.#bindScopeFlush(scopeId, held);
       return { doc: held, existing: true };
+    }
+    let storedRow: ProjectRow | undefined;
+    if (!isGlobalHost) {
+      storedRow = this.getCachedProject(path);
+      if (storedRow === undefined && options?.projectId !== undefined && options.projectId !== "") {
+        storedRow = this.#projectsCache.get(options.projectId) ?? (await this.db.get("projects", options.projectId));
+        if (storedRow !== undefined && storedRow.kernelId !== this.kernelId) storedRow = undefined;
+      }
+      if (storedRow === undefined) {
+        const scanned = await this.db.scan("projects", {
+          where: { kernelId: this.kernelId, workspacePath: path },
+          limit: 1,
+        });
+        storedRow = scanned[0];
+      }
+      if (storedRow !== undefined) {
+        this.#projectsCache.set(storedRow.projectId, storedRow);
+      }
     }
     const loaded = await loadScopeNodesFromKv(this.db, scopeId, this.kernelId);
     if (loaded !== undefined) {
@@ -2630,11 +4074,26 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
         rootId: loaded.rootId,
         revision: loaded.revision,
       });
+      if (storedRow !== undefined) {
+        hydrateProjectRootFromRow(restored.root, storedRow, { preservePluginsConfigured: true });
+      }
       this.#projectDocs.set(path, restored);
+      if (!isGlobalHost && storedRow === undefined) {
+        await this.#flushScope(scopeId, restored, { force: true });
+      }
       this.#bindScopeFlush(scopeId, restored);
       return { doc: restored, existing: true };
     }
     const boot = ProjectDocument.create(path);
+    if (storedRow !== undefined) {
+      hydrateProjectRootFromRow(boot.root, storedRow);
+    } else if (!isGlobalHost) {
+      boot.root.configureOverlay({
+        projectId: options?.projectId ?? projectScopeId(path),
+        kind: options?.kind ?? "local",
+        title: options?.title ?? "",
+      });
+    }
     this.#projectDocs.set(path, boot);
     await this.#flushScope(scopeId, boot, { force: true });
     this.#bindScopeFlush(scopeId, boot);
@@ -2679,6 +4138,27 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
       revision: loaded.revision,
       meta,
     });
+    const warmKeys = new Set<string>();
+    const blobRows = await this.db.scan("session_blobs", {
+      where: { kernelId: this.kernelId, sessionId },
+    });
+    for (const row of blobRows) {
+      warmKeys.add(blobKeyOf(row.blobId));
+    }
+    for (const item of restored.root.work) {
+      if (!(item instanceof SessionTurn)) continue;
+      for (const visual of item.visuals) {
+        const sha256 = extractVisualSha256(visual.id);
+        if (sha256 !== null) warmKeys.add(blobKeyOf(sha256));
+      }
+    }
+    if (warmKeys.size > 0) {
+      await this.blobs.warm([...warmKeys]);
+    }
+    if (this.closed) {
+      restored.destroy();
+      return undefined;
+    }
     this.internSession(sessionId, restored);
     return restored;
   }
@@ -2724,12 +4204,12 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
     if (this.#occupancyWatch.has(sessionId)) return;
     const stop = reaction(
       () => {
-        const occupied = sessionIsOccupied(this.doc.awareness, sessionId);
+        const occupied = this.#isSessionOccupied(sessionId, session);
         const resident = (session ?? this.runtime.replica(sessionId))?.root.agent.spec.resident === true;
         return { occupied, honor: occupied || resident };
       },
       (state, prev) => {
-        if (this.#closed) return;
+        if (this.closed) return;
         if (state.occupied) this.dropReservation(sessionId);
         if (state.honor) {
           if (this.liveSession(sessionId) == null && !this.#attaching.has(sessionId)) {
@@ -2760,20 +4240,20 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
         return [...graphEligibleSessionIds(snap)].sort();
       },
       (now, prev) => {
-        if (this.#closed) return;
+        if (this.closed) return;
         const graph = new Set(now);
         const wasGraph = new Set(prev);
         for (const id of graph) {
-          if (this.#closed || this.liveSession(id) != null || this.#attaching.has(id)) continue;
+          if (this.closed || this.liveSession(id) != null || this.#attaching.has(id)) continue;
           this.#attaching.add(id);
           void this.attachSession(id)
             .catch((error) => {
-              if (!this.#closed) fail("eligibility attach", error);
+              if (!this.closed) fail("eligibility attach", error);
             })
             .finally(() => this.#attaching.delete(id));
         }
         for (const id of wasGraph) {
-          if (this.#closed || graph.has(id)) continue;
+          if (this.closed || graph.has(id)) continue;
           if (this.#reservations.has(id)) {
             const root = this.sessionDoc(id)?.root;
             if (root != null && !isConversationSession(root)) {
@@ -2813,9 +4293,10 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
 
   #rememberConversationFromSnap(sessionId: string, snap: SessionSummary): void {
     if (snap.path === "") return;
+    if (this.#globalHost != null && snap.path === this.#globalHost.path) return;
     if (!this.#projects.has(snap.path)) return;
     const project = this.#projects.get(snap.path);
-    if (project.globalHost) return;
+    if (project.globalHost || project.doc == null) return;
     if (snap.recipeScope === "" && !snap.oneShot) {
       project.root.sessions[sessionId] = "";
     } else {
@@ -2829,45 +4310,60 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
     }
   }
 
-  setDirectoryPicker(picker: DirectoryPicker): void {
-    this.#pickDirectory = picker;
-  }
-
-  warmDirectoryPicker(): void {
-    if (this.#closed || this.#pickDirectory !== pickNativeDirectory || process.env["VITEST"]) return;
-    warmNativeDirectoryPicker();
-  }
-
   flushProjectDoc(path: string, options?: { readonly force?: boolean }): Promise<void> {
     const projectDoc = this.#projectDocs.get(path);
     if (projectDoc == null || projectDoc.isDestroyed) return Promise.resolve();
     return this.#flushScope(projectScopeId(path), projectDoc, options);
   }
 
-  hasProject(workspacePath: string): boolean {
-    if (Object.hasOwn(this.doc.root.projects, workspacePath)) return true;
-    try {
-      const resolved = realpathSync(workspacePath);
-      return Object.hasOwn(this.doc.root.projects, resolved);
-    } catch {
-      return false;
+  resolveProjectKey(ref: string | undefined): string | undefined {
+    if (ref == null) return undefined;
+    const trimmed = ref.trim();
+    if (trimmed === "") return undefined;
+    if (this.#globalHost != null && trimmed === this.#globalHost.path) return this.#globalHost.path;
+    if (this.#projects.has(trimmed)) return trimmed;
+    const byId = this.#projectsCache.get(trimmed);
+    if (byId !== undefined) {
+      return byId.workspacePath != null && byId.workspacePath !== "" ? byId.workspacePath : byId.projectId;
     }
-  }
-
-  project(path: string): ProjectDaemon {
-    if (this.#globalHost != null) {
-      if (path === this.#globalHost.path) return this.#globalHost;
+    for (const row of this.#projectsCache.values()) {
+      if (row.workspacePath === trimmed) return trimmed;
+    }
+    if (Object.hasOwn(this.doc.root.projects, trimmed)) return trimmed;
+    if (this.contour === "local") {
       try {
-        if (existsSync(path) && realpathSync(path) === this.#globalHost.path) return this.#globalHost;
+        if (existsSync(trimmed)) {
+          const resolved = realpathSync(trimmed);
+          if (this.#globalHost != null && resolved === this.#globalHost.path) return this.#globalHost.path;
+          if (this.#projects.has(resolved)) return resolved;
+          for (const row of this.#projectsCache.values()) {
+            if (row.workspacePath === resolved) return resolved;
+          }
+          if (Object.hasOwn(this.doc.root.projects, resolved)) return resolved;
+        }
       } catch {
-        // Constructor still validates; this is only the hidden-host hit.
+        // Invalid/inaccessible filesystem path falls through to undefined.
       }
     }
-    return this.#projects.get(path);
+    return undefined;
+  }
+
+  hasProject(ref: string): boolean {
+    return this.resolveProjectKey(ref) !== undefined;
+  }
+
+  @disposableGuard
+  project(ref: string): ProjectDaemon {
+    const resolved = this.resolveProjectKey(ref);
+    if (resolved !== undefined) {
+      if (this.#globalHost != null && resolved === this.#globalHost.path) return this.#globalHost;
+      return this.#projects.get(resolved);
+    }
+    return this.#projects.get(ref);
   }
 
   async attachSession(id: string): Promise<SessionDaemon | undefined> {
-    if (this.disposed) throw new Error("attachSession: disposed");
+    if (this.closed) throw new Error("attachSession: disposed");
     const held = this.#daemons.get(id);
     if (held != null && held.interpreting) return held;
     if (held != null) await held.park();
@@ -2904,71 +4400,78 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
    * Park live sessions and let every pending write land, then tear down.
    * A hung honor (an eval blocked on I/O) never parks; the deadline bounds the wait.
    */
-  async [Symbol.asyncDispose](): Promise<void> {
-    if (this.#disposingPromise !== null) {
-      return this.#disposingPromise;
-    }
-    this.#disposingPromise = (async () => {
-      this.#closed = true;
-      let expired = false;
-      let timer: NodeJS.Timeout | undefined;
-      const deadline = new Promise<void>((resolve) => {
-        timer = setTimeout(() => {
-          expired = true;
-          resolve();
-        }, SHUTDOWN_DEADLINE_MS);
-        timer.unref();
-      });
-      const stopConnector = this.#connector?.stop().catch(() => undefined) ?? Promise.resolve();
-      const disposeSessions = Promise.allSettled(
-        [...this.#daemons.values()].map((daemon) => daemon[Symbol.asyncDispose]()),
-      );
-      const projects = [this.#globalHost, ...this.#projects.values()].filter(
-        (project): project is ProjectDaemon => project != null,
-      );
-      const disposeProjects = Promise.allSettled(projects.map((project) => project[Symbol.asyncDispose]()));
-      await Promise.race([Promise.all([stopConnector, disposeSessions, disposeProjects]), deadline]);
-      if (!expired) {
-        await Promise.race([
-          (async () => {
-            await this.#flushAllDirtyBeforeCloseAsync();
-            while (this.#drains.size > 0 && !expired) {
-              await Promise.allSettled(this.#drains);
+  protected override async disposeAsync(): Promise<void> {
+    let expired = false;
+    let timer: NodeJS.Timeout | undefined;
+    const deadline = new Promise<void>((resolve) => {
+      timer = setTimeout(() => {
+        expired = true;
+        resolve();
+      }, SHUTDOWN_DEADLINE_MS);
+      timer.unref();
+    });
+    const stopConnector = this.#connector?.stop().catch(() => undefined) ?? Promise.resolve();
+    const disposeSessions = Promise.allSettled(
+      [...this.#daemons.values()].map((daemon) => daemon[Symbol.asyncDispose]()),
+    );
+    const projects = [this.#globalHost, ...this.#projects.values()].filter(
+      (project): project is ProjectDaemon => project != null,
+    );
+    const disposeProjects = Promise.allSettled(projects.map((project) => project[Symbol.asyncDispose]()));
+    await Promise.race([Promise.all([stopConnector, disposeSessions, disposeProjects]), deadline]);
+    if (!expired) {
+      await Promise.race([
+        (async () => {
+          await this.#flushAllDirtyBeforeCloseAsync();
+          while (this.#drains.size > 0 && !expired) {
+            await Promise.allSettled(this.#drains);
+          }
+          for (const flush of [
+            () => this.#dbStateStore?.flush(),
+            () => this.secrets.flush?.(),
+            () => this.blobs.flush(),
+          ]) {
+            try {
+              await flush();
+            } catch (error: unknown) {
+              fail("kernel dispose flush", error);
             }
-            await this.#dbStateStore?.flush();
-            await this.secrets.flush?.();
-          })(),
-          deadline,
-        ]);
+          }
+        })(),
+        deadline,
+      ]);
+    }
+    clearTimeout(timer);
+    this.#disposeInternal(true);
+    if (this.#ownsBlobs) {
+      await this.blobs[Symbol.asyncDispose]().catch((error: unknown) => fail("kernel blobs dispose", error));
+    }
+    if (this.#ownsSecrets) {
+      const asyncDisposeSecrets = this.secrets[Symbol.asyncDispose];
+      if (asyncDisposeSecrets !== undefined) {
+        await asyncDisposeSecrets.call(this.secrets).catch(() => undefined);
+      } else {
+        this.secrets[Symbol.dispose]();
       }
-      clearTimeout(timer);
-      this.#disposeInternal(true);
-      if (this.#ownsSecrets) {
-        const asyncDisposeSecrets = this.secrets[Symbol.asyncDispose];
-        if (asyncDisposeSecrets !== undefined) {
-          await asyncDisposeSecrets.call(this.secrets).catch(() => undefined);
-        } else {
-          this.secrets[Symbol.dispose]();
-        }
-      }
-      if (this.#ownsDb) {
-        await this.db.close().catch(() => undefined);
-      }
-    })();
-    return this.#disposingPromise;
+    }
+    if (this.#ownsDb) {
+      await this.db.close().catch(() => undefined);
+    }
+    await super.disposeAsync();
   }
 
-  [Symbol.dispose](): void {
+  protected override disposeSync(): void {
     this.#disposeInternal(false);
+    super.disposeSync();
   }
 
   #disposeInternal(skipAsyncOwnedClose: boolean): void {
-    if (this.#disposedSync) return;
-    this.#disposedSync = true;
-    this.#closed = true;
-    if (this.contour === "local") {
-      disposeNativeDirectoryPicker();
-    }
+    if (this.#syncCleaned) return;
+    this.#syncCleaned = true;
+    this.#rpc?.dispose();
+    this.#rpc = null;
+    this.#disposeConnectionSync?.();
+    this.#disposeConnectionSync = null;
     void this.#connector?.stop();
     this.#eligibilityWatch?.();
     this.#eligibilityWatch = null;
@@ -3001,9 +4504,18 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
     }
     this.#projectDocs.clear();
     this.runtime[Symbol.dispose]();
+    for (const supersede of this.#oauthHolders.values()) {
+      try {
+        supersede();
+      } catch {
+        /* listener may already be closing */
+      }
+    }
+    this.#oauthHolders.clear();
     this.#daemons.clear();
     this.#acquiring.clear();
     this.#reservations.clear();
+    this.#sessionSocketSeats.clear();
     this.#activated = false;
     this.#disposePackPluginWatch?.();
     this.#disposePackPluginWatch = null;
@@ -3021,10 +4533,10 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
     this.#reflector = null;
     if (this.doc != null) disposeKernelConnections(this.doc.root);
     this.catalog[Symbol.dispose]();
-    if (this.#ownsBlobs) this.blobs[Symbol.dispose]();
+    if (this.#ownsBlobs && !skipAsyncOwnedClose) this.blobs[Symbol.dispose]();
     if (this.#ownsVisuals) this.visuals[Symbol.dispose]();
     if (this.#ownsSecrets && !skipAsyncOwnedClose) this.secrets[Symbol.dispose]();
-    if (this.#ownsLaneHub) this.laneHub.dispose();
+    if (this.#ownsLaneHub) this.laneHub[Symbol.dispose]();
     if (this.#ownsDb && !skipAsyncOwnedClose) void this.db.close().catch(() => undefined);
   }
 
@@ -3053,70 +4565,6 @@ export class KernelDaemon extends RequestHost implements Disposable, AsyncDispos
     this.#bindScopeFlush(KERNEL_SCOPE_ID, boot, () => this.#syncKernelStateToDb(boot));
     return boot;
   }
-}
-
-function collectPendingAsks(root: SessionRoot, now: number, kernelId: string): PendingAskRowInsert[] {
-  const pendingAsks: PendingAskRowInsert[] = [];
-  for (const workItem of root.work) {
-    if (!(workItem instanceof SessionTurn)) continue;
-    for (const job of workItem.approvalLeaves) {
-      if (!job.completed && !job.cancelled) {
-        const isAck = job.ackState === "pending";
-        const isAsk = job.policyResult === "ask" && job.humanApprove == null;
-        if (isAck || isAsk) {
-          pendingAsks.push({
-            jobId: job.uuid,
-            kernelId,
-            sessionId: root.sessionId,
-            turnId: workItem.uuid,
-            kind: isAck ? "ack" : "ask",
-            object: glanceAskLine(job) || (job as { name?: string }).name || job.constructor.name,
-            summary: job.policyMessage ?? glanceAskLine(job) ?? "",
-            createdAtMs: now,
-          });
-        }
-      }
-    }
-  }
-  return pendingAsks;
-}
-
-function captureInstallStreams(): { readonly streams: InstallStreams; stderr(): string } {
-  let err = "";
-  const stderr = new Writable({
-    write(chunk, _enc, cb) {
-      err += String(chunk);
-      cb();
-    },
-  });
-  const streams: InstallStreams = {
-    stdout: new Writable({
-      write(_chunk, _enc, cb) {
-        cb();
-      },
-    }),
-    stderr,
-    writeErr: (error) => {
-      const message = error instanceof Error ? error.message : String(error);
-      stderr.write(message.endsWith("\n") ? message : `${message}\n`);
-    },
-  };
-  return { streams, stderr: () => err };
-}
-
-function withoutDependency(raw: unknown, npmName: string): Record<string, unknown> {
-  const pkg: Record<string, unknown> = {};
-  if (raw != null && typeof raw === "object" && !Array.isArray(raw)) {
-    for (const [key, value] of Object.entries(raw)) pkg[key] = value;
-  }
-  const dependencies: Record<string, unknown> = {};
-  const depsRaw = pkg.dependencies;
-  if (depsRaw != null && typeof depsRaw === "object" && !Array.isArray(depsRaw)) {
-    for (const [key, value] of Object.entries(depsRaw)) dependencies[key] = value;
-  }
-  delete dependencies[npmName];
-  pkg.dependencies = dependencies;
-  return pkg;
 }
 
 function realpathOrSelf(path: string): string {

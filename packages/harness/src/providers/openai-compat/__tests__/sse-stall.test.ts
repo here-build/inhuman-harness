@@ -109,4 +109,73 @@ describe("SSE progress and cancellation", () => {
     await rejected;
     expect(cancelled).toBe(true);
   });
+
+  it("assembles multi-line data frames, CRLF/CR boundaries, BOM, no-space data:, and skips empty keepalives", async () => {
+    const raw =
+      "\uFEFF" +
+      ": keepalive\r\n\r\n" +
+      "data:\r\n\r\n" +
+      "data:   \n\n" +
+      "event: message\r\n" +
+      'data: {"choices":[{"delta":\r\n' +
+      'data: {"content":"line1\\nline2"}}]}\r\n\r\n' +
+      'data:{"ok":true}\r\r' +
+      "data:[DONE]\r\n\r\n";
+    const bytes = new TextEncoder().encode(raw);
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        // Slice at awkward offsets across BOM, \r\n, and multi-line boundaries.
+        for (const [start, end] of [
+          [0, 2],
+          [2, 24],
+          [24, 58],
+          [58, 92],
+          [92, bytes.length],
+        ]) {
+          controller.enqueue(bytes.subarray(start, end));
+        }
+        controller.close();
+      },
+    });
+    const frames: unknown[] = [];
+    for await (const frame of readSseJson(body, new AbortController().signal, 200)) {
+      frames.push(frame);
+    }
+    expect(frames).toEqual([{ choices: [{ delta: { content: "line1\nline2" } }] }, { ok: true }]);
+  });
+
+  it("decodes multi-byte UTF-8 characters split across network chunks without corruption", async () => {
+    const payload = `data: ${JSON.stringify({ text: "café 🚀 日本語" })}\n\ndata: [DONE]\n\n`;
+    const bytes = new TextEncoder().encode(payload);
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        // Feed 1 byte at a time so every multi-byte UTF-8 code point (é, 🚀, 日本語) is split.
+        for (let i = 0; i < bytes.length; i += 1) {
+          controller.enqueue(bytes.subarray(i, i + 1));
+        }
+        controller.close();
+      },
+    });
+    const frames: unknown[] = [];
+    for await (const frame of readSseJson(body, new AbortController().signal, 200)) {
+      frames.push(frame);
+    }
+    expect(frames).toEqual([{ text: "café 🚀 日本語" }]);
+  });
+
+  it("propagates SyntaxError on malformed JSON data events and cancels the body", async () => {
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('data: {"ok":true}\n\ndata: {broken\n\n'));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const read = readSseJson(body, new AbortController().signal, 200);
+    expect(await read.next()).toEqual({ value: { ok: true }, done: false });
+    await expect(read.next()).rejects.toThrow(SyntaxError);
+    expect(cancelled).toBe(true);
+  });
 });

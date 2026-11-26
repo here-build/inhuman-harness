@@ -5,10 +5,16 @@
  */
 
 import { projectPluginSpec, type KernelRoot, type PluginProjectionRegistry } from "@inhuman.tools/harness-model";
-import { normalizeDefinitions, resolveReferences, type ToolDefinition } from "@inhuman.tools/plugin-sdk";
+import {
+  normalizeDefinitions,
+  resolveReferences,
+  type InhumanPlugin,
+  type ToolDefinition,
+} from "@inhuman.tools/plugin-sdk";
+import { runInAction } from "mobx";
 
 import { setPackToolCatalog, type PackToolHandle } from "./pack-catalog.js";
-import { compilePluginInstall, mergePluginInstallState } from "./plugin-registry.js";
+import { compilePluginInstall, mergePluginInstallState, type InstalledPluginRecord } from "./plugin-registry.js";
 import { type PluginModuleRow } from "./plugin-tools.js";
 import { parametersFromZod } from "./tool-entry.js";
 import { type KernelToolCatalog } from "./tool-table.js";
@@ -18,7 +24,28 @@ import {
   SYSTEM_PLUGIN_NAMES,
   SYSTEM_WIRE_NAMES,
 } from "../system-plugins/index.js";
-import { namedAgentsInstall } from "../system-plugins/named-agents/agent-stdlib.js";
+
+const projectedJsPluginSpecs = new WeakMap<KernelRoot, Set<string>>();
+
+function addPluginError(pluginErrors: Map<string, string[]>, pluginName: string, message: string): void {
+  const list = pluginErrors.get(pluginName);
+  if (list === undefined) pluginErrors.set(pluginName, [message]);
+  else list.push(message);
+}
+
+/** Clear JS-pack-projected plugin specs without touching host or Scheme ABI specs. */
+export function clearProjectedJsPluginSpecs(kernel: KernelRoot): void {
+  const prev = projectedJsPluginSpecs.get(kernel);
+  if (prev === undefined || prev.size === 0) return;
+  runInAction(() => {
+    for (const name of prev) {
+      if (SYSTEM_PLUGIN_NAMES.has(name)) continue;
+      kernel.replacePluginTools(name, []);
+      delete kernel.pluginSpecs[name];
+    }
+  });
+  projectedJsPluginSpecs.set(kernel, new Set());
+}
 
 /** Daemon pack dataflow writes through here. Host plugins re-seed inside replacePack. */
 export async function applyPackPlugins(
@@ -26,59 +53,133 @@ export async function applyPackPlugins(
   rows: readonly PluginModuleRow[],
   kernel?: KernelRoot,
   projections?: PluginProjectionRegistry,
-): Promise<{ loaded: number; errors: readonly string[] }> {
+  runtimePlugins?: Readonly<Record<string, InhumanPlugin>>,
+): Promise<{
+  readonly loaded: number;
+  readonly errors: readonly string[];
+  readonly pluginErrors: ReadonlyMap<string, readonly string[]>;
+}> {
   const errors: string[] = [];
+  const pluginErrors = new Map<string, string[]>();
   const merged: PackToolHandle[] = [];
   const seen = new Map<string, string>();
-  const installed = [namedAgentsInstall];
+  const packRecords: InstalledPluginRecord[] = [];
+  const runtimeOwners = new Set<string>(catalog.runtimeInstallRecords.map((record) => record.pluginName));
+  if (runtimePlugins !== undefined) {
+    for (const name of Object.keys(runtimePlugins)) runtimeOwners.add(name);
+  }
 
   for (const row of rows) {
-    if (SYSTEM_PLUGIN_NAMES.has(row.pluginName)) {
-      errors.push(`${row.pluginName}: plugin name reserved for host registration — skipped`);
+    if (SYSTEM_PLUGIN_NAMES.has(row.pluginName) || runtimeOwners.has(row.pluginName)) {
+      const msg = `${row.pluginName}: plugin name reserved for host registration — skipped`;
+      errors.push(msg);
+      addPluginError(pluginErrors, row.pluginName, msg);
       continue;
     }
     try {
       const definition = resolveReferences(normalizeDefinitions(row.module, row.pluginName), row.pluginName);
-      installed.push(compilePluginInstall(row.pluginName, definition));
+      packRecords.push(compilePluginInstall(row.pluginName, definition));
       for (const handle of handlesFromDefinition(row.pluginName, definition)) {
         if (SYSTEM_WIRE_NAMES.has(handle.name)) {
-          errors.push(`${row.pluginName}: tool "${handle.name}" collides with a registered tool — skipped`);
+          const msg = `${row.pluginName}: tool "${handle.name}" collides with a registered tool — skipped`;
+          errors.push(msg);
+          addPluginError(pluginErrors, row.pluginName, msg);
           continue;
         }
         if (handle.name.startsWith("mcp__")) {
-          errors.push(`${row.pluginName}: tool name reserved for connection expand: ${handle.name} — skipped`);
+          const msg = `${row.pluginName}: tool name reserved for connection expand: ${handle.name} — skipped`;
+          errors.push(msg);
+          addPluginError(pluginErrors, row.pluginName, msg);
           continue;
         }
         if (handle.name.startsWith("call__") || handle.name.startsWith("agent__")) {
-          errors.push(`${row.pluginName}: tool name reserved for named agents: ${handle.name} — skipped`);
+          const msg = `${row.pluginName}: tool name reserved for named agents: ${handle.name} — skipped`;
+          errors.push(msg);
+          addPluginError(pluginErrors, row.pluginName, msg);
           continue;
         }
         const prior = seen.get(handle.name);
         if (prior !== undefined) {
-          errors.push(`${row.pluginName}: tool "${handle.name}" collides with plugin "${prior}" — skipped`);
+          const msg = `${row.pluginName}: tool "${handle.name}" collides with plugin "${prior}" — skipped`;
+          errors.push(msg);
+          addPluginError(pluginErrors, row.pluginName, msg);
+          addPluginError(pluginErrors, prior, msg);
           continue;
         }
         seen.set(handle.name, row.pluginName);
         merged.push(handle);
       }
     } catch (error) {
-      errors.push(`${row.pluginName}: ${error instanceof Error ? error.message : String(error)}`);
+      const detail = error instanceof Error ? error.message : String(error);
+      const msg = `${row.pluginName}: ${detail}`;
+      errors.push(msg);
+      addPluginError(pluginErrors, row.pluginName, msg);
     }
   }
 
-  try {
-    catalog.replaceCompiledPlugins(mergePluginInstallState(installed));
-  } catch (error) {
-    errors.push(error instanceof Error ? error.message : String(error));
-    catalog.replaceCompiledPlugins(mergePluginInstallState([namedAgentsInstall]));
+  const baseRecords = [...catalog.runtimeInstallRecords];
+  const slotOwners = new Map<string, string[]>();
+  const botOwners = new Map<string, string[]>();
+  for (const record of [...baseRecords, ...packRecords]) {
+    for (const slot of record.definition.exclusiveSlots) {
+      const list = slotOwners.get(slot);
+      if (list === undefined) slotOwners.set(slot, [record.pluginName]);
+      else list.push(record.pluginName);
+    }
+    for (const recipe of record.compiledRecipes) {
+      const list = botOwners.get(recipe.spec.name);
+      if (list === undefined) botOwners.set(recipe.spec.name, [record.pluginName]);
+      else list.push(record.pluginName);
+    }
   }
-  setPackToolCatalog(catalog, merged);
-  if (kernel != null) projectPackPluginSpecs(kernel, installed);
+
+  let hasInstallConflict = false;
+  for (const [slot, owners] of slotOwners) {
+    if (owners.length <= 1) continue;
+    hasInstallConflict = true;
+    const msg = `exclusive slot "${slot}" claimed by both ${owners.map((o) => `"${o}"`).join(" and ")}`;
+    errors.push(msg);
+    for (const owner of owners) {
+      if (!SYSTEM_PLUGIN_NAMES.has(owner) && !runtimeOwners.has(owner)) {
+        addPluginError(pluginErrors, owner, msg);
+      }
+    }
+  }
+  for (const [botName, owners] of botOwners) {
+    if (owners.length <= 1) continue;
+    hasInstallConflict = true;
+    const msg = `compiled bot "${botName}" collides across plugins ${owners.join(", ")}`;
+    errors.push(msg);
+    for (const owner of owners) {
+      if (!SYSTEM_PLUGIN_NAMES.has(owner) && !runtimeOwners.has(owner)) {
+        addPluginError(pluginErrors, owner, msg);
+      }
+    }
+  }
+
+  let effectivePacks = hasInstallConflict ? [] : packRecords;
+  try {
+    mergePluginInstallState([...baseRecords, ...effectivePacks]);
+    catalog.replacePackInstalledRecords(effectivePacks);
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    errors.push(msg);
+    for (const record of effectivePacks) {
+      if (!SYSTEM_PLUGIN_NAMES.has(record.pluginName) && !runtimeOwners.has(record.pluginName)) {
+        addPluginError(pluginErrors, record.pluginName, msg);
+      }
+    }
+    effectivePacks = [];
+    catalog.replacePackInstalledRecords([]);
+  }
+  setPackToolCatalog(catalog, hasInstallConflict ? [] : merged);
+  if (kernel != null) projectPackPluginSpecs(kernel, effectivePacks);
   projections?.install({
     ...HOST_PLUGINS,
-    ...Object.fromEntries(installed.map((record) => [record.pluginName, record.definition])),
+    ...runtimePlugins,
+    ...Object.fromEntries(effectivePacks.map((record) => [record.pluginName, record.definition])),
   });
-  return { loaded: merged.length, errors };
+  return { loaded: hasInstallConflict ? 0 : merged.length, errors, pluginErrors };
 }
 
 function projectPackPluginSpecs(
@@ -86,15 +187,22 @@ function projectPackPluginSpecs(
   installed: readonly ReturnType<typeof compilePluginInstall>[],
 ): void {
   projectHostPluginSpecs(kernel);
-  const keep = new Set(Object.keys(kernel.pluginSpecs));
+  const prev = projectedJsPluginSpecs.get(kernel) ?? new Set<string>();
+  const next = new Set<string>();
   for (const record of installed) {
     if (SYSTEM_PLUGIN_NAMES.has(record.pluginName)) continue;
     projectPluginSpec(kernel, record.pluginName, record.definition.tools);
-    keep.add(record.pluginName);
+    next.add(record.pluginName);
   }
-  for (const name of Object.keys(kernel.pluginSpecs)) {
-    if (!keep.has(name)) delete kernel.pluginSpecs[name];
-  }
+  runInAction(() => {
+    for (const name of prev) {
+      if (!next.has(name) && !SYSTEM_PLUGIN_NAMES.has(name)) {
+        kernel.replacePluginTools(name, []);
+        delete kernel.pluginSpecs[name];
+      }
+    }
+  });
+  projectedJsPluginSpecs.set(kernel, next);
 }
 
 function handlesFromDefinition(

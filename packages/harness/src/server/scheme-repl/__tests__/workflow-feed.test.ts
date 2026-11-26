@@ -16,6 +16,7 @@ import { mkdtemp } from "fs-extra";
 import { when } from "mobx";
 import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 
+import { localRuntimePlugins } from "../../__tests__/helpers/local-plugins.js";
 import { KernelDaemon } from "../../daemon/kernel/KernelDaemon.js";
 import { ProjectDaemon } from "../../daemon/project/ProjectDaemon.js";
 import type { SessionDaemon } from "../../daemon/session/SessionDaemon.js";
@@ -40,7 +41,7 @@ async function openSession(): Promise<SessionDaemon> {
   const system = await mkdtemp(join(tmpdir(), "harness-wf-k-"));
   const workspace = await mkdtemp(join(tmpdir(), "harness-wf-p-"));
   dirs.push(system, workspace);
-  const kernel = new KernelDaemon(system);
+  const kernel = new KernelDaemon({ root: system, runtimePlugins: localRuntimePlugins() });
   await kernel.ready;
   const project = new ProjectDaemon(kernel, workspace);
   await project.ready;
@@ -69,7 +70,7 @@ describe("a replayed program", () => {
     const session = await openSession();
     await writeFile(join(session.root.path, "a.txt"), "a needle\n");
     await writeFile(join(session.root.path, "b.txt"), "b\n");
-    await session.handleRequest("eval", { requestId: "wf", expr: PROGRAM, policy: "yolo" });
+    await session.admitEval({ requestId: "wf", expr: PROGRAM, policy: "yolo" });
     const turn = findEvalTurnByRequestId(session.root, "wf")!;
     const program = evalProgramOf(turn)!;
     await when(() => program.completed && turn.reducerExited, { timeout: TIMEOUT });
@@ -89,7 +90,7 @@ describe("a replayed program", () => {
 
   it("stamps the worker, the message and the model on a mapped agent call", async () => {
     const session = await openSession();
-    await session.handleRequest("eval", {
+    await session.admitEval({
       requestId: "agents",
       expr: `(map (lambda (area) (guard (e (#t "no worker")) (agent/call "explore" (string-append "look at " area) :model "x/y"))) (list "api" "ui"))`,
       policy: "yolo",

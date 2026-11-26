@@ -8,15 +8,8 @@ import {
   type SerializedDocument,
   type SerializedModelRow,
 } from "@inhuman.tools/model";
-import { nanoid } from "nanoid";
 
 import { ProjectRoot } from "./ProjectRoot.js";
-
-export const PROJECT_DOC_KIND = "harness:project";
-
-export function mintProjectDocGuid(): string {
-  return `${PROJECT_DOC_KIND}:${nanoid()}`;
-}
 
 export type ProjectDocumentCreateOptions = {
   readonly clientId?: number;

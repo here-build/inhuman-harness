@@ -1,4 +1,5 @@
 import type { DriverOffer } from "@inhuman.tools/expectations/driver";
+import { getDomain } from "tldts";
 
 import { WELL_KNOWN_ENDPOINTS, wellKnownFromBaseUrl } from "./well-known.js";
 
@@ -109,69 +110,6 @@ export function catalogFromBaseUrl(baseUrl: string): { name: string; description
   return undefined;
 }
 
-/** Compound suffixes treated as the eTLD; one more label is the domain. */
-const COMPOUND_SUFFIXES = new Set([
-  "co.uk",
-  "org.uk",
-  "ac.uk",
-  "gov.uk",
-  "me.uk",
-  "net.uk",
-  "com.au",
-  "net.au",
-  "org.au",
-  "edu.au",
-  "gov.au",
-  "co.jp",
-  "or.jp",
-  "ne.jp",
-  "ac.jp",
-  "go.jp",
-  "co.nz",
-  "net.nz",
-  "org.nz",
-  "co.za",
-  "org.za",
-  "web.za",
-  "com.br",
-  "net.br",
-  "org.br",
-  "com.mx",
-  "org.mx",
-  "co.kr",
-  "or.kr",
-  "ne.kr",
-  "com.cn",
-  "net.cn",
-  "org.cn",
-  "com.tw",
-  "org.tw",
-  "com.hk",
-  "org.hk",
-  "net.hk",
-  "co.in",
-  "net.in",
-  "org.in",
-  "com.sg",
-  "net.sg",
-  "org.sg",
-  "co.id",
-  "web.id",
-  "com.ar",
-  "org.ar",
-  "co.il",
-  "org.il",
-  "com.tr",
-  "org.tr",
-  "github.io",
-  "gitlab.io",
-  "herokuapp.com",
-  "vercel.app",
-  "netlify.app",
-  "pages.dev",
-  "workers.dev",
-]);
-
 function isIpLiteral(host: string): boolean {
   if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) return true;
   return host.includes(":");
@@ -185,11 +123,7 @@ function registrableDomain(hostname: string): string {
     .replace(/\.$/, "");
   if (host === "") return hostname.trim();
   if (isIpLiteral(host)) return host;
-  const labels = host.split(".").filter((label) => label.length > 0);
-  if (labels.length <= 1) return host;
-  const last2 = labels.slice(-2).join(".");
-  if (COMPOUND_SUFFIXES.has(last2) && labels.length >= 3) return labels.slice(-3).join(".");
-  return last2;
+  return getDomain(host, { allowPrivateDomains: true }) ?? host;
 }
 
 export function domainFromBaseUrl(baseUrl: string): string | undefined {

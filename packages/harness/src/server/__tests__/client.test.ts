@@ -4,11 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chdir } from "node:process";
 
+import { isRpcContractError } from "@inhuman.tools/harness-client";
+import type { ConnectionRow, SessionRow } from "@inhuman.tools/harness-contract/schema";
 import { KERNEL_DOC_GUID, SessionDocument } from "@inhuman.tools/harness-model";
 import { destroyRoomConnection, RoomConnection, waitForSync } from "@inhuman.tools/harness-peer";
-import { Client, RestoreNotFound } from "@inhuman.tools/harness-sdk";
-import { daemonSocketPath, projectSessionsDir } from "@inhuman.tools/harness-sdk/paths";
-import { pathExists, readJson } from "fs-extra";
+import { authorizedUnixWebSocket, Client, createUnixRpc, RestoreNotFound } from "@inhuman.tools/harness-sdk";
+import { daemonSocketPath, readDaemonTokenForSocket } from "@inhuman.tools/harness-sdk/paths";
+import { LiveShape } from "@inhuman.tools/scope-plane";
+import { readJson } from "fs-extra";
 import { when } from "mobx";
 import { describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
@@ -20,7 +23,7 @@ import { sequenceReply } from "../testkit/sequence-provider.js";
 const REPLICA_MS = 5_000;
 
 describe("Client", () => {
-  it("Client lifecycle: three roots, reconnect, session door, replica, restore, catalog, restart", async () => {
+  it("Client lifecycle: start/connect/restore/kernel/rpc, createUnixRpc, LiveShape lanes, reconnect, catalog, restart", async () => {
     const kernel = realpathSync(mkdtempSync(join(tmpdir(), "harness-client-kernel-")));
     const workspace = realpathSync(mkdtempSync(join(tmpdir(), "harness-client-workspace-")));
     const other = realpathSync(mkdtempSync(join(tmpdir(), "harness-client-restore-o-")));
@@ -50,13 +53,11 @@ describe("Client", () => {
       expect({
         viaProject: session.project === project,
         viaKernel: session.kernel === (await daemon.kernel()),
-        sessionsDir: await pathExists(projectSessionsDir(workspace)),
         guid: started.sessionDoc.guid,
         uuid: started.sessionDoc.root.uuid,
       }).toEqual({
         viaProject: true,
         viaKernel: true,
-        sessionsDir: true,
         guid: session.doc.guid,
         uuid: session.doc.root.uuid,
       });
@@ -92,63 +93,125 @@ describe("Client", () => {
         });
         expect({ sessions: Object.keys(project.sessions) }).toEqual({ sessions: [started.sessionId] });
 
-        await expect(started.request("kv/set", { key: "after", value: "1" })).resolves.toEqual({ ok: true });
-        await when(() => started.sessionRoot.kvs.after === "1" && started.kernelRoot.kvs.after === "1", {
-          timeout: REPLICA_MS,
-        });
+        await expect(started.patchSettings({ context: "after-1" })).resolves.toEqual({ ok: true });
+        await when(
+          () => started.sessionRoot.kvs.context === "after-1" && started.kernelRoot.kvs.context === "after-1",
+          { timeout: REPLICA_MS },
+        );
         expect({
-          owner: session.root.kvs.after,
-          replica: started.sessionRoot.kvs.after,
-          kernel: started.kernelRoot.kvs.after,
-        }).toEqual({ owner: "1", replica: "1", kernel: "1" });
+          owner: session.root.kvs.context,
+          replica: started.sessionRoot.kvs.context,
+          kernel: started.kernelRoot.kvs.context,
+        }).toEqual({ owner: "after-1", replica: "after-1", kernel: "after-1" });
 
         session.root.applyKvs([{ form: "kv-set", key: "from-owner", value: "yes" }]);
         await when(() => started.sessionRoot.kvs["from-owner"] === "yes", { timeout: REPLICA_MS });
         expect({ replica: started.sessionRoot.kvs["from-owner"] }).toEqual({ replica: "yes" });
 
-        await expect(started.request("nope")).rejects.toThrow(/Method not found/);
-        const adopted = (await started.request("connect/adopt", {
-          driver: "openai-compat",
+        const missingErr = await started.runtime.sessions
+          .rename({ sessionId: "nope", title: "x" })
+          .catch((error: unknown) => error);
+        expect(isRpcContractError(missingErr)).toBe(true);
+        expect(missingErr).toMatchObject({ code: "NOT_FOUND" });
+
+        const adopted = await started.control.connections.create({
+          source: { kind: "driver", driver: "openai-compat" },
           name: "Work",
           settings: { baseUrl: "http://127.0.0.1:1234/v1" },
-        })) as { id: string };
-        await using kernelRpc = await Client.kernel(kernel);
-        const listed = (await kernelRpc.request("connect/list")) as {
-          connections: Array<{ id: string; name: string }>;
-        };
-        expect({
-          adopted,
-          file: await readJson(join(kernel, "config.json")),
-          listed: listed.connections,
-          replicaName: kernelRpc.doc.root.connections.work?.name,
-        }).toMatchObject({
-          adopted: { id: "work" },
-          file: { connections: { work: { driver: "openai-compat", name: "Work" } } },
-          listed: expect.arrayContaining([expect.objectContaining({ id: "work", name: "Work" })]),
-          replicaName: "Work",
+          secrets: { apiKey: "k-work" },
         });
+        expect(adopted).toEqual({ status: "done", result: { connectionId: "work" } });
 
-        await started.kernelRequest("term-continue/set", { key: "emu=test", sessionId: started.sessionId });
-        await when(() => kernelRpc.doc.root.termContinue["emu=test"] === started.sessionId, {
-          timeout: REPLICA_MS,
-        });
-        await when(() => kernelRpc.doc.root.sessions[started.sessionId] != null, { timeout: REPLICA_MS });
-        expect({
-          termContinue: kernelRpc.doc.root.termContinue["emu=test"],
-          glanced: kernelRpc.doc.root.sessions[started.sessionId] != null,
-        }).toEqual({ termContinue: started.sessionId, glanced: true });
+        await using kernelHandle = await Client.kernel(kernel);
+        const connectionsShape = new LiveShape<string, ConnectionRow>(
+          "connections",
+          {},
+          "id",
+          undefined,
+          {
+            subscribe: (frame, onDelta) =>
+              kernelHandle.subscribeLane(
+                {
+                  subscriptionId: frame.subscriptionId,
+                  lane: "connections",
+                  params: {},
+                  ...(frame.offset === undefined ? {} : { offset: frame.offset }),
+                },
+                onDelta,
+              ),
+          },
+          { onDelta: () => undefined },
+        );
+        const recentShape = new LiveShape<string, SessionRow>(
+          "recent_sessions",
+          { limit: 20 },
+          "sessionId",
+          undefined,
+          {
+            subscribe: (frame, onDelta) =>
+              kernelHandle.subscribeLane(
+                {
+                  subscriptionId: frame.subscriptionId,
+                  lane: "recent_sessions",
+                  params: { limit: 20 },
+                  ...(frame.offset === undefined ? {} : { offset: frame.offset }),
+                },
+                onDelta,
+              ),
+          },
+          { onDelta: () => undefined },
+        );
+        try {
+          await Promise.all([connectionsShape.ready(), recentShape.ready()]);
+          const findWorkConn = () => connectionsShape.list.find((row) => row.connectionId === "work");
+          await when(() => findWorkConn() !== undefined && recentShape.has(started.sessionId), {
+            timeout: REPLICA_MS,
+          });
+          await when(() => kernelHandle.doc.root.sessions[started.sessionId] != null, { timeout: REPLICA_MS });
+          expect({
+            adopted,
+            file: await readJson(join(kernel, "config.json")),
+            laneConn: findWorkConn(),
+            replicaName: kernelHandle.doc.root.connections.work?.name,
+            glanced: kernelHandle.doc.root.sessions[started.sessionId] != null,
+            recentSession: recentShape.get(started.sessionId)?.sessionId,
+          }).toMatchObject({
+            adopted: { status: "done", result: { connectionId: "work" } },
+            file: { connections: { work: { driver: "openai-compat", name: "Work" } } },
+            laneConn: { connectionId: "work", name: "Work", driver: "openai-compat" },
+            replicaName: "Work",
+            glanced: true,
+            recentSession: started.sessionId,
+          });
+        } finally {
+          connectionsShape.dispose();
+          recentShape.dispose();
+        }
 
+        // Client.rpc and createUnixRpc execute HTTP oRPC v2 without opening any WebSocket room.
         const socketPath = daemonSocketPath(kernel);
+        await using rpcOnly = await Client.rpc(kernel);
+        const unixRpc = createUnixRpc(socketPath);
+        await expect(rpcOnly.control.kernel.patchConfig({ hideFloorTools: true })).resolves.toEqual({ ok: true });
+        await expect(
+          unixRpc.runtime.sessions.rename({ sessionId: started.sessionId, title: "via-unix-rpc" }),
+        ).resolves.toEqual({ title: "via-unix-rpc" });
+        await when(() => started.sessionRoot.title === "via-unix-rpc", { timeout: REPLICA_MS });
+        expect((await rpcOnly.fetchAsset(started.sessionId, "blobs", "0".repeat(64))).status).toBe(404);
+
         const sessionId = started.sessionId;
         const unknownId = randomUUID();
-        const attachedDoc = SessionDocument.create(`harness:session:${sessionId}`);
+        const attachedDoc = SessionDocument.create({ sessionId });
         const attachedProvider = new RoomConnection(`ws+unix://${socketPath}:`, "session", attachedDoc, {
-          WebSocketPolyfill: WebSocket as unknown as typeof globalThis.WebSocket,
+          WebSocketPolyfill: authorizedUnixWebSocket(socketPath) as unknown as typeof globalThis.WebSocket,
           params: { sessionId },
         });
         await waitForSync(attachedProvider, "session", 8000);
         try {
-          const ghost = new WebSocket(`ws+unix://${socketPath}:/session?sessionId=${unknownId}`);
+          const token = readDaemonTokenForSocket(socketPath);
+          const ghost = new WebSocket(`ws+unix://${socketPath}:/session?sessionId=${unknownId}`, {
+            headers: { authorization: `Bearer ${token}` },
+          });
           await expect(
             new Promise<void>((resolve, reject) => {
               ghost.once("open", () => resolve());
@@ -212,10 +275,11 @@ describe("Client", () => {
         }
 
         await using b = await Client.start(kernel, workspace);
-        await started.request("connect/adopt", {
-          driver: "openai-compat",
+        await started.control.connections.create({
+          source: { kind: "driver", driver: "openai-compat" },
           name: "Catalog",
           settings: { baseUrl: compat.baseUrl },
+          secrets: { apiKey: "k-cat" },
         });
         const catalogSession = project.sessions[started.sessionId];
         if (catalogSession === undefined) throw new Error("missing session");
@@ -234,9 +298,9 @@ describe("Client", () => {
       const again = new HarnessDaemon(kernel);
       await again.listen();
       try {
-        await expect(started.request("kv/set", { key: "restart", value: "2" })).resolves.toEqual({ ok: true });
-        await when(() => started.sessionRoot.kvs.restart === "2", { timeout: 10_000 });
-        expect({ after: started.sessionRoot.kvs.restart }).toEqual({ after: "2" });
+        await expect(started.patchSettings({ context: "restart-2" })).resolves.toEqual({ ok: true });
+        await when(() => started.sessionRoot.kvs.context === "restart-2", { timeout: 10_000 });
+        expect({ after: started.sessionRoot.kvs.context }).toEqual({ after: "restart-2" });
       } finally {
         await again[Symbol.asyncDispose]();
       }

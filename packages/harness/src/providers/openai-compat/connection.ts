@@ -21,18 +21,17 @@
  *   `when ((ready && fresh) || needsAuth || failed)` then stamp (stamp wins
  *   `init.headers`) then fetch once.
  */
+import { invariant } from "@inhuman.tools/error-with-invariant";
 import {
   ConnectionMiss,
   type DriverOffer,
   type ExpectationActor,
   ExpectationDriver,
 } from "@inhuman.tools/expectations/driver";
-import { encodeUiDefinition } from "@inhuman.tools/harness-contract";
 import { step, trace } from "@inhuman.tools/harness-diagnostics";
 import { CompletionExpectation } from "@inhuman.tools/harness-model";
 import type { CompleteResult, ConnectionCompleteRequest } from "@inhuman.tools/harness-provider-sdk";
 import { action, autorun, computed, type IReactionDisposer, observable, runInAction, when } from "mobx";
-import invariant from "tiny-invariant";
 
 import { accountGetterFor, paintAccountHint } from "./account-look.js";
 import { OpenAiCompatChatActor, OpenAiCompatResponsesActor } from "./actor.js";
@@ -58,6 +57,8 @@ import {
   type ModelPricing,
 } from "./model-capabilities.js";
 import { CUSTOM_OFFER, isLoopbackBaseUrl, nameFromBaseUrl, REMOTE_OFFERS } from "./presence.js";
+import { harnessFetch } from "../http-agent.js";
+import { currentEgressPolicy, publicHttpUrl, runWithEgressPolicy, type EgressPolicy } from "../ssrf.js";
 import { reasoningFlavorFromBaseUrl, type ReasoningFlavor } from "./reasoning-flavor.js";
 import {
   openaiCompatConfigurationSchema,
@@ -138,6 +139,9 @@ export class OpenAiCompatDriverConnection extends ExpectationDriver<
   static override secretsSchema = openaiCompatSecretsSchema;
   static override configurationLabel = "openai-compat";
 
+  /** Override to `false` on `"server"` contour so background localhost probes never scan pod sidecars (#06). */
+  static readonly allowLocalDiscovery: boolean = true;
+
   /** Probe transport for local detection. Tests swap it. */
   static probeFetch: typeof fetch = (input, init) => fetch(input, init);
 
@@ -147,6 +151,9 @@ export class OpenAiCompatDriverConnection extends ExpectationDriver<
    * mirror); a plain read sees whatever was last probed.
    */
   static get offers(): readonly DriverOffer[] {
+    if (!this.allowLocalDiscovery) {
+      return [CUSTOM_OFFER, ...REMOTE_OFFERS];
+    }
     return [...detectedFor(this).get(), CUSTOM_OFFER, ...REMOTE_OFFERS];
   }
 
@@ -160,11 +167,16 @@ export class OpenAiCompatDriverConnection extends ExpectationDriver<
     const custom = asAdoptString(settings.baseUrl) === "";
     let baseUrl = asAdoptString(settings.baseUrl);
     if (custom) {
-      const { input } = await callback(
-        "UI",
-        encodeUiDefinition({ kind: "input", name: "Base URL", description: "OpenAI-compatible endpoint" }),
-      );
-      baseUrl = asAdoptString(input);
+      const answer = await callback({
+        kind: "input",
+        title: "Base URL",
+        description: "OpenAI-compatible endpoint",
+      });
+      baseUrl = answer.kind === "text" ? answer.input.trim() : "";
+    }
+    const egress = currentEgressPolicy();
+    if ((!this.allowLocalDiscovery || egress?.blockPrivateNetwork === true) && baseUrl !== "") {
+      publicHttpUrl(baseUrl, { allowlist: egress?.allowlist });
     }
     settings.baseUrl = baseUrl;
     const fallback = (args.name ?? "").trim();
@@ -174,27 +186,32 @@ export class OpenAiCompatDriverConnection extends ExpectationDriver<
         : fallback;
     const secrets: Record<string, string> = {};
     if (custom && args.reauthenticate !== true) {
-      const { input: apiKey } = await callback(
-        "UI",
-        encodeUiDefinition({ kind: "input", name: "API key", description: "Optional. Empty to skip.", secret: true }),
-      );
-      const key = asAdoptString(apiKey);
+      const answer = await callback({
+        kind: "input",
+        title: "API key",
+        description: "Optional. Empty to skip.",
+        secret: true,
+      });
+      const key = answer.kind === "text" ? answer.input.trim() : "";
       if (key !== "") secrets.apiKey = key;
     } else if (
       args.reauthenticate === true ||
-      (!isLoopbackBaseUrl(baseUrl) && asAdoptString(args.secrets?.apiKey) === "")
+      ((!this.allowLocalDiscovery || !isLoopbackBaseUrl(baseUrl)) && asAdoptString(args.secrets?.apiKey) === "")
     ) {
-      const { input: apiKey } = await callback(
-        "UI",
-        encodeUiDefinition({ kind: "input", name: "API key", description: `${name} API key`, secret: true }),
-      );
-      const key = asAdoptString(apiKey);
+      const answer = await callback({
+        kind: "input",
+        title: "API key",
+        description: `${name} API key`,
+        secret: true,
+      });
+      const key = answer.kind === "text" ? answer.input.trim() : "";
       if (key === "") throw new Error(`${name} needs an API key`);
       secrets.apiKey = key;
     }
     return { name, settings, secrets };
   }
 
+  readonly #egressPolicy: EgressPolicy | undefined = currentEgressPolicy();
   #baseUrl = "";
   #headers: Readonly<Record<string, string>> = {};
   /** Flavor learned from a live probe; wins over the hostname guess. */
@@ -733,11 +750,14 @@ export class OpenAiCompatDriverConnection extends ExpectationDriver<
     if (this.readyState === "failed" || !this.fresh) {
       throw new ConnectionMiss("not-ready", `connection ${this.connectionId} is not send-ready`);
     }
-    const res = await fetch(input, {
-      ...init,
-      headers: this.stamp(init?.headers),
-      signal: waitSignal,
-    });
+    const policy = currentEgressPolicy() ?? this.#egressPolicy;
+    const res = await runWithEgressPolicy(policy, () =>
+      harnessFetch(input, {
+        ...init,
+        headers: this.stamp(init?.headers),
+        signal: waitSignal,
+      }),
+    );
     if (res.status === 401 || res.status === 403) {
       runInAction(() => {
         this.noteChallenge(res.status);
@@ -748,11 +768,14 @@ export class OpenAiCompatDriverConnection extends ExpectationDriver<
 
   /** Handshake door. Always hits the wire. Never throws on !fresh. Never waits send-ready. */
   async handshakeFetch(input: FetchInput, init?: RequestInit, signal?: AbortSignal): Promise<Response> {
-    const response = await fetch(input, {
-      ...init,
-      headers: this.stamp(init?.headers),
-      signal: signal ?? init?.signal,
-    });
+    const policy = currentEgressPolicy() ?? this.#egressPolicy;
+    const response = await runWithEgressPolicy(policy, () =>
+      harnessFetch(input, {
+        ...init,
+        headers: this.stamp(init?.headers),
+        signal: signal ?? init?.signal,
+      }),
+    );
     if (response.status === 401 || response.status === 403) this.noteChallenge(response.status);
     return response;
   }

@@ -4,8 +4,8 @@
  */
 import { z } from "@inhuman.tools/plugin-sdk";
 
-import { ToolError, asToolResult, type ToolResult } from "@/builtin-tools";
-import { requireCatalog } from "@/tool-catalog";
+import { ToolError, asToolResult, type ToolResult } from "#harness/builtin-tools/index.js";
+import { requireCatalog } from "#harness/tool-catalog/index.js";
 
 import { type KernelToolCatalog } from "./tool-table.js";
 

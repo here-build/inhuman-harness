@@ -2,8 +2,8 @@
 import { AGENT_SEND, AGENT_VOID, AskAgentSpec, SessionRoot } from "@inhuman.tools/harness-model";
 import { describe, expect, it } from "vitest";
 
-import { catalogRecipe, edgeCreatesCycle, invokeCyclePath, invokeDenied } from "@/tool-catalog";
-import { peelAgentCallArgs } from "@/tool-runtime";
+import { catalogRecipe, edgeCreatesCycle, invokeCyclePath, invokeDenied } from "#harness/tool-catalog/index.js";
+import { peelAgentCallArgs } from "#harness/tool-runtime/index.js";
 
 import { KernelToolCatalog, workerToolAllowed } from "../../../toolkit/tool-table.js";
 

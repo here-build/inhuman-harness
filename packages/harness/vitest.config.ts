@@ -1,10 +1,11 @@
-import { defineConfig } from "vitest/config";
+import { fileURLToPath } from "node:url";
 
-import { vitestAliases } from "./scripts/src-alias.mjs";
+import { defineConfig } from "vitest/config";
 
 const dedupe = ["@here.build/arrival", "@inhuman.tools/model"];
 
-const alias = vitestAliases();
+const srcRoot = fileURLToPath(new URL("./src", import.meta.url));
+const alias = [{ find: /^#harness\/(.*)\.js$/, replacement: `${srcRoot}/$1` }];
 
 function packageResolve() {
   return {
@@ -49,7 +50,6 @@ export default defineConfig({
             "src/builtin-tools/**/__tests__/**/*.test.ts",
             "src/connections/**/__tests__/**/*.test.ts",
             "src/extensions/**/__tests__/**/*.test.ts",
-            "src/hypervisor/**/__tests__/**/*.test.ts",
             "src/protocol/**/__tests__/**/*.test.ts",
             "src/providers/**/__tests__/**/*.test.ts",
             "src/runtime/**/__tests__/**/*.test.ts",
@@ -90,7 +90,7 @@ export default defineConfig({
           environment: "node",
           restoreMocks: true,
           include: [
-            "../../packages-runtime/turn/src/policy-processor/__research__/**/*.test.ts",
+            "src/policy-processor/__research__/**/*.test.ts",
             "src/providers/openai-compat/__research__/**/*.test.ts",
           ],
           fileParallelism: false,

@@ -2,7 +2,7 @@ import { prompt } from "@inhuman.tools/harness-commons";
 import { SessionDocument, SessionSystemPrompt, SessionTurn, SystemToolJob } from "@inhuman.tools/harness-model";
 import { describe, expect, it, onTestFinished } from "vitest";
 
-import { bindSessionCatalog, KernelToolCatalog, type CatalogEntry } from "@/tool-catalog";
+import { bindSessionCatalog, KernelToolCatalog, type CatalogEntry } from "#harness/tool-catalog/index.js";
 
 import {
   behaviorEntriesThatRun,

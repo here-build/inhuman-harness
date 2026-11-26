@@ -52,6 +52,36 @@ test("OAuth loopback: settle on code, ignore icons, deny on error", async () => 
   });
 });
 
+test("OAuth loopback enforces strict state validation when expectedState is configured", async () => {
+  const missing = await listenOAuthLoopback({ expectedState: "expected-1" });
+  try {
+    const res = await fetch(`${missing.callbackUrl}?code=c1`);
+    expect(res.status).toBe(400);
+    await expect(missing.wait).rejects.toThrow(/state mismatch/);
+  } finally {
+    missing.close();
+  }
+
+  const mismatch = await listenOAuthLoopback({ expectedState: "expected-1" });
+  try {
+    const res = await fetch(`${mismatch.callbackUrl}?code=c1&state=wrong`);
+    expect(res.status).toBe(400);
+    await expect(mismatch.wait).rejects.toThrow(/state mismatch/);
+  } finally {
+    mismatch.close();
+  }
+
+  const matched = await listenOAuthLoopback({ expectedState: "expected-1" });
+  try {
+    const hitting = fetch(`${matched.callbackUrl}?code=c1&state=expected-1`);
+    await expect(matched.wait).resolves.toEqual({ code: "c1", state: "expected-1" });
+    const response = await hitting;
+    expect(response.status).toBe(200);
+  } finally {
+    matched.close();
+  }
+});
+
 test("OAuth callback dialect and callback injection", () => {
   const injected = new URL(
     withCallbackParam("https://openrouter.ai/auth?code_challenge=abc", "http://127.0.0.1:9/callback", "callback_url"),

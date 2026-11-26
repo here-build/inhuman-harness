@@ -1,7 +1,8 @@
-import { ensure, stop } from "@inhuman.tools/harness";
+import { stop } from "@inhuman.tools/harness";
 import { Command } from "clipanion";
 
 import { KernelCommand } from "./context.js";
+import { ensureClient } from "./ensure-client.js";
 
 export class DaemonCommand extends KernelCommand {
   static paths = [["daemon"]];
@@ -26,7 +27,7 @@ export class DaemonStartCommand extends KernelCommand {
   });
 
   async execute(): Promise<number> {
-    return runDaemon(this, "inhuman daemon start", () => ensure(this.kernelPath()));
+    return runDaemon(this, "inhuman daemon start", () => ensureClient(this.kernelPath()));
   }
 }
 
@@ -50,7 +51,7 @@ export class DaemonRestartCommand extends KernelCommand {
   });
 
   async execute(): Promise<number> {
-    return runDaemon(this, "inhuman daemon restart", () => ensure(this.kernelPath(), { restart: true }));
+    return runDaemon(this, "inhuman daemon restart", () => ensureClient(this.kernelPath(), { restart: true }));
   }
 }
 

@@ -10,9 +10,9 @@ import { DocumentContainer } from "@inhuman.tools/model";
 import { normalizeDefinitions, resolveReferences } from "@inhuman.tools/plugin-sdk";
 import { describe, expect, it, onTestFinished } from "vitest";
 
-import { admitPrivateMcpTool } from "@/extensions";
-import { agentCallSupportsNotify } from "@/tool-catalog";
-import { ToolCallHandler } from "@/tool-runtime";
+import { admitPrivateMcpTool } from "#harness/extensions/index.js";
+import { agentCallSupportsNotify } from "#harness/tool-catalog/index.js";
+import { ToolCallHandler } from "#harness/tool-runtime/index.js";
 
 import { applyPackPlugins } from "../actor.js";
 import { compilePluginInstall, mergePluginInstallState } from "../plugin-registry.js";

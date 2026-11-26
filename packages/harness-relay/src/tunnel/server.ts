@@ -32,8 +32,21 @@ interface Pending {
   resolveHead(res: Response): void;
   rejectHead(err: Error): void;
   headSettled: boolean;
+  isHead: boolean;
   timer: ReturnType<typeof setTimeout>;
+  cleanupAbort?: () => void;
 }
+
+function encodeBase64(bytes: Uint8Array): string {
+  const chunk = 8192;
+  let binary = "";
+  for (let i = 0; i < bytes.byteLength; i += chunk) {
+    binary += String.fromCodePoint(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+const isSignalAborted = (signal: AbortSignal): boolean => signal.aborted;
 
 export class TunnelServer {
   private readonly pending = new Map<CallId, Pending>();
@@ -46,8 +59,29 @@ export class TunnelServer {
     return this.pending.size;
   }
 
-  /** Forward one GET/HEAD to the machine. `target` is the path after /m/<id>, with query. */
+  /** Forward one HTTP request to the machine. `target` is the path after /m/<id>, with query. */
   async call(request: Request, target: string): Promise<Response> {
+    if (request.signal.aborted) {
+      return new Response("tunnel error: caller aborted", { status: 502 });
+    }
+    const method = request.method.toUpperCase();
+    const isHead = method === "HEAD";
+    let bodyBase64: string | undefined;
+    if (method !== "GET" && !isHead && request.body !== null) {
+      let buf: ArrayBuffer;
+      try {
+        buf = await request.arrayBuffer();
+      } catch (error) {
+        return new Response(`tunnel error: ${message(error)}`, { status: 502 });
+      }
+      if (isSignalAborted(request.signal)) {
+        return new Response("tunnel error: caller aborted", { status: 502 });
+      }
+      if (buf.byteLength > 0) {
+        bodyBase64 = encodeBase64(new Uint8Array(buf));
+      }
+    }
+
     const id = this.nextId++;
     if (this.nextId > 0xff_ff_ff_ff) this.nextId = 1;
     const headers: [string, string][] = [...request.headers].filter(([k]) => FORWARD.has(k.toLowerCase()));
@@ -67,17 +101,32 @@ export class TunnelServer {
         resolveHead: resolve,
         rejectHead: reject,
         headSettled: false,
+        isHead,
         timer,
       });
     });
 
     try {
-      this.send(encodeServerFrame({ t: "req", id, method: request.method, url: target, headers }));
+      this.send(
+        encodeServerFrame({
+          t: "req",
+          id,
+          method,
+          url: target,
+          headers,
+          ...(bodyBase64 === undefined ? {} : { bodyBase64 }),
+        }),
+      );
     } catch (error) {
       this.drop(id);
       return new Response(`tunnel send failed: ${message(error)}`, { status: 502 });
     }
-    request.signal.addEventListener("abort", () => this.abort(id), { once: true });
+    const onAbort = (): void => this.abort(id);
+    request.signal.addEventListener("abort", onAbort, { once: true });
+    const entry = this.pending.get(id);
+    if (entry !== undefined) {
+      entry.cleanupAbort = () => request.signal.removeEventListener("abort", onAbort);
+    }
     try {
       return await head;
     } catch (error) {
@@ -93,23 +142,24 @@ export class TunnelServer {
     switch (frame.t) {
       case "head": {
         if (p.headSettled) return;
-        p.headSettled = true;
-        clearTimeout(p.timer);
         const headers = new Headers();
         for (const [k, v] of frame.headers) if (!DROP.has(k.toLowerCase())) headers.append(k, v);
-        const bodyless = NULL_BODY.has(frame.status);
+        const bodyless = p.isHead || NULL_BODY.has(frame.status);
+        let response: Response;
         try {
-          p.resolveHead(
-            new Response(bodyless ? null : p.stream, {
-              status: frame.status,
-              statusText: frame.statusText,
-              headers,
-            }),
-          );
+          response = new Response(bodyless ? null : p.stream, {
+            status: frame.status,
+            statusText: frame.statusText,
+            headers,
+          });
         } catch {
           // A status the Response constructor refuses (e.g. 1xx).
           this.fail(frame.id, new Error(`bad status ${frame.status}`));
+          return;
         }
+        p.headSettled = true;
+        clearTimeout(p.timer);
+        p.resolveHead(response);
         if (bodyless) this.finish(frame.id);
         break;
       }
@@ -185,7 +235,10 @@ export class TunnelServer {
 
   private drop(id: CallId): void {
     const p = this.pending.get(id);
-    if (p !== undefined) clearTimeout(p.timer);
+    if (p !== undefined) {
+      clearTimeout(p.timer);
+      p.cleanupAbort?.();
+    }
     this.pending.delete(id);
   }
 }

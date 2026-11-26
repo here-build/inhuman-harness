@@ -311,11 +311,6 @@ export class KernelRoot extends Model<any, null> {
   /** Known projects. Key = daemon-canonical path. Value is membership (`""`). */
   @state.record accessor projects: Record<string, string> = {};
   /**
-   * Tab/pane → last conversation sessionId. Control-plane index, not the roster.
-   * Kernel plane is a lens: clients write this via `term-continue/set|clear`, not CRDT.
-   */
-  @state.record accessor termContinue: Record<string, string> = {};
-  /**
    * Glance roster (every interned session). Key = sessionId. Daemon-projected
    * from the session document; not a client CRDT write. Not `ProjectRoot.sessions`
    * (cwd conversation membership `""`).
@@ -369,7 +364,6 @@ export class KernelRoot extends Model<any, null> {
           modelsUsage?: Record<string, number>;
           lastUsedConnectionModel?: Record<string, string>;
           projects?: Record<string, string>;
-          termContinue?: Record<string, string>;
           sessions?: Record<string, SessionOverview>;
           agentCalls?: Record<string, KernelAgentRelation>;
         }

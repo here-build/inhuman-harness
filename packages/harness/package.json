@@ -6,6 +6,9 @@
   "bin": {
     "harness-daemon": "./dist/server/bin.js"
   },
+  "imports": {
+    "#harness/*": "./dist/*"
+  },
   "exports": {
     ".": {
       "types": "./dist/server/index.d.ts",
@@ -22,6 +25,11 @@
       "import": "./dist/server/testkit/index.js",
       "default": "./dist/server/testkit/index.js"
     },
+    "./daemon": {
+      "types": "./dist/server/bin.d.ts",
+      "import": "./dist/server/bin.js",
+      "default": "./dist/server/bin.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -32,7 +40,7 @@
     "!**/__tests__"
   ],
   "scripts": {
-    "build": "node ./scripts/compact-assets.mjs && tsc -p tsconfig.build.json && node ./scripts/src-alias.mjs",
+    "build": "node ./scripts/compact-assets.mjs && tsc -p tsconfig.build.json",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "typecheck": "tsc -p tsconfig.json --noEmit",
@@ -41,12 +49,7 @@
     "research": "vitest run --project research"
   },
   "dependencies": {
-    "@ff-labs/fff-node": "0.11.0",
     "@here.build/arrival": "^0.10.2",
-    "@here.build/arrival-modules": "^0.10.0",
-    "@here.build/arrival-provenance": "^0.10.0",
-    "@here.build/arrival-serializer": "^0.10.2",
-    "@here.build/arrival-sugarcoat": "^0.10.0",
     "@here.build/collections": "^0.10.0",
     "@inhuman.tools/activity": "workspace:^",
     "@inhuman.tools/chunked-websocket": "workspace:^",
@@ -70,23 +73,33 @@
     "@inhuman.tools/plugin-tasks": "workspace:^",
     "@inhuman.tools/policy": "workspace:^",
     "@inhuman.tools/pretty-mcp": "workspace:^",
-    "@inhuman.tools/project-instructions": "workspace:^",
     "@inhuman.tools/project-skills": "workspace:^",
+    "@inhuman.tools/rpc-control": "workspace:^",
+    "@inhuman.tools/rpc-core": "workspace:^",
+    "@inhuman.tools/rpc-runtime": "workspace:^",
     "@inhuman.tools/scheme-program": "workspace:^",
     "@inhuman.tools/scheme-watch": "workspace:^",
     "@inhuman.tools/scope-plane": "workspace:^",
     "@inhuman.tools/scope-plane-sqlite": "workspace:^",
-    "@inhuman.tools/statusline": "workspace:^",
     "@inhuman.tools/substrate": "workspace:^",
     "@inhuman.tools/tool-call-normalize": "workspace:^",
     "@inhuman.tools/turn": "workspace:^",
+    "@hono/node-server": "2.1.5",
     "@modelcontextprotocol/sdk": "1.32.2",
+    "@orpc/client": "1.16.1",
+    "@orpc/server": "1.16.1",
+    "aws4fetch": "^1.0.20",
     "dedent": "1.7.2",
+    "eventsource-parser": "3.1.1",
+    "fast-xml-parser": "^5.12.1",
     "fast-deep-equal": "3.1.3",
     "fs-extra": "11.4.1",
+    "hono": "4.13.13",
+    "ipaddr.js": "2.5.0",
     "mobx": "6.16.1",
-    "pngjs": "7.0.0",
-    "tiny-invariant": "^1.3.3",
+    "oauth4webapi": "3.8.8",
+    "sharp": "^0.35.5",
+    "tldts": "7.5.4",
     "undici": "^8.12.3",
     "ws": "8.22.0",
     "yaml": "^2.9.1",
@@ -94,7 +107,11 @@
   },
   "devDependencies": {
     "@-internal-/eslint-configs": "workspace:*",
+    "@here.build/arrival-provenance": "^0.10.0",
     "@inhuman.tools/harness-client": "workspace:^",
+    "@inhuman.tools/plugin-machine-runtime": "workspace:^",
+    "@inhuman.tools/plugin-system-bots": "workspace:^",
+    "@inhuman.tools/rpc-local": "workspace:*",
     "@inhuman.tools/scope-plane-postgres": "workspace:*",
     "@modelcontextprotocol/server-filesystem": "2026.7.10",
     "@types/better-sqlite3": "9.6.0",
@@ -102,7 +119,6 @@
     "@types/fs-extra": "11.0.4",
     "@types/node": "^24.19.2",
     "@types/pg": "8.23.1",
-    "@types/pngjs": "6.0.5",
     "@types/ws": "8.18.2",
     "better-sqlite3": "13.0.3",
     "eslint": "10.13.0",

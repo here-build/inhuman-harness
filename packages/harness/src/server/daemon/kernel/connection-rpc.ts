@@ -4,12 +4,28 @@
  * Secrets never appear in list/get.
  */
 import type { ConnectionSpec } from "@inhuman.tools/expectations";
-import { type ConnectionListRow, type ConnectionStatus } from "@inhuman.tools/harness-contract";
+import type { ConnectionStatus } from "@inhuman.tools/harness-contract";
 
-import { loginMcpHttp, type McpOAuthHost, filterMcpToolNames, mcpToolsSettingOf } from "@/providers/mcp";
+import {
+  loginMcpHttp,
+  type McpOAuthHost,
+  filterMcpToolNames,
+  mcpToolsSettingOf,
+} from "#harness/providers/mcp/index.js";
 
-import { RpcInvalidParams } from "../../contract.js";
+import { rpcInvariant } from "../../rpc/errors.js";
 import { readField } from "../../util/read-field.js";
+
+export interface ConnectionListRow {
+  readonly id: string;
+  readonly name: string;
+  readonly driver: string;
+  readonly abilityClaim: string[];
+  readonly enabled: boolean;
+  readonly status: ConnectionStatus;
+  readonly toolCount: number;
+  readonly error: string;
+}
 
 export function settingsBag(spec: ConnectionSpec): Record<string, unknown> {
   const settings: Record<string, unknown> = {};
@@ -59,7 +75,7 @@ export function requireConnection(
   method: string,
 ): ConnectionSpec {
   const spec = connections[id];
-  RpcInvalidParams.invariant(spec !== undefined, `${method}: unknown connection ${id}`);
+  rpcInvariant(spec !== undefined, `${method}: unknown connection ${id}`, "NOT_FOUND");
   return spec;
 }
 
@@ -85,17 +101,14 @@ export async function loginConnection(
   host: McpOAuthHost,
 ): Promise<{ ok: true }> {
   const spec = requireConnection(connections, id, "connect/login");
-  RpcInvalidParams.invariant(
+  rpcInvariant(
     spec.driver.name === "mcp-http" || spec.driver.importPath === "mcp-http",
     `connect/login: not mcp-http (${spec.driver.name})`,
   );
   const settings = settingsBag(spec);
   const url = typeof settings.url === "string" ? settings.url.trim() : "";
-  RpcInvalidParams.invariant(url !== "", "connect/login: url is required");
-  RpcInvalidParams.invariant(
-    !hasStaticToken(host.readSecrets(id), settings),
-    "static token; logout/remove it to use OAuth",
-  );
+  rpcInvariant(url !== "", "connect/login: url is required");
+  rpcInvariant(!hasStaticToken(host.readSecrets(id), settings), "static token; logout/remove it to use OAuth");
   await loginMcpHttp(id, url, host);
   return { ok: true };
 }

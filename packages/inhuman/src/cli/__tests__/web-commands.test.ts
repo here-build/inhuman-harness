@@ -2,18 +2,19 @@
  * `inhuman start | web | login`: the daemon/door/browser decisions against fakes, the door record file, and routing.
  * The detached process and the real daemon are covered end to end by the packed-install check.
  */
+import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
 
-import type { KernelRpc } from "@inhuman.tools/harness-sdk";
+import { createUnixRpc, type KernelRpc } from "@inhuman.tools/harness-sdk";
 import { afterEach, expect, it } from "vitest";
 
 import { ShellContext, type Streams } from "../context.js";
 import { isEvalArgv, makeCli } from "../register.js";
 import { runRemote } from "../remote-commands.js";
+import { ensureServing, runStart, runWeb, StartCommand, WebCommand, type ServeDeps } from "../web-commands.js";
 import {
   clearDoorRecord,
   doorRecordPath,
@@ -22,7 +23,6 @@ import {
   writeDoorRecord,
   type DoorRecord,
 } from "../web-door.js";
-import { ensureServing, runStart, runWeb, StartCommand, WebCommand, type ServeDeps } from "../web-commands.js";
 
 const DOOR: DoorRecord = { pid: 4242, port: 8787, url: "http://127.0.0.1:8787/" };
 
@@ -111,13 +111,26 @@ it("propagates an ensure failure and starts no door", async () => {
 it("login brings the daemon and door up before it asks the daemon to log in", async () => {
   const f = fakes({ running: false });
   const order: string[] = [];
+  const base = createUnixRpc("/tmp/unused.sock", {
+    fetch: () => Promise.reject(new Error("unexpected fetch")),
+  });
   const rpc: KernelRpc = {
-    request(method) {
-      order.push(method);
-      return Promise.resolve({ ok: true, email: "a@b.c", machineId: "m1" });
-    },
+    runtime: base.runtime,
+    control: base.control,
+    flow: base.flow,
+    assetUrl: base.assetUrl,
+    fetchAsset: base.fetchAsset,
+    createPlaneClient: (() => ({
+      remote: {
+        startLogin: async () => {
+          order.push("local.remote.startLogin");
+          return { status: "done" as const, result: { email: "a@b.c", machineId: "m1" } };
+        },
+        logout: async () => ({ wasLoggedIn: false }),
+      },
+    })) as unknown as KernelRpc["createPlaneClient"],
     [Symbol.asyncDispose]: () => Promise.resolve(),
-  } as KernelRpc;
+  };
   const sink = new Writable({ write: (_c, _e, cb) => cb() }) as NodeJS.WriteStream;
   const context = new ShellContext({
     stdin: Object.assign(new Readable({ read() {} }), { isTTY: false }) as NodeJS.ReadStream,
@@ -132,7 +145,7 @@ it("login brings the daemon and door up before it asks the daemon to log in", as
     },
   });
   expect(result.code).toBe(0);
-  expect(order).toEqual(["serving", "remote/login"]);
+  expect(order).toEqual(["serving", "local.remote.startLogin"]);
   expect(f.calls).toEqual(["probe", "ensure", "findDoor", "startDoor:8787"]);
   expect(f.opened).toEqual([]);
 });
@@ -154,6 +167,7 @@ it("liveDoor needs a live pid and an answering URL; clearDoorRecord only removes
   dir = await mkdtemp(join(tmpdir(), "ihdoor-"));
   expect(await liveDoor(dir)).toBeUndefined();
   await writeDoorRecord(dir, DOOR);
+  expect((await stat(doorRecordPath(dir))).mode & 0o777).toBe(0o600);
   const probe = (alive: boolean, answers: boolean) => ({
     alive: () => alive,
     answers: () => Promise.resolve(answers),

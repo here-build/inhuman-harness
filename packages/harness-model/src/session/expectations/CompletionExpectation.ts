@@ -20,6 +20,13 @@ import type { TurnNotificationChunk } from "../turn/notification-chunk.js";
 import { reactChunks, SessionTurn } from "../turn/session-turn.js";
 import type { TurnSteerChunk } from "../turn/steer-chunk.js";
 
+export type CompletionPurpose =
+  "turn" | "policy-ask" | "policy-soft-deny" | "policy-bypass" | "intent-trigger" | "compact" | "isolated-prompt";
+
+export function isPolicyJudgePurpose(purpose: CompletionPurpose): boolean {
+  return purpose === "policy-ask" || purpose === "policy-soft-deny" || purpose === "policy-bypass";
+}
+
 export type CompletionResult = {
   readonly text: string;
   readonly thought?: string;
@@ -113,6 +120,8 @@ export class CompletionExpectation extends WorkExpectation<CompletionResult, Com
   @state accessor promptTextBlobJson: string | null = null;
   /** Isolated completions use only promptMessages, without ambient session context or tools. */
   @state accessor completionMode: "session" | "isolated" = "session";
+  /** Why this completion was minted so providers can distinguish policy judges from turns/compaction. */
+  @state accessor purpose: CompletionPurpose = "turn";
   /** Ordered authored messages. The joined user line is {@link userPrompt}. */
   @state.childList accessor promptMessages: PromptMessage[] = [];
   /** Host system line for this round only. Empty = omit. */
@@ -307,6 +316,7 @@ export class CompletionExpectation extends WorkExpectation<CompletionResult, Com
           promptTextBlobJson?: string | null;
           systemNote?: SystemPrompt;
           completionMode?: "session" | "isolated";
+          purpose?: CompletionPurpose;
           promptMessages?: PromptMessage[];
           model?: string;
           reasoningEffort?: ReasoningEffort | null;
@@ -322,10 +332,11 @@ export class CompletionExpectation extends WorkExpectation<CompletionResult, Com
       super(props);
       return;
     }
-    const { responseSchema, messages, ...rest } = props;
+    const { responseSchema, messages, purpose, ...rest } = props;
     // `JSON.stringify(null)` is the string "null", which would read back as a schema.
     const init = {
       ...rest,
+      purpose: purpose ?? (rest.completionMode === "isolated" ? "isolated-prompt" : "turn"),
       responseSchemaJson: responseSchema == null ? null : JSON.stringify(responseSchema),
     };
     super(init);

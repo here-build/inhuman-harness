@@ -23,8 +23,34 @@ function thrown(fn: () => unknown): string {
   }
 }
 
-function mcpText(text: string): Response {
-  return Response.json({ result: { content: [{ type: "text", text }] } });
+function mcpText(init: RequestInit | undefined, text: string): Response {
+  if ((init?.method ?? "POST").toUpperCase() === "GET") {
+    return new Response(null, { status: 405 });
+  }
+  const msg = JSON.parse(String(init?.body)) as {
+    id?: string | number;
+    method?: string;
+    params?: { protocolVersion?: string };
+  };
+  if (msg.method === "initialize") {
+    return Response.json({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        protocolVersion: msg.params?.protocolVersion ?? "2025-11-25",
+        capabilities: {},
+        serverInfo: { name: "test-mcp", version: "1.0.0" },
+      },
+    });
+  }
+  if (msg.method === "notifications/initialized") {
+    return new Response(null, { status: 202 });
+  }
+  return Response.json({
+    jsonrpc: "2.0",
+    id: msg.id,
+    result: { content: [{ type: "text", text }] },
+  });
 }
 
 describe("web extract", () => {
@@ -70,7 +96,9 @@ describe("web extract", () => {
     {
       name: "does not fabricate source provenance for unstructured MCP text",
       run: async () => {
-        vi.stubGlobal("fetch", async () => mcpText("# Unrelated paper\nURL: https://example.com/"));
+        vi.stubGlobal("fetch", async (_input: string | URL | Request, init?: RequestInit) =>
+          mcpText(init, "# Unrelated paper\nURL: https://example.com/"),
+        );
         const result = await extractExa(request);
         return {
           ok: result.ok,
@@ -83,8 +111,9 @@ describe("web extract", () => {
     {
       name: "preserves provider source separately from requested URL",
       run: async () => {
-        vi.stubGlobal("fetch", async () =>
+        vi.stubGlobal("fetch", async (_input: string | URL | Request, init?: RequestInit) =>
           mcpText(
+            init,
             JSON.stringify({
               results: [{ url: "https://other.test/", text: "content" }],
             }),
@@ -110,7 +139,7 @@ describe("web extract", () => {
     {
       name: "rejects malformed JSON",
       run: async () => {
-        vi.stubGlobal("fetch", async () => mcpText("{broken"));
+        vi.stubGlobal("fetch", async (_input: string | URL | Request, init?: RequestInit) => mcpText(init, "{broken"));
         const result = await extractExa(request);
         return {
           ok: result.ok,
@@ -122,7 +151,9 @@ describe("web extract", () => {
     {
       name: "rejects provider success:false",
       run: async () => {
-        vi.stubGlobal("fetch", async () => mcpText(JSON.stringify({ success: false, markdown: "error" })));
+        vi.stubGlobal("fetch", async (_input: string | URL | Request, init?: RequestInit) =>
+          mcpText(init, JSON.stringify({ success: false, markdown: "error" })),
+        );
         const result = await extractExa(request);
         return {
           ok: result.ok,
@@ -134,8 +165,9 @@ describe("web extract", () => {
     {
       name: "rejects file:// extraction source",
       run: async () => {
-        vi.stubGlobal("fetch", async () =>
+        vi.stubGlobal("fetch", async (_input: string | URL | Request, init?: RequestInit) =>
           mcpText(
+            init,
             JSON.stringify({
               results: [{ url: "file:///etc/passwd", text: "bad" }],
             }),
@@ -152,7 +184,9 @@ describe("web extract", () => {
     {
       name: "normalizes a top-level array rather than discarding its pages",
       run: async () => {
-        vi.stubGlobal("fetch", async () => mcpText(JSON.stringify([{ url: request.url, text: "content" }])));
+        vi.stubGlobal("fetch", async (_input: string | URL | Request, init?: RequestInit) =>
+          mcpText(init, JSON.stringify([{ url: request.url, text: "content" }])),
+        );
         const result = await extractExa(request);
         return result.ok ? { ok: true, sourceUrl: result.sourceUrl, markdown: result.markdown } : { ok: false };
       },

@@ -11,14 +11,24 @@ import { runInAction } from "mobx";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { z } from "zod";
 
-import { LicenseScope } from "@/policy-processor/scope";
-import { bindWorkspaceEnv, executeSystemTool, workspaceEnvOf, writeFileAdmitSnap } from "@/tool-runtime";
+import { LicenseScope } from "#harness/policy-processor/scope.js";
+import {
+  bindWorkspaceEnv,
+  executeSystemTool,
+  workspaceEnvOf,
+  writeFileAdmitSnap,
+} from "#harness/tool-runtime/index.js";
 
+import { localRuntimePlugins } from "./helpers/local-plugins.js";
+import { createKernelTestClients } from "./rpc-test-helper.js";
 import { KernelDaemon } from "../daemon/kernel/KernelDaemon.js";
 import { MultiKernelRegistry } from "../multi-kernel-registry.js";
 import { MemorySecretsVault } from "../secrets.js";
-import { LOCAL_ENV_PLUGIN_NAME, SHELL_PLUGIN_NAME, TOOLKIT_PLUGIN_NAME } from "../system-plugins/index.js";
-import { DEFAULT_PRODUCT_TOOLS_ADDENDUM } from "../toolkit/tool-table.js";
+import {
+  MACHINE_RUNTIME_PLUGIN_NAME,
+  METADATA_PLUGIN_NAME,
+  SERVER_DISALLOWED_PLUGINS,
+} from "../system-plugins/index.js";
 
 function tempDir(prefix: string): string {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
@@ -27,7 +37,7 @@ function tempDir(prefix: string): string {
 }
 
 describe("Wave 4: project pluginConfigs overlay, toggleable FS/shell, and WorkspaceEnvPort", () => {
-  it("validates project/configure schemas, persists virtual projects, stamps projectId, and disposes/rehydrates on evict", async () => {
+  it("validates projects.create/patch schemas, persists virtual projects, stamps projectId, and disposes/rehydrates on evict", async () => {
     const dir = tempDir("w4-cfg-");
     const db = new SqliteKvStore(join(dir, "harness.db"));
     onTestFinished(() => db.close());
@@ -99,9 +109,11 @@ describe("Wave 4: project pluginConfigs overlay, toggleable FS/shell, and Worksp
     const virtualPath = "/virtual/wave4-repo";
     const lease1 = await registry.acquire("tenant-w4");
     const k1 = lease1.kernel;
+    const clients1 = createKernelTestClients(k1, { contour: "server" });
+    onTestFinished(() => clients1.dispose());
 
     await expect(
-      k1.handleRequest("project/configure", {
+      clients1.control.projects.create({
         workspacePath: virtualPath,
         kind: "virtual",
         enabledPlugins: ["vfs-plugin"],
@@ -110,7 +122,7 @@ describe("Wave 4: project pluginConfigs overlay, toggleable FS/shell, and Worksp
     ).rejects.toThrow();
 
     await expect(
-      k1.handleRequest("project/configure", {
+      clients1.control.projects.create({
         workspacePath: virtualPath,
         kind: "virtual",
         enabledPlugins: ["vfs-plugin"],
@@ -118,34 +130,14 @@ describe("Wave 4: project pluginConfigs overlay, toggleable FS/shell, and Worksp
     ).rejects.toThrow(/missing or invalid config for enabled plugin vfs-plugin/);
 
     await expect(
-      k1.handleRequest("project/configure", {
+      clients1.control.projects.create({
         workspacePath: virtualPath,
         kind: "virtual",
         enabledPlugins: ["no-such-plugin"],
       }),
     ).rejects.toThrow(/unknown or disallowed plugin|unknown plugin/);
 
-    const configured = (await k1.handleRequest("project/configure", {
-      projectId: "proj-v1",
-      workspacePath: virtualPath,
-      kind: "virtual",
-      title: "Virtual Repo 1",
-      enabledPlugins: ["vfs-plugin"],
-      pluginConfigs: {
-        "vfs-plugin": {
-          rootLabel: "alpha",
-          initialFiles: { "README.md": "hello" },
-        },
-      },
-    })) as {
-      projectId: string;
-      kind: string;
-      title: string;
-      enabledPlugins: string[];
-      pluginConfigs: Record<string, Record<string, unknown>>;
-    };
-
-    expect(configured).toEqual({
+    const configured = await clients1.control.projects.create({
       projectId: "proj-v1",
       workspacePath: virtualPath,
       kind: "virtual",
@@ -159,6 +151,8 @@ describe("Wave 4: project pluginConfigs overlay, toggleable FS/shell, and Worksp
       },
     });
 
+    expect(configured).toEqual({ projectId: "proj-v1" });
+
     const dbRow = await db.get("projects", "proj-v1");
     expect(dbRow).toMatchObject({
       projectId: "proj-v1",
@@ -166,6 +160,10 @@ describe("Wave 4: project pluginConfigs overlay, toggleable FS/shell, and Worksp
       kind: "virtual",
       title: "Virtual Repo 1",
       workspacePath: virtualPath,
+    });
+    expect(JSON.parse(dbRow?.enabledPluginsJson ?? "[]")).toEqual(["vfs-plugin"]);
+    expect(JSON.parse(dbRow?.pluginConfigsJson ?? "{}")).toEqual({
+      "vfs-plugin": { rootLabel: "alpha", initialFiles: { "README.md": "hello" } },
     });
 
     const p1 = k1.project(virtualPath);
@@ -181,19 +179,20 @@ describe("Wave 4: project pluginConfigs overlay, toggleable FS/shell, and Worksp
     expect(s1.root.projectId).toBe("proj-v1");
     expect(workspaceEnvOf(s1.root)?.logicalRoot).toBe(virtualPath);
 
-    await k1.handleRequest("project/configure", {
-      projectId: "proj-v1",
-      workspacePath: virtualPath,
-      kind: "virtual",
-      title: "Virtual Repo 1 (Beta)",
-      enabledPlugins: ["vfs-plugin"],
-      pluginConfigs: {
-        "vfs-plugin": {
-          rootLabel: "beta",
-          initialFiles: { "README.md": "v2" },
+    await expect(
+      clients1.control.projects.patch({
+        projectId: "proj-v1",
+        workspacePath: virtualPath,
+        title: "Virtual Repo 1 (Beta)",
+        enabledPlugins: ["vfs-plugin"],
+        pluginConfigs: {
+          "vfs-plugin": {
+            rootLabel: "beta",
+            initialFiles: { "README.md": "v2" },
+          },
         },
-      },
-    });
+      }),
+    ).resolves.toEqual({ ok: true });
 
     expect(disposeCount).toBe(1);
     expect(activateCount).toBe(2);
@@ -235,7 +234,11 @@ describe("Wave 4: project pluginConfigs overlay, toggleable FS/shell, and Worksp
       ownsDb: false,
       secrets: new MemorySecretsVault(),
     });
-    onTestFinished(() => serverKernel[Symbol.asyncDispose]());
+    const serverClients = createKernelTestClients(serverKernel, { contour: "server" });
+    onTestFinished(() => {
+      serverClients.dispose();
+      return serverKernel[Symbol.asyncDispose]();
+    });
     await serverKernel.ready;
 
     // Server contour defaults: toolkit + shell are disabled.
@@ -280,57 +283,102 @@ describe("Wave 4: project pluginConfigs overlay, toggleable FS/shell, and Worksp
     expect(refusedWrite.outcomeSnap?.ok).toBe(false);
     expect(refusedWrite.outcomeSnap?.text).toMatch(/unknown tool "write_file"/);
 
-    // Enable both toolkit and shell via umbrella @inhuman.tools/plugin-local-env.
-    await serverKernel.handleRequest("plugin/set", { name: LOCAL_ENV_PLUGIN_NAME, enabled: true });
-    expect(serverKernel.catalog.catalogEntry("write_file")).toBeDefined();
-    expect(serverKernel.catalog.catalogEntry("edit_file")).toBeDefined();
-    expect(serverKernel.catalog.catalogEntry("shell")).toBeDefined();
-    expect(serverKernel.catalog.catalogEntry("read_file")).toBeDefined();
-    expect(serverKernel.catalog.TOOLS_SYSTEM_ADDENDUM).toBe(DEFAULT_PRODUCT_TOOLS_ADDENDUM);
-    expect(inheritProject.effectiveCatalog.catalogEntry("shell")).toBeDefined();
-    expect(inheritProject.effectiveCatalog.TOOLS_SYSTEM_ADDENDUM).toBe(DEFAULT_PRODUCT_TOOLS_ADDENDUM);
+    // Server contour forbids enabling machine-runtime, legacy local-env/toolkit/shell, kind:"local", and mcp-stdio (#01).
+    for (const hostPlugin of SERVER_DISALLOWED_PLUGINS) {
+      await expect(serverClients.control.plugins.patch({ plugin: hostPlugin, enabled: true })).rejects.toThrow(
+        /not allowed on server contour/,
+      );
+      await expect(
+        serverClients.control.projects.create({
+          workspacePath: "/virtual/disallowed",
+          kind: "virtual",
+          enabledPlugins: [hostPlugin],
+        }),
+      ).rejects.toThrow(/not allowed|disallowed/);
+      await expect(
+        serverClients.control.projects.create({
+          workspacePath: "/virtual/disallowed",
+          kind: "virtual",
+          pluginConfigs: { [hostPlugin]: {} },
+        }),
+      ).rejects.toThrow(/not allowed|disallowed/);
+    }
+    await expect(
+      serverClients.control.projects.create({
+        workspacePath: dir,
+        kind: "local",
+      }),
+    ).rejects.toThrow(/kind "local" is not allowed on server contour/);
+    await expect(
+      serverClients.control.connections.create({
+        source: { kind: "driver", driver: "mcp-stdio" },
+        name: "bad-stdio",
+        settings: { command: "echo" },
+      }),
+    ).rejects.toThrow(/mcp-stdio.*not allowed on server contour/);
+    await expect(
+      serverClients.control.connections.create({
+        source: { kind: "mcp" },
+        name: "bad-stdio",
+        settings: { command: "echo" },
+      }),
+    ).rejects.toThrow(/mcp-stdio.*not allowed on server contour/);
+    await expect(
+      serverClients.control.connections.create({
+        source: { kind: "mcp", input: "npx -y @example/server" },
+        name: "bad-stdio-input",
+      }),
+    ).rejects.toThrow(/mcp-stdio.*not allowed on server contour/);
 
-    // Per-project overlay can enable toolkit without shell, leaving sibling project untouched.
-    await serverKernel.handleRequest("project/configure", {
-      projectId: "proj-no-shell",
-      workspacePath: "/virtual/no-shell",
+    // Even pointing at an existing host path (e.g. temp dir) keeps kind:"virtual" and virtual WorkspaceEnvPort.
+    const existingPathProject = serverKernel.project(dir);
+    await existingPathProject.ready;
+    expect(existingPathProject.kind).toBe("virtual");
+    expect(existingPathProject.effectiveCatalog.catalogEntry("write_file")).toBeUndefined();
+    const existingSession = await existingPathProject.session("s-virtual-existing");
+    expect(workspaceEnvOf(existingSession.root)?.probeWriteTarget).toBeUndefined();
+
+    // Non-host safe plugins (e.g. metadata) remain allowed per project on server contour.
+    await serverClients.control.projects.create({
+      projectId: "proj-metadata-only",
+      workspacePath: "/virtual/metadata-only",
       kind: "virtual",
-      enabledPlugins: [TOOLKIT_PLUGIN_NAME],
+      enabledPlugins: [METADATA_PLUGIN_NAME],
     });
-    const noShellProject = serverKernel.project("/virtual/no-shell");
-    await noShellProject.ready;
-    expect(noShellProject.effectiveCatalog.catalogEntry("write_file")).toBeDefined();
-    expect(noShellProject.effectiveCatalog.catalogEntry("read_file")).toBeDefined();
-    expect(noShellProject.effectiveCatalog.catalogEntry("shell")).toBeUndefined();
-    expect(noShellProject.effectiveCatalog.TOOLS_SYSTEM_ADDENDUM).toContain("write_file, edit_file");
-    expect(noShellProject.effectiveCatalog.TOOLS_SYSTEM_ADDENDUM).not.toContain(
-      "JSON tools are write_file, edit_file, shell",
-    );
-    expect(noShellProject.effectiveCatalog.TOOLS_SYSTEM_ADDENDUM).toContain(
-      "File paths resolve from the project root, not /.",
-    );
-    expect(inheritProject.effectiveCatalog.catalogEntry("shell")).toBeDefined();
+    const metadataProject = serverKernel.project("/virtual/metadata-only");
+    await metadataProject.ready;
+    expect(metadataProject.effectiveCatalog.catalogEntry("write_file")).toBeUndefined();
+    expect(metadataProject.effectiveCatalog.catalogEntry("shell")).toBeUndefined();
+    expect(serverKernel.doc.root.drivers["mcp-stdio"]).toBeUndefined();
+    expect(serverKernel.doc.root.drivers["mcp-http"]).toBeDefined();
 
-    // Local contour defaults both enabled, and can toggle shell independently or via umbrella.
+    // Local contour with machine-runtime defaults enabled, and toggling it disables local FS/shell tools.
     const localRoot = tempDir("w4-local-");
-    const localKernel = new KernelDaemon(localRoot);
-    onTestFinished(() => localKernel[Symbol.asyncDispose]());
+    const localKernel = new KernelDaemon({ root: localRoot, runtimePlugins: localRuntimePlugins() });
+    const localClients = createKernelTestClients(localKernel, { contour: "local" });
+    onTestFinished(() => {
+      localClients.dispose();
+      return localKernel[Symbol.asyncDispose]();
+    });
     await localKernel.ready;
 
-    expect(localKernel.catalog.TOOLS_SYSTEM_ADDENDUM).toBe(DEFAULT_PRODUCT_TOOLS_ADDENDUM);
+    const jsonToolsLine = (addendum: string) =>
+      addendum.split("\n").find((line) => line.startsWith("JSON tools are ")) ?? "";
+    expect(jsonToolsLine(localKernel.catalog.TOOLS_SYSTEM_ADDENDUM)).toContain("write_file");
+    expect(jsonToolsLine(localKernel.catalog.TOOLS_SYSTEM_ADDENDUM)).toContain("edit_file");
+    expect(jsonToolsLine(localKernel.catalog.TOOLS_SYSTEM_ADDENDUM)).toContain("shell");
+    expect(jsonToolsLine(localKernel.catalog.TOOLS_SYSTEM_ADDENDUM)).toContain("scheme_repl");
+    expect(localKernel.catalog.TOOLS_SYSTEM_ADDENDUM).toContain("File paths resolve from the project root, not /.");
     expect(localKernel.catalog.catalogEntry("shell")).toBeDefined();
     expect(localKernel.catalog.catalogEntry("write_file")).toBeDefined();
 
-    await localKernel.handleRequest("plugin/set", { name: SHELL_PLUGIN_NAME, enabled: false });
-    expect(localKernel.catalog.catalogEntry("shell")).toBeUndefined();
-    expect(localKernel.catalog.catalogEntry("write_file")).toBeDefined();
-    expect(localKernel.catalog.TOOLS_SYSTEM_ADDENDUM).not.toBe(DEFAULT_PRODUCT_TOOLS_ADDENDUM);
-    expect(localKernel.catalog.TOOLS_SYSTEM_ADDENDUM).toContain("File paths resolve from the project root, not /.");
-
-    await localKernel.handleRequest("plugin/set", { name: LOCAL_ENV_PLUGIN_NAME, enabled: false });
+    await localClients.control.plugins.patch({ plugin: MACHINE_RUNTIME_PLUGIN_NAME, enabled: false });
     expect(localKernel.catalog.catalogEntry("shell")).toBeUndefined();
     expect(localKernel.catalog.catalogEntry("write_file")).toBeUndefined();
     expect(localKernel.catalog.catalogEntry("read_file")).toBeUndefined();
+    expect(jsonToolsLine(localKernel.catalog.TOOLS_SYSTEM_ADDENDUM)).not.toContain("shell");
+    expect(jsonToolsLine(localKernel.catalog.TOOLS_SYSTEM_ADDENDUM)).not.toContain("write_file");
+    expect(localKernel.catalog.TOOLS_SYSTEM_ADDENDUM).not.toContain("File paths resolve from the project root, not /.");
   });
 
   it("enforces symlink policy prohibit and writeFileAdmitSnap via virtual VFS WorkspaceEnvPort without host FS", async () => {
@@ -405,10 +453,14 @@ describe("Wave 4: project pluginConfigs overlay, toggleable FS/shell, and Worksp
       secrets: new MemorySecretsVault(),
       runtimePlugins: { "vfs-env": vfsEnvPlugin },
     });
-    onTestFinished(() => kernel[Symbol.asyncDispose]());
+    const clients = createKernelTestClients(kernel, { contour: "server" });
+    onTestFinished(() => {
+      clients.dispose();
+      return kernel[Symbol.asyncDispose]();
+    });
     await kernel.ready;
 
-    await kernel.handleRequest("project/configure", {
+    await clients.control.projects.create({
       projectId: "proj-vfs",
       workspacePath: virtualWs,
       kind: "virtual",
@@ -447,25 +499,50 @@ describe("Wave 4: project pluginConfigs overlay, toggleable FS/shell, and Worksp
     );
     expect(allowedOverwrite).toEqual({ existed: true, priorContent: "prev\n", refuse: null });
 
-    // Execute VFS tools with bound WorkspaceEnvPort
-    const writeEntry = project.effectiveCatalog.catalogEntry("vfs_write");
-    const readEntry = project.effectiveCatalog.catalogEntry("vfs_read");
-    expect(writeEntry?.execute).toBeTypeOf("function");
-    expect(readEntry?.execute).toBeTypeOf("function");
+    // Execute VFS tools through real project.toolCalls.admit + executeSystemTool (so workspaceEnvOf(session.root) binds naturally)
+    const vfsTurn = new SessionTurn({
+      turnTail: new SessionSystemPrompt(),
+      prompt: prompt.user`write and read virtual file`,
+      queue: [],
+    });
+    const writeJob = project.toolCalls.admit(
+      {
+        id: "call_vfs_write",
+        type: "function",
+        function: { name: "vfs_write", arguments: JSON.stringify({ path: "created.txt", content: "virtual content" }) },
+      },
+      project.effectiveCatalog,
+      { session: session.root },
+    ) as SystemToolJob;
+    const readJob = project.toolCalls.admit(
+      {
+        id: "call_vfs_read",
+        type: "function",
+        function: { name: "vfs_read", arguments: JSON.stringify({ path: "created.txt" }) },
+      },
+      project.effectiveCatalog,
+      { session: session.root },
+    ) as SystemToolJob;
+    runInAction(() => {
+      session.root.head = vfsTurn;
+      vfsTurn.pushChild(writeJob);
+      vfsTurn.pushChild(readJob);
+    });
 
-    const writeRes = await writeEntry!.execute!({ path: "created.txt", content: "virtual content" }, {
-      root: session.root.path,
-      workspaceEnv: env,
-    } as never);
-    expect(writeRes).toEqual({ ok: true, canonicalPath: `${virtualWs}/created.txt` });
+    await executeSystemTool(writeJob, new AbortController().signal);
+    await executeSystemTool(readJob, new AbortController().signal);
 
-    const readRes = await readEntry!.execute!({ path: "created.txt" }, {
-      root: session.root.path,
-      workspaceEnv: env,
-    } as never);
-    expect(readRes).toEqual({ content: "virtual content" });
-    expect(files.get(`${virtualWs}/created.txt`)).toBe("virtual content");
-    expect(existsSync(virtualWs)).toBe(false);
+    expect({
+      writeOk: writeJob.outcomeSnap?.ok,
+      readOutcome: readJob.outcomeSnap,
+      stored: files.get(`${virtualWs}/created.txt`),
+      hostExists: existsSync(virtualWs),
+    }).toEqual({
+      writeOk: true,
+      readOutcome: { ok: true, value: { content: "virtual content" } },
+      stored: "virtual content",
+      hostExists: false,
+    });
 
     bindWorkspaceEnv(session.root, undefined);
   });

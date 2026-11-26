@@ -4,13 +4,42 @@
  * the patches to the snapshot a run opened with. The graph is append-mostly, so
  * an index-wise diff stays small and needs no move detection.
  */
+import { z } from "zod";
 
 /** RFC 6902, the subset a diff of plain JSON needs. Paths are JSON pointers. */
+export const jsonPatchOpSchema = z.discriminatedUnion("op", [
+  z.object({ op: z.literal("add"), path: z.string(), value: z.unknown() }),
+  z.object({ op: z.literal("replace"), path: z.string(), value: z.unknown() }),
+  z.object({ op: z.literal("remove"), path: z.string() }),
+]);
+
 export type JsonPatchOp =
   | { readonly op: "add" | "replace"; readonly path: string; readonly value: unknown }
   | { readonly op: "remove"; readonly path: string };
 
 /** One SSE event. A run (gen) opens with a snapshot; patches follow in seq order. */
+export const workflowFrameSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("snapshot"),
+    gen: z.number(),
+    seq: z.number(),
+    graph: z.unknown(),
+    done: z.boolean(),
+  }),
+  z.object({
+    kind: z.literal("patch"),
+    gen: z.number(),
+    seq: z.number(),
+    ops: z.array(jsonPatchOpSchema),
+    done: z.boolean(),
+  }),
+]);
+
+export function parseWorkflowFrame(raw: unknown): WorkflowFrame | null {
+  const parsed = workflowFrameSchema.safeParse(raw);
+  return parsed.success ? (parsed.data as WorkflowFrame) : null;
+}
+
 export type WorkflowFrame =
   | {
       readonly kind: "snapshot";

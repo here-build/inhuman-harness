@@ -118,13 +118,13 @@ describe("kernel seat machine", () => {
     }).toEqual({ unfinished: "", askLine: "" });
 
     const tTurn = kernel.doc.root.sessions.conversation!.lastMessageAt ?? 0;
-    await conversation.handleRequest("rename", { title: "Auth refactor" });
+    await conversation.rename("Auth refactor");
     expect({
       title: kernel.doc.root.sessions.conversation?.title,
       recency: kernel.doc.root.sessions.conversation?.lastMessageAt,
     }).toEqual({ title: "Auth refactor", recency: tTurn });
 
-    await conversation.handleRequest("rename", { title: "" });
+    await conversation.rename("");
     expect({
       title: kernel.doc.root.sessions.conversation?.title,
       recency: kernel.doc.root.sessions.conversation?.lastMessageAt,

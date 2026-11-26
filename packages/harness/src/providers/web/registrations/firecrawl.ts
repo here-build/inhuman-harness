@@ -1,6 +1,4 @@
-import { encodeUiDefinition } from "@inhuman.tools/harness-contract";
-
-import { asAdoptString, type AdoptCallback, type DriverAdoptArgs, type DriverAdoptBags } from "./adopt.js";
+import { type AdoptCallback, type DriverAdoptArgs, type DriverAdoptBags } from "./adopt.js";
 import { WebSearchDriverConnection } from "./connection.js";
 import { firecrawlConfigurationSchema, webSearchSecretsSchema } from "./schemas.js";
 
@@ -20,25 +18,19 @@ export class FirecrawlWebSearchConnection extends WebSearchDriverConnection {
 
   static async adopt(args: DriverAdoptArgs, callback: AdoptCallback): Promise<DriverAdoptBags> {
     const settings = { ...(args.settings ?? {}) };
-    const { input: keyInput } = await callback(
-      "UI",
-      encodeUiDefinition({
-        kind: "input",
-        name: "Firecrawl API key",
-        description: "Optional when a self-hosted URL is set.",
-        secret: true,
-      }),
-    );
-    const { input: urlInput } = await callback(
-      "UI",
-      encodeUiDefinition({
-        kind: "input",
-        name: "Firecrawl API URL",
-        description: "Optional. Empty uses api.firecrawl.dev.",
-      }),
-    );
-    const key = asAdoptString(keyInput);
-    const apiUrl = asAdoptString(urlInput);
+    const keyAnswer = await callback({
+      kind: "input",
+      title: "Firecrawl API key",
+      description: "Optional when a self-hosted URL is set.",
+      secret: true,
+    });
+    const urlAnswer = await callback({
+      kind: "input",
+      title: "Firecrawl API URL",
+      description: "Optional. Empty uses api.firecrawl.dev.",
+    });
+    const key = keyAnswer.kind === "text" ? keyAnswer.input.trim() : "";
+    const apiUrl = urlAnswer.kind === "text" ? urlAnswer.input.trim() : "";
     if (key === "" && apiUrl === "") throw new Error("Firecrawl API key or API URL is required");
     if (apiUrl !== "") settings.apiUrl = apiUrl;
     const name = (args.name ?? "").trim() || "firecrawl";

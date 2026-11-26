@@ -7,10 +7,9 @@
     ],
     "baseUrl": ".",
     "paths": {
-      "@/*": [
+      "#harness/*.js": [
         "./src/*.ts",
-        "./src/*.tsx",
-        "./src/*/index.ts"
+        "./src/*.tsx"
       ]
     }
   },
@@ -19,7 +18,6 @@
   ],
   "exclude": [
     "dist",
-    "node_modules",
-    "src/policy-processor/__research__"
+    "node_modules"
   ]
 }

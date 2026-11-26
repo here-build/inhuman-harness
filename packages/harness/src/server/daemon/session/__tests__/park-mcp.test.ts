@@ -21,8 +21,8 @@ import { mkdir, mkdtemp, writeJson } from "fs-extra";
 import { when } from "mobx";
 import { describe, expect, it, onTestFinished } from "vitest";
 
-import { openDriverRegistry } from "@/connections";
-import { McpToolActor, McpDriverConnection } from "@/providers/mcp";
+import { openDriverRegistry } from "#harness/connections/index.js";
+import { McpToolActor, McpDriverConnection } from "#harness/providers/mcp/index.js";
 
 import { PRODUCT_PROVIDERS } from "../../../composition.js";
 import { KernelDaemon } from "../../kernel/KernelDaemon.js";
@@ -155,7 +155,7 @@ async function openParkMcp(): Promise<SessionDaemon> {
     project[Symbol.dispose]();
     kernel[Symbol.dispose]();
   });
-  await session.handleRequest("kv/set", { key: "connection", value: "c1" });
+  await session.patchSettings({ connectionId: "c1" });
   return session;
 }
 

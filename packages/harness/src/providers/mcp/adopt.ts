@@ -3,13 +3,15 @@
  * HTTP remainder that 401s with Protected Resource Metadata parks the same
  * PKCE `harness/open-url` as connect/login. Otherwise an optional token.
  */
-import { encodeUiDefinition } from "@inhuman.tools/harness-contract";
-import invariant from "tiny-invariant";
+import { invariant } from "@inhuman.tools/error-with-invariant";
+import type { FlowPromptFn } from "@inhuman.tools/rpc-core/server";
+
+import { currentEgressPolicy, publicHttpUrl } from "#harness/providers/ssrf.js";
 
 import { collectMcpHttpOAuth, offersMcpOAuth } from "./oauth.js";
 import { asAdoptString } from "./quote.js";
 
-export type AdoptCallback = (kind: "UI", body: string) => Promise<Readonly<Record<string, unknown>>>;
+export type AdoptCallback = FlowPromptFn;
 
 export type DriverAdoptBags = {
   readonly name?: string;
@@ -22,6 +24,12 @@ export type McpAdoptArgs = {
   settings?: Record<string, unknown>;
   input?: string;
   signal?: AbortSignal;
+  /** Default true; set false on server contour to block stdio subprocess adoption (#01). */
+  allowStdio?: boolean;
+  /** Default true; false on server contour to block daemon loopback OAuth callbacks (#05). */
+  allowLoopback?: boolean;
+  /** Per-kernel fixed-port OAuth holder registry (#05). */
+  oauthHolders?: Map<string, () => void>;
 };
 
 export type McpAdoptBags = DriverAdoptBags & {
@@ -79,15 +87,12 @@ export async function adoptMcp(args: McpAdoptArgs, callback: AdoptCallback): Pro
   const fromSettings = asAdoptString(settings.url) !== "" || asAdoptString(settings.command) !== "";
   let endpoint = asAdoptString(args.input);
   if (!fromSettings && endpoint === "") {
-    const { input } = await callback(
-      "UI",
-      encodeUiDefinition({
-        kind: "input",
-        name: "MCP URL or command",
-        description: "https://… or a stdio command",
-      }),
-    );
-    endpoint = asAdoptString(input);
+    const answer = await callback({
+      kind: "input",
+      title: args.allowStdio === false ? "MCP URL" : "MCP URL or command",
+      description: args.allowStdio === false ? "https://… endpoint" : "https://… or a stdio command",
+    });
+    endpoint = answer.kind === "text" ? answer.input.trim() : "";
   }
   throwIfAborted(signal);
   const parsed = fromSettings
@@ -95,26 +100,47 @@ export async function adoptMcp(args: McpAdoptArgs, callback: AdoptCallback): Pro
       ? { driver: "mcp-stdio" as const, settings }
       : { driver: "mcp-http" as const, settings }
     : parseMcpEndpoint(endpoint);
+  if (args.allowStdio === false && (parsed.driver === "mcp-stdio" || asAdoptString(settings.command) !== "")) {
+    throw new Error("mcp-server/adopt: mcp-stdio driver is not allowed on server contour");
+  }
   const nextSettings = fromSettings ? settings : { ...settings, ...parsed.settings };
   const driver = parsed.driver;
   const secrets: Record<string, string> = {};
+  if (driver === "mcp-http") {
+    const egress = currentEgressPolicy();
+    if (egress?.blockPrivateNetwork === true) {
+      publicHttpUrl(asAdoptString(nextSettings.url), { allowlist: egress.allowlist });
+    }
+  }
   if (driver === "mcp-http" && !fromSettings) {
     const mcpUrl = asAdoptString(nextSettings.url);
-    if (await offersMcpOAuth(mcpUrl, signal)) {
+    if (args.allowLoopback === false) {
+      const token = await callback({
+        kind: "input",
+        title: "Token",
+        description: "Optional. Empty to skip. OAuth browser callback is local-only.",
+        secret: true,
+      });
+      const key = token.kind === "text" ? token.input.trim() : "";
+      if (key !== "") secrets.token = key;
+    } else if (await offersMcpOAuth(mcpUrl, signal)) {
       throwIfAborted(signal);
-      Object.assign(secrets, await collectMcpHttpOAuth(mcpUrl, (body) => callback("UI", body), {}, signal));
-    } else {
-      throwIfAborted(signal);
-      const { input: token } = await callback(
-        "UI",
-        encodeUiDefinition({
-          kind: "input",
-          name: "Token",
-          description: "Optional. Empty to skip; Authenticate later for OAuth.",
-          secret: true,
+      Object.assign(
+        secrets,
+        await collectMcpHttpOAuth(mcpUrl, callback, {}, signal, {
+          allowLoopback: args.allowLoopback,
+          oauthHolders: args.oauthHolders,
         }),
       );
-      const key = asAdoptString(token);
+    } else {
+      throwIfAborted(signal);
+      const token = await callback({
+        kind: "input",
+        title: "Token",
+        description: "Optional. Empty to skip; Authenticate later for OAuth.",
+        secret: true,
+      });
+      const key = token.kind === "text" ? token.input.trim() : "";
       if (key !== "") secrets.token = key;
     }
   }

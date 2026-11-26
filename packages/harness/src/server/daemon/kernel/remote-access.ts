@@ -8,20 +8,21 @@
 import { randomBytes } from "node:crypto";
 import { hostname } from "node:os";
 
-import { encodeUiDefinition } from "@inhuman.tools/harness-contract";
+import type { FlowPromptFn } from "@inhuman.tools/rpc-core/server";
 
-import type { CredentialsStore } from "@/connections/credentials";
+import type { CredentialsStore } from "#harness/connections/credentials.js";
 import {
   accessTokenExpiring,
   OidcGrantError,
   pollDeviceToken,
+  RefreshGate,
   refreshOidcToken,
   requestDeviceCode,
   secretsFromTokens,
   type DeviceClient,
   type DevicePollClock,
   type OidcProfile,
-} from "@/providers/auth";
+} from "#harness/providers/auth/index.js";
 
 import { readConnectionSecrets, type SecretsVaultPort } from "../../secrets.js";
 
@@ -60,8 +61,8 @@ export type RemoteAccessOptions = {
   readonly clock?: DevicePollClock;
 };
 
-/** Parks the open-url form; resolves when the human continues, rejects when they cancel. */
-export type RemoteLoginUi = (body: string) => Promise<unknown>;
+/** Prompts the open-url step; resolves when the human continues, rejects when cancelled. */
+export type RemoteLoginUi = FlowPromptFn;
 
 /** Cheap boot-time check, before any kernel exists. */
 export function remoteLoggedIn(
@@ -93,7 +94,7 @@ export class RemoteAccess {
   readonly #fetch: typeof fetch | undefined;
   readonly #hostname: () => string;
   readonly #clock: DevicePollClock | undefined;
-  #refreshing: Promise<string | undefined> | null = null;
+  readonly #refreshGate = new RefreshGate<string | undefined>();
   #lastError: string | undefined;
 
   constructor(options: RemoteAccessOptions) {
@@ -142,13 +143,12 @@ export class RemoteAccess {
     const clientId = await this.#configuredClientId();
     const client = this.#deviceClient(clientId);
     const device = await requestDeviceCode(client);
-    await ui(
-      encodeUiDefinition({
-        kind: "open-url",
-        url: device.verificationUriComplete,
-        description: REMOTE_LOGIN_HINT,
-      }),
-    );
+    await ui({
+      kind: "open-url",
+      url: device.verificationUriComplete,
+      description: device.userCode !== "" ? `${REMOTE_LOGIN_HINT} (code: ${device.userCode})` : REMOTE_LOGIN_HINT,
+      ...(device.userCode !== "" ? { code: device.userCode } : {}),
+    });
     const tokens = await pollDeviceToken(client, device, this.#clock, options.signal);
     // The refresh token is bound to the client that minted it.
     this.#credentials.write(REMOTE_TOKENS_ID, { ...secretsFromTokens(tokens), clientId });
@@ -192,10 +192,7 @@ export class RemoteAccess {
     if (tokens.apiKey === undefined || tokens.refreshToken === undefined) return Promise.resolve(undefined);
     if (!force && !accessTokenExpiring(tokens.expiresAt, now)) return Promise.resolve(tokens.apiKey);
     const { refreshToken, clientId } = tokens;
-    this.#refreshing ??= this.#refresh(refreshToken, clientId).finally(() => {
-      this.#refreshing = null;
-    });
-    return this.#refreshing;
+    return this.#refreshGate.run(() => this.#refresh(refreshToken, clientId));
   }
 
   async #refresh(refreshToken: string, storedClientId: string | undefined): Promise<string | undefined> {

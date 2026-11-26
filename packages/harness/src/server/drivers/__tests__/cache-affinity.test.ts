@@ -13,8 +13,8 @@ import {
 } from "@inhuman.tools/harness-model";
 import { describe, expect, it } from "vitest";
 
-import { ChatGptDriverConnection } from "@/providers/chatgpt";
-import { GrokDriverConnection } from "@/providers/grok";
+import { ChatGptDriverConnection } from "#harness/providers/chatgpt/index.js";
+import { GrokDriverConnection } from "#harness/providers/grok/index.js";
 import {
   OpenAiCompatActor,
   OpenAiCompatDriverConnection,
@@ -24,8 +24,8 @@ import {
   grokCacheAffinity,
   openaiCacheAffinity,
   usesExplicitPromptCache,
-} from "@/providers/openai-compat";
-import { bindSessionCatalog } from "@/tool-catalog";
+} from "#harness/providers/openai-compat/index.js";
+import { bindSessionCatalog } from "#harness/tool-catalog/index.js";
 
 import { listenCompat } from "../../testkit/compat-server.js";
 import { KernelToolCatalog } from "../../toolkit/tool-table.js";

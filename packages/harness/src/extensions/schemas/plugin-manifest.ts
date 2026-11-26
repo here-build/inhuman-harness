@@ -65,6 +65,7 @@ export const inhumanExtensionSchema = z.object({
   abi: z.string().trim().min(1).optional(),
   states: pluginStateSchema.optional(),
   mcp: z.array(pluginMcpSchema).default([]),
+  exclusiveSlots: z.array(z.string().trim().min(1)).default([]),
 });
 const extensionsSchema = z
   .object({
@@ -106,7 +107,7 @@ export const consentedPluginSchema = z
     sourceVersion: row.sourceVersion,
     rootPath: row.rootPath,
     enabled: row.enabled,
-    modules: [] as string[],
+    modules: row.extensions["tools.inhuman"].plugins.map((entry) => entry.importPath),
   }));
 export const loadedCommandSchema = z.object({
   verb: z.string().min(1),

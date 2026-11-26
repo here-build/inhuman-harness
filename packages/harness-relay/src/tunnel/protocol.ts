@@ -21,14 +21,14 @@ export const NODE_CHUNK_BYTES = 256 * 1024;
 
 // ---- relay -> node ----
 
-/** Start one local fetch. `body` is base64, omitted when there is none. */
+/** Start one local fetch. `bodyBase64` is base64, omitted when there is none. */
 export interface ReqFrame {
   t: "req";
   id: CallId;
   method: string;
   url: string;
   headers: [string, string][];
-  body?: string;
+  bodyBase64?: string;
 }
 
 /** The caller went away: abort the fetch for this id. */

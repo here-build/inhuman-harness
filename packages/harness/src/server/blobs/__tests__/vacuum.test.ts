@@ -29,7 +29,7 @@ import { insertSessionBlobInBatch } from "@inhuman.tools/scope-plane";
 import { SqliteKvStore } from "@inhuman.tools/scope-plane-sqlite";
 import { describe, expect, it } from "vitest";
 
-import { projectModelHistory } from "@/context";
+import { projectModelHistory } from "#harness/context/index.js";
 
 import { vacuumDatabaseBlobs, vacuumSession, type BlobPut } from "../vacuum.js";
 

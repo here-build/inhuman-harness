@@ -13,7 +13,9 @@ export class McpCommand extends KernelCommand {
   async execute(): Promise<number> {
     const blocked = this.rejectUnsupportedAgentFlags("inhuman mcp");
     if (blocked !== undefined) return blocked;
-    this.context.stderr.write("Specify an mcp command: add, list, get, remove, login, logout, enable, disable\n");
+    this.context.stderr.write(
+      "Specify an mcp command: add, list, get, remove, login, logout, enable, disable, search\n",
+    );
     return 2;
   }
 }
@@ -35,6 +37,7 @@ export class McpAddCommand extends KernelCommand {
   login = Option.Boolean("--login", false, {
     description: "OAuth login after HTTP add (TTY)",
   });
+  browser = Option.Boolean("--browser", true, { description: "open any OAuth URL in a browser" });
   rest = Option.Rest({ name: "command" });
 
   async execute(): Promise<number> {
@@ -43,6 +46,8 @@ export class McpAddCommand extends KernelCommand {
       url: this.url,
       tokenEnv: this.tokenEnv,
       login: this.login,
+      browser: this.browser,
+      noBrowser: this.browser === false,
       "--": this.rest,
     });
   }
@@ -81,13 +86,14 @@ export class McpRemoveCommand extends KernelCommand {
   static paths = [["mcp", "remove"]];
   static usage = Command.Usage({
     category: "MCP",
-    description: "drop an MCP connection (no prompt)",
+    description: "drop an MCP connection",
   });
 
   name = Option.String();
+  yes = Option.Boolean("--yes,-y", false, { description: "skip confirmation prompt" });
 
   async execute(): Promise<number> {
-    return mcp(this, "remove", { name: this.name });
+    return mcp(this, "remove", { name: this.name, yes: this.yes });
   }
 }
 
@@ -149,6 +155,26 @@ export class McpDisableCommand extends KernelCommand {
 
   async execute(): Promise<number> {
     return mcp(this, "disable", { name: this.name });
+  }
+}
+
+export class McpSearchCommand extends KernelCommand {
+  static paths = [["mcp", "search"]];
+  static usage = Command.Usage({
+    category: "MCP",
+    description: "search the MCP registry",
+  });
+
+  query = Option.String();
+  limit = Option.String("--limit", { description: "maximum number of results" });
+  json = Option.Boolean("--json", false, { description: "print JSON" });
+
+  async execute(): Promise<number> {
+    return mcp(this, "search", {
+      query: this.query,
+      ...(this.limit === undefined ? {} : { limitRaw: this.limit }),
+      json: this.json,
+    });
   }
 }
 

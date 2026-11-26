@@ -52,8 +52,7 @@ export interface BlobBucket {
 }
 
 /**
- * The same bucket for the daemon's synchronous paths: the stamping of a job (`externalizePrior`) and the
- * `blob/get` handler cannot await.
+ * The same bucket for the daemon's synchronous paths: the stamping of a job (`externalizePrior`) cannot await.
  */
 export interface BlobBucketSync {
   putSync(bytes: Uint8Array, mime: string): BlobRef;

@@ -7,8 +7,12 @@ import path from "node:path";
 import { ConnectionSpec, DriverSpec } from "@inhuman.tools/expectations";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { admitPrivateMcpTool, type PrivateMcpInstallState, type PrivateMcpPluginRecord } from "@/extensions";
-import { McpStdioDriverConnection } from "@/providers/mcp";
+import {
+  admitPrivateMcpTool,
+  type PrivateMcpInstallState,
+  type PrivateMcpPluginRecord,
+} from "#harness/extensions/index.js";
+import { McpStdioDriverConnection } from "#harness/providers/mcp/index.js";
 
 import {
   parsePrivateConnectionKey,

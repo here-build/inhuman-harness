@@ -106,7 +106,9 @@ export class BrowserPlanePeer extends Peer {
   readonly state = new Map<string, unknown>();
   synced = false;
   presence: Array<Record<string, unknown>> = [];
+  presenceQueries = 0;
   pings = 0;
+  pongs = 0;
 
   constructor(
     ws: WebSocket,
@@ -145,10 +147,14 @@ export class BrowserPlanePeer extends Peer {
         case "presence/state":
           this.presence.push(parsed);
           return true;
+        case "presence/query":
+          this.presenceQueries++;
+          return true;
         case "ping":
           this.pings++;
           return true;
         case "pong":
+          this.pongs++;
           return true;
         default:
           return false;

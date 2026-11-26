@@ -11,6 +11,7 @@
  * project state without attaching.
  */
 import { Model, model, state } from "@inhuman.tools/model";
+import { computed } from "mobx";
 
 import { agentNatureOf, type AgentNature } from "../recipe-scope.js";
 import type { KernelRoot } from "./KernelRoot.js";
@@ -18,6 +19,40 @@ import type { SessionOverviewFace } from "../shared/session-overview.js";
 import type { SessionUnfinished } from "../shared/session-unfinished.js";
 
 export type { SessionOverviewFace } from "../shared/session-overview.js";
+export type SessionLifecyclePhase = "blocked" | "active" | "idle";
+
+export type SessionLifecycleInput = {
+  readonly asking?: boolean;
+  readonly unfinished?: string;
+  readonly midMotion?: boolean;
+  readonly openTurn?: boolean;
+  readonly openToolCount?: number;
+  readonly openCallbackCount?: number;
+};
+
+function hasPositiveFiniteCount(value: number | undefined): boolean {
+  return typeof value === "number" && Number.isFinite(value) && value > 0;
+}
+
+/** Canonical lifecycle phase calculation shared across `SessionOverview` and SDK projections. */
+export function sessionLifecyclePhaseOf(
+  overview: SessionLifecycleInput | null | undefined,
+  options?: { readonly openCall?: boolean; readonly includeQuestion?: boolean },
+): SessionLifecyclePhase {
+  if (overview?.asking === true || (options?.includeQuestion === true && overview?.unfinished === "question")) {
+    return "blocked";
+  }
+  if (
+    overview?.midMotion === true ||
+    overview?.openTurn === true ||
+    hasPositiveFiniteCount(overview?.openToolCount) ||
+    hasPositiveFiniteCount(overview?.openCallbackCount) ||
+    options?.openCall === true
+  ) {
+    return "active";
+  }
+  return "idle";
+}
 
 @model("harness:kernel:session-overview")
 export class SessionOverview extends Model<any, KernelRoot | null> {
@@ -40,7 +75,10 @@ export class SessionOverview extends Model<any, KernelRoot | null> {
   @state accessor oneShot: boolean = false;
   /** Worker `kvs.model`. Empty until inherited / set. */
   @state accessor model: string = "";
-  /** `SessionRoot.turnDescription`. Empty until `update_metadata` writes one. */
+  /**
+   * Free-text `SessionRoot.turnDescription` written by `update_metadata`
+   * (distinct from typed {@link SessionLifecyclePhase}).
+   */
   @state accessor status: string = "";
   /** Worker `SessionRoot.isMidMotion()`. Not recency. */
   @state accessor midMotion: boolean = false;
@@ -68,6 +106,11 @@ export class SessionOverview extends Model<any, KernelRoot | null> {
    * Not license `askLine`.
    */
   @state accessor questionLine: string = "";
+
+  @computed
+  get lifecyclePhase(): SessionLifecyclePhase {
+    return sessionLifecyclePhaseOf(this);
+  }
 
   constructor(
     opts?:

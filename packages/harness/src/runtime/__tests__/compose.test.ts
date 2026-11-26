@@ -5,18 +5,19 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 
-import { ConnectionSpec, type DriverSpec } from "@inhuman.tools/expectations";
+import { ConnectionSpec, DriverSpec } from "@inhuman.tools/expectations";
 import { disposeKernelConnections } from "@inhuman.tools/expectations/executor";
 import { ProgrammaticJob, SessionDocument } from "@inhuman.tools/harness-model";
 import { registerProviders } from "@inhuman.tools/harness-provider-sdk";
 import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 
-import { memoryCredentialsStore, openDriverRegistry } from "@/connections";
-import { mcpProvider } from "@/providers/mcp";
-import { openaiCompatProvider } from "@/providers/openai-compat/register";
-import { KernelToolCatalog } from "@/tool-catalog";
+import { memoryCredentialsStore, openDriverRegistry } from "#harness/connections/index.js";
+import { mcpProvider } from "#harness/providers/mcp/index.js";
+import { openaiCompatProvider } from "#harness/providers/openai-compat/register.js";
+import { KernelToolCatalog } from "#harness/tool-catalog/index.js";
 
 import { ProductionRuntime } from "../compose.js";
+import { McpConnectionToolCatalogHost } from "../connection-tools.js";
 import { graphEligibleSessionIds } from "../eligibility.js";
 import { admitCall } from "./fixtures.js";
 
@@ -276,5 +277,103 @@ describe("production runtime composition", () => {
         }),
       ),
     ]).toEqual([]);
+  });
+
+  it("projects opted-in native MCP tools under bare names while shielding reserved and duplicate names", () => {
+    const catalog = new KernelToolCatalog();
+    catalog.replacePack([
+      {
+        wireName: "list_documents",
+        description: "pack docs",
+        parameters: { type: "object", properties: {} },
+        class: "read",
+        source: { kind: "pack", pluginName: "docs" },
+      },
+      {
+        wireName: "glob",
+        description: "pack glob",
+        parameters: { type: "object", properties: {} },
+        class: "read",
+        source: { kind: "pack", pluginName: "docs" },
+      },
+    ]);
+    const mcpDriver = new DriverSpec({ abilityClaim: ["mcp"], name: "mcp-http" });
+    const kleyConn = new ConnectionSpec({ driver: mcpDriver, name: "kley" });
+    kleyConn.live = {
+      tools: [
+        { serverToolName: "update_field", description: "Update field", parameters: { type: "object", properties: {} } },
+        { serverToolName: "list_documents", description: "MCP docs", parameters: { type: "object", properties: {} } },
+        {
+          serverToolName: "glob",
+          description: "Collides with scheme builtin",
+          parameters: { type: "object", properties: {} },
+        },
+        {
+          serverToolName: "tool/describe",
+          description: "Invalid bare",
+          parameters: { type: "object", properties: {} },
+        },
+      ],
+    };
+    const otherConn = new ConnectionSpec({ driver: mcpDriver, name: "other" });
+    otherConn.live = {
+      tools: [
+        {
+          serverToolName: "update_field",
+          description: "Duplicate bare",
+          parameters: { type: "object", properties: {} },
+        },
+      ],
+    };
+    const host = new McpConnectionToolCatalogHost(
+      catalog,
+      { kley: kleyConn, other: otherConn },
+      new Set(["kley", "other"]),
+    );
+    onTestFinished(() => host[Symbol.dispose]());
+
+    expect(
+      catalog.connectionEntries.map((entry) => ({
+        wireName: entry.wireName,
+        fallbackWireName: entry.fallbackWireName,
+      })),
+    ).toEqual([
+      { wireName: "update_field", fallbackWireName: "mcp__kley__update_field" },
+      { wireName: "mcp__kley__list_documents", fallbackWireName: undefined },
+      { wireName: "mcp__kley__glob", fallbackWireName: undefined },
+      { wireName: expect.stringMatching(/^mcp__kley__/), fallbackWireName: undefined },
+      { wireName: "mcp__other__update_field", fallbackWireName: undefined },
+    ]);
+
+    const projectCatalog = new KernelToolCatalog();
+    projectCatalog.projectPackEntries = [
+      {
+        wireName: "update_field",
+        description: "Project override",
+        parameters: { type: "object", properties: {} },
+        class: "write",
+        source: { kind: "pack", pluginName: "project-pack" },
+      },
+    ];
+    projectCatalog.connectionHost = {
+      get connectionEntries() {
+        const entries = catalog.connectionEntries;
+        const reserved = new Set(
+          [...projectCatalog.packEntries, ...projectCatalog.projectPackEntries].map((entry) => entry.wireName),
+        );
+        return entries.map((entry) =>
+          entry.fallbackWireName !== undefined && reserved.has(entry.wireName)
+            ? { ...entry, wireName: entry.fallbackWireName }
+            : entry,
+        );
+      },
+    };
+    expect(projectCatalog.connectionEntries.map((entry) => entry.wireName)).toEqual([
+      "mcp__kley__update_field",
+      "mcp__kley__list_documents",
+      "mcp__kley__glob",
+      expect.stringMatching(/^mcp__kley__/),
+      "mcp__other__update_field",
+    ]);
   });
 });

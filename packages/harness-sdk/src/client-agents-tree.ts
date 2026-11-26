@@ -13,6 +13,7 @@ import { recordString } from "@inhuman.tools/harness-model/json-record";
 import {
   isConversationOverview,
   occupiedSessionIds,
+  sessionLifecyclePhaseOf,
   type KernelAgentRelation,
 } from "@inhuman.tools/harness-model/kernel";
 import {
@@ -317,15 +318,17 @@ export function projectRecentSessions(client: Client): readonly AgentDrawerSessi
       lastPrompt: fieldText(glance.lastPrompt),
       askLine: unfinished === "question" ? fieldText(glance.questionLine) : fieldText(glance.askLine),
       current,
-      tempo:
-        glance.asking === true || unfinished === "question"
-          ? "blocked"
-          : glance.midMotion === true ||
-              glance.openTurn === true ||
-              fieldCount(glance.openToolCount) > 0 ||
-              fieldCount(glance.openCallbackCount) > 0
-            ? "active"
-            : "idle",
+      tempo: sessionLifecyclePhaseOf(
+        {
+          asking: glance.asking,
+          unfinished,
+          midMotion: glance.midMotion,
+          openTurn: glance.openTurn,
+          openToolCount: fieldCount(glance.openToolCount),
+          openCallbackCount: fieldCount(glance.openCallbackCount),
+        },
+        { includeQuestion: true },
+      ),
       model: fieldText(glance.model),
       mark: sessionOverviewMark({
         current,

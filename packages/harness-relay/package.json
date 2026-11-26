@@ -17,6 +17,8 @@
   "dependencies": {
     "@inhuman.tools/chunked-websocket": "workspace:*",
     "@inhuman.tools/harness-peer": "workspace:*",
+    "better-auth": "1.7.25",
+    "hono": "4.13.13",
     "jose": "^6.2.13"
   },
   "devDependencies": {

@@ -85,17 +85,22 @@ export function demoteSteers(root: SessionRoot, ownedBy?: string): SessionAdmiss
   return moving;
 }
 
-/** Empty-draft Enter: first queued row becomes a live-turn steer. Same object. */
-export function steerFirstQueued(root: SessionRoot): SessionAdmission | undefined {
-  const item = root.promptQueue.shift();
+/** Promote a specific queued prompt item (by `uuid`) to a live-turn steer. Same object. */
+export function steerQueuedItem(root: SessionRoot, itemId: string): SessionAdmission | undefined {
+  const index = root.promptQueue.findIndex((row) => row.uuid === itemId);
+  if (index < 0) return undefined;
+  const [item] = root.promptQueue.splice(index, 1);
   if (item == null) return undefined;
   root.steerQueue.push(item);
   return item;
 }
 
-/** Empty-draft Esc: drop the last queued row. Does not touch `steerQueue`. */
-export function retractLastQueued(root: SessionRoot): SessionAdmission | undefined {
-  return root.promptQueue.pop();
+/** Remove a specific queued prompt item (by `uuid`). Does not touch `steerQueue`. */
+export function removeQueuedItem(root: SessionRoot, itemId: string): SessionAdmission | undefined {
+  const index = root.promptQueue.findIndex((row) => row.uuid === itemId);
+  if (index < 0) return undefined;
+  const [item] = root.promptQueue.splice(index, 1);
+  return item;
 }
 
 /** `/Users/…`, `/tmp/…`, a second slash or backslash — not `/compact`. */

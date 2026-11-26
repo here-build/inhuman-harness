@@ -1,9 +1,10 @@
 /**
  * What clients see for the key-only catalogs, and how adopt answers each door.
  */
+import type { FlowStep } from "@inhuman.tools/rpc-core/flow";
 import { describe, expect, it } from "vitest";
 
-import { adoptDriver } from "@/connections/adopt";
+import { adoptDriver } from "#harness/connections/adopt.js";
 
 import { OpenAiCompatDriverConnection } from "../connection.js";
 import { REMOTE_OFFERS } from "../presence.js";
@@ -34,10 +35,10 @@ describe("REMOTE_OFFERS", () => {
 
 describe("OpenAiCompatDriverConnection.adopt", () => {
   function asking(...answers: string[]) {
-    const bodies: string[] = [];
-    const callback = async (_kind: "UI", body: string) => {
-      bodies.push(body);
-      return { input: answers.shift() ?? "" };
+    const bodies: FlowStep[] = [];
+    const callback = async (step: FlowStep) => {
+      bodies.push(step);
+      return { kind: "text" as const, input: answers.shift() ?? "" };
     };
     return { bodies, callback };
   }
@@ -57,7 +58,7 @@ describe("OpenAiCompatDriverConnection.adopt", () => {
       login.callback,
     );
     expect({ questions: login.bodies, renewed }).toEqual({
-      questions: [JSON.stringify({ kind: "input", name: "API key", description: "LM Studio API key", secret: true })],
+      questions: [{ kind: "input", title: "API key", description: "LM Studio API key", secret: true }],
       renewed: { ...local, secrets: { apiKey: "new-local-key" } },
     });
   });
@@ -68,9 +69,7 @@ describe("OpenAiCompatDriverConnection.adopt", () => {
       { name: "Groq", settings: { baseUrl: "https://api.groq.com/openai/v1" } },
       ask.callback,
     );
-    expect(ask.bodies).toEqual([
-      JSON.stringify({ kind: "input", name: "API key", description: "Groq API key", secret: true }),
-    ]);
+    expect(ask.bodies).toEqual([{ kind: "input", title: "API key", description: "Groq API key", secret: true }]);
     expect(bags).toEqual({
       name: "Groq",
       settings: { baseUrl: "https://api.groq.com/openai/v1" },
@@ -103,8 +102,8 @@ describe("OpenAiCompatDriverConnection.adopt", () => {
     const ask = asking("https://example.com/v1", "");
     const bags = await OpenAiCompatDriverConnection.adopt({ name: "OpenAI-compatible" }, ask.callback);
     expect(ask.bodies).toEqual([
-      JSON.stringify({ kind: "input", name: "Base URL", description: "OpenAI-compatible endpoint" }),
-      JSON.stringify({ kind: "input", name: "API key", description: "Optional. Empty to skip.", secret: true }),
+      { kind: "input", title: "Base URL", description: "OpenAI-compatible endpoint" },
+      { kind: "input", title: "API key", description: "Optional. Empty to skip.", secret: true },
     ]);
     expect(bags).toEqual({ name: "example.com", settings: { baseUrl: "https://example.com/v1" }, secrets: {} });
   });

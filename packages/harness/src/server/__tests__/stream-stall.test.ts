@@ -14,7 +14,7 @@ import {
 import { Client } from "@inhuman.tools/harness-sdk";
 import { describe, expect, it } from "vitest";
 
-import { OpenAiCompatActor } from "@/providers/openai-compat";
+import { OpenAiCompatActor } from "#harness/providers/openai-compat/index.js";
 
 import type { ProjectDaemon } from "../daemon/project/ProjectDaemon.js";
 import { HarnessDaemon } from "../daemon/server/HarnessDaemon.js";
@@ -207,14 +207,15 @@ describe("stream stall", () => {
       await using daemon = new HarnessDaemon(kernel);
       await daemon.listen();
       await using client = await Client.start(kernel, workspace);
-      await client.request("connect/adopt", {
-        driver: "openai-compat",
+      const adopted = await client.control.connections.create({
+        source: { kind: "driver", driver: "openai-compat" },
         name: "Work",
         settings: { baseUrl: compat.baseUrl },
       });
-      await client.request("kv/set", { key: "model", value: "m1" });
-      await client.request("policy/set", { policy: "yolo" });
-      await expect(client.request("turn", { prompt: PARENT })).resolves.toEqual({ ok: true });
+      if (adopted.status !== "done") throw new Error("expected connection adopt to finish immediately");
+      await client.patchSettings({ connectionId: adopted.result.connectionId, model: "m1" });
+      await client.runtime.policy.setMode({ sessionId: client.sessionId, mode: "yolo" });
+      await expect(client.startTurn(PARENT)).resolves.toEqual({ turnId: expect.any(String) });
 
       const project = await daemon.project(workspace);
       // The worker request is held before headers. Its actor already exists, so

@@ -10,7 +10,7 @@ import {
 } from "@inhuman.tools/harness-model";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { bindSessionCatalog, KernelToolCatalog } from "@/tool-catalog";
+import { bindSessionCatalog, KernelToolCatalog } from "#harness/tool-catalog/index.js";
 
 import { hitCallback, parkedUrl } from "../../auth/__tests__/browser.js";
 import { ChatGptDriverConnection, CHATGPT_CLIENT_VERSION } from "../index.js";
@@ -182,12 +182,12 @@ describe("chatgpt local wire", () => {
       };
     }
     try {
-      const bags = await LocalChatGpt.adopt({}, async (_kind, body) => {
-        const url = parkedUrl(body);
+      const bags = await LocalChatGpt.adopt({}, async (step) => {
+        const url = parkedUrl(step);
         expect(url.searchParams.get("client_id")).toBe(ChatGptDriverConnection.oidcProfile.clientId);
         expect(url.searchParams.get("originator")).toBe("codex_cli_rs");
         expect(url.searchParams.get("code_challenge_method")).toBe("S256");
-        return hitCallback(body, { code: "auth-code", state: url.searchParams.get("state") ?? "" });
+        return hitCallback(step, { code: "auth-code", state: url.searchParams.get("state") ?? "" });
       });
       expect(bags.settings.baseUrl).toBe(wire.baseUrl);
       expect(bags.secrets.apiKey).toBe("codex-at");

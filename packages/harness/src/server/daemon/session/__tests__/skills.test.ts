@@ -72,14 +72,14 @@ describe("project skills", () => {
       farmProject[Symbol.dispose]();
       kernel[Symbol.dispose]();
     });
-    await session.handleRequest("kv/set", { key: "connection", value: "c1" });
-    await reservedSession.handleRequest("kv/set", { key: "connection", value: "c1" });
+    await session.patchSettings({ connectionId: "c1" });
+    await reservedSession.patchSettings({ connectionId: "c1" });
     const skillUndo = await project.session("s3");
     onTestFinished(() => skillUndo[Symbol.dispose]());
-    await session.handleRequest("turn", { prompt: "/review the login" });
-    await reservedSession.handleRequest("turn", { prompt: "/undo leftover" });
-    await skillUndo.handleRequest("kv/set", { key: "connection", value: "c1" });
-    await skillUndo.handleRequest("turn", { prompt: "/skill:undo leftover" });
+    await session.startTurn({ prompt: "/review the login" });
+    await reservedSession.startTurn({ prompt: "/undo leftover" });
+    await skillUndo.patchSettings({ connectionId: "c1" });
+    await skillUndo.startTurn({ prompt: "/skill:undo leftover" });
     expect({
       listed: session.root.skills.map((row) => ({ name: row.name, invoke: row.invoke === "" ? row.name : row.invoke })),
       nested: session.root.skills.some((row) => row.name === "tdd"),

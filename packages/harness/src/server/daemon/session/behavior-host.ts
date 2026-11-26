@@ -5,6 +5,7 @@
  * tool guards and hooks, and the session's declared tools. The turn, round,
  * and tool boundaries a running wrap holds open live here too.
  */
+import { DisposableClass } from "@inhuman.tools/harness-commons";
 import { fail } from "@inhuman.tools/harness-diagnostics";
 import {
   AskAgentSpec,
@@ -19,6 +20,7 @@ import {
 } from "@inhuman.tools/harness-model";
 import { runInAction, when } from "mobx";
 
+import { bounded } from "#harness/extensions/hook-deadline.js";
 import {
   declaredToolEntries,
   Dict,
@@ -35,11 +37,10 @@ import {
   type Opened,
   type Settle,
   type ToolOutcome,
-} from "@/extensions";
-import { bounded } from "@/extensions/hook-deadline";
-import { isWorkReachable } from "@/session";
-import { bindBehaviorEntries } from "@/tool-catalog";
-import { guardedOutcomeJson } from "@/tool-runtime";
+} from "#harness/extensions/index.js";
+import { isWorkReachable } from "#harness/session/index.js";
+import { bindBehaviorEntries } from "#harness/tool-catalog/index.js";
+import { guardedOutcomeJson } from "#harness/tool-runtime/index.js";
 
 import { type KernelToolCatalog } from "../../toolkit/tool-table.js";
 
@@ -103,7 +104,7 @@ type HeldTool = {
   readonly retained: () => boolean;
 };
 
-export class SessionBehavior implements Disposable {
+export class SessionBehavior extends DisposableClass {
   #attached: { readonly json: string; readonly stamp: string; readonly agent: AgentBehavior } | null = null;
   #attaching: {
     readonly json: string;
@@ -128,11 +129,17 @@ export class SessionBehavior implements Disposable {
   constructor(
     private readonly kernel: BehaviorKernel,
     private readonly session: SessionRoot,
-    private readonly projectId: string,
+    private readonly projectIdRef: string | (() => string),
     /** Host tools a declared tool may not shadow. */
     private readonly hostCatalog: KernelToolCatalog,
     private readonly hooks: SessionBehaviorHooks,
-  ) {}
+  ) {
+    super();
+  }
+
+  #resolveProjectId(): string {
+    return typeof this.projectIdRef === "function" ? this.projectIdRef() : this.projectIdRef;
+  }
 
   /** The last attached behavior. Null until the first turn attaches one. */
   get agent(): AgentBehavior | null {
@@ -224,7 +231,7 @@ export class SessionBehavior implements Disposable {
     }
     const attached = await this.kernel.attach({
       agentId: this.session.sessionId,
-      projectId: this.projectId,
+      projectId: this.#resolveProjectId(),
       pin,
     });
     errors.push(...attached.errors);
@@ -606,7 +613,7 @@ export class SessionBehavior implements Disposable {
     if (outcome.guardFailure !== "") this.problem(`plugin ${job.name} guard`, outcome.guardFailure);
   }
 
-  [Symbol.dispose](): void {
+  protected override dispose(): void {
     this.#lifetime.abort(new Error("plugin behavior disposed"));
     for (const turn of this.#turns.keys()) this.dropTurn(turn);
     for (const held of this.#tools.values()) held.opened.abandon();

@@ -11,6 +11,7 @@ import { request as httpsRequest } from "node:https";
 import { ChunkedWebSocket } from "@inhuman.tools/chunked-websocket/client";
 import { fail, step } from "@inhuman.tools/harness-diagnostics";
 import WebSocket, { type RawData } from "ws";
+import { z } from "zod";
 
 import type { RemoteAccess } from "./remote-access.js";
 import { serveLocal, type LocalHttp } from "./remote-http.js";
@@ -28,6 +29,8 @@ export type RemoteConnectorOptions = {
   readonly keepaliveMs?: number;
   /** Give up on a control handshake that neither opens nor fails. */
   readonly connectTimeoutMs?: number;
+  /** Bearer token authenticating local daemon unix socket upgrades (#03). */
+  readonly localToken?: string | (() => string | undefined);
 };
 
 const PING = " ping";
@@ -38,14 +41,25 @@ const NODE_CHUNK_BYTES = 256 * 1024;
 const HEALTHY_MS = 10_000;
 const CONNECT_TIMEOUT_MS = 20_000;
 const SEND_HIGH_WATER = 4 * 1024 * 1024;
+const MAX_PREOPEN_BYTES = 32 * 1024 * 1024;
 const PROBE_TIMEOUT_MS = 5_000;
 const OPEN = 1;
 const DEFAULT_BACKOFF: Backoff = { baseMs: 1_000, maxMs: 60_000 };
 
-type ControlFrame =
-  | { t: "open"; room: string }
-  | { t: "req"; id: number; method: string; url: string; headers?: Array<[string, string]> }
-  | { t: "cancel"; id: number };
+const controlFrameSchema = z.discriminatedUnion("t", [
+  z.object({ t: z.literal("open"), room: z.string().min(1) }),
+  z.object({
+    t: z.literal("req"),
+    id: z.number().int().nonnegative(),
+    method: z.string().min(1),
+    url: z.string().min(1),
+    headers: z.array(z.tuple([z.string(), z.string()])).optional(),
+    bodyBase64: z.string().optional(),
+  }),
+  z.object({ t: z.literal("cancel"), id: z.number().int().nonnegative() }),
+]);
+
+type ControlFrame = z.infer<typeof controlFrameSchema>;
 
 type Room = {
   readonly relay: ChunkedWebSocket;
@@ -75,6 +89,7 @@ export class RemoteConnector {
   readonly #random: () => number;
   readonly #pingMs: number;
   readonly #connectMs: number;
+  readonly #localToken: string | (() => string | undefined) | undefined;
   #running = false;
   /** Bumped by every `start`, so a loop still unwinding after `stop` cannot act for the next one. */
   #generation = 0;
@@ -93,6 +108,7 @@ export class RemoteConnector {
     this.#random = options.random ?? Math.random;
     this.#pingMs = options.keepaliveMs ?? PING_MS;
     this.#connectMs = options.connectTimeoutMs ?? CONNECT_TIMEOUT_MS;
+    this.#localToken = options.localToken;
   }
 
   /** The control socket is open. */
@@ -284,15 +300,18 @@ export class RemoteConnector {
   }
 
   #onControl(raw: string): void {
-    let frame: ControlFrame;
+    let rawJson: unknown;
     try {
-      frame = JSON.parse(raw) as ControlFrame;
+      rawJson = JSON.parse(raw);
     } catch {
       return;
     }
+    const parsed = controlFrameSchema.safeParse(rawJson);
+    if (!parsed.success) return;
+    const frame: ControlFrame = parsed.data;
     switch (frame.t) {
       case "open":
-        if (typeof frame.room === "string") void this.#dialRoom(frame.room);
+        void this.#dialRoom(frame.room);
         break;
       case "req":
         void this.#serve(frame);
@@ -315,7 +334,13 @@ export class RemoteConnector {
       if (control.readyState === OPEN) control.send(JSON.stringify(message));
     };
     try {
-      const response = await serveLocal(this.#http, frame.method, frame.url, abort.signal);
+      const body =
+        frame.bodyBase64 !== undefined && frame.bodyBase64 !== "" ? Buffer.from(frame.bodyBase64, "base64") : undefined;
+      const response = await serveLocal(this.#http, frame.method, frame.url, {
+        signal: abort.signal,
+        ...(frame.headers === undefined ? {} : { headers: frame.headers }),
+        ...(body === undefined ? {} : { body }),
+      });
       if (abort.signal.aborted) return;
       text({ t: "head", id, status: response.status, statusText: response.statusText, headers: response.headers });
       if (response.body !== undefined) {
@@ -327,7 +352,7 @@ export class RemoteConnector {
             new DataView(out.buffer).setUint32(0, id);
             out.set(part, 4);
             control.send(out);
-            while (control.bufferedAmount > SEND_HIGH_WATER && !abort.signal.aborted) {
+            while (control.bufferedAmount > SEND_HIGH_WATER && control.readyState === OPEN && !abort.signal.aborted) {
               await new Promise((resolve) => setTimeout(resolve, 5));
             }
           }
@@ -364,9 +389,13 @@ export class RemoteConnector {
     const relay = new ChunkedWebSocket(`${this.#wsBase()}/d/${encodeURIComponent(machineId)}/room${path}`, {
       headers: { Authorization: `Bearer ${token}` },
     });
-    const local = new WebSocket(`ws+unix://${this.#sockPath}:${path}`, {
-      headers: { "x-harness-remote": "1" },
-    });
+    const localToken = typeof this.#localToken === "function" ? this.#localToken() : this.#localToken;
+    const local = new WebSocket(
+      `ws+unix://${this.#sockPath}:${path}`,
+      localToken !== undefined && localToken !== ""
+        ? { headers: { authorization: `Bearer ${localToken}` } }
+        : undefined,
+    );
     const room: Room = { relay, local, closed: false };
     this.#rooms.set(path, room);
     this.#bridge(path, room);
@@ -374,8 +403,10 @@ export class RemoteConnector {
 
   #bridge(path: string, room: Room): void {
     const { relay, local } = room;
-    const toLocal: Array<string | Buffer> = [];
-    const toRelay: Array<string | Uint8Array> = [];
+    const toLocal: string[] = [];
+    let toLocalBytes = 0;
+    const toRelay: string[] = [];
+    let toRelayBytes = 0;
     let relayOpen = false;
     let localOpen = false;
     // A refusal can arrive while the relay socket is still connecting; a close sent then is lost.
@@ -386,11 +417,19 @@ export class RemoteConnector {
       if (room.closed) return;
       room.closed = true;
       clearInterval(pinger);
+      toLocal.length = 0;
+      toRelay.length = 0;
       if (this.#rooms.get(path) === room) this.#rooms.delete(path);
     };
     const closeRelay = (code: number, reason: string): void => {
       if (relay.readyState === OPEN) relay.close(code, shortReason(reason));
       else relayClose = { code, reason };
+    };
+    const dropOverflow = (): void => {
+      finish();
+      closeRelay(1009, "pre-open queue overflow");
+      if (local.readyState === WebSocket.CONNECTING) local.terminate();
+      else if (local.readyState === WebSocket.OPEN) local.close(1009, "pre-open queue overflow");
     };
 
     relay.addEventListener("open", () => {
@@ -403,14 +442,24 @@ export class RemoteConnector {
         relay.close(relayClose.code, shortReason(relayClose.reason));
         return;
       }
+      toRelayBytes = 0;
       for (const frame of toRelay.splice(0)) relay.send(frame);
     });
     relay.addEventListener("message", (event) => {
       const data = event.data;
       if (data === PONG) return;
-      const frame = typeof data === "string" ? data : Buffer.from(data);
-      if (localOpen) local.send(frame, { binary: typeof data !== "string" });
-      else toLocal.push(frame);
+      if (typeof data !== "string") return;
+      if (localOpen) {
+        local.send(data);
+        return;
+      }
+      const bytes = Buffer.byteLength(data, "utf8");
+      if (toLocalBytes + bytes > MAX_PREOPEN_BYTES) {
+        dropOverflow();
+        return;
+      }
+      toLocalBytes += bytes;
+      toLocal.push(data);
     });
     relay.addEventListener("close", (event) => {
       const code = (event as CloseEvent).code;
@@ -430,14 +479,24 @@ export class RemoteConnector {
 
     local.on("open", () => {
       localOpen = true;
-      for (const frame of toLocal.splice(0)) local.send(frame, { binary: typeof frame !== "string" });
+      toLocalBytes = 0;
+      for (const frame of toLocal.splice(0)) local.send(frame);
     });
     local.on("message", (data: RawData, isBinary: boolean) => {
       if (isBinary) return;
-      const text = rawBytes(data).toString("utf8");
+      const buf = rawBytes(data);
+      const text = buf.toString("utf8");
       if (text === '{"kind":"ping"}' || text.startsWith('{"kind":"ping",')) return;
-      if (relayOpen && relay.readyState === OPEN) relay.send(text);
-      else toRelay.push(text);
+      if (relayOpen && relay.readyState === OPEN) {
+        relay.send(text);
+        return;
+      }
+      if (toRelayBytes + buf.byteLength > MAX_PREOPEN_BYTES) {
+        dropOverflow();
+        return;
+      }
+      toRelayBytes += buf.byteLength;
+      toRelay.push(text);
     });
     local.on("unexpected-response", (_request, response) => {
       response.resume();

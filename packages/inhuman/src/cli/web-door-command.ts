@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -11,6 +12,7 @@ import {
   listenWebApp,
   writeDoorRecord,
 } from "@inhuman.tools/harness";
+import type { ProjectRow } from "@inhuman.tools/harness-contract";
 import { Client } from "@inhuman.tools/harness-sdk";
 import { daemonSocketPath } from "@inhuman.tools/harness-sdk/paths";
 import { Option } from "clipanion";
@@ -43,8 +45,30 @@ export class WebDoorCommand extends KernelCommand {
       return 1;
     }
     let kernelClient: Awaited<ReturnType<typeof Client.kernel>> | undefined;
+    const projectRows = new Map<string, string>();
+    let stopProjectsLane: (() => void) | undefined;
     try {
       kernelClient = await Client.kernel(kernel);
+      stopProjectsLane = kernelClient.subscribeLane(
+        {
+          subscriptionId: randomUUID(),
+          lane: "projects",
+          params: {},
+        },
+        (delta) => {
+          if (delta.reset === true) projectRows.clear();
+          for (const deleted of delta.deletes) {
+            projectRows.delete(deleted);
+          }
+          for (const raw of delta.upserts) {
+            const row = raw as ProjectRow;
+            const path = row.workspacePath?.trim();
+            if (row.projectId !== "" && path !== undefined && path !== "") {
+              projectRows.set(row.projectId, path);
+            }
+          }
+        },
+      );
     } catch {
       // /file still serves the process cwd.
     }
@@ -52,7 +76,7 @@ export class WebDoorCommand extends KernelCommand {
       sockPath: sock,
       pages: "static" as const,
       staticDir: join(webAppRoot, "dist/client"),
-      fileRoots: () => [...new Set([process.cwd(), ...Object.keys(kernelClient?.doc.root.projects ?? {})])],
+      fileRoots: () => [...new Set([process.cwd(), ...projectRows.values()])],
       extraOrigins: (process.env["HARNESS_WEB_ALLOWED_ORIGINS"] ?? "")
         .split(",")
         .map((origin) => origin.trim())
@@ -64,11 +88,13 @@ export class WebDoorCommand extends KernelCommand {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EADDRINUSE") {
         this.context.writeErr(error);
+        stopProjectsLane?.();
+        await kernelClient?.[Symbol.asyncDispose]();
         return 1;
       }
       app = await listenWebApp({ ...options, port: 0 });
     }
-    const url = `http://127.0.0.1:${app.port}/`;
+    const url = `http://127.0.0.1:${app.port}/?token=${app.token}`;
     await writeDoorRecord(kernel, { pid: process.pid, port: app.port, url });
     this.context.stdout.write(`web-door ${process.pid} ${url}\n`);
 
@@ -91,6 +117,7 @@ export class WebDoorCommand extends KernelCommand {
     this.context.stdout.write("web-door leaving\n");
     await clearDoorRecord(kernel, process.pid);
     await app.close();
+    stopProjectsLane?.();
     await kernelClient?.[Symbol.asyncDispose]();
     return 0;
   }

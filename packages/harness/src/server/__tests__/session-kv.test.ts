@@ -1,12 +1,14 @@
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { projectScopeId } from "@inhuman.tools/harness-contract";
 import { KernelDocument, KernelRoot, SessionDocument, SessionRoot } from "@inhuman.tools/harness-model";
 import { DocumentContainer } from "@inhuman.tools/model";
 import { mkdtemp, readJson } from "fs-extra";
 import { autorun } from "mobx";
 import { describe, expect, it } from "vitest";
 
+import { createKernelTestClients, type KernelTestRpcClients } from "./rpc-test-helper.js";
 import { KernelDaemon } from "../daemon/kernel/KernelDaemon.js";
 import { ProjectDaemon } from "../daemon/project/ProjectDaemon.js";
 
@@ -15,7 +17,7 @@ const SEEDED = { theme: "project", editor: "vim", connection: "grok", goal: "shi
 describe("session kv", () => {
   it("last-choice bag: kv and permissionMode seed, attach, clear, scope, replica", async () => {
     using hosts = await fixture();
-    const { kernel, project } = hosts;
+    const { kernel, project, clients } = hosts;
 
     const snapshots: Array<Record<string, string>> = [];
     const stopWatch = autorun(() => {
@@ -72,7 +74,7 @@ describe("session kv", () => {
       s1Later: undefined,
     });
 
-    await expect(session.handleRequest("kv/set", { key: "model", value: "m1", remember: true })).resolves.toEqual({
+    await expect(clients.runtime.sessions.patchSettings({ sessionId: "s1", model: "m1" })).resolves.toEqual({
       ok: true,
     });
     expect({
@@ -93,53 +95,53 @@ describe("session kv", () => {
       s3: "m1",
     });
 
-    await session.handleRequest("kv/set", { key: "theme", value: "session" });
-    await session.handleRequest("kv/clear", { key: "theme" });
+    await clients.runtime.sessions.patchSettings({ sessionId: "s1", reasoningEffort: "low" });
+    await clients.runtime.sessions.patchSettings({ sessionId: "s1", reasoningEffort: null });
     expect({
-      session: session.root.kvs.theme,
-      project: project.root.kvs.theme,
-      kernel: kernel.doc.root.kvs.theme,
+      session: session.root.kvs.reasoningEffort,
+      project: project.root.kvs.reasoningEffort,
+      kernel: kernel.doc.root.kvs.reasoningEffort,
       file: await readJson(join(kernel.root, "kv.json")),
-      s4: (await project.session("s4")).root.kvs.theme,
+      s4: (await project.session("s4")).root.kvs.reasoningEffort,
     }).toEqual({
       session: undefined,
-      project: "session",
-      kernel: "session",
-      file: expect.objectContaining({ theme: "session" }),
-      s4: "session",
+      project: "low",
+      kernel: "low",
+      file: expect.objectContaining({ reasoningEffort: "low" }),
+      s4: "low",
     });
 
-    await session.handleRequest("kv/set", { key: "goal", value: "other", scope: "project" });
+    await clients.control.projects.patch({ projectId: projectScopeId(project.path), defaultContext: "other" });
     expect({
-      project: project.root.kvs.goal,
-      session: session.root.kvs.goal,
-      kernel: kernel.doc.root.kvs.goal,
-    }).toEqual({ project: "other", session: "ship", kernel: undefined });
+      project: project.root.kvs.context,
+      session: session.root.kvs.context,
+      kernel: kernel.doc.root.kvs.context,
+    }).toEqual({ project: "other", session: undefined, kernel: undefined });
 
-    await session.handleRequest("kv/set", { key: "font", value: "mono", scope: "kernel" });
+    await clients.control.kernel.patchConfig({ defaultContext: "mono" });
     expect({
-      kernel: kernel.doc.root.kvs.font,
-      replica: kernelReplica.root.kvs.font,
-      session: session.root.kvs.font,
-      project: project.root.kvs.font,
+      kernel: kernel.doc.root.kvs.context,
+      replica: kernelReplica.root.kvs.context,
+      session: session.root.kvs.context,
+      project: project.root.kvs.context,
       file: await readJson(join(kernel.root, "kv.json")),
     }).toEqual({
       kernel: "mono",
       replica: "mono",
       session: undefined,
-      project: undefined,
-      file: expect.objectContaining({ font: "mono" }),
+      project: "other",
+      file: expect.objectContaining({ context: "mono" }),
     });
 
-    await session.handleRequest("kv/clear", { key: "font", scope: "kernel" });
+    await clients.control.kernel.patchConfig({ defaultContext: null });
     expect({
-      kernel: kernel.doc.root.kvs.font,
-      replica: kernelReplica.root.kvs.font,
+      kernel: kernel.doc.root.kvs.context,
+      replica: kernelReplica.root.kvs.context,
       file: await readJson(join(kernel.root, "kv.json")),
     }).toEqual({
       kernel: undefined,
       replica: undefined,
-      file: { model: "m1", theme: "session" },
+      file: { model: "m1", reasoningEffort: "low" },
     });
 
     expect({
@@ -156,7 +158,7 @@ describe("session kv", () => {
       config: await configPolicy(kernel.root),
     }).toEqual({ session: "yolo", project: "", kernel: "manual", config: undefined });
 
-    await expect(session.handleRequest("policy/set", { policy: "auto" })).resolves.toEqual({ ok: true });
+    await expect(clients.runtime.policy.setMode({ sessionId: "s1", mode: "auto" })).resolves.toEqual({ mode: "auto" });
     expect({
       session: session.root.permissionMode,
       standing: session.root.standingPermissionMode,
@@ -185,7 +187,9 @@ describe("session kv", () => {
       kernel: kernel.doc.root.defaultPermissionMode,
     }).toEqual({ session: "yolo", project: "", kernel: "yolo" });
 
-    await expect(fresh.handleRequest("policy/set", { policy: "manual" })).resolves.toEqual({ ok: true });
+    await expect(clients.runtime.policy.setMode({ sessionId: fresh.sessionId, mode: "manual" })).resolves.toEqual({
+      mode: "manual",
+    });
     expect({
       other: other.root.defaultPermissionMode,
       original: project.root.defaultPermissionMode,
@@ -203,9 +207,9 @@ describe("session kv", () => {
     });
   });
 
-  it("lastUsedConnectionModel: mint merges kernel+project; remember writes through, a bare set does not", async () => {
+  it("lastUsedConnectionModel: mint merges kernel+project; operator writes through, client role stays session-local", async () => {
     using hosts = await fixture();
-    const { kernel, project } = hosts;
+    const { kernel, project, clients, clientRoleClients } = hosts;
 
     kernel.doc.root.stampModelUsage("work", "gpt-4");
     const seeded = await project.session("lucm-s1");
@@ -217,10 +221,13 @@ describe("session kv", () => {
     const merged = await project.session("lucm-s2");
     expect(merged.root.lastUsedConnectionModel).toEqual({ work: "gpt-4o", personal: "claude" });
 
-    // Bare session writes stay on the session. Subagent and --model use this.
-    await merged.handleRequest("kv/set", { key: "connection", value: "work" });
-    await merged.handleRequest("kv/set", { key: "model", value: "gpt-5" });
-    await merged.handleRequest("kv/set", { key: "reasoningEffort", value: "medium" });
+    // Client-role session writes stay on the session without writing through.
+    await clientRoleClients.runtime.sessions.patchSettings({
+      sessionId: "lucm-s2",
+      connectionId: "work",
+      model: "gpt-5",
+      reasoningEffort: "medium",
+    });
     expect({
       sessionModel: merged.root.kvs.model,
       sessionEffort: merged.root.kvs.reasoningEffort,
@@ -245,10 +252,13 @@ describe("session kv", () => {
       used: undefined,
     });
 
-    // /model, /connect, and /effort pass remember: session + project + kernel.
-    await merged.handleRequest("kv/set", { key: "connection", value: "work", remember: true });
-    await merged.handleRequest("kv/set", { key: "model", value: "gpt-5", remember: true });
-    await merged.handleRequest("kv/set", { key: "reasoningEffort", value: "high", remember: true });
+    // Operator writes remember across session + project + kernel.
+    await clients.runtime.sessions.patchSettings({
+      sessionId: "lucm-s2",
+      connectionId: "work",
+      model: "gpt-5",
+      reasoningEffort: "high",
+    });
     expect({
       session: merged.root.lastUsedConnectionModel.work,
       project: project.root.lastUsedConnectionModel.work,
@@ -278,6 +288,8 @@ describe("session kv", () => {
 type Hosts = {
   kernel: KernelDaemon;
   project: ProjectDaemon;
+  clients: KernelTestRpcClients;
+  clientRoleClients: KernelTestRpcClients;
   [Symbol.dispose](): void;
 };
 
@@ -288,10 +300,16 @@ async function fixture(): Promise<Hosts> {
   await kernel.ready;
   const project = new ProjectDaemon(kernel, workspace);
   await project.ready;
+  const clients = createKernelTestClients(kernel);
+  const clientRoleClients = createKernelTestClients(kernel, { role: "client" });
   return {
     kernel,
     project,
+    clients,
+    clientRoleClients,
     [Symbol.dispose](): void {
+      clientRoleClients.dispose();
+      clients.dispose();
       project[Symbol.dispose]();
       kernel[Symbol.dispose]();
     },

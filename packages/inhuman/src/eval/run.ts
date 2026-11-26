@@ -1,18 +1,20 @@
 /**
  * Unattended eval client. Submits one request, watches that turn, never
- * writes `approved`. Authorization stays in the daemon.
+ * writes `"allow"` for human approvals. Authorization stays in the daemon.
  */
 import { randomUUID } from "node:crypto";
 
 import { toSExprString } from "@here.build/arrival-serializer";
-import { isRpcContractError } from "@inhuman.tools/harness-contract";
 import {
   evalProgramOf,
+  FileMutateToolJob,
   findEvalTurnByRequestId,
+  parseStoredBlob,
   ProgrammaticJob,
   reactChunks,
   tapeCompletion,
   ToolCallJob,
+  type BlobPeek,
   type EvalPermissionMode,
 } from "@inhuman.tools/harness-model";
 import { Client, ObservableAbortSignal } from "@inhuman.tools/harness-sdk";
@@ -25,7 +27,8 @@ import {
   type ShellStreams,
 } from "@inhuman.tools/harness-sdk/launch";
 import { formatIdentity, receiptPlainText, workCellFace } from "@inhuman.tools/harness-sdk/text";
-import { autorun, when } from "mobx";
+import { isRpcContractError } from "@inhuman.tools/rpc-core";
+import { autorun, observable, runInAction, when } from "mobx";
 
 import { visitEvalProgress } from "./progress.js";
 
@@ -51,20 +54,56 @@ export async function runEval(opts: EvalRunOpts): Promise<number> {
   const abandon = new AbortController();
   const abandoned = ObservableAbortSignal.from(abandon.signal);
   const emitted = new Set<string>();
-  let turnId: string | undefined;
+  const deniedApprovals = new Set<string>();
+  const blobTexts = observable.map<string, string | null>([], { deep: false });
+  const blobInFlight = new Map<string, Promise<void>>();
   let session: Client | undefined;
   let cancelAcked = false;
   let cancelSending = false;
   let stopWatch: (() => void) | undefined;
+  let stopApprovals: (() => void) | undefined;
   let disposeAbandon: (() => void) | undefined;
   let leaving = false;
+
+  const hydrateBlob = (sha256: string): void => {
+    const active = session;
+    if (leaving || active == null || active.lost || blobTexts.has(sha256) || blobInFlight.has(sha256)) return;
+    const task = (async () => {
+      try {
+        const res = await active.fetchAsset(active.sessionId, "blobs", sha256);
+        const text = res.ok ? await res.text() : null;
+        runInAction(() => {
+          blobTexts.set(sha256, text);
+        });
+      } catch {
+        runInAction(() => {
+          blobTexts.set(sha256, null);
+        });
+      } finally {
+        blobInFlight.delete(sha256);
+      }
+    })();
+    blobInFlight.set(sha256, task);
+  };
+
+  const blobs: BlobPeek = {
+    peek: (sha256) => blobTexts.get(sha256) ?? null,
+    want: (sha256) => hydrateBlob(sha256),
+  };
 
   const emit = (work: ProgrammaticJob | ToolCallJob, indent: boolean): void => {
     const sealed =
       work.completed || (work instanceof ToolCallJob && work.receiptJson != null && work.receiptJson !== "");
     if (!sealed || emitted.has(work.uuid)) return;
+    if (work instanceof FileMutateToolJob && work.priorBlobJson != null) {
+      const ref = parseStoredBlob(work.priorBlobJson);
+      if (ref != null && !blobTexts.has(ref.sha256)) {
+        blobs.want(ref.sha256);
+        return;
+      }
+    }
     emitted.add(work.uuid);
-    const face = workCellFace(work, indent ? "inner" : "cell", indent);
+    const face = workCellFace(work, indent ? "inner" : "cell", indent, true, "", undefined, blobs);
     const pad = indent ? "  " : "";
     const width = Math.max(8, (opts.streams.stderr.columns || opts.streams.stdout.columns || 80) - pad.length);
     const line = face.pretty
@@ -89,14 +128,13 @@ export async function runEval(opts: EvalRunOpts): Promise<number> {
       return;
     }
     cancelSending = true;
-    const target = turnId == null ? { requestId } : { turnId };
-    void pump.request("turn/cancel", target).then(
+    void pump.control.sessions.cancelEval({ sessionId: pump.sessionId, requestId }).then(
       () => {
         cancelAcked = true;
         cancelSending = false;
         return undefined;
       },
-      (error) => {
+      (error: unknown) => {
         cancelSending = false;
         if (leaving || pump.lost || isRpcContractError(error) || abandoned.aborted) return undefined;
         flushCancel();
@@ -128,16 +166,12 @@ export async function runEval(opts: EvalRunOpts): Promise<number> {
       }
       started = await Client.start(opts.kernel, opts.project);
       session = started;
-      await applyResolvedAgent((method, params) => started.request(method, params), resolved.agent);
+      await applyResolvedAgent(started, resolved.agent);
     } else {
       started = await Client.start(opts.kernel, opts.project);
       session = started;
     }
-    await stampTermContinue(
-      (method, params) => started.kernelRequest(method, params),
-      process.env,
-      started.sessionRoot,
-    );
+    await stampTermContinue(opts.kernel, process.env, started.sessionRoot);
     opts.streams.stderr.write(`connect later with --resume ${started.sessionId}\n`);
     stopWatch = autorun(() => {
       const turn = findEvalTurnByRequestId(started.sessionRoot, requestId);
@@ -164,6 +198,22 @@ export async function runEval(opts: EvalRunOpts): Promise<number> {
         if (chunk instanceof ToolCallJob) emit(chunk, false);
       }
     });
+    stopApprovals = autorun(() => {
+      const turn = findEvalTurnByRequestId(started.sessionRoot, requestId);
+      if (turn == null) return;
+      for (const row of started.pendingApprovals.list) {
+        if (row.turnId !== turn.uuid || deniedApprovals.has(row.approvalId)) continue;
+        deniedApprovals.add(row.approvalId);
+        void started.runtime.approvals
+          .decide({
+            sessionId: started.sessionId,
+            approvalId: row.approvalId,
+            decision: "deny",
+            comment: "unattended eval cannot prompt for approval",
+          })
+          .catch(() => undefined);
+      }
+    });
     const evalTurnFailed = (): boolean => {
       const turn = findEvalTurnByRequestId(started.sessionRoot, requestId);
       if (turn == null) return false;
@@ -182,8 +232,9 @@ export async function runEval(opts: EvalRunOpts): Promise<number> {
       return 1;
     }
 
-    const result = await Promise.race([
-      started.request("eval", {
+    const admitted = await Promise.race([
+      started.control.sessions.eval({
+        sessionId: started.sessionId,
         requestId,
         expr: opts.expr,
         policy: opts.policy,
@@ -197,21 +248,26 @@ export async function runEval(opts: EvalRunOpts): Promise<number> {
         );
       }),
     ]);
-    if (abandoned.aborted || cancel.signal.aborted) return 1;
-    const admitted = result as { ok: true; turnId: string } | { ok: false; code?: string; text?: string };
+    if (abandoned.aborted || cancel.signal.aborted || admitted === undefined) return 1;
     if (admitted.ok !== true) {
-      if (!cancel.signal.aborted) opts.streams.writeErr(admitted.text ?? admitted.code ?? "eval failed");
+      if (!cancel.signal.aborted) opts.streams.writeErr(admitted.text || admitted.code || "eval failed");
       return 1;
     }
-    turnId = admitted.turnId;
     if (cancel.signal.aborted) flushCancel();
     await when(() => {
-      if (abandoned.aborted) return true;
+      if (abandoned.aborted || started.lost) return true;
       const turn = findEvalTurnByRequestId(started.sessionRoot, requestId);
       if (turn == null) return false;
       if (turn.cancelRequested || turn.cancelled) return true;
       return evalProgramOf(turn)?.completed === true || evalTurnFailed();
     });
+    if (started.lost) {
+      if (!abandoned.aborted) await when(() => abandoned.aborted);
+      return 1;
+    }
+    if (blobInFlight.size > 0) {
+      await Promise.allSettled(blobInFlight.values());
+    }
     if (cancel.signal.aborted || abandoned.aborted) return 1;
     const turn = findEvalTurnByRequestId(started.sessionRoot, requestId);
     if (turn == null) return 1;
@@ -241,7 +297,7 @@ export async function runEval(opts: EvalRunOpts): Promise<number> {
     // A lost daemon cannot acknowledge cancellation. Keep the process around
     // for the explicit second interrupt so the caller gets the unconfirmed
     // cancellation warning instead of silently exiting on socket loss.
-    if (session?.lost === true || (error instanceof Error && error.message === "rpc: socket closed")) {
+    if (session?.lost === true || isSocketFailure(error)) {
       if (!abandoned.aborted) await when(() => abandoned.aborted);
       return 1;
     }
@@ -253,9 +309,17 @@ export async function runEval(opts: EvalRunOpts): Promise<number> {
     disposeAbandon?.();
     process.off("SIGINT", onSignal);
     process.off("SIGTERM", onSignal);
+    stopApprovals?.();
     stopWatch?.();
     if (session != null && (session.lost || (!cancel.signal.aborted && !abandoned.aborted))) {
       await session[Symbol.asyncDispose]();
     }
   }
+}
+
+function isSocketFailure(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  if (error.message === "rpc: socket closed") return true;
+  const code = "code" in error && typeof error.code === "string" ? error.code : undefined;
+  return code === "ECONNRESET" || code === "ECONNREFUSED" || code === "ENOENT" || code === "EPIPE";
 }

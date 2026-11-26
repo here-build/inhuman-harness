@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { CompletionExpectation, isPolicyJudgePurpose } from "../expectations/CompletionExpectation.js";
 import { parseWebExtractArgs } from "../jobs/WebExtractToolJob.js";
 import { parseWebSearchArgs } from "../jobs/WebSearchToolJob.js";
 
@@ -25,6 +26,44 @@ describe("web arg parse", () => {
       uri: { url: "https://a.test", charLimit: 256 },
       huge: { url: "https://a.test", charLimit: 100_000 },
       empty: { url: "", charLimit: 15_000 },
+    });
+  });
+});
+
+describe("CompletionExpectation purpose", () => {
+  it("defaults session completions to turn and isolated completions to isolated-prompt", () => {
+    const turn = new CompletionExpectation({ connectionId: "c1" });
+    const isolated = new CompletionExpectation({ connectionId: "c1", completionMode: "isolated" });
+    const ask = new CompletionExpectation({ connectionId: "c1", completionMode: "isolated", purpose: "policy-ask" });
+    const soft = new CompletionExpectation({
+      connectionId: "c1",
+      completionMode: "isolated",
+      purpose: "policy-soft-deny",
+    });
+    const bypass = new CompletionExpectation({
+      connectionId: "c1",
+      completionMode: "isolated",
+      purpose: "policy-bypass",
+    });
+    const intent = new CompletionExpectation({
+      connectionId: "c1",
+      completionMode: "isolated",
+      purpose: "intent-trigger",
+    });
+    expect({
+      turn: [turn.purpose, isPolicyJudgePurpose(turn.purpose)],
+      isolated: [isolated.purpose, isPolicyJudgePurpose(isolated.purpose)],
+      ask: [ask.purpose, isPolicyJudgePurpose(ask.purpose)],
+      soft: [soft.purpose, isPolicyJudgePurpose(soft.purpose)],
+      bypass: [bypass.purpose, isPolicyJudgePurpose(bypass.purpose)],
+      intent: [intent.purpose, isPolicyJudgePurpose(intent.purpose)],
+    }).toEqual({
+      turn: ["turn", false],
+      isolated: ["isolated-prompt", false],
+      ask: ["policy-ask", true],
+      soft: ["policy-soft-deny", true],
+      bypass: ["policy-bypass", true],
+      intent: ["intent-trigger", false],
     });
   });
 });

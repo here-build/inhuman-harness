@@ -62,7 +62,7 @@ describe("old caller adapters", () => {
       "mcp-stdio",
       inventory,
       { name: "Mail", settings: { command: "mcp" } },
-      async () => ({}),
+      async () => ({ kind: "dismiss" }),
     );
     expect(bags).toEqual({
       settings: { command: "mcp" },

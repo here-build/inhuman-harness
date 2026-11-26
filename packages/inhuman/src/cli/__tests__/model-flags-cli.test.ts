@@ -10,6 +10,7 @@ import { Readable, Writable } from "node:stream";
 import { HarnessDaemon, listenCompat, sequenceReply } from "@inhuman.tools/harness/testkit";
 import { Client } from "@inhuman.tools/harness-sdk";
 import { applyResolvedAgent, type Streams } from "@inhuman.tools/harness-sdk/launch";
+import { when } from "mobx";
 import { expect, it, onTestFinished } from "vitest";
 
 import { run } from "../../bin.js";
@@ -72,14 +73,14 @@ it(
       await beta.close();
     });
     {
-      await using adopt = await Client.kernel(kernel);
-      await adopt.request("connect/adopt", {
-        driver: "openai-compat",
+      await using adopt = await Client.rpc(kernel);
+      await adopt.control.connections.create({
+        source: { kind: "driver", driver: "openai-compat" },
         name: "Alpha",
         settings: { baseUrl: alpha.baseUrl },
       });
-      await adopt.request("connect/adopt", {
-        driver: "openai-compat",
+      await adopt.control.connections.create({
+        source: { kind: "driver", driver: "openai-compat" },
         name: "Beta",
         settings: { baseUrl: beta.baseUrl },
       });
@@ -99,9 +100,12 @@ it(
     const mintedKv = { ...minted.sessionRoot.kvs };
     const mintedLast = { ...minted.sessionRoot.lastUsedConnectionModel };
 
-    await applyResolvedAgent((method, params) => minted.request(method, params), {
+    await applyResolvedAgent(minted, {
       connection: "beta",
       model: "beta-1",
+    });
+    await when(() => minted.sessionRoot.kvs.connection === "beta" && minted.sessionRoot.kvs.model === "beta-1", {
+      timeout: TIMEOUT,
     });
     const switched = { ...minted.sessionRoot.kvs };
     const switchedLast = { ...minted.sessionRoot.lastUsedConnectionModel };
@@ -132,9 +136,9 @@ it(
       unique: {
         code: 0,
         stdout: "3\n",
-        kv: { connection: "alpha", model: "alpha-1", last: undefined },
+        kv: { connection: "alpha", model: "alpha-1", last: "alpha-1" },
       },
-      switched: { connection: "beta", model: "beta-1", last: undefined },
+      switched: { connection: "beta", model: "beta-1", last: "beta-1" },
     });
   },
   TIMEOUT,

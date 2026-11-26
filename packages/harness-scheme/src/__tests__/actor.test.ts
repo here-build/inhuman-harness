@@ -15,7 +15,7 @@ import { DoorSession } from "@inhuman.tools/substrate/doors";
 import { KernelToolCatalog, type CatalogEntry } from "@inhuman.tools/turn/catalog";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
-import { interpretSchemeRepl, type SchemeReplHost } from "../index.js";
+import { interpretSchemeRepl, machineRuntimeSchemeCapability, type SchemeReplHost } from "../index.js";
 
 // Same as the package testTimeout: 8s was tripped on a loaded 4-core CI runner (cold first test).
 const TIMEOUT = 30_000;
@@ -123,6 +123,7 @@ describe("ProgrammaticJob actor", () => {
         return {
           catalog,
           root: "/tmp/scheme-actor",
+          extraCapabilities: [machineRuntimeSchemeCapability],
           doors: new DoorSession(),
           admit: (call) =>
             new SystemToolJob({
@@ -171,6 +172,7 @@ describe("ProgrammaticJob actor", () => {
         await interpretSchemeRepl(timed, {
           catalog,
           root: "/tmp/scheme-actor",
+          extraCapabilities: [machineRuntimeSchemeCapability],
           doors: new DoorSession(),
           admit: () => {
             setImmediate(() => fireTimeout?.());
@@ -306,6 +308,7 @@ describe("ProgrammaticJob actor", () => {
     await interpretSchemeRepl(bag, {
       catalog,
       root: "/tmp/scheme-fail",
+      extraCapabilities: [machineRuntimeSchemeCapability],
       doors: new DoorSession(),
       admit: (call) =>
         new SystemToolJob({

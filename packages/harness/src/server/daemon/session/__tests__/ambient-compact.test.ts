@@ -8,7 +8,7 @@ import { CompletionExpectation, CompletionJob, SessionSystemPrompt, SessionTurn 
 import type { CompleteResult } from "@inhuman.tools/harness-provider-sdk";
 import { expect, test } from "vitest";
 
-import { keepFloors, sliceCompactEat, historyBehind, Transcript } from "@/context";
+import { keepFloors, sliceCompactEat, historyBehind, Transcript } from "#harness/context/index.js";
 
 import { ambientCutoff, startAmbientCompact } from "../ambient-compact.js";
 

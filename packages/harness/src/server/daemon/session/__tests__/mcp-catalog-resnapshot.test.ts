@@ -20,8 +20,8 @@ import { mkdtemp, writeJson } from "fs-extra";
 import { runInAction, when } from "mobx";
 import { describe, expect, it, onTestFinished } from "vitest";
 
-import { openDriverRegistry } from "@/connections";
-import { McpDriverConnection, McpToolActor, type McpListedTool } from "@/providers/mcp";
+import { openDriverRegistry } from "#harness/connections/index.js";
+import { McpDriverConnection, McpToolActor, type McpListedTool } from "#harness/providers/mcp/index.js";
 
 import { PRODUCT_PROVIDERS } from "../../../composition.js";
 import { attachScriptedModel, modelOf, scriptedConnectionId } from "../../../testkit/scripted-model.js";
@@ -104,11 +104,10 @@ describe("MCP catalog warm-up & resnapshot", () => {
       project[Symbol.dispose]();
       kernel[Symbol.dispose]();
     });
-    await session.handleRequest("kv/set", { key: "connection", value: scriptedConnectionId() });
-    await session.handleRequest("kv/set", { key: "model", value: "grok-4.6" });
+    await session.patchSettings({ connectionId: scriptedConnectionId(), model: "grok-4.6" });
 
     // Turn 1: without warming first, Turn 1 would snapshot before DynamicMcpConnection finishes bootstrap.
-    await session.handleRequest("turn", { prompt: "first turn" });
+    await session.startTurn({ prompt: "first turn" });
     await when(() => session.root.head instanceof SessionTurn, { timeout: TIMEOUT });
     const turn1 = session.root.head as SessionTurn;
     expect(turn1.toolsDefinition).not.toBeNull();
@@ -131,7 +130,7 @@ describe("MCP catalog warm-up & resnapshot", () => {
     await dropConnection(kernel.doc.root, "kley");
 
     // Turn 2 must warm and re-snapshot `toolsDefinition` because the MCP catalog drifted.
-    await session.handleRequest("turn", { prompt: "second turn" });
+    await session.startTurn({ prompt: "second turn" });
     await when(() => session.root.head instanceof SessionTurn && session.root.head !== turn1, { timeout: TIMEOUT });
     const turn2 = session.root.head as SessionTurn;
     expect(turn2.toolsDefinition).not.toBeNull();

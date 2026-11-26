@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { ChatGptDriverConnection } from "@/providers/chatgpt";
-import { GrokDriverConnection } from "@/providers/grok";
-import { accountFromChatGptUsage, chatgptUsageUrl, accountFromGrokBilling } from "@/providers/openai-compat";
+import { ChatGptDriverConnection } from "#harness/providers/chatgpt/index.js";
+import { GrokDriverConnection } from "#harness/providers/grok/index.js";
+import {
+  accountFromChatGptUsage,
+  chatgptUsageUrl,
+  accountFromGrokBilling,
+} from "#harness/providers/openai-compat/index.js";
 
 describe("OIDC subscription quota", () => {
   it.each([

@@ -1,12 +1,14 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { afterEach, expect, test } from "vitest";
 
-import { foregroundChoices, parseAgentPin } from "@/extensions";
+import { foregroundChoices, parseAgentPin } from "#harness/extensions/index.js";
 
+import { applyPackPlugins } from "../../../toolkit/actor.js";
+import { KernelToolCatalog } from "../../../toolkit/tool-table.js";
 import { pluginBotRecipes, recipePin } from "../plugin-bots.js";
 
 const PLUGINS = fileURLToPath(new URL("../../../../../../../plugins", import.meta.url));
@@ -18,22 +20,38 @@ function installed(dir: string) {
 }
 
 test("the repository's plugins compile their non-foreground bots into recipes", async () => {
+  const promptPack = inlinePlugin("prompt-pack", {
+    "plugin.json": JSON.stringify({
+      name: "prompt-pack",
+      extensions: { "tools.inhuman": { bots: ["./foreground.prompt", "./prompt-scout.prompt"] } },
+    }),
+    "foreground.prompt": "---\nattach: foreground\n---\nForeground.\n",
+    "prompt-scout.prompt":
+      "---\ndescription: prompt scout\ntools:\n  - read_file\nbehavior:\n  program: ./prompt-scout.scm\n---\nPrompt scout.\n",
+    "prompt-scout.scm": "(define scouted #t)\n",
+  });
   const packages = [
-    "inhuman-plugin-goal",
-    "inhuman-plugin-tasks",
-    "inhuman-plugin-fusion",
-    "inhuman-plugin-offload-tingle",
-  ].map(installed);
+    ...["inhuman-plugin-goal", "inhuman-plugin-tasks", "inhuman-plugin-fusion"].map(installed),
+    promptPack,
+  ];
   const problems = new Map<string, string[]>();
   const bots = pluginBotRecipes(packages, problems);
   const recipes = bots.map((row) => row.recipe);
-  const scout = recipes.find((recipe) => recipe.spec.name === "scout");
-  const pinned = await recipePin(scout?.spec.behavior ?? null, packages);
+  const promptScout = recipes.find((recipe) => recipe.spec.name === "prompt-scout");
+  const pinned = await recipePin(promptScout?.spec.behavior ?? null, packages);
   const pin = parseAgentPin(pinned.pin);
+
+  const catalog = new KernelToolCatalog();
+  const offloadPluginUrl = pathToFileURL(join(PLUGINS, "inhuman-plugin-offload-tingle/dist/plugin.js")).href;
+  const offloadModule = (await import(offloadPluginUrl)) as { default?: unknown };
+  const applied = await applyPackPlugins(catalog, [
+    { pluginName: "offload-tingle", module: offloadModule.default ?? offloadModule },
+  ]);
+  const offloadRecord = catalog.pluginInstall.plugins.get("offload-tingle");
 
   expect({
     problems: [...problems],
-    owner: bots.find((row) => row.recipe.spec.name === "scout")?.plugin,
+    owner: bots.find((row) => row.recipe.spec.name === "prompt-scout")?.plugin,
     recipes: Object.fromEntries(recipes.map((recipe) => [recipe.spec.name, recipe.spec.tools])),
     pinned: pin.behaviors.map((row) => ({
       plugin: row.plugin,
@@ -42,19 +60,25 @@ test("the repository's plugins compile their non-foreground bots into recipes", 
       revision: row.revision,
     })),
     recorded: pinned.revision,
+    offloadErrors: applied.errors,
+    offloadCompiled: Object.fromEntries(
+      (offloadRecord?.compiledRecipes ?? []).map((recipe) => [recipe.spec.name, recipe.spec.tools]),
+    ),
   }).toEqual({
     problems: [],
-    owner: "offload-tingle",
-    recipes: expect.objectContaining({ writer: [], scout: ["read_file"] }),
+    owner: "prompt-pack",
+    recipes: expect.objectContaining({ "prompt-scout": ["read_file"] }),
     pinned: [
       {
-        plugin: "offload-tingle",
-        bot: "scout",
-        modules: ["behavior/scout.scm"],
+        plugin: "prompt-pack",
+        bot: "prompt-scout",
+        modules: [expect.stringMatching(/prompt-scout\.scm$/)],
         revision: pinned.revision,
       },
     ],
     recorded: pinned.revision,
+    offloadErrors: [],
+    offloadCompiled: { writer: [], scout: [] },
   });
   expect(Object.keys(Object.fromEntries(recipes.map((recipe) => [recipe.spec.name, 1])))).not.toContain("foreground");
 });

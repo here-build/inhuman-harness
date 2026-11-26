@@ -13,7 +13,10 @@ export class WebSearchActor extends ExpectationActor<WebSearchExpectation> {
   }
 
   protected async run(): Promise<void> {
-    const query = this.expectation.query.trim();
+    // A live-sync delta can reconcile a scalar accessor to undefined (the constructor
+    // coerces undefined to the "" default, the in-place reconcile does not). Read
+    // defensively so a missing query demands "query" instead of crashing on .trim().
+    const query = (this.expectation.query ?? "").trim();
     DemandIncomplete.invariant(query !== "", "query");
     if (this.signal.aborted) return;
     const result = await this.web.webSearch({

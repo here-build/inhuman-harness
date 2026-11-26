@@ -5,6 +5,7 @@ import { join } from "node:path";
 
 import { AgentCallJob, FailureOutcome, ProgrammaticJob, SuccessfulOutcome } from "@inhuman.tools/harness-model";
 import { interpretSchemeRepl, type SchemeReplHost } from "@inhuman.tools/harness-scheme";
+import { programSourceLoader } from "@inhuman.tools/scheme-program/fs";
 import { DoorSession } from "@inhuman.tools/substrate/doors";
 import { reaction } from "mobx";
 import { describe, expect, it } from "vitest";
@@ -74,6 +75,7 @@ function host(extra: Partial<SchemeReplHost> = {}): SchemeReplHost {
   return {
     catalog: new KernelToolCatalog(),
     root: "/tmp",
+    loadSource: programSourceLoader,
     doors: new DoorSession(),
     admit: (call) => {
       throw new Error(`must not admit ${call.function.name}`);
@@ -172,4 +174,15 @@ describe("scheme_repl program source", () => {
     },
     TIMEOUT,
   );
+
+  it("blocks disk (require) and (load) when loadSource is omitted", async () => {
+    const { dir, sourcePath } = await fixture();
+    await writeFile(join(dir, "lib.scm"), "(define (inc n) (+ n 1))\n");
+    const reqJob = program({ expr: '(require "lib.scm")', sourcePath });
+    await interpretSchemeRepl(reqJob, host({ root: dir, loadSource: undefined }));
+    const loadJob = program({ expr: '(load "lib.scm")', sourcePath });
+    await interpretSchemeRepl(loadJob, host({ root: dir, loadSource: undefined }));
+    expect(outcome(reqJob).ok).toBe(false);
+    expect(outcome(loadJob).ok).toBe(false);
+  });
 });

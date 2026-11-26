@@ -27,8 +27,8 @@ import { mkdtemp } from "fs-extra";
 import { runInAction, when } from "mobx";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
-import { scopes } from "@/policy-processor/scope";
-import { behaviorEntriesOf, bindBehaviorEntries } from "@/tool-catalog";
+import { scopes } from "#harness/policy-processor/scope.js";
+import { behaviorEntriesOf, bindBehaviorEntries } from "#harness/tool-catalog/index.js";
 
 import { attachScriptedModel, scriptedConnectionId } from "../../../testkit/scripted-model.js";
 import { KernelDaemon } from "../../kernel/KernelDaemon.js";

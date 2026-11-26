@@ -143,7 +143,7 @@ test("new input arriving during a final-answer judgment survives the awaited det
     exited: false,
     unfinished: "turn",
   });
-  await live.session.handleRequest("turn", { prompt: "check this too", kind: "steer" });
+  await live.session.steerTurn({ turnId: turn.uuid, prompt: "check this too" });
   release();
   await wait(() => rounds(turn).length === 2);
   expect({
@@ -180,10 +180,10 @@ test.each(["cancel", "rewind"] as const)("%s prevents a late judge from admittin
       (job) => job instanceof CompletionJob && job.expectation.completionMode === "isolated" && !job.completed,
     ),
   );
-  if (ending === "cancel") await live.session.handleRequest("turn/cancel", { turnId: turn.uuid });
+  if (ending === "cancel") await live.session.cancelTurn(turn.uuid);
   else {
     live.session.root.tip = turn;
-    await live.session.handleRequest("turn/rewind", { turnId: prior!.uuid });
+    await live.session.rewindTurn(prior!.uuid);
   }
   release();
   await wait(() => turn.reducerExited);

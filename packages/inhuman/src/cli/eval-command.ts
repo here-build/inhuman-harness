@@ -6,12 +6,12 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { text } from "node:stream/consumers";
 
-import { ensure } from "@inhuman.tools/harness";
 import { isEvalPermissionMode, type EvalPermissionMode } from "@inhuman.tools/harness-model";
 import { Command, Option } from "clipanion";
 import { isEnum, makeValidator } from "typanion";
 
 import { KernelCommand } from "./context.js";
+import { ensureClient } from "./ensure-client.js";
 import { runEval } from "../eval/run.js";
 
 const isEvalMode = makeValidator<unknown, EvalPermissionMode>({
@@ -107,7 +107,7 @@ export class EvalCommand extends KernelCommand {
       format: this.format,
       agent: this.cliAgentFlags(),
       streams: this.context,
-      ensure,
+      ensure: ensureClient,
     });
   }
 }

@@ -25,7 +25,7 @@ describe("NousDriverConnection", () => {
   });
 
   it("adopts through Hermes device-code then stores tokens", async () => {
-    const opened: string[] = [];
+    const opened: unknown[] = [];
     globalThis.fetch = (async (url: string) => {
       if (String(url) === NOUS_DEVICE_CODE_URL) {
         return new Response(
@@ -49,13 +49,14 @@ describe("NousDriverConnection", () => {
         { status: 200 },
       );
     }) as typeof fetch;
-    const bags = await NousDriverConnection.adopt({}, async (kind, body) => {
-      expect(kind).toBe("UI");
-      opened.push(body);
-      return {};
+    const bags = await NousDriverConnection.adopt({}, async (step) => {
+      opened.push(step);
+      return { kind: "opened", url: step.kind === "open-url" ? step.url : "" };
     });
     expect(opened).toHaveLength(1);
-    expect(opened[0]).toContain("user_code=ABCD-EFGH");
+    expect(opened[0]).toMatchObject({ kind: "open-url", code: "ABCD-EFGH" });
+    expect(JSON.stringify(opened[0])).toContain("user_code=ABCD-EFGH");
+    expect(JSON.stringify(opened[0])).toContain("(code: ABCD-EFGH)");
     expect(bags).toMatchObject({
       name: "Nous Portal",
       settings: { baseUrl: NOUS_BASE_URL },

@@ -18,16 +18,19 @@ import {
 } from "@inhuman.tools/harness-model";
 import { Client } from "@inhuman.tools/harness-sdk";
 import { daemonSocketPath } from "@inhuman.tools/harness-sdk/paths";
+import { isRpcContractError } from "@inhuman.tools/rpc-core";
+import { ORPCError } from "@orpc/server";
 import { when } from "mobx";
 import { describe, expect, it, onTestFinished } from "vitest";
 
 import { ensure, stop } from "../../../dist/server/ensure.js";
-import { RpcInvalidParams } from "../contract.js";
+import { localRuntimePlugins } from "../__tests__/helpers/local-plugins.js";
 import { KernelDaemon } from "../daemon/kernel/KernelDaemon.js";
 import { ProjectDaemon } from "../daemon/project/ProjectDaemon.js";
 
 const TIMEOUT = 120_000;
 const bin = fileURLToPath(new URL("../../../dist/server/bin.js", import.meta.url));
+const machineBin = fileURLToPath(new URL("machine-runtime-bin.mjs", import.meta.url));
 
 function socketPids(socketPath: string): number[] {
   if (!existsSync(socketPath)) return [];
@@ -79,7 +82,7 @@ async function openWorld(): Promise<{
   const kernel = realpathSync(await mkdtemp(join(tmpdir(), "harness-eval-crash-k-")));
   const workspace = realpathSync(await mkdtemp(join(tmpdir(), "harness-eval-crash-p-")));
   await writeFile(join(kernel, "config.json"), JSON.stringify({ connections: {} }));
-  await ensure(kernel);
+  await ensure(kernel, { entry: machineBin });
   const pids = socketPids(daemonSocketPath(kernel));
   const pid = pids[0];
   if (pid == null) throw new Error(`no daemon pid on ${daemonSocketPath(kernel)}`);
@@ -90,7 +93,7 @@ async function openWorld(): Promise<{
 }
 
 async function reconstruct(kernel: string, workspace: string, sessionId: string) {
-  const host = new KernelDaemon(kernel);
+  const host = new KernelDaemon({ root: kernel, runtimePlugins: localRuntimePlugins() });
   await host.ready;
   const project = new ProjectDaemon(host, workspace);
   await project.ready;
@@ -110,7 +113,7 @@ describe.skipIf(!existsSync(bin))("eval crash recovery", () => {
       const scoped = await openWorld();
       const scopedClient = await Client.start(scoped.kernel, scoped.workspace);
       const scopedSessionId = scopedClient.sessionId;
-      await scopedClient.request("turn/cancel", { requestId: "req-never" });
+      await scopedClient.control.sessions.cancelEval({ sessionId: scopedSessionId, requestId: "req-never" });
       await scopedClient[Symbol.asyncDispose]();
       await killHard(scoped.pid);
       const scopedSession = await reconstruct(scoped.kernel, scoped.workspace, scopedSessionId);
@@ -118,24 +121,34 @@ describe.skipIf(!existsSync(bin))("eval crash recovery", () => {
         cancelled: isEvalRequestCancelled(scopedSession.root, "req-never"),
         turn: findEvalTurnByRequestId(scopedSession.root, "req-never"),
       }).toEqual({ cancelled: true, turn: null });
-      await expect(
-        scopedSession.handleRequest("eval", {
+      const scopedReject = await scopedSession
+        .admitEval({
           requestId: "req-never",
           expr: "(+ 1 2)",
           policy: "yolo",
-        }),
-      ).rejects.toBeInstanceOf(RpcInvalidParams);
+        })
+        .catch((error: unknown) => error);
+      expect(scopedReject).toBeInstanceOf(ORPCError);
+      expect(isRpcContractError(scopedReject)).toBe(true);
+      expect(scopedReject).toMatchObject({ code: "CONFLICT" });
 
       const acked = await openWorld();
       const ackedClient = await Client.start(acked.kernel, acked.workspace);
       const ackedSessionId = ackedClient.sessionId;
-      const admitted = (await ackedClient.request("eval", {
+      const admitted = await ackedClient.control.sessions.eval({
+        sessionId: ackedSessionId,
         requestId: "req-crash-cancel",
         expr: '(shell "sleep 99999")',
         policy: "yolo",
-      })) as { ok: true; turnId: string; programId: string };
+      });
       expect(admitted.ok).toBe(true);
-      await ackedClient.request("turn/cancel", { requestId: "req-crash-cancel" });
+      if (!admitted.ok) {
+        throw new Error(`expected admitted eval, got ${admitted.code}: ${admitted.text}`);
+      }
+      await ackedClient.control.sessions.cancelEval({
+        sessionId: ackedSessionId,
+        requestId: "req-crash-cancel",
+      });
       await ackedClient[Symbol.asyncDispose]();
       await killHard(acked.pid);
       const ackedSession = await reconstruct(acked.kernel, acked.workspace, ackedSessionId);
@@ -151,19 +164,23 @@ describe.skipIf(!existsSync(bin))("eval crash recovery", () => {
         live: false,
         turnId: admitted.turnId,
       });
-      await expect(
-        ackedSession.handleRequest("eval", {
+      const ackedReject = await ackedSession
+        .admitEval({
           requestId: "req-crash-cancel",
           expr: "(+ 1 2)",
           policy: "yolo",
-        }),
-      ).rejects.toBeInstanceOf(RpcInvalidParams);
+        })
+        .catch((error: unknown) => error);
+      expect(ackedReject).toBeInstanceOf(ORPCError);
+      expect(isRpcContractError(ackedReject)).toBe(true);
+      expect(ackedReject).toMatchObject({ code: "CONFLICT" });
 
       const effect = await openWorld();
       const counter = join(effect.workspace, "effect.counter");
       const effectClient = await Client.start(effect.kernel, effect.workspace);
       const effectSessionId = effectClient.sessionId;
-      await effectClient.request("eval", {
+      await effectClient.control.sessions.eval({
+        sessionId: effectSessionId,
         requestId: "req-crash-effect",
         expr: '(shell "printf x >> effect.counter; sleep 99999")',
         policy: "yolo",

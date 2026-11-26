@@ -2,7 +2,7 @@
  * The vacuum of a stored session. A session written before large bodies left the document keeps a file's prior
  * text and an isolated completion's prompt inline, and the stored image carries them forever: the daemon never
  * rewrites an image to convert it. The vacuum moves those bodies into the blob bucket and leaves what a new
- * session would hold, a head beside a reference, so paint, the wire projection and `blob/get` read both alike.
+ * session would hold, a head beside a reference, so paint, the wire projection and `/assets/.../blobs/` read both alike.
  *
  * Three seats, as the stamping paths write them:
  *

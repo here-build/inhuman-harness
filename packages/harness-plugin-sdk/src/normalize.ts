@@ -136,7 +136,6 @@ export type BotCallToolDefinition<I = unknown, O = unknown> = {
 
 export type ToolDefinition<I = unknown, O = unknown> = FunctionToolDefinition<I, O> | BotCallToolDefinition<I, O>;
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any -- heterogeneous tool collection (contravariant TIn)
 export type AnyActivatedTool = ToolDefinition<any, any> | { readonly toToolDefinition: () => ToolDefinition<any, any> };
 
 export type ActivatedProjectPlugin = Partial<Disposable & AsyncDisposable> & {
@@ -144,6 +143,7 @@ export type ActivatedProjectPlugin = Partial<Disposable & AsyncDisposable> & {
   readonly envCapabilities?: ReadonlyArray<EnvCapability | unknown>;
   readonly bots?: readonly BotDefinition[] | Readonly<Record<string, BotDefinition>>;
   readonly workspaceEnv?: WorkspaceEnvPort;
+  readonly onSessionDispose?: (sessionId: string) => void | Promise<void>;
 };
 
 export type ActivateProjectFn<TConfig = Record<string, unknown>> = (
@@ -350,11 +350,19 @@ export function normalizeDefinitions(exported: unknown, pluginName = ""): Normal
   const projectConfigSchema =
     bag.projectConfigSchema === undefined
       ? undefined
-      : (parseNamed(inhumanShape.pluginDef.shape.projectConfigSchema, bag.projectConfigSchema, `${pluginName}: projectConfigSchema`) as ZodType);
+      : (parseNamed(
+          inhumanShape.pluginDef.shape.projectConfigSchema,
+          bag.projectConfigSchema,
+          `${pluginName}: projectConfigSchema`,
+        ) as ZodType);
   const activateProject =
     bag.activateProject === undefined
       ? undefined
-      : (parseNamed(inhumanShape.pluginDef.shape.activateProject, bag.activateProject, `${pluginName}: activateProject`) as ActivateProjectFn<any>);
+      : (parseNamed(
+          inhumanShape.pluginDef.shape.activateProject,
+          bag.activateProject,
+          `${pluginName}: activateProject`,
+        ) as ActivateProjectFn<any>);
   return {
     apiVersion: 1,
     tools,

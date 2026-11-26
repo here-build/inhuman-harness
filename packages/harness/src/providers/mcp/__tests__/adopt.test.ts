@@ -4,6 +4,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 
+import type { FlowStep } from "@inhuman.tools/rpc-core/flow";
+import type { FlowPromptFn } from "@inhuman.tools/rpc-core/server";
 import { expect, it } from "vitest";
 
 import { followAuthorize } from "../../auth/__tests__/browser.js";
@@ -155,18 +157,19 @@ it("adopt", async () => {
   const unauthorized = await startUnauthorizedMcp();
   const server = await startOwnedMcpAuth();
   try {
-    const settingsParks: string[] = [];
+    const settingsParks: FlowStep[] = [];
+    const settingsPrompt: FlowPromptFn = async (step) => {
+      settingsParks.push(step);
+      return { kind: "dismiss" };
+    };
     const settingsBags = await adoptMcp(
       { name: "sentry", settings: { url: "https://mcp.sentry.dev/mcp" } },
-      async (kind, body) => {
-        settingsParks.push(`${kind}:${body}`);
-        return {};
-      },
+      settingsPrompt,
     );
-    const commandParks: string[] = [];
-    const commandBags = await adoptMcp({ name: "Add MCP", input: "npx -y airtable-mcp-server" }, async (kind, body) => {
-      commandParks.push(`${kind}:${body}`);
-      return {};
+    const commandParks: FlowStep[] = [];
+    const commandBags = await adoptMcp({ name: "Add MCP", input: "npx -y airtable-mcp-server" }, async (step) => {
+      commandParks.push(step);
+      return { kind: "dismiss" };
     });
     expect({
       parse: {
@@ -210,15 +213,15 @@ it("adopt", async () => {
       },
     });
 
-    const tokenParks: string[] = [];
-    const tokenBags = await adoptMcp({ name: "Add MCP", input: unauthorized.mcpUrl }, async (_kind, body) => {
-      tokenParks.push(body);
-      return { input: "tok" };
+    const tokenParks: FlowStep[] = [];
+    const tokenBags = await adoptMcp({ name: "Add MCP", input: unauthorized.mcpUrl }, async (step) => {
+      tokenParks.push(step);
+      return { kind: "text", input: "tok" };
     });
     expect({
-      parks: tokenParks.map((body) => ({
-        token: body.includes("Token"),
-        oauth: body.includes('"kind":"open-url"'),
+      parks: tokenParks.map((step) => ({
+        token: step.kind === "input" && step.title.includes("Token"),
+        oauth: step.kind === "open-url",
       })),
       bags: tokenBags,
     }).toEqual({
@@ -231,16 +234,17 @@ it("adopt", async () => {
       },
     });
 
-    const oauthParks: string[] = [];
-    const oauthBags = await adoptMcp({ name: "Add MCP", input: server.mcpUrl }, async (_kind, body) => {
-      oauthParks.push(body);
-      return followAuthorize(body);
+    const oauthParks: FlowStep[] = [];
+    const oauthBags = await adoptMcp({ name: "Add MCP", input: server.mcpUrl }, async (step) => {
+      oauthParks.push(step);
+      return followAuthorize(step);
     });
+    const firstOauth = oauthParks.at(0);
     expect({
       park: {
-        openUrl: oauthParks[0]?.includes('"kind":"open-url"') ?? false,
-        authorize: oauthParks[0]?.includes(`${server.origin}/authorize`) ?? false,
-        redirectUri: oauthParks[0]?.includes("redirect_uri") ?? false,
+        openUrl: firstOauth?.kind === "open-url",
+        authorize: firstOauth?.kind === "open-url" && firstOauth.url.includes(`${server.origin}/authorize`),
+        redirectUri: firstOauth?.kind === "open-url" && firstOauth.url.includes("redirect_uri"),
       },
       driver: oauthBags.driver,
       settings: oauthBags.settings,
@@ -254,16 +258,18 @@ it("adopt", async () => {
       client_id: "harness-public",
     });
 
-    const endpointParks: string[] = [];
-    const endpointBags = await adoptMcp({ name: "Add MCP", settings: {} }, async (_kind, body) => {
-      endpointParks.push(body);
-      if (body.includes("MCP URL or command")) return { input: unauthorized.mcpUrl };
-      return { input: "" };
+    const endpointParks: FlowStep[] = [];
+    const endpointBags = await adoptMcp({ name: "Add MCP", settings: {} }, async (step) => {
+      endpointParks.push(step);
+      if (step.kind === "input" && step.title.includes("MCP URL or command")) {
+        return { kind: "text", input: unauthorized.mcpUrl };
+      }
+      return { kind: "text", input: "" };
     });
     expect({
-      parks: endpointParks.map((body) => ({
-        endpoint: body.includes("MCP URL or command"),
-        token: body.includes("Token"),
+      parks: endpointParks.map((step) => ({
+        endpoint: step.kind === "input" && step.title.includes("MCP URL or command"),
+        token: step.kind === "input" && step.title.includes("Token"),
       })),
       bags: endpointBags,
     }).toEqual({
@@ -302,7 +308,7 @@ it("adopt abort during hung OAuth probe", async () => {
   try {
     const pending = adoptMcp(
       { name: "Add MCP", input: `http://127.0.0.1:${port}/mcp`, signal: abort.signal },
-      async () => ({}),
+      async () => ({ kind: "dismiss" }),
     );
     await hit;
     abort.abort();

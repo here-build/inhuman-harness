@@ -1,16 +1,14 @@
 /**
- * `inhuman blobs vacuum`: move a stored session's large text into the kernel's blob bucket.
- *
- * A session written before large bodies left the document keeps a file's prior text and an isolated
- * completion's prompt in its stored image, and the daemon never rewrites an image to convert it. This attaches
- * to the stored session the way a restore does and asks the daemon to do it, then prints what moved and how much
- * the stored image shrank.
+ * `inhuman blobs vacuum | get`: move a stored session's large text into the kernel's blob bucket,
+ * or read an immutable blob over HTTP `/assets/sessions/:sessionId/blobs/:sha256`.
  */
-import { ensure } from "@inhuman.tools/harness";
-import { Client, RestoreNotFound } from "@inhuman.tools/harness-sdk";
+import { SHA256_HEX } from "@inhuman.tools/harness-model";
+import { type KernelRpc, RestoreNotFound } from "@inhuman.tools/harness-sdk";
+import { isRpcContractError } from "@inhuman.tools/rpc-core";
 import { Command, Option } from "clipanion";
 
 import { KernelCommand, type ShellContext } from "./context.js";
+import { openKernelRpc } from "./kernel-client.js";
 
 export class BlobsCommand extends KernelCommand {
   static paths = [["blobs"]];
@@ -22,7 +20,7 @@ export class BlobsCommand extends KernelCommand {
   async execute(): Promise<number> {
     const blocked = this.rejectUnsupportedAgentFlags("inhuman blobs");
     if (blocked !== undefined) return blocked;
-    this.context.stderr.write("Specify a blobs command: vacuum\n");
+    this.context.stderr.write("Specify a blobs command: vacuum, get\n");
     return 2;
   }
 }
@@ -60,24 +58,59 @@ export class BlobsVacuumCommand extends KernelCommand {
   }
 }
 
+export class BlobsGetCommand extends KernelCommand {
+  static paths = [["blobs", "get"]];
+  static usage = Command.Usage({
+    category: "Blobs",
+    description: "fetch a session blob over HTTP /assets/sessions/:sessionId/blobs/:sha256",
+    examples: [["Fetch one blob", "$0 blobs get --session <id> <sha256>"]],
+  });
+
+  session = Option.String("--session", { description: "session id", required: true });
+  sha256 = Option.String({ name: "sha256" });
+
+  async execute(): Promise<number> {
+    const blocked = this.rejectUnsupportedAgentFlags("inhuman blobs get");
+    if (blocked !== undefined) return blocked;
+    const { code } = await runBlobsGet(
+      { kernel: this.kernelPath(), session: this.session, sha256: this.sha256 },
+      this.context,
+    );
+    return code;
+  }
+}
+
 export type BlobsVacuumArgv = {
   readonly kernel: string;
   readonly session: string;
   readonly dryRun: boolean;
 };
 
-/** The one thing the vacuum asks of a restored session. */
-export type SessionRpc = {
-  request(method: string, params?: unknown): Promise<unknown>;
+export type BlobsGetArgv = {
+  readonly kernel: string;
+  readonly session: string;
+  readonly sha256: string;
+};
+
+export type BlobsVacuumRpc = {
+  readonly control: {
+    readonly sessions: Pick<KernelRpc["control"]["sessions"], "vacuumBlobs">;
+  };
   [Symbol.asyncDispose](): Promise<void>;
 };
 
+export type BlobsGetRpc = Pick<KernelRpc, "fetchAsset" | typeof Symbol.asyncDispose>;
+
 export type BlobsDeps = {
-  /** Attach to a stored session. Defaults to ensuring the daemon, then `Client.restore`. */
-  readonly open?: (kernel: string, session: string, phase: (label: string) => void) => Promise<SessionRpc>;
+  /** Open a kernel RPC client. Defaults to ensuring the daemon, then `Client.rpc`. */
+  readonly open?: (kernel: string, phase: (label: string) => void) => Promise<BlobsVacuumRpc>;
 };
 
-/** What `blob/vacuum` answers, as far as the printout reads it. */
+export type BlobsGetDeps = {
+  readonly open?: (kernel: string, phase: (label: string) => void) => Promise<BlobsGetRpc>;
+};
+
+/** What `control.sessions.vacuumBlobs` answers, as far as the printout reads it. */
 type VacuumReply = {
   readonly dryRun: boolean;
   readonly fileMutates: number;
@@ -98,29 +131,82 @@ export async function runBlobsVacuum(
     streams.writeErr("--session is required");
     return { code: 2 };
   }
-  const open = deps.open ?? openRestored;
+  const open = deps.open ?? openDaemonRpc;
   try {
-    await using rpc = await open(args.kernel, session, (label) => streams.stderr.write(`${label}\n`));
-    const reply = vacuumReply(await rpc.request("blob/vacuum", { dryRun: args.dryRun }));
+    await using rpc = await open(args.kernel, (label) => streams.stderr.write(`${label}\n`));
+    const reply = vacuumReply(await rpc.control.sessions.vacuumBlobs({ sessionId: session, dryRun: args.dryRun }));
     streams.stdout.write(`${render(session, reply)}\n`);
     return { code: 0 };
   } catch (error) {
-    streams.writeErr(error instanceof RestoreNotFound ? `session not found: ${session}` : error);
+    streams.writeErr(isSessionNotFoundError(error) ? `session not found: ${session}` : error);
     return { code: 1 };
   }
 }
 
-async function openRestored(kernel: string, session: string, phase: (label: string) => void): Promise<SessionRpc> {
-  await ensure(kernel);
-  return await Client.restore(kernel, session, phase);
+export async function runBlobsGet(
+  args: BlobsGetArgv,
+  streams: ShellContext,
+  deps: BlobsGetDeps = {},
+): Promise<{ code: number }> {
+  const session = args.session.trim();
+  if (session === "") {
+    streams.writeErr("--session is required");
+    return { code: 2 };
+  }
+  const sha256 = args.sha256.trim().toLowerCase();
+  if (!SHA256_HEX.test(sha256)) {
+    streams.writeErr("sha256 must be a 64-character hex digest");
+    return { code: 2 };
+  }
+  const open = deps.open ?? openDaemonRpc;
+  try {
+    await using rpc = await open(args.kernel, (label) => streams.stderr.write(`${label}\n`));
+    const response = await rpc.fetchAsset(session, "blobs", sha256);
+    if (!response.ok) {
+      streams.writeErr(await readAssetError(response, sha256));
+      return { code: 1 };
+    }
+    const bytes = Buffer.from(await response.arrayBuffer());
+    streams.stdout.write(bytes);
+    return { code: 0 };
+  } catch (error) {
+    streams.writeErr(error);
+    return { code: 1 };
+  }
+}
+
+async function openDaemonRpc(kernel: string, phase: (label: string) => void): Promise<KernelRpc> {
+  phase("connecting to daemon...");
+  return openKernelRpc(kernel);
+}
+
+function isSessionNotFoundError(error: unknown): boolean {
+  if (error instanceof RestoreNotFound) return true;
+  if (typeof error !== "object" || error === null) return false;
+  if (isRpcContractError(error) && "code" in error && error.code === "NOT_FOUND") return true;
+  return "code" in error && error.code === "NOT_FOUND";
+}
+
+async function readAssetError(response: Response, sha256: string): Promise<string> {
+  try {
+    const body = (await response.json()) as { readonly error?: unknown };
+    if (typeof body.error === "string" && body.error.trim() !== "") {
+      return `${body.error}: ${sha256}`;
+    }
+  } catch {
+    /* non-JSON body */
+  }
+  return `blob fetch failed (${response.status}): ${sha256}`;
 }
 
 function vacuumReply(value: unknown): VacuumReply {
-  if (typeof value !== "object" || value === null) throw new Error("blob/vacuum answered nothing");
+  if (typeof value !== "object" || value === null) throw new Error("sessions.vacuumBlobs answered nothing");
   const record = value as Record<string, unknown>;
   const count = (key: keyof VacuumReply): number => {
     const found = record[key];
-    if (typeof found !== "number" || !Number.isFinite(found)) throw new Error(`blob/vacuum: ${key} is missing`);
+    if (typeof found !== "number" || !Number.isFinite(found)) {
+      throw new TypeError(`sessions.vacuumBlobs: ${key} is missing`);
+    }
     return found;
   };
   return {

@@ -1,9 +1,23 @@
 import { McpToolExpectation, MCPToolJob, SystemToolJob } from "@inhuman.tools/harness-model";
 import { expect, onTestFinished, test } from "vitest";
 
-import { AgentBehavior, BehaviorKernel, loadProgram, type ToolOutcome, Dict, toJS, type Val } from "@/extensions";
-import { Lambda } from "@/extensions/value";
-import { guardHostTool, guardedCallOf, guardedOutcomeJson, scopedPath, stampUnentered } from "@/tool-runtime";
+import {
+  AgentBehavior,
+  BehaviorKernel,
+  loadProgram,
+  type ToolOutcome,
+  Dict,
+  toJS,
+  type Val,
+} from "#harness/extensions/index.js";
+import { Lambda } from "#harness/extensions/value.js";
+import {
+  guardHostTool,
+  guardedCallOf,
+  guardedOutcomeJson,
+  scopedPath,
+  stampUnentered,
+} from "#harness/tool-runtime/index.js";
 
 function system(name: string, args: object): SystemToolJob {
   return new SystemToolJob({

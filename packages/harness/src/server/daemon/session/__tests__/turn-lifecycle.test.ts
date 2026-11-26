@@ -48,8 +48,7 @@ async function openSession(): Promise<{ session: SessionDaemon; project: Project
     project[Symbol.dispose]();
     kernel[Symbol.dispose]();
   });
-  await session.handleRequest("kv/set", { key: "connection", value: scriptedConnectionId() });
-  await session.handleRequest("kv/set", { key: "model", value: "grok-4.6" });
+  await session.patchSettings({ connectionId: scriptedConnectionId(), model: "grok-4.6" });
   return { session, project };
 }
 
@@ -62,8 +61,8 @@ describe("Turn lifecycle", () => {
     await when(() => completionsOf(turn).length === 1, { timeout: TIMEOUT });
     session.orchestrator.cancelOwned(turn);
     // The executor is still unwinding: the turn is running but cannot take a steer.
-    const reply = await session.handleRequest("turn", { prompt: "after stop" });
-    expect(reply).toMatchObject({ ok: true });
+    const reply = await session.enqueuePrompt("after stop");
+    expect(reply).toEqual({ itemId: expect.any(String) });
     // Not a steer nobody will claim: a row of the queue lane, minted once the turn exits.
     expect({
       steers: root.steerQueue.length,
@@ -92,7 +91,7 @@ describe("Turn lifecycle", () => {
     const turn = new SessionTurn({ turnTail: new SessionSystemPrompt(), prompt: prompt.user`first` });
     root.head = turn;
     await when(() => completionsOf(turn).length === 1, { timeout: TIMEOUT });
-    await session.handleRequest("turn", { prompt: "also this" });
+    await session.steerTurn({ turnId: turn.uuid, prompt: "also this" });
     expect({ steers: root.steerQueue.length, queued: root.promptQueue.length }).toEqual({ steers: 1, queued: 0 });
   });
 

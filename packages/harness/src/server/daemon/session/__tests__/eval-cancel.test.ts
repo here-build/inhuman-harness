@@ -15,13 +15,13 @@ import {
   findEvalTurnByRequestId,
   isEvalRequestCancelled,
 } from "@inhuman.tools/harness-model";
+import { isRpcContractError } from "@inhuman.tools/rpc-core";
 import { mkdtemp, writeJson } from "fs-extra";
 import { when } from "mobx";
 import { describe, expect, it, onTestFinished } from "vitest";
 
-import { recoverSessionJobs } from "@/runtime";
+import { recoverSessionJobs } from "#harness/runtime/index.js";
 
-import { RpcInvalidParams } from "../../../contract.js";
 import { KernelDaemon } from "../../kernel/KernelDaemon.js";
 import { ProjectDaemon } from "../../project/ProjectDaemon.js";
 import type { SessionDaemon } from "../SessionDaemon.js";
@@ -48,16 +48,16 @@ async function openSession(): Promise<SessionDaemon> {
 describe("eval cancellation", () => {
   it("cancel machine: outstanding request blocks delayed admission; admitted programmatic cancel survives reclaim; request-scoped cancel persists across reopen", async () => {
     const session = await openSession();
-    await expect(session.handleRequest("turn/cancel", { requestId: "req-late" })).resolves.toEqual({
-      ok: true,
+    await expect(session.cancelEval("req-late")).resolves.toEqual({
+      cancelled: true,
     });
-    await expect(session.handleRequest("turn/cancel", { requestId: "req-late" })).resolves.toEqual({
-      ok: true,
+    await expect(session.cancelEval("req-late")).resolves.toEqual({
+      cancelled: false,
     });
     expect({ late: isEvalRequestCancelled(session.root, "req-late") }).toEqual({ late: true });
-    await expect(
-      session.handleRequest("eval", { requestId: "req-late", expr: "(+ 1 2)", policy: "auto" }),
-    ).rejects.toBeInstanceOf(RpcInvalidParams);
+    await expect(session.admitEval({ requestId: "req-late", expr: "(+ 1 2)", policy: "auto" })).rejects.toSatisfy(
+      (error: unknown) => isRpcContractError(error),
+    );
     expect({ lateTurn: findEvalTurnByRequestId(session.root, "req-late") }).toEqual({ lateTurn: null });
 
     const program = new ProgrammaticJob({
@@ -71,10 +71,10 @@ describe("eval cancellation", () => {
       queue: [program],
     });
     session.root.head = turn;
-    await expect(session.handleRequest("turn/cancel", { turnId: turn.uuid })).resolves.toEqual({
+    await expect(session.cancelTurn(turn.uuid)).resolves.toEqual({
       ok: true,
     });
-    await expect(session.handleRequest("turn/cancel", { turnId: turn.uuid })).resolves.toEqual({
+    await expect(session.cancelTurn(turn.uuid)).resolves.toEqual({
       ok: true,
     });
     expect({
@@ -107,7 +107,7 @@ describe("eval cancellation", () => {
     const project = new ProjectDaemon(kernel, workspace);
     await project.ready;
     const persist = await project.session("persist");
-    await persist.handleRequest("turn/cancel", { requestId: "req-persist" });
+    await persist.cancelEval("req-persist");
     expect({ persist: isEvalRequestCancelled(persist.root, "req-persist") }).toEqual({ persist: true });
     persist[Symbol.dispose]();
     project[Symbol.dispose]();
@@ -125,8 +125,8 @@ describe("eval cancellation", () => {
     });
     expect({ reopen: isEvalRequestCancelled(sessionAgain.root, "req-persist") }).toEqual({ reopen: true });
     await expect(
-      sessionAgain.handleRequest("eval", { requestId: "req-persist", expr: "(+ 1 2)", policy: "auto" }),
-    ).rejects.toBeInstanceOf(RpcInvalidParams);
+      sessionAgain.admitEval({ requestId: "req-persist", expr: "(+ 1 2)", policy: "auto" }),
+    ).rejects.toSatisfy((error: unknown) => isRpcContractError(error));
     expect({ reopenTurn: findEvalTurnByRequestId(sessionAgain.root, "req-persist") }).toEqual({ reopenTurn: null });
   });
 });

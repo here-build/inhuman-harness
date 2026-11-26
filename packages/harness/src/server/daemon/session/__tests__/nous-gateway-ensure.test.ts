@@ -12,7 +12,7 @@ import { ConnectionSpec } from "@inhuman.tools/expectations";
 import { mkdtemp, readJsonSync, writeJson } from "fs-extra";
 import { describe, expect, it, onTestFinished } from "vitest";
 
-import { projectNousGatewayConnection } from "@/providers/nous";
+import { projectNousGatewayConnection } from "#harness/providers/nous/index.js";
 
 import { NousGatewayWebSearchConnection } from "../../../drivers/web-search/nous-gateway.js";
 import { writeConnectionSecrets } from "../../../secrets.js";

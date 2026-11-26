@@ -1,20 +1,28 @@
 import { ChunkedDOTransport } from "@inhuman.tools/chunked-websocket/server";
 import { DurableObject } from "cloudflare:workers";
 
-import { CLOSE_BAD_ROOM, CLOSE_OFFLINE, CLOSE_REPLACED, CLOSE_ROOM_CLOSED, isConnectorCode } from "./close-codes.js";
+import { isSameOriginMutation } from "./auth/index.js";
+import {
+  CLOSE_BAD_ROOM,
+  CLOSE_OFFLINE,
+  CLOSE_REPLACED,
+  CLOSE_ROOM_CLOSED,
+  CLOSE_SUBSCRIPTION_LIMIT,
+  isConnectorCode,
+} from "./close-codes.js";
 import {
   encodePresenceRemoval,
   encodeTaggedSubscribe,
   encodeTaggedUnsubscribe,
+  isAllowedUpdateLane,
   PRESENCE_QUERY_TEXT,
-  routeBrowserPlane,
-  routeDaemonPlane,
+  routeBrowserPlaneRecord,
+  routeDaemonPlaneRecord,
   type AnnouncedPresence,
   type PresenceClient,
   type StoredSubscription,
 } from "./plane.js";
 import { newClientTag, parseRoom, roomKey, tagKey } from "./room.js";
-import { noDaemonReply, restoreResponse, rewriteRequest } from "./rpc.js";
 import { userStub } from "./stubs.js";
 import { encodeServerFrame, PING, PONG } from "./tunnel/protocol.js";
 import { TunnelServer } from "./tunnel/server.js";
@@ -25,10 +33,13 @@ const DEFAULT_ROOM_GRACE_MS = 30_000;
 const DEFAULT_CONTROL_GRACE_MS = 60_000;
 /** Do not ask the connector to dial the same room again within this long. */
 const OPEN_DEBOUNCE_MS = 10_000;
-/** Structured-clone attachments are capped at 2 KiB. */
-const ATTACHMENT_BUDGET = 1800;
-const MAX_AWARENESS_CLIENTS = 24;
-const MAX_SUBSCRIPTIONS = 16;
+/** Conservative V8 structured-clone byte ceiling under Workers' 2 KiB attachment cap. */
+const ATTACHMENT_STRUCTURED_CLONE_CAP = 1900;
+const MAX_AWARENESS_CLIENTS = 64;
+const MAX_SUBSCRIPTIONS = 64;
+const MAX_SUBSCRIPTION_ID_CHARS = 256;
+const MAX_SUBSCRIPTION_PARAMS_BYTES = 16_384;
+const UTF8_ENCODER = new TextEncoder();
 
 interface ControlAttachment {
   role: "control";
@@ -47,18 +58,36 @@ interface DaemonAttachment {
 interface BrowserAttachment {
   role: "browser";
   room: string;
-  /** Random per socket; prefixes its JSON-RPC ids and shape subscriptionIds. */
+  /** Random per socket; prefixes its shape subscriptionIds. */
   clientTag: string;
   /** Presence clients this socket announced: [id, latest clock]. */
   aw: [number, number][];
-  /** Active shape subscriptions announced by this socket (hibernation-safe). */
-  subs: StoredSubscription[];
 }
 type Attachment = ControlAttachment | DaemonAttachment | BrowserAttachment;
 
-/** Per-room in-memory marker; cleared when the DO hibernates so wake re-syncs open sockets. */
-interface Room {
-  active: boolean;
+const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const NON_LATIN1 = /[^\u0000-\u00ff]/;
+
+function estimateStructuredCloneBytes(value: unknown): number {
+  if (typeof value === "string") {
+    return (NON_LATIN1.test(value) ? value.length * 2 : value.length) + 8;
+  }
+  if (typeof value === "number" || typeof value === "boolean" || value == null) return 8;
+  if (Array.isArray(value)) {
+    let total = 16;
+    for (const item of value) total += estimateStructuredCloneBytes(item);
+    return total;
+  }
+  if (typeof value === "object") {
+    let total = 24;
+    for (const [k, v] of Object.entries(value)) {
+      total += estimateStructuredCloneBytes(k) + estimateStructuredCloneBytes(v);
+    }
+    return total;
+  }
+  return 16;
 }
 
 const offline = (): Response =>
@@ -71,15 +100,28 @@ const offline = (): Response =>
   );
 
 /**
- * One per (sub, machineId). Holds the daemon's control socket (presence and the HTTP tunnel), and
- * per room the daemon's room socket plus any browsers, routing UTF-8 JSON reactivity plane frames
- * (`shape/*`, `presence/*`, `stream/delta`, `ping`/`pong`) and JSON-RPC envelopes. The daemon's
- * SQLite database stays the sole source of truth. Close codes and framing: PROTOCOL.md.
+ * One per (sub, machineId). Holds the daemon's control socket (room open signals and the HTTP
+ * tunnel for `/app*`, `/file`, `/rpc/*`, `/assets/*`), and per room the daemon's room socket plus
+ * any browsers, routing UTF-8 JSON reactivity plane frames (`shape/*` across the 11 Electric lanes,
+ * `presence/*`, `ping`/`pong`). Active shape subscriptions are stored in Durable Object SQLite
+ * (`ws_subscriptions`), keeping socket attachments minimal without silent eviction.
  */
 export class MachineDO extends DurableObject<Env> {
-  private readonly rooms = new Map<string, Room>();
+  private static readonly ALLOWED_RPC_METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
+  private static readonly MUTATING_RPC_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
   private readonly opening = new Map<string, number>();
-  private readonly transport = new ChunkedDOTransport((ws, data) => this.onMessage(ws, data));
+  private sweptOrphans = false;
+  private readonly transport = new ChunkedDOTransport((ws, data) => this.onMessage(ws, data), {
+    onProtocolError: (ws, err) => {
+      // eslint-disable-next-line no-console -- relay diagnostics, visible in `wrangler tail`
+      console.warn("[relay] bad chunked frame:", err.message);
+      try {
+        ws.close(1009, "chunk protocol error");
+      } catch {
+        // Closing already.
+      }
+    },
+  });
   private readonly tunnel = new TunnelServer((frame) => {
     const control = this.control();
     if (control === undefined) throw new Error("machine offline");
@@ -88,8 +130,41 @@ export class MachineDO extends DurableObject<Env> {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    ctx.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS ws_subscriptions (
+        client_tag TEXT NOT NULL,
+        sub_id TEXT NOT NULL,
+        room_key TEXT NOT NULL,
+        lane TEXT NOT NULL,
+        params_json TEXT,
+        PRIMARY KEY (client_tag, sub_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_ws_subscriptions_room ON ws_subscriptions(room_key);
+    `);
     // The edge answers keepalives; idle sockets never wake us.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(PING, PONG));
+  }
+
+  private ensureCleanSql(): void {
+    if (this.sweptOrphans) return;
+    this.sweptOrphans = true;
+    this.sweepOrphanSubscriptions();
+  }
+
+  private sweepOrphanSubscriptions(): void {
+    const liveTags = new Set<string>();
+    for (const ws of this.ctx.getWebSockets()) {
+      const a = attachmentOf(ws);
+      if (a?.role === "browser") liveTags.add(a.clientTag);
+    }
+    const storedTags = this.ctx.storage.sql
+      .exec<{ client_tag: string }>("SELECT DISTINCT client_tag FROM ws_subscriptions")
+      .toArray();
+    for (const row of storedTags) {
+      if (!liveTags.has(row.client_tag)) {
+        this.ctx.storage.sql.exec("DELETE FROM ws_subscriptions WHERE client_tag = ?", row.client_tag);
+      }
+    }
   }
 
   // ---- HTTP entry ----
@@ -110,8 +185,14 @@ export class MachineDO extends DurableObject<Env> {
       const room = roomOf(url);
       if (room !== null) return this.acceptRoom(req, "browser", room);
       const tunnelPath = /^\/m\/[^/]+(\/.*)$/.exec(url.pathname)?.[1];
-      if (tunnelPath === "/file" || tunnelPath === "/app" || tunnelPath?.startsWith("/app/")) {
-        return this.serveTunnel(req, tunnelPath + url.search);
+      if (
+        tunnelPath === "/file" ||
+        tunnelPath === "/app" ||
+        tunnelPath?.startsWith("/app/") ||
+        tunnelPath?.startsWith("/rpc/") ||
+        tunnelPath?.startsWith("/assets/")
+      ) {
+        return this.serveTunnel(req, tunnelPath + url.search, url);
       }
     }
     return new Response("not implemented", { status: 501 });
@@ -152,10 +233,24 @@ export class MachineDO extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
-  private async serveTunnel(req: Request, target: string): Promise<Response> {
-    if (req.method !== "GET" && req.method !== "HEAD") return new Response("method not allowed", { status: 405 });
+  private async serveTunnel(req: Request, target: string, url: URL): Promise<Response> {
+    const method = req.method.toUpperCase();
+    if (target.startsWith("/rpc/")) {
+      if (!MachineDO.ALLOWED_RPC_METHODS.has(method)) {
+        return new Response("method not allowed", { status: 405 });
+      }
+      if (MachineDO.MUTATING_RPC_METHODS.has(method) && !isSameOriginMutation(req, url)) {
+        return new Response("forbidden", { status: 403 });
+      }
+    } else if (method !== "GET" && method !== "HEAD") {
+      return new Response("method not allowed", { status: 405 });
+    }
     if (this.control() === undefined) return offline();
-    return this.tunnel.call(req, target);
+    const response = await this.tunnel.call(req, target);
+    if (target === "/file" || target.startsWith("/file?")) {
+      return hardenTunneledFileResponse(target, response);
+    }
+    return response;
   }
 
   private onControlMessage(data: ArrayBuffer | string): void {
@@ -204,8 +299,8 @@ export class MachineDO extends DurableObject<Env> {
       // A redialing connector supersedes its stale room socket.
       for (const old of this.ctx.getWebSockets(`daemon:${tagKey(key)}`)) old.close(CLOSE_REPLACED, "replaced");
     }
+    this.ensureCleanSql();
     this.ctx.acceptWebSocket(server, [`${role}:${tagKey(key)}`]);
-    this.rooms.set(key, { active: true });
     if (role === "daemon") {
       const browsers = this.browserSockets(key);
       const att: DaemonAttachment = { role, room: original };
@@ -213,17 +308,19 @@ export class MachineDO extends DurableObject<Env> {
       server.serializeAttachment(att);
       this.opening.delete(key);
       if (browsers.length > 0) {
-        this.replayBrowserStateToDaemon(server, browsers);
+        this.replayBrowserStateToDaemon(key, server, browsers);
       }
       if (att.idleSince !== undefined) await this.scheduleAlarm(att.idleSince + this.roomGrace());
     } else {
-      server.serializeAttachment({
+      const browserAtt: BrowserAttachment = {
         role,
         room: original,
         clientTag: newClientTag(),
         aw: [],
-        subs: [],
-      } satisfies BrowserAttachment);
+      };
+      if (!this.saveBrowserAttachment(server, browserAtt)) {
+        return new Response(null, { status: 101, webSocket: client });
+      }
       const daemon = this.daemonSocket(key);
       if (daemon === undefined) {
         this.requestOpen(original, key);
@@ -236,31 +333,54 @@ export class MachineDO extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  private ensureRoom(key: string): void {
-    if (this.rooms.has(key)) return;
-    this.rooms.set(key, { active: true });
-    // Woke from hibernation with live sockets: re-establish active subscriptions and presence with daemon.
-    const daemon = this.daemonSocket(key);
-    const browsers = this.browserSockets(key);
-    if (daemon !== undefined && browsers.length > 0) {
-      this.replayBrowserStateToDaemon(daemon, browsers);
-    }
-  }
-
-  private replayBrowserStateToDaemon(daemon: WebSocket, browsers: readonly WebSocket[]): void {
+  private replayBrowserStateToDaemon(key: string, daemon: WebSocket, browsers: readonly WebSocket[]): void {
+    const liveTags = new Map<string, WebSocket>();
     for (const browser of browsers) {
       const att = attachmentOf(browser);
-      if (att?.role !== "browser") continue;
-      for (const sub of att.subs) {
-        this.send(daemon, encodeTaggedSubscribe(att.clientTag, sub));
+      if (att?.role === "browser") liveTags.set(att.clientTag, browser);
+    }
+    const rows = this.ctx.storage.sql
+      .exec<{ client_tag: string; sub_id: string; lane: string; params_json: string | null }>(
+        "SELECT client_tag, sub_id, lane, params_json FROM ws_subscriptions WHERE room_key = ?",
+        key,
+      )
+      .toArray();
+    for (const row of rows) {
+      if (!liveTags.has(row.client_tag)) {
+        this.ctx.storage.sql.exec("DELETE FROM ws_subscriptions WHERE client_tag = ?", row.client_tag);
+        continue;
       }
+      if (!isAllowedUpdateLane(row.lane)) {
+        this.ctx.storage.sql.exec(
+          "DELETE FROM ws_subscriptions WHERE client_tag = ? AND sub_id = ?",
+          row.client_tag,
+          row.sub_id,
+        );
+        continue;
+      }
+      let params: Record<string, unknown> | undefined;
+      if (row.params_json !== null) {
+        try {
+          const parsed = JSON.parse(row.params_json);
+          if (isPlainRecord(parsed)) params = parsed;
+        } catch {
+          // Ignore corrupted stored params JSON and omit params.
+        }
+      }
+      // Strip subscribe-time offsets on redial replay so fresh daemon sockets always send a clean reset snapshot.
+      this.send(
+        daemon,
+        encodeTaggedSubscribe(row.client_tag, {
+          id: row.sub_id,
+          lane: row.lane,
+          ...(params === undefined ? {} : { params }),
+        }),
+      );
     }
     this.send(daemon, PRESENCE_QUERY_TEXT);
-  }
-
-  private dropRoom(key: string): void {
-    if (this.daemonSocket(key) !== undefined || this.browserSockets(key).length > 0) return;
-    this.rooms.delete(key);
+    for (const browser of liveTags.values()) {
+      this.send(browser, PRESENCE_QUERY_TEXT);
+    }
   }
 
   private send(ws: WebSocket, text: string): void {
@@ -304,6 +424,7 @@ export class MachineDO extends DurableObject<Env> {
   }
 
   private onMessage(ws: WebSocket, data: ArrayBuffer | string): void {
+    this.ensureCleanSql();
     const att = attachmentOf(ws);
     if (att === undefined) return;
     if (att.role === "control") {
@@ -312,51 +433,126 @@ export class MachineDO extends DurableObject<Env> {
     }
     const key = roomKey(att.room);
     if (key === null) return;
-    this.ensureRoom(key);
     // Room traffic is strictly UTF-8 JSON text; legacy binary frames are dropped.
     if (typeof data !== "string") return;
     if (att.role === "browser") this.browserText(ws, att, key, data);
     else this.daemonText(key, data);
   }
 
-  private persistAttachment(ws: WebSocket, att: BrowserAttachment): void {
-    while (att.subs.length > MAX_SUBSCRIPTIONS) att.subs.shift();
-    att.aw = att.aw.slice(-MAX_AWARENESS_CLIENTS);
-    while ((att.aw.length > 0 || att.subs.length > 0) && JSON.stringify(att).length > ATTACHMENT_BUDGET) {
-      if (att.aw.length >= att.subs.length && att.aw.length > 0) att.aw.shift();
-      else if (att.subs.length > 0) att.subs.shift();
-      else break;
+  private saveBrowserAttachment(ws: WebSocket, att: BrowserAttachment): boolean {
+    if (estimateStructuredCloneBytes(att) > ATTACHMENT_STRUCTURED_CLONE_CAP) {
+      try {
+        ws.close(CLOSE_SUBSCRIPTION_LIMIT, "attachment budget exceeded");
+      } catch {
+        // Closing already.
+      }
+      return false;
     }
-    ws.serializeAttachment(att);
+    try {
+      ws.serializeAttachment(att);
+      return true;
+    } catch {
+      try {
+        ws.close(CLOSE_SUBSCRIPTION_LIMIT, "attachment budget exceeded");
+      } catch {
+        // Closing already.
+      }
+      return false;
+    }
   }
 
-  private trackPresence(ws: WebSocket, att: BrowserAttachment, entries: readonly AnnouncedPresence[]): void {
-    if (entries.length === 0) return;
+  private trackPresence(ws: WebSocket, att: BrowserAttachment, entries: readonly AnnouncedPresence[]): boolean {
+    if (entries.length === 0) return true;
     const clients = new Map<number, number>(att.aw);
     for (const entry of entries) {
       if (entry.removed) clients.delete(entry.id);
       else clients.set(entry.id, entry.clock);
     }
+    if (clients.size > MAX_AWARENESS_CLIENTS) {
+      try {
+        ws.close(CLOSE_SUBSCRIPTION_LIMIT, "too many presence clients");
+      } catch {
+        // Closing already.
+      }
+      return false;
+    }
     att.aw = [...clients];
-    this.persistAttachment(ws, att);
+    return this.saveBrowserAttachment(ws, att);
   }
 
-  private recordSubscription(ws: WebSocket, att: BrowserAttachment, sub: StoredSubscription): void {
-    const next = att.subs.filter((existing) => existing.id !== sub.id);
-    next.push(sub);
-    att.subs = next;
-    this.persistAttachment(ws, att);
+  private recordSubscription(ws: WebSocket, att: BrowserAttachment, key: string, sub: StoredSubscription): boolean {
+    if (sub.id.length > MAX_SUBSCRIPTION_ID_CHARS || sub.lane.length > MAX_SUBSCRIPTION_ID_CHARS) {
+      try {
+        ws.close(CLOSE_SUBSCRIPTION_LIMIT, "subscription identifier too large");
+      } catch {
+        // Closing already.
+      }
+      return false;
+    }
+    const paramsJson = sub.params === undefined ? null : JSON.stringify(sub.params);
+    if (paramsJson !== null && UTF8_ENCODER.encode(paramsJson).byteLength > MAX_SUBSCRIPTION_PARAMS_BYTES) {
+      try {
+        ws.close(CLOSE_SUBSCRIPTION_LIMIT, "subscription params too large");
+      } catch {
+        // Closing already.
+      }
+      return false;
+    }
+    const exists =
+      this.ctx.storage.sql
+        .exec<{ present: number }>(
+          "SELECT 1 AS present FROM ws_subscriptions WHERE client_tag = ? AND sub_id = ? LIMIT 1",
+          att.clientTag,
+          sub.id,
+        )
+        .toArray().length > 0;
+    if (!exists) {
+      const countRow = this.ctx.storage.sql
+        .exec<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM ws_subscriptions WHERE client_tag = ?", att.clientTag)
+        .one();
+      if (countRow.cnt >= MAX_SUBSCRIPTIONS) {
+        try {
+          ws.close(CLOSE_SUBSCRIPTION_LIMIT, "too many shape subscriptions");
+        } catch {
+          // Closing already.
+        }
+        return false;
+      }
+    }
+    this.ctx.storage.sql.exec(
+      `INSERT INTO ws_subscriptions (client_tag, sub_id, room_key, lane, params_json)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(client_tag, sub_id) DO UPDATE SET
+         room_key = excluded.room_key,
+         lane = excluded.lane,
+         params_json = excluded.params_json`,
+      att.clientTag,
+      sub.id,
+      key,
+      sub.lane,
+      paramsJson,
+    );
+    return true;
   }
 
-  private removeSubscription(ws: WebSocket, att: BrowserAttachment, subscriptionId: string): void {
-    const next = att.subs.filter((existing) => existing.id !== subscriptionId);
-    if (next.length === att.subs.length) return;
-    att.subs = next;
-    this.persistAttachment(ws, att);
+  private removeSubscription(att: BrowserAttachment, subscriptionId: string): void {
+    this.ctx.storage.sql.exec(
+      "DELETE FROM ws_subscriptions WHERE client_tag = ? AND sub_id = ?",
+      att.clientTag,
+      subscriptionId,
+    );
   }
 
   private browserText(ws: WebSocket, att: BrowserAttachment, key: string, text: string): void {
-    const plane = routeBrowserPlane(text, att.clientTag);
+    let raw: unknown;
+    try {
+      raw = JSON.parse(text);
+    } catch {
+      return;
+    }
+    if (!isPlainRecord(raw)) return;
+
+    const plane = routeBrowserPlaneRecord(raw, text, att.clientTag);
     switch (plane.kind) {
       case "drop":
         return;
@@ -364,19 +560,19 @@ export class MachineDO extends DurableObject<Env> {
         this.send(ws, plane.text);
         return;
       case "subscribe": {
-        this.recordSubscription(ws, att, plane.sub);
+        if (!this.recordSubscription(ws, att, key, plane.sub)) return;
         const daemon = this.daemonSocket(key);
         if (daemon !== undefined) this.send(daemon, plane.daemonText);
         return;
       }
       case "unsubscribe": {
-        this.removeSubscription(ws, att, plane.subscriptionId);
+        this.removeSubscription(att, plane.subscriptionId);
         const daemon = this.daemonSocket(key);
         if (daemon !== undefined) this.send(daemon, plane.daemonText);
         return;
       }
       case "presence-update": {
-        this.trackPresence(ws, att, plane.entries);
+        if (!this.trackPresence(ws, att, plane.entries)) return;
         for (const other of this.roomSockets(key)) {
           if (other !== ws) this.send(other, plane.text);
         }
@@ -387,54 +583,35 @@ export class MachineDO extends DurableObject<Env> {
         if (daemon !== undefined) this.send(daemon, plane.text);
         return;
       }
-      case "not-plane":
-        break;
     }
-
-    const out = rewriteRequest(text, att.clientTag);
-    if (out.kind === "drop") return;
-    if (out.kind === "reply") {
-      this.send(ws, out.text);
-      return;
-    }
-    const daemon = this.daemonSocket(key);
-    if (daemon !== undefined) {
-      this.send(daemon, out.text);
-      return;
-    }
-    // No daemon to answer: fail the call now instead of leaving it to hang.
-    if (out.callId !== undefined) this.send(ws, noDaemonReply(out.callId));
   }
 
   private daemonText(key: string, text: string): void {
-    const plane = routeDaemonPlane(text);
-    if (plane.kind !== "not-plane") {
-      if (plane.kind === "drop") return;
-      const browsers = this.browserSockets(key);
-      if (plane.kind === "broadcast") {
-        for (const b of browsers) this.send(b, plane.text);
+    let raw: unknown;
+    try {
+      raw = JSON.parse(text);
+    } catch {
+      return;
+    }
+    if (!isPlainRecord(raw)) return;
+
+    const plane = routeDaemonPlaneRecord(raw, text);
+    switch (plane.kind) {
+      case "drop":
+        return;
+      case "broadcast": {
+        for (const b of this.browserSockets(key)) this.send(b, plane.text);
         return;
       }
-      const owner = browsers.find((b) => {
-        const a = attachmentOf(b);
-        return a?.role === "browser" && a.clientTag === plane.clientTag;
-      });
-      if (owner !== undefined) this.send(owner, plane.text);
-      return;
+      case "to": {
+        const owner = this.browserSockets(key).find((b) => {
+          const a = attachmentOf(b);
+          return a?.role === "browser" && a.clientTag === plane.clientTag;
+        });
+        if (owner !== undefined) this.send(owner, plane.text);
+        return;
+      }
     }
-
-    const out = restoreResponse(text);
-    if (out.kind === "drop") return;
-    const browsers = this.browserSockets(key);
-    if (out.kind === "broadcast") {
-      for (const b of browsers) this.send(b, out.text);
-      return;
-    }
-    const owner = browsers.find((b) => {
-      const a = attachmentOf(b);
-      return a?.role === "browser" && a.clientTag === out.clientTag;
-    });
-    if (owner !== undefined) this.send(owner, out.text);
   }
 
   // ---- closing ----
@@ -448,6 +625,7 @@ export class MachineDO extends DurableObject<Env> {
   }
 
   private async gone(ws: WebSocket, code: number, reason: string): Promise<void> {
+    this.ensureCleanSql();
     this.transport.detach(ws);
     const att = attachmentOf(ws);
     if (att === undefined) return;
@@ -458,12 +636,16 @@ export class MachineDO extends DurableObject<Env> {
     const key = roomKey(att.room);
     if (key === null) return;
     if (att.role === "browser") {
+      const storedSubs = this.ctx.storage.sql
+        .exec<{ sub_id: string }>("SELECT sub_id FROM ws_subscriptions WHERE client_tag = ?", att.clientTag)
+        .toArray();
       const daemon = this.daemonSocket(key);
       if (daemon !== undefined) {
-        for (const sub of att.subs) {
-          this.send(daemon, encodeTaggedUnsubscribe(att.clientTag, sub.id));
+        for (const sub of storedSubs) {
+          this.send(daemon, encodeTaggedUnsubscribe(att.clientTag, sub.sub_id));
         }
       }
+      this.ctx.storage.sql.exec("DELETE FROM ws_subscriptions WHERE client_tag = ?", att.clientTag);
       if (att.aw.length > 0) {
         const removal = encodePresenceRemoval(att.aw as PresenceClient[]);
         for (const peer of this.roomSockets(key)) {
@@ -478,7 +660,6 @@ export class MachineDO extends DurableObject<Env> {
           await this.scheduleAlarm(d.idleSince + this.roomGrace());
         }
       }
-      this.dropRoom(key);
       return;
     }
     // Daemon room socket. A newer one for the same room means a redial, not a loss.
@@ -488,7 +669,6 @@ export class MachineDO extends DurableObject<Env> {
     // A connector reports a refused upgrade in its own code; anything else is a plain room loss.
     const browserCode = isConnectorCode(code) ? code : CLOSE_ROOM_CLOSED;
     for (const b of this.browserSockets(key)) b.close(browserCode, (reason || "daemon room closed").slice(0, 120));
-    this.dropRoom(key);
   }
 
   private async controlGone(closing: WebSocket, att: ControlAttachment): Promise<void> {
@@ -523,6 +703,8 @@ export class MachineDO extends DurableObject<Env> {
   }
 
   override async alarm(): Promise<void> {
+    this.ensureCleanSql();
+    this.sweepOrphanSubscriptions();
     const now = Date.now();
     let next: number | null = null;
     for (const ws of this.ctx.getWebSockets()) {
@@ -542,9 +724,6 @@ export class MachineDO extends DurableObject<Env> {
         for (const b of this.browserSockets(key)) b.close(CLOSE_OFFLINE, "offline");
       }
       ws.close(1000, att.lostAt === undefined ? "idle" : "machine offline");
-      if (key !== null) {
-        this.rooms.delete(key);
-      }
     }
     if (next !== null) await this.ctx.storage.setAlarm(next);
   }
@@ -557,4 +736,29 @@ function roomOf(url: URL): string | null {
 
 function attachmentOf(ws: WebSocket): Attachment | undefined {
   return (ws.deserializeAttachment() as Attachment | null) ?? undefined;
+}
+
+const ACTIVE_TUNNEL_FILE_EXT = /\.(?:html?|xhtml|svgz?|xml|[mc]?js|css|swf)$/i;
+const ACTIVE_TUNNEL_CONTENT_TYPE =
+  /^(?:text\/html|application\/xhtml\+xml|image\/svg\+xml|text\/xml|application\/xml|(?:text|application)\/(?:x-)?(?:java|ecma)script|text\/css|application\/x-shockwave-flash)(?:;|$)/i;
+
+function hardenTunneledFileResponse(target: string, response: Response): Response {
+  const url = new URL(target, "https://relay.invalid");
+  const filePath = url.searchParams.get("path") ?? "";
+  const contentType = response.headers.get("content-type") ?? "";
+  const active = ACTIVE_TUNNEL_FILE_EXT.test(filePath) || ACTIVE_TUNNEL_CONTENT_TYPE.test(contentType.trim());
+  const headers = new Headers(response.headers);
+  headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("Content-Security-Policy", "default-src 'none'; sandbox");
+  if (active) {
+    const rawBase = filePath.split(/[/\\]/).pop() ?? "download";
+    const safeName = rawBase.replaceAll(/[^\w.-]/g, "_") || "download";
+    headers.set("Content-Type", "text/plain; charset=utf-8");
+    headers.set("Content-Disposition", `attachment; filename="${safeName}"`);
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
 }

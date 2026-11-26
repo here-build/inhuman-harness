@@ -1,6 +1,6 @@
 /**
- * Public room-route contract. Opening an existing identity is not
- * creation; composition decides how to serve each action.
+ * Public room-route contract for Electric LiveShape + presence WebSockets.
+ * Sessions must be created explicitly via HTTP RPC before opening `/session?sessionId=...`.
  */
 
 export const UPGRADE_NOT_FOUND = 404;
@@ -13,12 +13,6 @@ export type PublicRoomTarget =
 
 export type PublicUpgrade =
   | { readonly action: "open"; readonly key: PublicRoomTarget }
-  | {
-      readonly action: "create";
-      readonly room: "session";
-      readonly path?: string;
-      readonly sessionId?: string;
-    }
   | {
       readonly action: "refuse";
       readonly status: number;
@@ -40,16 +34,10 @@ export function classifyPublicUpgrade(url: string): PublicUpgrade {
       return { action: "open", key: { kind: "projects", id: path } };
     }
     case "/session": {
-      if (path == null || path === "") {
-        if (sessionId != null && sessionId !== "") {
-          return { action: "open", key: { kind: "sessions", id: sessionId } };
-        }
-        return { action: "refuse", status: 400, reason: "missing path" };
+      if (sessionId == null || sessionId === "") {
+        return { action: "refuse", status: 400, reason: "missing sessionId" };
       }
-      if (sessionId != null && sessionId !== "") {
-        return { action: "create", room: "session", path, sessionId };
-      }
-      return { action: "create", room: "session", path };
+      return { action: "open", key: { kind: "sessions", id: sessionId } };
     }
     default:
       return {

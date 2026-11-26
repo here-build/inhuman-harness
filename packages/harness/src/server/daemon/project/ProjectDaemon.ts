@@ -1,18 +1,23 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
+import type { IncomingMessage } from "node:http";
+import type { Duplex } from "node:stream";
 
-import type { ProjectKind } from "@inhuman.tools/harness-contract/schema";
+import type { EnvCapability } from "@here.build/arrival";
+import { disposableGuard } from "@inhuman.tools/harness-commons";
+import { projectScopeId } from "@inhuman.tools/harness-contract";
+import type { ProjectKind, ShapeSubscribeFrame } from "@inhuman.tools/harness-contract/schema";
 import { fail, step } from "@inhuman.tools/harness-diagnostics";
 import {
   BotSpec,
+  layerErrors,
   projectBotSpecs,
   ProjectDocument,
   SessionTurn,
   type SessionDocument,
 } from "@inhuman.tools/harness-model";
 import type { KvProposal, PermissionMode } from "@inhuman.tools/harness-model/shared";
-import { projectSessionsDir } from "@inhuman.tools/harness-sdk/paths";
 import {
+  inhumanShape,
   InhumanTool,
   type ActivatedProjectPlugin,
   type BotDefinition,
@@ -21,25 +26,21 @@ import {
 } from "@inhuman.tools/plugin-sdk";
 import { namedWorkerIds } from "@inhuman.tools/turn/agent-calls";
 import { observable, reaction, runInAction, type IReactionDisposer } from "mobx";
-import invariant from "tiny-invariant";
+import type { WebSocketServer } from "ws";
 
-import { isConversationSession, PrivatePluginMcpHost } from "@/runtime";
-import { catalogRecipe, type CatalogEntry, type CatalogRecipe } from "@/tool-catalog";
-import {
-  bindWorkspaceEnv,
-  createLocalFsWorkspaceEnv,
-  createVirtualWorkspaceEnv,
-  ToolCallHandler,
-} from "@/tool-runtime";
+import { isConversationSession, PrivatePluginMcpHost } from "#harness/runtime/index.js";
+import { catalogRecipe, type CatalogEntry, type CatalogRecipe } from "#harness/tool-catalog/index.js";
+import { bindWorkspaceEnv, createVirtualWorkspaceEnv, ToolCallHandler } from "#harness/tool-runtime/index.js";
 
-import { RequestHost } from "../../contract.js";
+import type { ProjectBehaviorSource } from "./project-resources.js";
+import { parseSinglePluginConfig } from "./project-state.js";
 import {
   HOST_PLUGINS,
-  LOCAL_ENV_PLUGIN_NAME,
+  SERVER_DISALLOWED_PLUGINS,
+  SYSTEM_ENTRIES,
   SYSTEM_PLUGIN_NAMES,
-  expandPluginNames,
-  systemEntriesFor,
 } from "../../system-plugins/index.js";
+import { filterPluginInstallState } from "../../toolkit/plugin-registry.js";
 import { catalogEntryFromTool, parametersFromZod } from "../../toolkit/tool-entry.js";
 import {
   KernelToolCatalog,
@@ -48,12 +49,15 @@ import {
   unbindProjectPrivateMcpHost,
   unbindProjectRecipes,
 } from "../../toolkit/tool-table.js";
-import { attachPlane, PresenceRoom, type PlaneSocket } from "../../transport/plane.js";
-import { botChangeNotice, BotsWatcher, overlayBotDir, projectBotsDir, queueBotNotice } from "../bots/index.js";
+import { acceptPlane, type AcceptOptions } from "../../transport/accept.js";
+import { PlaneHost } from "../../transport/plane-host.js";
+import { attachPlane, PresenceRoom } from "../../transport/plane.js";
+import { botChangeNotice, overlayBotSources, queueBotNotice } from "../bots/index.js";
 import type { KernelDaemon } from "../kernel/KernelDaemon.js";
+import { readProjectAuthorization } from "../session/project-authorization.js";
 import { SessionDaemon } from "../session/SessionDaemon.js";
 
-export class ProjectDaemon extends RequestHost implements Disposable, AsyncDisposable {
+export class ProjectDaemon extends PlaneHost {
   readonly path: string;
   projectId: string;
   kind: ProjectKind;
@@ -66,22 +70,22 @@ export class ProjectDaemon extends RequestHost implements Disposable, AsyncDispo
   @observable accessor projectPluginStamp = 0;
   readonly ready: Promise<void>;
   @observable.shallow accessor sessions: Record<string, SessionDaemon> = {};
-  readonly #privateMcpHost: PrivatePluginMcpHost;
+  readonly #privateMcpHost?: PrivatePluginMcpHost;
   readonly #reattaching = new Set<string>();
   readonly #attaching = new Map<string, Promise<SessionDaemon>>();
   /** Recovered (`phase === "ready"`) daemons waiting for seat/grant/command activation. */
   readonly #readySessions = new Map<string, SessionDaemon>();
   #activatedPlugins: ActivatedProjectPlugin[] = [];
   #activatedEntries: CatalogEntry[] = [];
+  #activatedEnvCapabilities: EnvCapability[] = [];
   #pluginBotRecipes: CatalogRecipe[] = [];
   #pluginBotFaces: BotSpec[] = [];
   #reconcileChain: Promise<void> = Promise.resolve();
   #disposeCatalogSync: IReactionDisposer | null = null;
   #presence: PresenceRoom | null = null;
-  #botsWatcher: BotsWatcher | null = null;
+  #botsWatcher: Disposable | null = null;
   #botsSnapshot = new Map<string, string>();
-  #disposed = false;
-  #disposingPromise: Promise<void> | null = null;
+  #syncCleaned = false;
 
   constructor(
     readonly kernel: KernelDaemon,
@@ -89,58 +93,62 @@ export class ProjectDaemon extends RequestHost implements Disposable, AsyncDispo
     readonly globalHost = false,
   ) {
     super();
-    const storedRow = globalHost
-      ? undefined
-      : kernel
-          .listCachedProjects()
-          .find((row) => row.workspacePath === workspacePath || row.projectId === workspacePath);
+    const storedRow = globalHost ? undefined : kernel.getCachedProject(workspacePath);
     const pendingKind = kernel.pendingKindFor(workspacePath);
     const initialKind: ProjectKind =
-      storedRow?.kind ??
-      pendingKind ??
-      (kernel.contour === "server" && (globalHost || !existsSync(workspacePath)) ? "virtual" : "local");
-    const isServerVirtual =
-      initialKind !== "local" || (kernel.contour === "server" && (globalHost || !existsSync(workspacePath)));
-    const path = isServerVirtual ? workspacePath : realpathSync(workspacePath);
-    if (!isServerVirtual) {
-      invariant(statSync(path).isDirectory(), `ProjectDaemon: not a directory: ${workspacePath}`);
-    }
+      kernel.contour === "server" ? "virtual" : (storedRow?.kind ?? pendingKind ?? "local");
+    const path = kernel.projectResources.normalizeWorkspacePath(workspacePath, initialKind);
     this.path = path;
-    const initialProjectId = storedRow?.projectId ?? (globalHost ? "" : `project:${path}`);
+    const initialProjectId =
+      storedRow?.projectId ?? kernel.pendingProjectIdFor(path) ?? (globalHost ? "" : projectScopeId(path));
     const initialTitle = storedRow?.title ?? "";
     this.kind = initialKind;
     this.projectId = initialProjectId;
     this.title = initialTitle;
-    this.workspaceEnv =
-      initialKind === "local" && (kernel.contour === "local" || existsSync(path))
-        ? createLocalFsWorkspaceEnv(path)
-        : createVirtualWorkspaceEnv(path);
+    this.workspaceEnv = createVirtualWorkspaceEnv(path);
     this.effectiveCatalog = new KernelToolCatalog();
     this.effectiveCatalog.workerHost = kernel.catalog.workerHost;
+    const projectCatalog = this.effectiveCatalog;
     this.effectiveCatalog.connectionHost = {
       get connectionEntries() {
-        return kernel.catalog.connectionEntries;
+        const entries = kernel.catalog.connectionEntries;
+        if (!entries.some((entry) => entry.fallbackWireName !== undefined)) return entries;
+        const reserved = new Set(
+          [...projectCatalog.packEntries, ...projectCatalog.projectPackEntries].map((entry) => entry.wireName),
+        );
+        return entries.map((entry) =>
+          entry.fallbackWireName !== undefined && reserved.has(entry.wireName)
+            ? { ...entry, wireName: entry.fallbackWireName }
+            : entry,
+        );
       },
     };
     kernel.registerProject(this);
     this.toolCalls = new ToolCallHandler({
       catalog: this.effectiveCatalog,
     });
-    const pluginRoots = new Map<string, string>();
-    for (const [key, spec] of Object.entries(kernel.doc.root.plugins)) {
-      const name = spec.pluginName.trim() === "" ? key : spec.pluginName;
-      pluginRoots.set(name, spec.rootPath);
+    const pluginRoots = {
+      get: (name: string): string | undefined => {
+        const direct = kernel.doc.root.plugins[name]?.rootPath;
+        if (direct != null && direct !== "") return direct;
+        for (const spec of Object.values(kernel.doc.root.plugins)) {
+          if (spec?.pluginName.trim() === name) return spec.rootPath;
+        }
+        return undefined;
+      },
+    };
+    if (!this.globalHost) {
+      this.#privateMcpHost = new PrivatePluginMcpHost({
+        catalog: kernel.catalog,
+        workspacePath: path,
+        pluginRoots,
+        connections: kernel.doc.root.connections,
+        drivers: kernel.doc.root.drivers,
+        writeSecrets: (id, secrets) => kernel.secrets.writeConnectionSecrets(id, { ...secrets }),
+      });
+      bindProjectPrivateMcpHost(this.kernel.catalog, path, this.#privateMcpHost);
+      bindProjectPrivateMcpHost(this.effectiveCatalog, path, this.#privateMcpHost);
     }
-    this.#privateMcpHost = new PrivatePluginMcpHost({
-      catalog: kernel.catalog,
-      workspacePath: path,
-      pluginRoots,
-      connections: kernel.doc.root.connections,
-      drivers: kernel.doc.root.drivers,
-      writeSecrets: (id, secrets) => kernel.secrets.writeConnectionSecrets(id, { ...secrets }),
-    });
-    bindProjectPrivateMcpHost(this.kernel.catalog, path, this.#privateMcpHost);
-    bindProjectPrivateMcpHost(this.effectiveCatalog, path, this.#privateMcpHost);
     this.#disposeCatalogSync = reaction(
       () =>
         [
@@ -151,13 +159,10 @@ export class ProjectDaemon extends RequestHost implements Disposable, AsyncDispo
           kernel.catalog.surfaceRecipes,
           kernel.catalog.botRevisions,
           kernel.catalog.TOOLS_SYSTEM_ADDENDUM,
-          kernel.catalog.enabledHostPlugins,
         ] as const,
       () => {
-        if (this.#disposed) return;
+        if (this.closed) return;
         runInAction(() => {
-          this.effectiveCatalog.pluginInstall = kernel.catalog.pluginInstall;
-          this.effectiveCatalog.compiledRecipes = [...kernel.catalog.compiledRecipes];
           this.effectiveCatalog.recipes = [...kernel.catalog.recipes];
           this.effectiveCatalog.surfaceRecipes = [...kernel.catalog.surfaceRecipes];
           this.effectiveCatalog.botRevisions = kernel.catalog.botRevisions;
@@ -169,50 +174,38 @@ export class ProjectDaemon extends RequestHost implements Disposable, AsyncDispo
       },
       { fireImmediately: true },
     );
-    if (!isServerVirtual) {
-      mkdirSync(projectSessionsDir(path), { recursive: true });
-    }
     this.ready = (async () => {
-      const loaded = await kernel.loadProjectDoc(path);
-      if (kernel.disposed || this.#disposed) return;
+      const loaded = await kernel.loadProjectDoc(path, {
+        globalHost: this.globalHost,
+        projectId: initialProjectId,
+        kind: initialKind,
+        title: initialTitle,
+      });
+      if (kernel.closed || this.closed) return;
       this.doc = loaded.existing ? ProjectDocument.connect(loaded.doc) : ProjectDocument.create(path, loaded.doc);
       if (this.doc.root.path !== path) {
         runInAction(() => {
           this.doc.root.path = path;
         });
       }
-      const persistedRow = globalHost
-        ? undefined
-        : kernel.listCachedProjects().find((row) => row.workspacePath === path || row.projectId === path);
-      if (!loaded.existing && persistedRow !== undefined) {
-        const persistedEnabled = parseStringArrayJson(persistedRow.enabledPluginsJson);
-        this.doc.root.configureOverlay({
-          projectId: persistedRow.projectId,
-          kind: persistedRow.kind,
-          title: persistedRow.title,
-          ...(persistedEnabled.length > 0 || persistedRow.kind === "virtual"
-            ? { enabledPlugins: persistedEnabled }
-            : {}),
-          pluginConfigs: parsePluginConfigJsonStrings(persistedRow.pluginConfigsJson),
-        });
-      } else if (!loaded.existing) {
-        this.doc.root.configureOverlay({
-          projectId: initialProjectId,
-          kind: initialKind,
-          title: initialTitle,
-        });
-      }
       if (this.doc.root.projectId !== "") this.projectId = this.doc.root.projectId;
       this.kind = this.doc.root.kind;
       this.title = this.doc.root.title;
       await this.reconcileProjectPlugins();
-      if (kernel.disposed || this.#disposed) return;
+      if (kernel.closed || this.closed) return;
       this.#presence = new PresenceRoom(this.doc.awareness);
       this.#syncProjectBots(false);
-      if (!this.globalHost && this.kind === "local" && existsSync(path)) {
-        this.#botsWatcher = new BotsWatcher(projectBotsDir(path), () => this.#syncProjectBots(true));
+      if (!this.globalHost) {
+        this.#botsWatcher = kernel.projectResources.watchBots(
+          {
+            projectId: this.doc.root.projectId || initialProjectId,
+            workspacePath: path,
+            kind: this.doc.root.kind,
+          },
+          () => this.#syncProjectBots(true),
+        );
       }
-      if (kernel.disposed || this.#disposed) return;
+      if (kernel.closed || this.closed) return;
       await this.bootstrapMidMotionNamed();
     })().catch((error: unknown) => {
       // Leave the path free so the next lookup loads it again.
@@ -221,12 +214,28 @@ export class ProjectDaemon extends RequestHost implements Disposable, AsyncDispo
     });
   }
 
-  get disposed(): boolean {
-    return this.#disposed;
-  }
-
   get root() {
     return this.doc.root;
+  }
+
+  get pluginEnvCapabilities(): readonly EnvCapability[] {
+    const enabled = this.doc?.root.pluginsConfigured
+      ? new Set(this.effectiveEnabledPlugins)
+      : this.kernel.effectiveEnabledPluginNames();
+    const out = new Set<EnvCapability>();
+    for (const plugin of Object.values(HOST_PLUGINS)) {
+      for (const cap of plugin.envCapabilities) out.add(cap);
+    }
+    for (const record of this.effectiveCatalog.pluginInstall.plugins.values()) {
+      if (!enabled.has(record.pluginName)) continue;
+      for (const cap of record.definition.envCapabilities) out.add(cap);
+    }
+    for (const [name, plugin] of Object.entries(this.kernel.runtimePlugins)) {
+      if (!enabled.has(name)) continue;
+      for (const cap of plugin.envCapabilities) out.add(cap);
+    }
+    for (const cap of this.#activatedEnvCapabilities) out.add(cap);
+    return [...out];
   }
 
   writeKvs(proposals: readonly KvProposal[]): void {
@@ -238,8 +247,9 @@ export class ProjectDaemon extends RequestHost implements Disposable, AsyncDispo
   }
 
   writeDefaultPermissionMode(policy: PermissionMode): void {
+    const clamped = this.kernel.clampPermissionMode(policy);
     runInAction(() => {
-      this.root.defaultPermissionMode = policy;
+      this.root.defaultPermissionMode = clamped;
     });
   }
 
@@ -277,21 +287,6 @@ export class ProjectDaemon extends RequestHost implements Disposable, AsyncDispo
       });
     }
     await this.kernel.flushProjectDoc(this.path, { force: true });
-    await this.kernel.upsertProjectRow({
-      projectId: next.projectId,
-      kernelId: this.kernel.kernelId,
-      title: next.title,
-      kind: next.kind,
-      workspacePath: this.path,
-      defaultPermissionMode: this.root.defaultPermissionMode,
-      authorizationJson: this.root.authorizationJson,
-      kvsJson: JSON.stringify(this.root.kvs),
-      lastUsedModelJson: JSON.stringify(this.root.lastUsedConnectionModel),
-      enabledPluginsJson: JSON.stringify(next.enabledPlugins),
-      pluginConfigsJson: JSON.stringify(next.pluginConfigs),
-      botsRosterJson: JSON.stringify(this.root.botsRoster),
-      updatedAtMs: Date.now(),
-    });
     await this.reconcileProjectPlugins();
     runInAction(() => {
       for (const session of this.#readySessions.values()) {
@@ -318,19 +313,24 @@ export class ProjectDaemon extends RequestHost implements Disposable, AsyncDispo
   }
 
   async #reconcileProjectPluginsNow(): Promise<void> {
-    if (this.#disposed || this.kernel.disposed || this.doc == null || this.doc.isDestroyed) return;
+    if (this.closed || this.kernel.closed || this.doc == null || this.doc.isDestroyed) return;
     const prior = this.#activatedPlugins;
     this.#activatedPlugins = [];
     await disposeActivatedPlugins(prior);
-    if (this.#disposed || this.kernel.disposed) return;
+    if (this.closed || this.kernel.closed) return;
 
-    const effectiveEnabled = this.doc.root.pluginsConfigured
-      ? expandPluginNames(this.doc.root.enabledPlugins)
+    const rawEnabled = this.doc.root.pluginsConfigured
+      ? new Set(this.doc.root.enabledPlugins)
       : this.kernel.effectiveEnabledPluginNames();
+    const effectiveEnabled =
+      this.kernel.contour === "server"
+        ? new Set([...rawEnabled].filter((name) => !SERVER_DISALLOWED_PLUGINS.has(name)))
+        : rawEnabled;
     this.effectiveEnabledPlugins = effectiveEnabled;
 
     const nextActivated: ActivatedProjectPlugin[] = [];
     const activatedEntries: CatalogEntry[] = [];
+    const activatedEnvCapabilities: EnvCapability[] = [];
     const activatedBotRecipes: CatalogRecipe[] = [];
     const activatedBotFaces: BotSpec[] = [];
     let nextWorkspaceEnv: WorkspaceEnvPort | undefined;
@@ -345,12 +345,9 @@ export class ProjectDaemon extends RequestHost implements Disposable, AsyncDispo
     for (const [pluginName, plugin] of Object.entries(candidates)) {
       if (plugin.activateProject === undefined) continue;
       if (!effectiveEnabled.has(pluginName)) continue;
+      if (this.kernel.contour === "server" && SERVER_DISALLOWED_PLUGINS.has(pluginName)) continue;
 
-      const rawConfigText =
-        this.doc.root.pluginConfigs[pluginName] ??
-        (pluginName === "toolkit" || pluginName === "shell"
-          ? this.doc.root.pluginConfigs[LOCAL_ENV_PLUGIN_NAME]
-          : undefined);
+      const rawConfigText = this.doc.root.pluginConfigs[pluginName];
       const rawConfig = parseSinglePluginConfig(rawConfigText);
       let config = rawConfig;
       if (plugin.projectConfigSchema !== undefined) {
@@ -382,6 +379,12 @@ export class ProjectDaemon extends RequestHost implements Disposable, AsyncDispo
           activatedEntries.push(catalogEntryFromActivatedTool(item, pluginName));
         }
       }
+      if (activated.envCapabilities !== undefined) {
+        for (const rawCap of activated.envCapabilities) {
+          const parsedCap = inhumanShape.envCapability.safeParse(rawCap);
+          if (parsedCap.success) activatedEnvCapabilities.push(parsedCap.data);
+        }
+      }
       if (activated.bots !== undefined) {
         const list = Array.isArray(activated.bots) ? activated.bots : Object.values(activated.bots);
         for (const bot of list) {
@@ -392,20 +395,17 @@ export class ProjectDaemon extends RequestHost implements Disposable, AsyncDispo
       }
     }
 
-    if (this.#disposed || this.kernel.disposed) {
+    if (this.closed || this.kernel.closed) {
       await disposeActivatedPlugins(nextActivated);
       return;
     }
 
     this.#activatedPlugins = nextActivated;
     this.#activatedEntries = activatedEntries;
+    this.#activatedEnvCapabilities = activatedEnvCapabilities;
     this.#pluginBotRecipes = activatedBotRecipes;
     this.#pluginBotFaces = activatedBotFaces;
-    this.workspaceEnv =
-      nextWorkspaceEnv ??
-      (this.kind === "local" && (this.kernel.contour === "local" || existsSync(this.path))
-        ? createLocalFsWorkspaceEnv(this.path)
-        : createVirtualWorkspaceEnv(this.path));
+    this.workspaceEnv = nextWorkspaceEnv ?? createVirtualWorkspaceEnv(this.path);
 
     for (const session of this.#readySessions.values()) {
       if (!session.closed) bindWorkspaceEnv(session.root, this.workspaceEnv);
@@ -415,21 +415,31 @@ export class ProjectDaemon extends RequestHost implements Disposable, AsyncDispo
     }
 
     runInAction(() => {
-      this.effectiveCatalog.pluginInstall = this.kernel.catalog.pluginInstall;
-      this.effectiveCatalog.compiledRecipes = [...this.kernel.catalog.compiledRecipes];
       this.#syncEffectiveCatalogEntries();
       this.projectPluginStamp += 1;
     });
+  }
+
+  async notifySessionDispose(sessionId: string): Promise<void> {
+    await Promise.allSettled(
+      this.#activatedPlugins.map((plugin) => Promise.resolve(plugin.onSessionDispose?.(sessionId))),
+    );
   }
 
   #syncEffectiveCatalogEntries(): void {
     runInAction(() => {
       const managed = this.effectiveCatalog.hasManagedAddendum();
       if (!this.doc?.root.pluginsConfigured) {
-        this.effectiveCatalog.enabledHostPlugins = this.kernel.catalog.enabledHostPlugins;
+        this.effectiveCatalog.compiledRecipes = [...this.kernel.catalog.compiledRecipes];
+        this.effectiveCatalog.pluginInstall = this.kernel.catalog.pluginInstall;
         this.effectiveCatalog.packEntries = [...this.kernel.catalog.packEntries];
       } else {
-        const systemEntries = systemEntriesFor(this.effectiveEnabledPlugins);
+        const filteredInstall = filterPluginInstallState(
+          this.kernel.catalog.pluginInstall,
+          this.effectiveEnabledPlugins,
+        );
+        this.effectiveCatalog.compiledRecipes = [...filteredInstall.compiledRecipes];
+        this.effectiveCatalog.pluginInstall = filteredInstall;
         const runtimeNames = new Set(Object.keys(this.kernel.runtimePlugins));
         const runtimeEntries = Object.entries(this.kernel.runtimePlugins).flatMap(([name, plugin]) =>
           this.effectiveEnabledPlugins.has(name)
@@ -444,8 +454,7 @@ export class ProjectDaemon extends RequestHost implements Disposable, AsyncDispo
           if (Object.hasOwn(kernelPlugins, p)) return this.effectiveEnabledPlugins.has(p);
           return true;
         });
-        this.effectiveCatalog.enabledHostPlugins = this.effectiveEnabledPlugins;
-        this.effectiveCatalog.packEntries = [...systemEntries, ...otherPackEntries, ...runtimeEntries];
+        this.effectiveCatalog.packEntries = [...SYSTEM_ENTRIES, ...otherPackEntries, ...runtimeEntries];
       }
       this.effectiveCatalog.projectPackEntries = [...this.#activatedEntries];
       if (managed && this.kernel.catalog.hasManagedAddendum()) {
@@ -454,6 +463,7 @@ export class ProjectDaemon extends RequestHost implements Disposable, AsyncDispo
     });
   }
 
+  @disposableGuard
   async session(id: string = randomUUID()): Promise<SessionDaemon> {
     await this.ready;
     return this.#attach(id, true);
@@ -502,7 +512,7 @@ export class ProjectDaemon extends RequestHost implements Disposable, AsyncDispo
   }
 
   async #attachNow(id: string, forceHonor: boolean): Promise<SessionDaemon> {
-    if (this.kernel.disposed) {
+    if (this.kernel.closed) {
       const held = this.sessions[id];
       if (held !== undefined && held.interpreting) return held;
       const live = this.kernel.liveSession(id);
@@ -631,25 +641,94 @@ export class ProjectDaemon extends RequestHost implements Disposable, AsyncDispo
     }
   }
 
-  protected override get parent() {
-    return this.kernel;
+  override accept(
+    socket: Duplex,
+    request: IncomingMessage,
+    head: Buffer,
+    wss: WebSocketServer,
+    _options?: AcceptOptions,
+  ): void {
+    const expectedScopeId = projectScopeId(this.path);
+    acceptPlane(socket, request, head, wss, (plane, connectionId) =>
+      attachPlane({
+        socket: plane,
+        connectionId,
+        laneHub: this.kernel.laneHub,
+        room: this.#presence ?? undefined,
+        authorizeSubscribe: (frame: ShapeSubscribeFrame) => {
+          const base = this.kernel.authorizePlaneSubscribe(frame);
+          if (base === null) return null;
+          if (base.lane === "kernel_meta") return null;
+          if (base.lane === "scope_nodes" && base.params.scopeId !== expectedScopeId) return null;
+          return base;
+        },
+      }),
+    );
   }
 
-  protected override attach(socket: PlaneSocket, connectionId: string): ((text: string) => boolean) | void {
-    return attachPlane({
-      socket,
-      connectionId,
-      laneHub: this.kernel.laneHub,
-      room: this.#presence ?? undefined,
-      authorizeSubscribe: this.kernel.authorizePlaneSubscribe,
+  repoAuthorizationJson(): string {
+    if (this.globalHost) return "";
+    if (this.kernel.contour === "server") {
+      const canonicalId = this.projectId || projectScopeId(this.path);
+      return (
+        this.kernel.readServerScmRow("project", canonicalId, "policy", "authorization.json")?.source ??
+        (canonicalId !== this.path
+          ? (this.kernel.readServerScmRow("project", this.path, "policy", "authorization.json")?.source ?? "")
+          : "")
+      );
+    }
+    if (this.kind !== "local") return "";
+    return readProjectAuthorization(this.path);
+  }
+
+  policyWarnings(): string[] {
+    if (this.globalHost || this.doc == null) return [];
+    const warnings: string[] = [];
+    for (const error of layerErrors(this.root.authorizationJson)) {
+      warnings.push(`project overlay: ${error}`);
+    }
+    const repoAuth = this.repoAuthorizationJson();
+    if (repoAuth !== "" && layerErrors(repoAuth).length > 0) {
+      warnings.push(
+        "project layer (.inhuman/authorization.json) does not parse: every call it would govern asks a person",
+      );
+    }
+    return warnings;
+  }
+
+  syncBotsFromServer(notice: boolean): void {
+    if (this.closed || this.globalHost || this.kernel.contour !== "server") return;
+    this.#syncProjectBots(notice);
+  }
+
+  listBehaviorSources(): readonly ProjectBehaviorSource[] {
+    if (this.globalHost) return [];
+    return this.kernel.projectResources.listBehaviorSources({
+      projectId: this.projectId,
+      workspacePath: this.path,
+      kind: this.kind,
     });
   }
 
   #syncProjectBots(notice: boolean): void {
-    const isLocalDisk = !this.globalHost && this.kind === "local" && existsSync(this.path);
-    const { recipes, faces, snap } = isLocalDisk
-      ? overlayBotDir(projectBotsDir(this.path), this.effectiveCatalog.allRecipes())
-      : { recipes: [] as CatalogRecipe[], faces: [] as BotSpec[], snap: new Map<string, string>() };
+    const backing = this.effectiveCatalog.allRecipes();
+    const sources = this.globalHost
+      ? []
+      : this.kernel.projectResources.listBotSources({
+          projectId: this.projectId,
+          workspacePath: this.path,
+          kind: this.kind,
+        });
+    if (!this.globalHost && this.kernel.contour === "local") {
+      const canonicalId = this.projectId || projectScopeId(this.path);
+      void this.kernel.syncLocalScmEntries(
+        "project",
+        canonicalId,
+        "bot",
+        sources.map((src) => ({ name: src.stem, source: src.source })),
+      );
+    }
+    const { recipes, faces, snap } = overlayBotSources(sources, backing);
     projectBotSpecs(this.root, [...faces, ...this.#pluginBotFaces]);
     const combinedRecipes = [...recipes, ...this.#pluginBotRecipes];
     bindProjectRecipes(this.kernel.catalog, this.path, combinedRecipes);
@@ -665,35 +744,41 @@ export class ProjectDaemon extends RequestHost implements Disposable, AsyncDispo
     this.#botsSnapshot = new Map(snap);
   }
 
-  async [Symbol.asyncDispose](): Promise<void> {
-    if (this.#disposed) return;
-    this.#disposingPromise ??= (async () => {
-      const seen = new Set<SessionDaemon>([...this.#readySessions.values(), ...Object.values(this.sessions)]);
-      await Promise.allSettled([...seen].map((session) => session[Symbol.asyncDispose]()));
-      await this.#reconcileChain.catch(() => {});
-      const activated = this.#activatedPlugins;
-      this.#activatedPlugins = [];
-      await disposeActivatedPlugins(activated);
-      this[Symbol.dispose]();
-    })();
-    return this.#disposingPromise;
+  protected override async disposeAsync(): Promise<void> {
+    const seen = new Set<SessionDaemon>([...this.#readySessions.values(), ...Object.values(this.sessions)]);
+    await Promise.allSettled([...seen].map((session) => session[Symbol.asyncDispose]()));
+    await this.#reconcileChain.catch(() => {});
+    const activated = this.#activatedPlugins;
+    this.#activatedPlugins = [];
+    this.#activatedEnvCapabilities = [];
+    await disposeActivatedPlugins(activated);
+    this.#disposeSyncCore();
+    await super.disposeAsync();
   }
 
-  [Symbol.dispose](): void {
-    if (this.#disposed) return;
-    this.#disposed = true;
+  protected override disposeSync(): void {
+    this.#disposeSyncCore();
+    super.disposeSync();
+  }
+
+  #disposeSyncCore(): void {
+    if (this.#syncCleaned) return;
+    this.#syncCleaned = true;
     this.#disposeCatalogSync?.();
     this.#disposeCatalogSync = null;
     this.kernel.dropProject(this);
     unbindProjectRecipes(this.kernel.catalog, this.path);
     unbindProjectRecipes(this.effectiveCatalog, this.path);
-    unbindProjectPrivateMcpHost(this.kernel.catalog, this.path);
-    unbindProjectPrivateMcpHost(this.effectiveCatalog, this.path);
     this.#botsWatcher?.[Symbol.dispose]();
     this.#botsWatcher = null;
-    this.#privateMcpHost[Symbol.dispose]();
+    if (this.#privateMcpHost !== undefined) {
+      unbindProjectPrivateMcpHost(this.kernel.catalog, this.path);
+      unbindProjectPrivateMcpHost(this.effectiveCatalog, this.path);
+      this.#privateMcpHost[Symbol.dispose]();
+    }
     const dangling = this.#activatedPlugins;
     this.#activatedPlugins = [];
+    this.#activatedEnvCapabilities = [];
     for (let i = dangling.length - 1; i >= 0; i--) {
       try {
         dangling[i]?.[Symbol.dispose]?.();
@@ -713,7 +798,7 @@ export class ProjectDaemon extends RequestHost implements Disposable, AsyncDispo
     });
     this.#presence?.close(1001, "project disposed");
     this.#presence = null;
-    if (this.kernel.disposed) this.doc?.awareness.destroy();
+    if (this.kernel.closed) this.doc?.awareness.destroy();
   }
 }
 
@@ -788,44 +873,4 @@ function catalogRecipeFromActivatedBot(bot: BotDefinition): { readonly recipe: C
     keepAlive: bot.keepAlive === true,
   });
   return { recipe, face: recipe.spec };
-}
-
-function parseStringArrayJson(raw: string): string[] {
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
-  } catch {
-    return [];
-  }
-}
-
-function parseSinglePluginConfig(raw: string | undefined): Record<string, unknown> {
-  if (raw === undefined || raw.trim() === "") return {};
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (parsed != null && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return { ...(parsed as Record<string, unknown>) };
-    }
-    return {};
-  } catch {
-    return {};
-  }
-}
-
-function parsePluginConfigJsonStrings(raw: string): Record<string, string> {
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (parsed == null || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-    const out: Record<string, string> = {};
-    for (const [k, v] of Object.entries(parsed)) {
-      if (typeof v === "string") {
-        out[k] = v;
-      } else if (v != null && typeof v === "object" && !Array.isArray(v)) {
-        out[k] = JSON.stringify(v);
-      }
-    }
-    return out;
-  } catch {
-    return {};
-  }
 }

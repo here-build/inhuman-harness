@@ -42,6 +42,8 @@ type LicenseRoot = {
   authorizationUserJson?: unknown;
   authorizationProjectJson?: unknown;
   authorizationOverlayJson?: unknown;
+  authorizationManagedSetJson?: unknown;
+  authorizationManagedRequireJson?: unknown;
 };
 
 function isLicenseRoot(value: object): value is LicenseRoot {
@@ -101,6 +103,24 @@ export abstract class ApprovableJob<TValue = unknown, TReason = unknown> extends
   @state accessor softDenyRound: 1 | 2 | null = null;
   /** Failed judge attempts so far. Daemon-only. */
   @state accessor judgeFails: number = 0;
+  /** Trusted host-supplied call description (e.g. resolved entity names). Daemon-only. */
+  @state accessor hostDescription: string | null = null;
+  /** Trusted host-supplied action-identity tokens (JSON `string[]`) for soft-deny verification. Daemon-only. */
+  @state accessor hostIdentityTokensJson: string | null = null;
+
+  @computed
+  get hostIdentityTokens(): readonly string[] {
+    const raw = this.hostIdentityTokensJson;
+    if (raw == null || raw === "") return [];
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? parsed.filter((item): item is string => typeof item === "string" && item.trim() !== "")
+        : [];
+    } catch {
+      return [];
+    }
+  }
 
   /** Floor vote, evidence, and the human line. One update so a peer never sees the vote without the evidence. */
   @state.action
@@ -113,6 +133,8 @@ export abstract class ApprovableJob<TValue = unknown, TReason = unknown> extends
       readonly votesJson: string | null;
       readonly grantedBy?: string | null;
       readonly ack?: { readonly state: AckState; readonly flagsJson: string | null; readonly ackedBy: string | null };
+      readonly hostDescription?: string | null;
+      readonly hostIdentityTokensJson?: string | null;
     },
   ): void {
     this.policyEvidenceJson = evidenceJson;
@@ -123,6 +145,8 @@ export abstract class ApprovableJob<TValue = unknown, TReason = unknown> extends
     this.ackState = detail?.ack?.state ?? "none";
     this.ackFlagsJson = detail?.ack?.flagsJson ?? null;
     this.ackedBy = detail?.ack?.ackedBy ?? null;
+    this.hostDescription = detail?.hostDescription ?? null;
+    this.hostIdentityTokensJson = detail?.hostIdentityTokensJson ?? null;
     this.policyResult = result;
   }
 
@@ -281,6 +305,8 @@ export abstract class ApprovableJob<TValue = unknown, TReason = unknown> extends
       user: text(root?.authorizationUserJson),
       project: text(root?.authorizationProjectJson),
       session: text(root?.authorizationOverlayJson),
+      managedSet: text(root?.authorizationManagedSetJson),
+      managedRequire: text(root?.authorizationManagedRequireJson),
     } satisfies LayerTexts);
   }
 

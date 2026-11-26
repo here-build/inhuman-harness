@@ -16,10 +16,13 @@ export function classifierRoute(
   readonly key: string;
 } {
   const fallback = opts?.fallback ?? {};
-  const connection = (kvs.judgeConnection || fallback.judgeConnection || kvs.connection || "").trim();
+  const activeConnection = (kvs.connection || fallback.connection || "").trim();
+  const connection = (kvs.judgeConnection || fallback.judgeConnection || activeConnection).trim();
   const judgeModel = (kvs.judgeModel || fallback.judgeModel || "").trim();
   const configured = connection !== "" && opts?.configuredModel != null ? opts.configuredModel(connection).trim() : "";
-  const model = (judgeModel || configured || kvs.model || "").trim();
+  const chatFallback =
+    opts?.configuredModel == null || connection === activeConnection ? (kvs.model || fallback.model || "").trim() : "";
+  const model = (judgeModel || configured || chatFallback).trim();
   return { connection, model, key: `${connection}\n${model}` };
 }
 export function configuredCompletionModel(

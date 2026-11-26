@@ -10,6 +10,7 @@ export type SessionOverviewFace = {
   readonly keepAlive: boolean;
   readonly oneShot: boolean;
   readonly model: string;
+  /** Free-text `SessionRoot.turnDescription` written by `update_metadata` (distinct from typed `SessionLifecyclePhase`). */
   readonly status: string;
   readonly midMotion: boolean;
   readonly openTurn: boolean;

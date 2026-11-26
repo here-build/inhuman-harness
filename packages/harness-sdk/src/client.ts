@@ -1,7 +1,7 @@
-import { randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
 
 import { DefaultedMap } from "@here.build/collections";
+import { AsyncDisposableClass } from "@inhuman.tools/harness-commons";
 import {
   revalidationDemandRefFromSpec,
   type RevalidationDemandSource,
@@ -10,13 +10,19 @@ import {
   publishRevalidationDemand,
   publishRevalidationDemandFocus,
 } from "@inhuman.tools/expectations";
+import type {
+  PendingApprovalRow,
+  ShapeDeltaFrame,
+  UpdateLaneName,
+  UpdateLaneParamsMap,
+} from "@inhuman.tools/harness-contract/schema";
 import { trace } from "@inhuman.tools/harness-diagnostics";
 import {
   KernelDocument,
   ProjectDocument,
-  ProjectRoot,
   publishKernelSeat,
   type KernelRoot,
+  type ProjectRoot,
 } from "@inhuman.tools/harness-model/kernel";
 import {
   CallJob,
@@ -30,35 +36,219 @@ import {
   type SessionTurn,
 } from "@inhuman.tools/harness-model/session";
 import {
-  bindJsonRpc,
   bindRoomAwareness,
   destroyRoomConnection,
   encodePresenceQuery,
   RoomConnection,
-  type JsonRpcPort,
+  type LaneSubscribeRequest,
   type PlaneWireFrame,
 } from "@inhuman.tools/harness-peer";
 import type { DocumentContainer, ReactiveAwareness } from "@inhuman.tools/model";
+import { controlContract, type ControlContract } from "@inhuman.tools/rpc-control";
+import {
+  flowContract,
+  isRpcContractError,
+  type AnyContractRouter,
+  type FlowContract,
+  type InferContractRouterInputs,
+  type InferContractRouterOutputs,
+  type SessionSettingsPatch,
+  type TurnVisualInput,
+} from "@inhuman.tools/rpc-core";
+import { createRpcClient, type RpcClientOptions } from "@inhuman.tools/rpc-core/client";
+import { createUnixSocketFetch } from "@inhuman.tools/rpc-core/node";
+import { runtimeContract, type RuntimeContract } from "@inhuman.tools/rpc-runtime";
+import { LiveShape } from "@inhuman.tools/scope-plane";
 import { comparer, computed, type IComputedValue, type IReactionDisposer, reaction } from "mobx";
 
 import { ClientAgent, type AgentRosterRow, type AgentRosterScope } from "./client-agents.js";
-import { daemonSocketPath } from "./paths.js";
-import { openUnixRoom, RoomNotFound, type OpenUnixRoomOptions } from "./transport/unix.js";
+import { daemonSocketPath, readDaemonTokenForSocket } from "./paths.js";
+import { openUnixRoom, RoomNotFound, type OpenUnixRoomOptions, type UnixRoomName } from "./transport/unix.js";
 
 function step(message: string): void {
   trace("harness:client", message);
 }
 
-/** Kernel-plane JSON-RPC. No session, no project. */
-export type KernelRpc = {
-  request(method: string, params?: unknown): Promise<unknown>;
-  [Symbol.asyncDispose](): Promise<void>;
+const HTTP_LOCAL_BASE = "http://localhost";
+const HTTP_RPC_BASE = `${HTTP_LOCAL_BASE}/rpc`;
+
+export type AssetKind = "blobs" | "visuals";
+
+export type PlaneClient<TContract extends AnyContractRouter> = ReturnType<typeof createRpcClient<TContract>>;
+
+export type UnixRpcOptions = {
+  /** Explicit bearer token; defaults to dynamically reading `<root>/daemon.token`. */
+  readonly token?: string;
+  /** Static headers, `Headers`, or async header factory merged with bearer auth. */
+  readonly headers?: RpcClientOptions["headers"];
+  /** Optional Fetch transport override (defaults to `createUnixSocketFetch`). */
+  readonly fetch?: (request: Request) => Promise<Response>;
+  /** Optional oRPC client interceptors forwarded to every plane client. */
+  readonly interceptors?: RpcClientOptions["interceptors"];
 };
 
-/** Kernel room with the live image. RPC is the same port. */
+export type HarnessRpc = {
+  readonly runtime: PlaneClient<RuntimeContract>;
+  readonly control: PlaneClient<ControlContract>;
+  readonly flow: PlaneClient<FlowContract>;
+  createPlaneClient<TContract extends AnyContractRouter>(contract: TContract): PlaneClient<TContract>;
+  assetUrl(sessionId: string, kind: AssetKind, id: string): string;
+  fetchAsset(sessionId: string, kind: AssetKind, id: string, init?: RequestInit): Promise<Response>;
+};
+
+/** HTTP oRPC v2 handle without session/project rooms. */
+export type KernelRpc = HarnessRpc & AsyncDisposable;
+
+/** Kernel room with the live `KernelDocument`, pure WS `RoomConnection`, and HTTP oRPC v2 clients. */
 export type KernelHandle = KernelRpc & {
   readonly doc: KernelDocument;
+  readonly provider: RoomConnection;
+  subscribeLane<L extends UpdateLaneName>(
+    request: LaneSubscribeRequest<L>,
+    onDelta?: (delta: ShapeDeltaFrame) => void,
+  ): () => void;
 };
+
+export type ClientStartOptions = {
+  readonly sessionId?: string;
+  readonly bot?: string;
+  readonly title?: string;
+  readonly settings?: SessionSettingsPatch;
+  readonly token?: string;
+};
+
+type RuntimeInputs = InferContractRouterInputs<RuntimeContract>;
+type RuntimeOutputs = InferContractRouterOutputs<RuntimeContract>;
+
+type HeaderSource = Exclude<RpcClientOptions["headers"], undefined>;
+type HeaderFactory = Extract<HeaderSource, (...args: never[]) => unknown>;
+type StaticHeaderValue = Exclude<HeaderSource, HeaderFactory>;
+
+function appendHeaderValues(target: Headers, source: StaticHeaderValue): void {
+  if (source instanceof Headers) {
+    source.forEach((value, key) => {
+      target.append(key, value);
+    });
+    return;
+  }
+  for (const [key, value] of Object.entries(source)) {
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        target.append(key, item);
+      }
+    } else if (value !== undefined) {
+      target.set(key, value);
+    }
+  }
+}
+
+/** Build typed HTTP-over-UDS oRPC v2 plane clients and `/assets/*` fetchers for a daemon socket. */
+export function createUnixRpc(socketPath: string, options: UnixRpcOptions = {}): HarnessRpc {
+  const resolveToken = (): string | undefined => {
+    const explicit = options.token?.trim();
+    if (explicit !== undefined && explicit !== "") return explicit;
+    return readDaemonTokenForSocket(socketPath);
+  };
+  const fetchImpl = options.fetch ?? createUnixSocketFetch(socketPath, resolveToken);
+
+  const resolveHeaders = async (args: Parameters<HeaderFactory>): Promise<Headers> => {
+    const merged = new Headers();
+    if (options.headers !== undefined) {
+      const resolved = typeof options.headers === "function" ? await options.headers(...args) : options.headers;
+      appendHeaderValues(merged, resolved);
+    }
+    const token = resolveToken();
+    if (token !== undefined && token !== "" && !merged.has("authorization")) {
+      merged.set("authorization", `Bearer ${token}`);
+    }
+    return merged;
+  };
+
+  const rpcOptions: RpcClientOptions = {
+    baseUrl: HTTP_RPC_BASE,
+    headers: (clientOptions, path, input) => resolveHeaders([clientOptions, path, input]),
+    fetch: fetchImpl,
+    ...(options.interceptors === undefined ? {} : { interceptors: options.interceptors }),
+  };
+
+  const createPlaneClient = <TContract extends AnyContractRouter>(contract: TContract): PlaneClient<TContract> =>
+    createRpcClient(contract, rpcOptions);
+
+  const assetPathOf = (sessionId: string, kind: AssetKind, id: string): string =>
+    `/assets/sessions/${encodeURIComponent(sessionId)}/${kind}/${encodeURIComponent(id)}`;
+
+  return {
+    runtime: createPlaneClient(runtimeContract),
+    control: createPlaneClient(controlContract),
+    flow: createPlaneClient(flowContract),
+    createPlaneClient,
+    assetUrl(sessionId, kind, id) {
+      return `${HTTP_LOCAL_BASE}${assetPathOf(sessionId, kind, id)}`;
+    },
+    async fetchAsset(sessionId, kind, id, init) {
+      const mergedHeaders = await resolveHeaders([{ context: {} }, [], undefined]);
+      if (init?.headers !== undefined) {
+        new Headers(init.headers).forEach((value, key) => {
+          mergedHeaders.set(key, value);
+        });
+      }
+      const request = new Request(`${HTTP_LOCAL_BASE}${assetPathOf(sessionId, kind, id)}`, {
+        ...init,
+        headers: mergedHeaders,
+      });
+      return await fetchImpl(request);
+    },
+  };
+}
+
+function hasContractErrorCode(error: unknown, code: "NOT_FOUND" | "CONFLICT"): boolean {
+  return (
+    isRpcContractError(error) &&
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error as { readonly code?: unknown }).code === code
+  );
+}
+
+function isUnknownProjectError(error: unknown, hasBot: boolean): boolean {
+  if (!hasContractErrorCode(error, "NOT_FOUND")) return false;
+  if (!hasBot) return true;
+  return error instanceof Error && error.message.includes("unknown project");
+}
+
+async function createProjectSession(
+  rpc: HarnessRpc,
+  projectPath: string,
+  opts: {
+    readonly sessionId?: string;
+    readonly bot?: string;
+    readonly title?: string;
+    readonly settings?: SessionSettingsPatch;
+  },
+): Promise<string> {
+  const invokeCreate = async (projectId: string): Promise<string> => {
+    const created = await rpc.runtime.sessions.create({
+      scope: { kind: "project", projectId },
+      ...(opts.sessionId !== undefined ? { sessionId: opts.sessionId } : {}),
+      ...(opts.bot !== undefined ? { bot: opts.bot } : {}),
+      ...(opts.title !== undefined ? { title: opts.title } : {}),
+      ...(opts.settings !== undefined ? { settings: opts.settings } : {}),
+    });
+    return created.sessionId;
+  };
+
+  try {
+    return await invokeCreate(projectPath);
+  } catch (error) {
+    if (!isUnknownProjectError(error, opts.bot !== undefined)) throw error;
+    const { projectId } = await rpc.control.projects.create({
+      kind: "local",
+      workspacePath: projectPath,
+    });
+    return await invokeCreate(projectId);
+  }
+}
 
 type SessionViewSlot = "peek" | "ask";
 
@@ -76,9 +266,23 @@ export class RestoreNotFound extends Error {
   }
 }
 
-export class Client implements AsyncDisposable {
-  static start(kernelPath: string, projectPath: string, phase?: (label: string) => void): Promise<Client> {
-    return Client.#attach({ kernelPath, projectPath, phase });
+export class Client extends AsyncDisposableClass {
+  static start(
+    kernelPath: string,
+    projectPath: string,
+    phase?: (label: string) => void,
+    options?: ClientStartOptions,
+  ): Promise<Client> {
+    return Client.#attach({
+      kernelPath,
+      projectPath,
+      phase,
+      sessionId: options?.sessionId,
+      bot: options?.bot,
+      title: options?.title,
+      settings: options?.settings,
+      token: options?.token,
+    });
   }
 
   static connect(
@@ -86,12 +290,42 @@ export class Client implements AsyncDisposable {
     projectPath: string,
     sessionId: string,
     phase?: (label: string) => void,
+    options?: { readonly token?: string },
   ): Promise<Client> {
-    return Client.#attach({ kernelPath, projectPath, sessionId, phase });
+    return Client.#attach({
+      kernelPath,
+      projectPath,
+      sessionId,
+      connect: true,
+      phase,
+      token: options?.token,
+    });
   }
 
-  static restore(kernelPath: string, sessionId: string, phase?: (label: string) => void): Promise<Client> {
-    return Client.#attach({ kernelPath, sessionId, restore: true, phase });
+  static restore(
+    kernelPath: string,
+    sessionId: string,
+    phase?: (label: string) => void,
+    options?: { readonly token?: string },
+  ): Promise<Client> {
+    return Client.#attach({
+      kernelPath,
+      sessionId,
+      restore: true,
+      phase,
+      token: options?.token,
+    });
+  }
+
+  /** HTTP oRPC v2 handle without opening any WebSocket room. */
+  static async rpc(kernelPath: string, opts?: UnixRpcOptions): Promise<KernelRpc> {
+    const kernel = await realpath(kernelPath);
+    const socketPath = daemonSocketPath(kernel);
+    const rpc = createUnixRpc(socketPath, opts);
+    return {
+      ...rpc,
+      async [Symbol.asyncDispose](): Promise<void> {},
+    };
   }
 
   /** Kernel room only. Caller must `ensure()` the daemon first — except completion, which must not spawn. */
@@ -101,11 +335,13 @@ export class Client implements AsyncDisposable {
       readonly reconnect?: boolean;
       readonly syncTimeoutMs?: number;
       readonly awarenessWaitMs?: number;
+      readonly token?: string;
     },
   ): Promise<KernelHandle> {
     step(`client kernel ${kernelPath}`);
     const kernel = await realpath(kernelPath);
     const socketPath = daemonSocketPath(kernel);
+    const rpc = createUnixRpc(socketPath, opts?.token === undefined ? undefined : { token: opts.token });
     const providers: RoomConnection[] = [];
     const awarenessStops: Array<() => void> = [];
     try {
@@ -122,17 +358,18 @@ export class Client implements AsyncDisposable {
           : {
               reconnect: opts.reconnect,
               syncTimeoutMs: opts.syncTimeoutMs,
+              token: opts.token,
             },
         opts?.awarenessWaitMs,
       );
       const provider = providers.at(-1);
       if (provider == null) throw new Error("client kernel: no provider");
-      const rpc = bindJsonRpc(provider);
       return {
+        ...rpc,
         doc,
-        request: (method, params) => rpc.request(method, params),
+        provider,
+        subscribeLane: (request, onDelta) => provider.subscribeLane(request, onDelta),
         async [Symbol.asyncDispose](): Promise<void> {
-          rpc.rejectAll(new Error("kernel rpc disposed"));
           for (const stop of awarenessStops.splice(0)) stop();
           for (const item of providers.splice(0)) destroyRoomConnection(item);
           doc.destroy();
@@ -147,11 +384,13 @@ export class Client implements AsyncDisposable {
 
   /** sessionId-only upgrade. False on 404; other failures throw. */
   static async sessionExists(kernelPath: string, sessionId: string): Promise<boolean> {
+    const id = sessionId.trim();
+    if (id === "") return false;
     const kernel = await realpath(kernelPath);
     const socketPath = daemonSocketPath(kernel);
-    const doc = SessionDocument.create(new SessionRoot({ sessionId }));
+    const doc = SessionDocument.create({ sessionId: id });
     try {
-      const provider = await openUnixRoom(socketPath, "session", { sessionId }, doc, {
+      const provider = await openUnixRoom(socketPath, "session", { sessionId: id }, doc, {
         reconnect: false,
       });
       destroyRoomConnection(provider);
@@ -168,14 +407,21 @@ export class Client implements AsyncDisposable {
     readonly kernelPath: string;
     readonly projectPath?: string;
     readonly sessionId?: string;
+    readonly connect?: boolean;
     readonly restore?: boolean;
+    readonly bot?: string;
+    readonly title?: string;
+    readonly settings?: SessionSettingsPatch;
+    readonly token?: string;
     readonly phase?: (label: string) => void;
   }): Promise<Client> {
     const restore = opts.restore === true;
-    step(`client ${restore ? "restore" : opts.sessionId === undefined ? "start" : "connect"} ${opts.kernelPath}`);
+    const connect = opts.connect === true;
+    step(`client ${restore ? "restore" : connect ? "connect" : "start"} ${opts.kernelPath}`);
     const kernel = await realpath(opts.kernelPath);
     const socketPath = daemonSocketPath(kernel);
     step(`client sock ${socketPath}`);
+    const rpc = createUnixRpc(socketPath, opts.token === undefined ? undefined : { token: opts.token });
     const providers: RoomConnection[] = [];
     const awarenessStops: Array<() => void> = [];
 
@@ -184,24 +430,48 @@ export class Client implements AsyncDisposable {
       let session: string;
       let sessionParams: Record<string, string>;
       let unixOpts: OpenUnixRoomOptions | undefined;
+
       if (restore) {
-        session = opts.sessionId ?? "";
+        session = opts.sessionId?.trim() ?? "";
         if (session === "") throw new Error("client restore: missing sessionId");
         sessionParams = { sessionId: session };
-        unixOpts = { reconnect: false };
+        unixOpts = {
+          reconnect: false,
+          ...(opts.token === undefined ? {} : { token: opts.token }),
+        };
         project = "";
       } else {
         if (opts.projectPath == null) throw new Error("client attach: missing projectPath");
         project = await realpath(opts.projectPath);
-        session = opts.sessionId ?? randomUUID();
-        sessionParams = { path: project, sessionId: session };
+        if (connect) {
+          const requestedId = opts.sessionId?.trim() ?? "";
+          if (requestedId === "") throw new Error("client connect: missing sessionId");
+          try {
+            session = await createProjectSession(rpc, project, { sessionId: requestedId });
+          } catch (error) {
+            if (!hasContractErrorCode(error, "CONFLICT")) throw error;
+            session = requestedId;
+          }
+        } else {
+          session = await createProjectSession(rpc, project, {
+            sessionId: opts.sessionId,
+            bot: opts.bot,
+            title: opts.title,
+            settings: opts.settings,
+          });
+        }
+        sessionParams = { sessionId: session, path: project };
+        if (opts.token !== undefined) {
+          unixOpts = { token: opts.token };
+        }
       }
+
       opts.phase?.("syncing the session...");
       const sessionDoc = await Client.#open(
         socketPath,
         "session",
         sessionParams,
-        SessionDocument.create(new SessionRoot({ sessionId: session, path: project })),
+        SessionDocument.create({ sessionId: session, path: project }),
         (container) => SessionDocument.connect(container),
         providers,
         awarenessStops,
@@ -213,6 +483,9 @@ export class Client implements AsyncDisposable {
         project = await realpath(path);
       }
       const sessionProvider = providers.at(-1) ?? null;
+
+      const tokenOpts: OpenUnixRoomOptions | undefined = opts.token === undefined ? undefined : { token: opts.token };
+
       opts.phase?.("syncing the kernel...");
       const kernelDoc = await Client.#open(
         socketPath,
@@ -222,11 +495,12 @@ export class Client implements AsyncDisposable {
         (container) => KernelDocument.connect(container),
         providers,
         awarenessStops,
-        undefined,
+        tokenOpts,
         undefined,
         () => opts.phase?.("reading kernel occupancy..."),
       );
       const kernelProvider = providers.at(-1) ?? null;
+
       opts.phase?.("syncing the project...");
       const projectDoc = await Client.#open(
         socketPath,
@@ -236,16 +510,21 @@ export class Client implements AsyncDisposable {
         (container) => ProjectDocument.connect(container),
         providers,
         awarenessStops,
+        tokenOpts,
       );
+      const projectProvider = providers.at(-1) ?? null;
+
       const client = new Client(
         kernel,
         project,
-        sessionDoc.root.sessionId,
+        sessionDoc.root.sessionId || session,
         kernelDoc,
         projectDoc,
         sessionDoc,
         sessionProvider,
         kernelProvider,
+        projectProvider,
+        rpc,
       );
       client.#providers.push(...providers);
       client.#awarenessStops.push(...awarenessStops);
@@ -263,7 +542,7 @@ export class Client implements AsyncDisposable {
   // HTTPServer upgrades only after the host is ready. RoomConnection starts the handshake.
   static async #open<T, D extends DocumentContainer<any, any>>(
     socketPath: string,
-    room: string,
+    room: UnixRoomName,
     params: Record<string, string>,
     doc: D,
     attach: (doc: D) => T,
@@ -291,8 +570,9 @@ export class Client implements AsyncDisposable {
 
   readonly #providers: RoomConnection[] = [];
   readonly #awarenessStops: Array<() => void> = [];
-  readonly #rpc: JsonRpcPort | null;
-  readonly #kernelRpc: JsonRpcPort | null;
+  readonly #rpc: HarnessRpc;
+  #sessionLost: boolean;
+  readonly #onSessionClosed: (() => void) | null = null;
   #attentionStop: IReactionDisposer | null = null;
   #revalidationDemandFocusStop: IReactionDisposer | null = null;
   /** Intern table for `ClientAgent` rows. Not observable. */
@@ -304,6 +584,11 @@ export class Client implements AsyncDisposable {
   readonly #viewGen = { peek: 0, ask: 0 };
   #askDeskStop: IReactionDisposer | null = null;
 
+  readonly runtime: PlaneClient<RuntimeContract>;
+  readonly control: PlaneClient<ControlContract>;
+  readonly flow: PlaneClient<FlowContract>;
+  readonly pendingApprovals: LiveShape<string, PendingApprovalRow>;
+
   constructor(
     readonly kernelPath: string,
     readonly projectPath: string,
@@ -312,10 +597,46 @@ export class Client implements AsyncDisposable {
     readonly projectDoc: ProjectDocument,
     readonly sessionDoc: SessionDocument,
     readonly sessionProvider: RoomConnection | null = null,
-    kernelProvider: RoomConnection | null = null,
+    readonly kernelProvider: RoomConnection | null = null,
+    readonly projectProvider: RoomConnection | null = null,
+    rpc?: HarnessRpc,
   ) {
-    this.#rpc = sessionProvider === null ? null : bindJsonRpc(sessionProvider);
-    this.#kernelRpc = kernelProvider === null ? null : bindJsonRpc(kernelProvider);
+    super();
+    this.#rpc = rpc ?? createUnixRpc(daemonSocketPath(kernelPath));
+    this.runtime = this.#rpc.runtime;
+    this.control = this.#rpc.control;
+    this.flow = this.#rpc.flow;
+    this.#sessionLost = sessionProvider === null;
+    if (sessionProvider !== null) {
+      this.#onSessionClosed = () => {
+        this.#sessionLost = true;
+      };
+      sessionProvider.on("closed", this.#onSessionClosed);
+    }
+
+    const approvalParams: UpdateLaneParamsMap["pending_approvals"] = sessionId.trim() === "" ? {} : { sessionId };
+    this.pendingApprovals = new LiveShape<string, PendingApprovalRow>(
+      "pending_approvals",
+      approvalParams,
+      "approvalId",
+      undefined,
+      {
+        subscribe: (frame, onDelta) => {
+          const provider = this.sessionProvider ?? this.kernelProvider;
+          if (provider === null) return () => undefined;
+          return provider.subscribeLane(
+            {
+              subscriptionId: frame.subscriptionId,
+              lane: "pending_approvals",
+              params: approvalParams,
+              ...(frame.offset === undefined ? {} : { offset: frame.offset }),
+            },
+            onDelta,
+          );
+        },
+      },
+    );
+
     publishKernelSeat(this.kernelDoc.awareness, sessionId);
   }
 
@@ -339,6 +660,125 @@ export class Client implements AsyncDisposable {
   /** Asking worker tape for the host cover. Null when none is interned. */
   get askDoc(): SessionDocument | null {
     return this.#ask?.doc ?? null;
+  }
+
+  createPlaneClient<TContract extends AnyContractRouter>(contract: TContract): PlaneClient<TContract> {
+    return this.#rpc.createPlaneClient(contract);
+  }
+
+  assetUrl(sessionId: string, kind: AssetKind, id: string): string {
+    return this.#rpc.assetUrl(sessionId, kind, id);
+  }
+
+  fetchAsset(sessionId: string, kind: AssetKind, id: string, init?: RequestInit): Promise<Response> {
+    return this.#rpc.fetchAsset(sessionId, kind, id, init);
+  }
+
+  /** Subscribe to any of the 11 Electric LiveShape lanes over the appropriate WS room. */
+  subscribeLane<L extends UpdateLaneName>(
+    request: LaneSubscribeRequest<L>,
+    onDelta?: (delta: ShapeDeltaFrame) => void,
+  ): () => void {
+    const provider = this.#providerForLane(request);
+    if (provider === null) {
+      throw new Error(`client.subscribeLane(${request.lane}): required room connection is not open`);
+    }
+    return provider.subscribeLane(request, onDelta);
+  }
+
+  #providerForLane<L extends UpdateLaneName>(request: LaneSubscribeRequest<L>): RoomConnection | null {
+    const lane: UpdateLaneName = request.lane;
+    const params = request.params as Record<string, unknown> | undefined;
+    switch (lane) {
+      case "session_nodes":
+      case "child_sessions":
+      case "pending_approvals": {
+        const targetSessionId = typeof params?.sessionId === "string" ? params.sessionId : undefined;
+        if (targetSessionId !== undefined && targetSessionId !== this.sessionId && this.kernelProvider !== null) {
+          return this.kernelProvider;
+        }
+        return this.sessionProvider ?? this.kernelProvider;
+      }
+      case "grants":
+        if (params?.scope === "session") {
+          const targetSessionId = typeof params.sessionId === "string" ? params.sessionId : undefined;
+          if (targetSessionId !== undefined && targetSessionId !== this.sessionId && this.kernelProvider !== null) {
+            return this.kernelProvider;
+          }
+          return this.sessionProvider ?? this.kernelProvider;
+        }
+        return this.kernelProvider;
+      case "scope_nodes":
+        return this.kernelProvider ?? this.projectProvider;
+      case "kernel_meta":
+      case "projects":
+      case "connections":
+      case "active_sessions":
+      case "recent_sessions":
+      case "scm_resources":
+        return this.kernelProvider;
+      default: {
+        const exhaustive: never = lane;
+        throw new Error(`unsupported lane: ${String(exhaustive)}`);
+      }
+    }
+  }
+
+  patchSettings(patch: SessionSettingsPatch): Promise<RuntimeOutputs["sessions"]["patchSettings"]> {
+    return this.runtime.sessions.patchSettings({ sessionId: this.sessionId, ...patch });
+  }
+
+  decideApproval(
+    input: Omit<RuntimeInputs["approvals"]["decide"], "sessionId"> & { readonly sessionId?: string },
+  ): Promise<RuntimeOutputs["approvals"]["decide"]> {
+    return this.runtime.approvals.decide({
+      ...input,
+      sessionId: input.sessionId ?? this.sessionId,
+    });
+  }
+
+  startTurn(
+    prompt: string,
+    options?: { readonly visuals?: TurnVisualInput[]; readonly idempotencyKey?: string },
+  ): Promise<RuntimeOutputs["turns"]["start"]> {
+    return this.runtime.turns.start({
+      sessionId: this.sessionId,
+      prompt,
+      ...(options?.visuals === undefined ? {} : { visuals: options.visuals }),
+      ...(options?.idempotencyKey === undefined ? {} : { idempotencyKey: options.idempotencyKey }),
+    });
+  }
+
+  steerTurn(turnId: string, prompt: string): Promise<RuntimeOutputs["turns"]["steer"]> {
+    return this.runtime.turns.steer({ sessionId: this.sessionId, turnId, prompt });
+  }
+
+  continueTurn(turnId: string): Promise<RuntimeOutputs["turns"]["continue"]> {
+    return this.runtime.turns.continue({ sessionId: this.sessionId, turnId });
+  }
+
+  cancelTurn(turnId: string): Promise<RuntimeOutputs["turns"]["cancel"]> {
+    return this.runtime.turns.cancel({ sessionId: this.sessionId, turnId });
+  }
+
+  rewindTurn(turnId: string): Promise<RuntimeOutputs["turns"]["rewind"]> {
+    return this.runtime.turns.rewind({ sessionId: this.sessionId, turnId });
+  }
+
+  retryTurn(turnId: string): Promise<RuntimeOutputs["turns"]["retry"]> {
+    return this.runtime.turns.retry({ sessionId: this.sessionId, turnId });
+  }
+
+  enqueuePrompt(prompt: string): Promise<RuntimeOutputs["queue"]["enqueue"]> {
+    return this.runtime.queue.enqueue({ sessionId: this.sessionId, prompt });
+  }
+
+  steerQueued(itemId: string, targetTurnId: string): Promise<RuntimeOutputs["queue"]["steer"]> {
+    return this.runtime.queue.steer({ sessionId: this.sessionId, itemId, targetTurnId });
+  }
+
+  removeQueued(itemId: string): Promise<RuntimeOutputs["queue"]["remove"]> {
+    return this.runtime.queue.remove({ sessionId: this.sessionId, itemId });
   }
 
   /** Local intern. Tests / already-open doc. Does not own destroy. */
@@ -434,7 +874,7 @@ export class Client implements AsyncDisposable {
         daemonSocketPath(kernel),
         "session",
         { sessionId: id },
-        SessionDocument.create(new SessionRoot({ sessionId: id })),
+        SessionDocument.create({ sessionId: id }),
         (container) => SessionDocument.connect(container),
         providers,
         awarenessStops,
@@ -570,25 +1010,15 @@ export class Client implements AsyncDisposable {
   }
 
   get lost(): boolean {
-    return this.#rpc === null || this.#rpc.lost;
+    return this.closed || this.#sessionLost;
   }
 
-  request(method: string, params: unknown = {}): Promise<unknown> {
-    if (this.#rpc === null) {
-      return Promise.reject(new Error("client: session socket is not open"));
+  protected override async disposeAsync(): Promise<void> {
+    this.#sessionLost = true;
+    if (this.sessionProvider !== null && this.#onSessionClosed !== null) {
+      this.sessionProvider.off("closed", this.#onSessionClosed);
     }
-    return this.#rpc.request(method, params);
-  }
-
-  /** Kernel-plane JSON-RPC. Kernel/project docs are lenses; writes go through this. */
-  kernelRequest(method: string, params: unknown = {}): Promise<unknown> {
-    if (this.#kernelRpc === null) {
-      return Promise.reject(new Error("client: kernel socket is not open"));
-    }
-    return this.#kernelRpc.request(method, params);
-  }
-
-  async [Symbol.asyncDispose](): Promise<void> {
+    this.pendingApprovals.dispose();
     this.releasePeek();
     this.releaseAsk();
     this.#askDeskStop?.();
@@ -601,8 +1031,6 @@ export class Client implements AsyncDisposable {
     publishRevalidationDemand(this.kernelDoc.awareness, []);
     publishRevalidationDemandFocus(this.kernelDoc.awareness, null);
     for (const stop of this.#awarenessStops.splice(0)) stop();
-    this.#rpc?.rejectAll(new Error("client disposed"));
-    this.#kernelRpc?.rejectAll(new Error("client disposed"));
     for (const provider of this.#providers.splice(0)) {
       destroyRoomConnection(provider);
     }
@@ -665,6 +1093,7 @@ async function awaitAwarenessDump(connection: RoomConnection, ms = 2000): Promis
       done = true;
       clearTimeout(timer);
       connection.off("presence", onPresence);
+      connection.off("closed", finish);
       resolve();
     };
     const timer = setTimeout(finish, ms);
@@ -672,6 +1101,7 @@ async function awaitAwarenessDump(connection: RoomConnection, ms = 2000): Promis
       if (frame.kind === "presence/state" || frame.kind === "presence/update") finish();
     };
     connection.on("presence", onPresence);
+    connection.on("closed", finish);
     connection.sendText(encodePresenceQuery());
   });
 }

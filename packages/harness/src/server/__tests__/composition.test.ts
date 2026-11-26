@@ -8,10 +8,10 @@ import {
 } from "@inhuman.tools/harness-provider-sdk";
 import { describe, expect, it } from "vitest";
 
-import { chatgptProvider } from "@/providers/chatgpt";
-import { cacheFlavorFromBaseUrl } from "@/providers/openai-compat";
+import { chatgptProvider } from "#harness/providers/chatgpt/index.js";
+import { cacheFlavorFromBaseUrl } from "#harness/providers/openai-compat/index.js";
 
-import { dedicatedCompatDriver, PRODUCT_PROVIDERS, productBins, productRoster } from "../composition.js";
+import { dedicatedCompatDriver, PRODUCT_PROVIDERS, providersForContour, SERVER_PROVIDERS } from "../composition.js";
 import { chatContentText, completionCatalogOf, liveToolDescriptionOf, toolsFor, viewWire } from "../portable-server.js";
 
 const EXPECTED_DRIVERS = [
@@ -88,6 +88,19 @@ describe("product provider roster", () => {
     }
   });
 
+  it("excludes mcp-stdio, chatgpt, and grok from SERVER_PROVIDERS while keeping mcp-http (#01, #05)", () => {
+    expect(providersForContour("local")).toBe(PRODUCT_PROVIDERS);
+    expect(providersForContour("server")).toBe(SERVER_PROVIDERS);
+    const serverDrivers = flattenDrivers(SERVER_PROVIDERS).map((driver) => driver.name);
+    expect(serverDrivers).not.toContain("mcp-stdio");
+    expect(serverDrivers).not.toContain("chatgpt");
+    expect(serverDrivers).not.toContain("grok");
+    expect(serverDrivers).toContain("mcp-http");
+    expect(serverDrivers).toContain("openai-compat");
+    expect(serverDrivers).toContain("openrouter");
+    expect(serverDrivers).toContain("nous");
+  });
+
   it("rejects colliding provider ids and driver names", () => {
     expect(() => registerProviders([...PRODUCT_PROVIDERS, chatgptProvider])).toThrow(/provider "chatgpt" collides/);
     const shadow = parseProviderRegistration({
@@ -105,23 +118,6 @@ describe("product provider roster", () => {
       ],
     });
     expect(() => registerProviders([...PRODUCT_PROVIDERS, shadow])).toThrow(/driver "chatgpt" collides/);
-  });
-});
-
-describe("product topology roster", () => {
-  it("names single supervised runtime role over harness-daemon", () => {
-    const bins = productBins();
-    const roster = productRoster(bins);
-    expect(
-      roster.servers.map((server) => ({
-        id: server.id,
-        role: server.role,
-        requires: server.requires,
-      })),
-    ).toEqual([{ id: "runtime", role: "runtime", requires: [] }]);
-    expect(bins.runtime.args).toHaveLength(2);
-    expect(bins.runtime.args[0]).toMatch(/[/\\]bin\.js$/);
-    expect(bins.runtime.args[1]).toBe("--supervised");
   });
 });
 

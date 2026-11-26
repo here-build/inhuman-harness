@@ -11,7 +11,11 @@ import {
   SystemToolJob,
   ToolCallJob,
 } from "@inhuman.tools/harness-model";
-import { interpretSchemeRepl, type SchemeReplHost } from "@inhuman.tools/harness-scheme";
+import {
+  interpretSchemeRepl,
+  machineRuntimeSchemeCapability,
+  type SchemeReplHost,
+} from "@inhuman.tools/harness-scheme";
 import { InhumanPlugin, InhumanTool } from "@inhuman.tools/plugin-sdk";
 import { DoorSession } from "@inhuman.tools/substrate/doors";
 import type { ToolCall } from "@inhuman.tools/tool-call-normalize";
@@ -20,8 +24,9 @@ import { when } from "mobx";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { z } from "zod";
 
-import { ToolCallHandler } from "@/tool-runtime";
+import { ToolCallHandler } from "#harness/tool-runtime/index.js";
 
+import { localRuntimePlugins, localToolCatalog } from "../../__tests__/helpers/local-plugins.js";
 import { KernelDaemon } from "../../daemon/kernel/KernelDaemon.js";
 import { ProjectDaemon } from "../../daemon/project/ProjectDaemon.js";
 import { applyPackPlugins } from "../../toolkit/actor.js";
@@ -94,7 +99,7 @@ describe("scheme_repl", () => {
     const system = await mkdtemp(join(tmpdir(), "harness-scheme-k-"));
     const root = await mkdtemp(join(tmpdir(), "harness-scheme-p-"));
     await writeJson(join(system, "config.json"), { connections: {} });
-    const kernel = new KernelDaemon(system);
+    const kernel = new KernelDaemon({ root: system, runtimePlugins: localRuntimePlugins() });
     await kernel.ready;
     const project = new ProjectDaemon(kernel, root);
     await project.ready;
@@ -104,7 +109,7 @@ describe("scheme_repl", () => {
       project[Symbol.dispose]();
       kernel[Symbol.dispose]();
     });
-    await session.handleRequest("kv/set", { key: "connection", value: "c1" });
+    await session.patchSettings({ connectionId: "c1" });
 
     function run(expr: string): { chunk: ProgrammaticJob; turn: SessionTurn } {
       const chunk = new ProgrammaticJob({
@@ -369,8 +374,9 @@ describe("scheme_repl", () => {
       argsJson: JSON.stringify({ description: "test", expr: '(shell "sleep 5")', timeoutMs: 40 }),
     });
     const host: SchemeReplHost = {
-      catalog: new KernelToolCatalog(),
+      catalog: localToolCatalog(),
       root: "/tmp",
+      extraCapabilities: [machineRuntimeSchemeCapability],
       doors: new DoorSession(),
       admit: () => hanging,
     };

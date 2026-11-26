@@ -187,8 +187,9 @@ export function matchAckFlags(flags: readonly AckFlag[], call: AckCall): Matched
   return out;
 }
 
-/** The flags that prompt in this mode (a flag with no `modes` prompts in every mode, yolo included). */
+/** The flags that prompt in this mode (a flag with no `modes` prompts in every mode but yolo, the bypass). */
 export function activeAcks(matched: readonly MatchedAck[], mode: AuthMode): MatchedAck[] {
+  if (mode === "yolo") return [];
   return matched.filter((m) => m.modes === undefined || m.modes.includes(mode));
 }
 

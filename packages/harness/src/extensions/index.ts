@@ -1,3 +1,4 @@
+export * from "./cache.js";
 export * from "./consent.js";
 export * from "./contributions.js";
 export * from "./private-mcp.js";
@@ -16,12 +17,14 @@ export {
   readPluginText as readPluginText,
   resetPluginDiskReadCount as resetPluginDiskReadCount,
   resolvePackageSurface as resolvePackageSurface,
+  resolvePluginSkills as resolvePluginSkills,
   warmPluginDirectory as warmPluginDirectory,
 } from "./manifest.js";
 export type {
   BehaviorSelection as BehaviorSelection,
   ResolvedBehavior as ResolvedBehavior,
   ResolvedBot as ResolvedBot,
+  ResolvedPluginSkill as ResolvedPluginSkill,
   ResolvedSurface as ResolvedSurface,
 } from "./manifest.js";
 export * from "./match.js";

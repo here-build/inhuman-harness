@@ -17,8 +17,9 @@ import {
 import { parseJsonRecord } from "@inhuman.tools/harness-model/json-record";
 import { agentCallBagSchema } from "@inhuman.tools/harness-model/schemas";
 import { AGENT_BRIEF_GUIDANCE, AGENT_STATUS_GUIDANCE } from "@inhuman.tools/harness-scheme";
+import dedent from "dedent";
 
-import type { CatalogEntry, ToolRepresentation } from "@/tool-catalog";
+import type { CatalogEntry, CatalogRecipe, ToolRepresentation } from "#harness/tool-catalog/index.js";
 
 export const NAMED_AGENTS_PLUGIN_NAME = "named-agents";
 
@@ -184,4 +185,17 @@ export function peelAgentCallArgs(argsJson: string): {
     inheritCallerTools: rec.inheritCallerTools === true,
     reasoningEffort: reasoningEffortOf(rec.reasoningEffort),
   };
+}
+
+/** Parent-facing inventory. `description` is the one-liner; skip recipes that omit it. */
+export function namedAgentInventory(recipes: readonly CatalogRecipe[]): string {
+  const rows = recipes.filter((recipe) => recipe.spec.description.trim() !== "");
+  if (rows.length === 0) return "";
+  const width = Math.max(...rows.map((recipe) => recipe.spec.name.length));
+  return dedent`
+    Bots — (bot/ask spec message) reuses the worker for this session; (agent/ask spec message) creates a disposable worker for that request. A schema is legal on (agent/ask spec message schema …) and on omitted-spec (bot/ask message schema), not on a standing named bot/ask.
+    ${rows.map((recipe) => `${recipe.spec.name.padEnd(width)}  ${recipe.spec.description.trim()}`).join("\n")}
+    (bot/ask message [schema]) omits spec for an anonymous worker this session reuses. agent/ask requires spec.
+    ${AGENT_BRIEF_GUIDANCE}
+  `;
 }

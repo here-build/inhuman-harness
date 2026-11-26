@@ -9,9 +9,9 @@ import {
 } from "@inhuman.tools/harness-model";
 import { expect, it, onTestFinished } from "vitest";
 
-import { asToolResult, contextRecallTool } from "@/builtin-tools";
-import { bindSessionCatalog } from "@/tool-catalog";
-import { executeSystemTool } from "@/tool-runtime";
+import { asToolResult, contextRecallTool } from "#harness/builtin-tools/index.js";
+import { bindSessionCatalog } from "#harness/tool-catalog/index.js";
+import { executeSystemTool } from "#harness/tool-runtime/index.js";
 
 import { KernelToolCatalog } from "../tool-table.js";
 

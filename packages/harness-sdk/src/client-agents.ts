@@ -4,7 +4,11 @@
  * worker document.
  */
 import { recordString } from "@inhuman.tools/harness-model/json-record";
-import type { SessionOverview } from "@inhuman.tools/harness-model/kernel";
+import {
+  sessionLifecyclePhaseOf,
+  type SessionLifecyclePhase,
+  type SessionOverview,
+} from "@inhuman.tools/harness-model/kernel";
 import { AgentCallJob, BotCallJob, CallJob } from "@inhuman.tools/harness-model/session";
 import { computed } from "mobx";
 
@@ -15,7 +19,7 @@ export type AgentRosterScope = Exclude<AgentScope, "one-shot">;
 /** Process. Failed is not this field — a sealed Call fail is `ourRequest`. */
 export type AgentProcessState = "working" | "done";
 /** Interaction. Needs-you is `blocked`, not `working`. */
-export type AgentTempo = "active" | "idle" | "blocked";
+export type AgentTempo = SessionLifecyclePhase;
 /** This tape's Call to this worker. Cancel is not fail. */
 export type AgentRequestState = "none" | "open" | "ok" | "fail" | "cancelled";
 
@@ -181,30 +185,12 @@ export class ClientAgent {
 
   @computed
   get state(): AgentProcessState {
-    if (
-      this.asking ||
-      this.midMotion ||
-      this.openTurn ||
-      this.openToolCount > 0 ||
-      this.openCallbackCount > 0 ||
-      this.openCall != null
-    )
-      return "working";
-    return "done";
+    return this.tempo === "idle" ? "done" : "working";
   }
 
   @computed
   get tempo(): AgentTempo {
-    if (this.asking) return "blocked";
-    if (
-      this.midMotion ||
-      this.openTurn ||
-      this.openToolCount > 0 ||
-      this.openCallbackCount > 0 ||
-      this.openCall != null
-    )
-      return "active";
-    return "idle";
+    return sessionLifecyclePhaseOf(this.overview, { openCall: this.openCall != null });
   }
 }
 

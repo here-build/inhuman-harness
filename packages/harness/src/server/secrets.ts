@@ -5,6 +5,7 @@
 import { chmodSync, existsSync } from "node:fs";
 import { join } from "node:path";
 
+import { DisposableClass } from "@inhuman.tools/harness-commons";
 import fs from "fs-extra";
 
 import { asRecord } from "./util/read-field.js";
@@ -35,8 +36,10 @@ export interface SecretsVaultPort extends Disposable {
 }
 
 /** Local contour filesystem secrets store (`<kernelRoot>/secrets.json`). */
-export class FsSecretsVault implements SecretsVaultPort {
-  constructor(private readonly root: string) {}
+export class FsSecretsVault extends DisposableClass implements SecretsVaultPort {
+  constructor(private readonly root: string) {
+    super();
+  }
 
   readConnectionSecrets(id: string): ConnectionSecrets {
     return readConnectionSecrets(this.root, id);
@@ -50,13 +53,13 @@ export class FsSecretsVault implements SecretsVaultPort {
     deleteConnectionSecrets(this.root, id);
   }
 
-  [Symbol.dispose](): void {
+  protected override dispose(): void {
     /* stateless handle over root file */
   }
 }
 
 /** In-memory isolated secrets vault for multi-tenant server kernels or tests. */
-export class MemorySecretsVault implements SecretsVaultPort {
+export class MemorySecretsVault extends DisposableClass implements SecretsVaultPort {
   readonly #connections = new Map<string, ConnectionSecrets>();
 
   readConnectionSecrets(id: string): ConnectionSecrets {
@@ -80,8 +83,84 @@ export class MemorySecretsVault implements SecretsVaultPort {
     this.#connections.delete(id);
   }
 
-  [Symbol.dispose](): void {
+  protected override dispose(): void {
     this.#connections.clear();
+  }
+}
+
+/** Keeps private plugin MCP secrets (`__prv_*`) ephemeral in memory while persisting user connection secrets to the inner vault. */
+export class PrivateOverlaySecretsVault extends DisposableClass implements SecretsVaultPort {
+  readonly #inner: SecretsVaultPort;
+  readonly #ephemeral = new Map<string, ConnectionSecrets>();
+  readonly warm?: () => Promise<void>;
+  readonly flush?: () => Promise<void>;
+  readonly [Symbol.asyncDispose]?: () => Promise<void>;
+
+  constructor(inner: SecretsVaultPort) {
+    super();
+    this.#inner = inner;
+    if (inner.warm !== undefined) {
+      const warmInner = inner.warm.bind(inner);
+      this.warm = () => warmInner();
+    }
+    if (inner.flush !== undefined) {
+      const flushInner = inner.flush.bind(inner);
+      this.flush = () => flushInner();
+    }
+    const asyncDispose = inner[Symbol.asyncDispose];
+    if (asyncDispose !== undefined) {
+      this[Symbol.asyncDispose] = async () => {
+        if (this._disposed) return;
+        this._disposed = true;
+        this.#ephemeral.clear();
+        await asyncDispose.call(this.#inner);
+      };
+    }
+  }
+
+  static #isPrivateId(id: string): boolean {
+    return id.startsWith("__prv_");
+  }
+
+  readConnectionSecrets(id: string): ConnectionSecrets {
+    if (PrivateOverlaySecretsVault.#isPrivateId(id)) {
+      const bag = this.#ephemeral.get(id);
+      return bag === undefined ? {} : { ...bag };
+    }
+    return this.#inner.readConnectionSecrets(id);
+  }
+
+  writeConnectionSecrets(id: string, secrets: ConnectionSecrets): void {
+    if (PrivateOverlaySecretsVault.#isPrivateId(id)) {
+      const cleaned: ConnectionSecrets = {};
+      for (const [key, value] of Object.entries(secrets)) {
+        if (typeof value === "string" && value.length > 0) cleaned[key] = value;
+      }
+      if (Object.keys(cleaned).length === 0) {
+        this.#ephemeral.delete(id);
+      } else {
+        this.#ephemeral.set(id, cleaned);
+      }
+      return;
+    }
+    this.#inner.writeConnectionSecrets(id, secrets);
+  }
+
+  deleteConnectionSecrets(id: string): void {
+    if (PrivateOverlaySecretsVault.#isPrivateId(id)) {
+      this.#ephemeral.delete(id);
+      return;
+    }
+    this.#inner.deleteConnectionSecrets(id);
+  }
+
+  clearEphemeral(): void {
+    this.#ephemeral.clear();
+  }
+
+  protected override dispose(): void {
+    this.#ephemeral.clear();
+    this.#inner[Symbol.dispose]();
   }
 }
 

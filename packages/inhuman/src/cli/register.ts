@@ -5,12 +5,12 @@
  */
 import { Builtins, Cli } from "clipanion";
 
-import { BlobsCommand, BlobsVacuumCommand } from "./blobs-command.js";
+import { BlobsCommand, BlobsGetCommand, BlobsVacuumCommand } from "./blobs-command.js";
 import { CompleteCommand, CompletionCommand } from "./completion-command.js";
 import { ShellContext, type Streams } from "./context.js";
 import { DaemonCommand, DaemonRestartCommand, DaemonStartCommand, DaemonStopCommand } from "./daemon.js";
 import { EvalCommand } from "./eval-command.js";
-import { InstallCommand } from "./install-command.js";
+import { InstallCommand, UninstallCommand } from "./install-command.js";
 import {
   McpAddCommand,
   McpCommand,
@@ -21,12 +21,13 @@ import {
   McpLoginCommand,
   McpLogoutCommand,
   McpRemoveCommand,
+  McpSearchCommand,
 } from "./mcp-commands.js";
 import { LoginCommand, LogoutCommand, RemoteCommand, RemoteStatusCommand } from "./remote-commands.js";
 import { TuiCommand } from "./tui-command.js";
-import { exportWebStaticDir } from "./web-static.js";
 import { StartCommand, WebCommand } from "./web-commands.js";
 import { WebDoorCommand } from "./web-door-command.js";
+import { exportWebStaticDir } from "./web-static.js";
 
 const NAMED = new Set([
   "mcp",
@@ -35,6 +36,7 @@ const NAMED = new Set([
   "help",
   "eval",
   "install",
+  "uninstall",
   "completion",
   "complete",
   "start",
@@ -100,6 +102,7 @@ const COMMANDS = [
   CompleteCommand,
   EvalCommand,
   InstallCommand,
+  UninstallCommand,
   DaemonCommand,
   DaemonStartCommand,
   DaemonStopCommand,
@@ -113,8 +116,10 @@ const COMMANDS = [
   McpLogoutCommand,
   McpEnableCommand,
   McpDisableCommand,
+  McpSearchCommand,
   BlobsCommand,
   BlobsVacuumCommand,
+  BlobsGetCommand,
   LoginCommand,
   LogoutCommand,
   RemoteCommand,

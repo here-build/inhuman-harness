@@ -15,13 +15,23 @@ export function applyKv(values: Record<string, string>, proposals: readonly KvPr
   }
 }
 
+/** Keys kept on kernel/project fallback or per-session only; never frozen into a session at mint. */
+const NON_MINTED_SESSION_KVS = new Set(["judgeConnection", "judgeModel", "context", "mode"]);
+
+/** Keys written on a session without `remember` that must never write through to project/kernel. */
+export function isSessionLocalKvKey(key: string): boolean {
+  return key === "model" || key === "connection" || key === "reasoningEffort" || key === "mode" || key === "context";
+}
+
 /** Mint-time snapshot. Project wins on collision. */
 export function sessionMintKvs(kernel: Record<string, string>, project: Record<string, string>): KvProposal[] {
-  return Object.entries({ ...kernel, ...project }).map(([key, value]) => ({
-    form: "kv-set",
-    key,
-    value,
-  }));
+  return Object.entries({ ...kernel, ...project })
+    .filter(([key]) => !NON_MINTED_SESSION_KVS.has(key))
+    .map(([key, value]) => ({
+      form: "kv-set",
+      key,
+      value,
+    }));
 }
 
 /** Mint-time snapshot of the per-connection model index. Project wins on collision. */

@@ -18,7 +18,7 @@ import {
   SessionTurn,
   storedBlobJson,
 } from "@inhuman.tools/harness-model";
-import { bindBlobReader } from "@inhuman.tools/harness-provider-sdk";
+import { runWithBlobReader } from "@inhuman.tools/harness-provider-sdk";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 
 import { viewWire } from "../actor.js";
@@ -57,16 +57,17 @@ function homed(round: CompletionExpectation): CompletionExpectation {
   return round;
 }
 
-afterEach(() => bindBlobReader(null));
-
 describe("viewWire reads bodies stored beside the document", () => {
   it("carries the whole text when the bound reader has the blob", () => {
     const asked: string[] = [];
-    bindBlobReader((sha256) => {
-      asked.push(sha256);
-      return sha256 === SHA ? Buffer.from(FULL, "utf8") : null;
-    });
-    const chat = [...viewWire(homed(summarizer()))];
+    const round = homed(summarizer());
+    const chat = runWithBlobReader(
+      (sha256) => {
+        asked.push(sha256);
+        return sha256 === SHA ? Buffer.from(FULL, "utf8") : null;
+      },
+      () => [...viewWire(round)],
+    );
     expect({
       rows: chat.map((row) => [row.role, row.content === FULL ? "FULL" : row.content]),
       asked,
@@ -96,10 +97,14 @@ describe("viewWire reads bodies stored beside the document", () => {
     });
 
     it("reaches the model as its head, and the log names the hash once however many rounds project it", () => {
-      bindBlobReader(() => null);
       const round = homed(summarizer());
-      const first = [...viewWire(round)].map((row) => row.content);
-      const second = [...viewWire(round)].map((row) => row.content);
+      const { first, second } = runWithBlobReader(
+        () => null,
+        () => ({
+          first: [...viewWire(round)].map((row) => row.content),
+          second: [...viewWire(round)].map((row) => row.content),
+        }),
+      );
       const log = readFileSync(logFile, "utf8");
       const lines = log.split("\n").filter((line) => line.includes(`blob ${SHA}`));
       expect({ first, second, reports: lines.length, failTag: lines[0]?.includes("FAIL") }).toEqual({

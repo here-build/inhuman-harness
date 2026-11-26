@@ -1,13 +1,21 @@
-import type { PresenceEntryTuple, ShapeSubscribeFrame } from "@inhuman.tools/harness-contract/schema";
+import {
+  handleChunked,
+  isBatchSentinel,
+  RESET_SENTINEL,
+  sendChunked,
+  type ChunkedMessageData,
+} from "@inhuman.tools/chunked-websocket";
+import type { PlaneWireFrame, PresenceEntryTuple, ShapeSubscribeFrame } from "@inhuman.tools/harness-contract/schema";
 import {
   decodePlaneFrame,
+  decodePlaneRecord,
   encodePlaneFrame,
   encodePresenceState,
   encodePresenceUpdate,
 } from "@inhuman.tools/harness-peer";
 import { ReactiveAwareness, type PresenceEntry } from "@inhuman.tools/model";
 import type { ShapeSource } from "@inhuman.tools/scope-plane";
-import { WebSocket } from "ws";
+import { WebSocket, type RawData } from "ws";
 
 export const PLANE_PING_MS = 10_000;
 const OPEN = 1;
@@ -23,12 +31,10 @@ export interface PlaneSocket {
 export type Pingable = {
   readyState: number;
   ping(): void;
-  sendText(text: string): void;
   on(event: "close", listener: () => void): unknown;
 };
 
 export function keepPlaneAlive(socket: Pingable, intervalMs = PLANE_PING_MS): void {
-  const pingFrame = encodePlaneFrame({ kind: "ping" });
   const tick = (): void => {
     if (socket.readyState !== OPEN) return;
     try {
@@ -36,16 +42,71 @@ export function keepPlaneAlive(socket: Pingable, intervalMs = PLANE_PING_MS): vo
     } catch {
       // TOCTOU: socket can close between the OPEN check and ping.
     }
-    if (socket.readyState !== OPEN) return;
-    socket.sendText(pingFrame);
   };
   const timer = setInterval(tick, intervalMs);
   timer.unref?.();
   socket.on("close", () => clearInterval(timer));
 }
 
-export function wrapWebSocket(ws: WebSocket): PlaneSocket {
+function rawDataToChunkInput(data: RawData, isBinary: boolean): ChunkedMessageData {
+  if (!isBinary) {
+    if (typeof data === "string") return data;
+    if (Array.isArray(data)) return Buffer.concat(data).toString("utf8");
+    return data instanceof ArrayBuffer ? Buffer.from(data).toString("utf8") : data.toString("utf8");
+  }
+  if (data instanceof ArrayBuffer) return data;
+  return Array.isArray(data) ? Buffer.concat(data) : data;
+}
+
+export interface WrapWebSocketOptions {
+  readonly chunkOutbound?: boolean;
+}
+
+export function wrapWebSocket(ws: WebSocket, options: WrapWebSocketOptions = {}): PlaneSocket {
   let closed = false;
+  let chunkOutbound = options.chunkOutbound === true;
+  const textListeners = new Set<(text: string) => void>();
+
+  const sendRaw = (text: string): void => {
+    if (closed || ws.readyState !== WebSocket.OPEN) return;
+    if (chunkOutbound) {
+      sendChunked(text, ws);
+      return;
+    }
+    ws.send(text);
+  };
+
+  const receiveChunked = handleChunked(
+    (assembled) => {
+      if (closed || typeof assembled !== "string") return;
+      for (const listener of textListeners) listener(assembled);
+    },
+    {
+      onError: () => {
+        closed = true;
+        try {
+          ws.close(1009, "chunk protocol error");
+        } catch {
+          // Closing already.
+        }
+      },
+    },
+  );
+
+  ws.on("message", (data, isBinary) => {
+    if (closed) return;
+    const chunkInput = rawDataToChunkInput(data, isBinary);
+    if (typeof chunkInput === "string" && (chunkInput === RESET_SENTINEL || isBatchSentinel(chunkInput))) {
+      chunkOutbound = true;
+    }
+    receiveChunked({ data: chunkInput });
+  });
+
+  ws.on("close", () => {
+    closed = true;
+    receiveChunked.dispose();
+  });
+
   keepPlaneAlive({
     get readyState() {
       return closed ? 3 : ws.readyState;
@@ -53,28 +114,21 @@ export function wrapWebSocket(ws: WebSocket): PlaneSocket {
     ping: () => {
       ws.ping();
     },
-    sendText: (text) => {
-      if (closed || ws.readyState !== WebSocket.OPEN) return;
-      ws.send(text);
-    },
     on: (event, listener) => {
       ws.on(event, listener);
     },
   });
+
   return {
-    sendText: (text) => {
-      if (closed || ws.readyState !== WebSocket.OPEN) return;
-      ws.send(text);
-    },
+    sendText: sendRaw,
     close: (code, reason) => {
       closed = true;
+      receiveChunked.dispose();
       ws.close(code, reason);
     },
-    onText: (handler) =>
-      ws.on("message", (data, isBinary) => {
-        if (closed || isBinary) return;
-        handler(data.toString());
-      }),
+    onText: (handler) => {
+      textListeners.add(handler);
+    },
     onClose: (handler) => ws.on("close", handler),
   };
 }
@@ -200,57 +254,77 @@ export interface AttachPlaneOptions {
   readonly authorizeSubscribe?: (frame: ShapeSubscribeFrame) => ShapeSubscribeFrame | null;
 }
 
-export function attachPlane(options: AttachPlaneOptions): (text: string) => boolean {
+export type PlaneTextConsumer = ((text: string) => boolean) & {
+  readonly consumeRecord?: (record: Record<string, unknown>) => boolean;
+};
+
+function dispatchPlaneFrame(options: AttachPlaneOptions, frame: PlaneWireFrame): boolean {
   const { socket, connectionId, laneHub, room, authorizeSubscribe } = options;
+  switch (frame.kind) {
+    case "ping":
+      socket.sendText(encodePlaneFrame({ kind: "pong" }));
+      return true;
+    case "pong":
+      return true;
+    case "shape/subscribe": {
+      const authorized = authorizeSubscribe !== undefined ? authorizeSubscribe(frame) : frame;
+      if (authorized === null) {
+        socket.close(1008, "forbidden kernel subscription");
+        return false;
+      }
+      if (laneHub !== undefined) {
+        laneHub.subscribe(
+          authorized,
+          (delta) => {
+            socket.sendText(encodePlaneFrame(delta));
+          },
+          connectionId,
+        );
+      }
+      return true;
+    }
+    case "shape/unsubscribe":
+      laneHub?.unsubscribe(frame.subscriptionId, connectionId);
+      return true;
+    case "presence/query":
+      if (room !== undefined) {
+        room.replyState(socket);
+      } else {
+        socket.sendText(encodePresenceState([]));
+      }
+      return true;
+    case "presence/update":
+      room?.receiveUpdate(socket, frame.entries);
+      return true;
+    case "shape/delta":
+    case "presence/state":
+      return true;
+  }
+}
+
+export function attachPlaneRecord(options: AttachPlaneOptions): (record: Record<string, unknown>) => boolean {
+  const { socket, connectionId, laneHub, room } = options;
   room?.join(socket);
   socket.onClose(() => {
     laneHub?.unsubscribeClient(connectionId);
   });
 
-  return (text: string): boolean => {
-    const frame = decodePlaneFrame(text);
+  return (record: Record<string, unknown>): boolean => {
+    const frame = decodePlaneRecord(record);
     if (frame === null) return false;
-
-    switch (frame.kind) {
-      case "ping":
-        socket.sendText(encodePlaneFrame({ kind: "pong" }));
-        return true;
-      case "pong":
-        return true;
-      case "shape/subscribe": {
-        const authorized = authorizeSubscribe !== undefined ? authorizeSubscribe(frame) : frame;
-        if (authorized === null) {
-          socket.close(1008, "forbidden kernel subscription");
-          return false;
-        }
-        if (laneHub !== undefined) {
-          laneHub.subscribe(
-            authorized,
-            (delta) => {
-              socket.sendText(encodePlaneFrame(delta));
-            },
-            connectionId,
-          );
-        }
-        return true;
-      }
-      case "shape/unsubscribe":
-        laneHub?.unsubscribe(frame.subscriptionId, connectionId);
-        return true;
-      case "presence/query":
-        if (room !== undefined) {
-          room.replyState(socket);
-        } else {
-          socket.sendText(encodePresenceState([]));
-        }
-        return true;
-      case "presence/update":
-        room?.receiveUpdate(socket, frame.entries);
-        return true;
-      case "shape/delta":
-      case "presence/state":
-      case "stream/delta":
-        return true;
-    }
+    return dispatchPlaneFrame(options, frame);
   };
+}
+
+export function attachPlane(options: AttachPlaneOptions): PlaneTextConsumer {
+  const consumeRecord = attachPlaneRecord(options);
+  const consumeText: PlaneTextConsumer = Object.assign(
+    (text: string): boolean => {
+      const frame = decodePlaneFrame(text);
+      if (frame === null) return false;
+      return dispatchPlaneFrame(options, frame);
+    },
+    { consumeRecord },
+  );
+  return consumeText;
 }

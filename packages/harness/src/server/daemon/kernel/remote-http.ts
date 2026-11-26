@@ -1,13 +1,13 @@
 /**
  * Local HTTP for tunnelled `req` frames: the web app's static bundle under
- * `/app/*` and project files at `/file?path=`. Same rules as the loopback
- * server in `harness-web-app/src/server/listen.ts`, which cannot be shared:
- * that package ships dependency-free, so this is a small copy shaped for
- * streaming (a body iterable and an abort signal, not a ServerResponse).
+ * `/app/*` and project files at `/file?path=`. Backed by shared Hono routes
+ * in `web-app-routes.ts` and invoked directly via `app.fetch(request)`.
  */
-/* eslint-disable security/detect-non-literal-fs-filename -- paths are request input, confined to staticDir / fileRoots */
-import { createReadStream, realpathSync, statSync } from "node:fs";
-import { extname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
+import { Hono } from "hono";
+
+import { createStaticSpaHandler, registerFileRoute } from "../../web-app-routes.js";
+
+export { fileInsideRoots } from "../../web-app-routes.js";
 
 /** Set by the CLI when it spawns the daemon: the web app's built client directory. */
 export const WEB_STATIC_DIR_ENV = "HARNESS_WEB_STATIC_DIR";
@@ -17,6 +17,10 @@ export type LocalHttp = {
   readonly staticDir?: string | undefined;
   /** Project roots `/file` may read. Evaluated per request. */
   readonly fileRoots: () => readonly string[];
+  /** Optional HTTP oRPC v2 dispatcher for tunnelled `/rpc/*` requests. */
+  readonly handleRpc?: (request: Request) => Promise<Response>;
+  /** Optional immutable session asset dispatcher for tunnelled `/assets/*` requests. */
+  readonly handleAsset?: (request: Request) => Promise<Response>;
 };
 
 export type LocalResponse = {
@@ -27,32 +31,6 @@ export type LocalResponse = {
   readonly body?: AsyncIterable<Uint8Array>;
 };
 
-const TYPES: Record<string, string> = {
-  ".html": "text/html; charset=utf-8",
-  ".js": "text/javascript; charset=utf-8",
-  ".css": "text/css; charset=utf-8",
-  ".svg": "image/svg+xml",
-  ".woff2": "font/woff2",
-  ".woff": "font/woff",
-  ".wasm": "application/wasm",
-  ".json": "application/json; charset=utf-8",
-  ".png": "image/png",
-  ".ico": "image/x-icon",
-};
-
-const FILE_TYPES: Record<string, string> = {
-  ...TYPES,
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".gif": "image/gif",
-  ".webp": "image/webp",
-  ".avif": "image/avif",
-  ".bmp": "image/bmp",
-  ".pdf": "application/pdf",
-  ".txt": "text/plain; charset=utf-8",
-  ".md": "text/plain; charset=utf-8",
-};
-
 const STATUS_TEXT: Record<number, string> = {
   200: "OK",
   400: "Bad Request",
@@ -60,7 +38,7 @@ const STATUS_TEXT: Record<number, string> = {
   405: "Method Not Allowed",
 };
 
-const CHUNK = 256 * 1024;
+const localApps = new WeakMap<LocalHttp, Hono>();
 
 function text(status: number, message: string): LocalResponse {
   const body = Buffer.from(message);
@@ -77,103 +55,108 @@ function text(status: number, message: string): LocalResponse {
   };
 }
 
-export function serveLocal(http: LocalHttp, method: string, url: string, signal?: AbortSignal): Promise<LocalResponse> {
-  if (method !== "GET" && method !== "HEAD") return Promise.resolve(text(405, "method not allowed"));
+const ALLOWED_RPC_METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
+const STRIPPED_TUNNEL_HEADERS = new Set([
+  "authorization",
+  "cookie",
+  "host",
+  "connection",
+  "content-length",
+  "x-harness-remote",
+  "x-harness-client",
+]);
+
+function getLocalApp(http: LocalHttp): Hono {
+  let app = localApps.get(http);
+  if (app !== undefined) return app;
+
+  app = new Hono();
+  app.all("/rpc/*", async (c) => {
+    if (!ALLOWED_RPC_METHODS.has(c.req.method.toUpperCase())) {
+      return c.text("method not allowed", 405);
+    }
+    if (http.handleRpc === undefined) {
+      return c.json({ error: "rpc handler unavailable" }, 404);
+    }
+    return await http.handleRpc(c.req.raw);
+  });
+  app.on(["GET", "HEAD"], "/assets/sessions/*", async (c) => {
+    if (http.handleAsset === undefined) {
+      return c.json({ error: "asset handler unavailable" }, 404);
+    }
+    return await http.handleAsset(c.req.raw);
+  });
+  app.use("*", async (c, next) => {
+    if (c.req.method !== "GET" && c.req.method !== "HEAD") {
+      return c.text("method not allowed", 405);
+    }
+    await next();
+  });
+  registerFileRoute(app, http.fileRoots);
+  const staticHandler = createStaticSpaHandler({
+    staticDir: () => http.staticDir,
+    basePath: "/app",
+    setCacheControl: true,
+  });
+  app.get("/app", staticHandler);
+  app.get("/app/*", staticHandler);
+  app.notFound((c) => c.text("not found", 404));
+
+  localApps.set(http, app);
+  return app;
+}
+
+function toLocalResponse(res: Response): LocalResponse {
+  return {
+    status: res.status,
+    statusText: res.statusText || STATUS_TEXT[res.status] || "",
+    headers: [...res.headers.entries()],
+    ...(res.body !== null ? { body: res.body } : {}),
+  };
+}
+
+export type ServeLocalOptions = {
+  readonly signal?: AbortSignal;
+  readonly headers?: ReadonlyArray<readonly [string, string]>;
+  readonly body?: Uint8Array;
+};
+
+export async function serveLocal(
+  http: LocalHttp,
+  method: string,
+  url: string,
+  signalOrOptions?: AbortSignal | ServeLocalOptions,
+): Promise<LocalResponse> {
+  const opts: ServeLocalOptions =
+    signalOrOptions === undefined ? {} : "aborted" in signalOrOptions ? { signal: signalOrOptions } : signalOrOptions;
+  const upper = method.toUpperCase();
   let parsed: URL;
   try {
     parsed = new URL(url, "http://local.invalid");
   } catch {
-    return Promise.resolve(text(400, "bad url"));
+    return text(400, "bad url");
   }
-  const head = method === "HEAD";
-  const { pathname } = parsed;
-  if (pathname === "/file") return Promise.resolve(projectFile(http.fileRoots(), parsed, head, signal));
-  if (pathname === "/app" || pathname.startsWith("/app/")) {
-    return Promise.resolve(staticFile(http.staticDir, pathname.slice("/app".length), head, signal));
+  const isRpc = parsed.pathname === "/rpc" || parsed.pathname.startsWith("/rpc/");
+  if (isRpc) {
+    if (!ALLOWED_RPC_METHODS.has(upper)) return text(405, "method not allowed");
+  } else if (upper !== "GET" && upper !== "HEAD") {
+    return text(405, "method not allowed");
   }
-  return Promise.resolve(text(404, "not found"));
-}
-
-function staticFile(dir: string | undefined, rest: string, head: boolean, signal?: AbortSignal): LocalResponse {
-  if (dir === undefined || dir === "") {
-    return text(404, "the web app is not available: the daemon was started without a static directory");
-  }
-  let decoded: string;
-  try {
-    decoded = decodeURIComponent(rest);
-  } catch {
-    return text(400, "bad path");
-  }
-  const root = resolve(dir);
-  const wanted = decoded === "" || decoded === "/" ? "index.html" : normalize(decoded).replace(/^[/\\]+/, "");
-  let file = resolve(root, wanted);
-  if (!contained(root, file)) return text(404, "not found");
-  if (!isFile(file)) {
-    // SPA fallback for client routes; a missing asset (has an extension) stays 404.
-    if (extname(wanted) !== "") return text(404, "not found");
-    file = join(root, "index.html");
-    if (!isFile(file)) return text(404, "the web app is not built: index.html is missing");
-  }
-  const hashed = /(^|[/\\])assets[/\\]/.test(relative(root, file));
-  return sendFile(file, TYPES[extname(file).toLowerCase()] ?? "application/octet-stream", head, signal, [
-    ["cache-control", hashed ? "public, max-age=31536000, immutable" : "no-cache"],
-  ]);
-}
-
-function projectFile(roots: readonly string[], url: URL, head: boolean, signal?: AbortSignal): LocalResponse {
-  const file = fileInsideRoots(roots, url.searchParams.get("path") ?? "");
-  if (file === null) return text(404, "not found");
-  return sendFile(file, FILE_TYPES[extname(file).toLowerCase()] ?? "application/octet-stream", head, signal, [
-    ["x-harness-file", "1"],
-  ]);
-}
-
-function sendFile(
-  file: string,
-  type: string,
-  head: boolean,
-  signal: AbortSignal | undefined,
-  extra: Array<[string, string]>,
-): LocalResponse {
-  let size: number;
-  try {
-    size = statSync(file).size;
-  } catch {
-    return text(404, "not found");
-  }
-  const headers: Array<[string, string]> = [["content-type", type], ["content-length", String(size)], ...extra];
-  if (head) return { status: 200, statusText: "OK", headers };
-  const stream = createReadStream(file, { highWaterMark: CHUNK, ...(signal === undefined ? {} : { signal }) });
-  return { status: 200, statusText: "OK", headers, body: stream };
-}
-
-/** Lexical containment, then realpath. A symlink that leaves the root is refused. */
-export function fileInsideRoots(roots: readonly string[], asked: string): string | null {
-  if (asked.trim() === "" || !isAbsolute(asked)) return null;
-  const candidate = normalize(asked);
-  for (const root of roots) {
-    if (!contained(root, candidate)) continue;
-    try {
-      const realRoot = realpathSync(root);
-      const realFile = realpathSync(candidate);
-      if (!contained(realRoot, realFile) || !statSync(realFile).isFile()) return null;
-      return realFile;
-    } catch {
-      return null;
+  const headers = new Headers();
+  if (opts.headers !== undefined) {
+    for (const [key, value] of opts.headers) {
+      if (!STRIPPED_TUNNEL_HEADERS.has(key.toLowerCase())) {
+        headers.append(key, value);
+      }
     }
   }
-  return null;
-}
-
-function contained(root: string, file: string): boolean {
-  const from = relative(resolve(root), resolve(file));
-  return from !== "" && from !== ".." && !from.startsWith(`..${sep}`) && !isAbsolute(from);
-}
-
-function isFile(file: string): boolean {
-  try {
-    return statSync(file).isFile();
-  } catch {
-    return false;
-  }
+  const init: RequestInit = {
+    method: upper,
+    headers,
+    ...(opts.signal === undefined ? {} : { signal: opts.signal }),
+    ...(opts.body !== undefined && upper !== "GET" && upper !== "HEAD" ? { body: Uint8Array.from(opts.body) } : {}),
+  };
+  const app = getLocalApp(http);
+  const res = await app.fetch(new Request(parsed, init));
+  return toLocalResponse(res);
 }

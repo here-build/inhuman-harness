@@ -1,14 +1,13 @@
 /** Record a normalized session label on this invocation's trajectory. */
 import {
   clampChars,
-  METADATA_SAME_ROUND_NOTE,
   SESSION_DESCRIPTION_MAX_CHARS,
   SESSION_TITLE_MAX_CHARS,
   UPDATE_METADATA_TOOL_NAME,
-  type SessionMetadataAction,
-} from "@inhuman.tools/harness-model";
+} from "@inhuman.tools/activity";
+import { invariant } from "@inhuman.tools/error-with-invariant";
+import { METADATA_SAME_ROUND_NOTE, type SessionMetadataAction } from "@inhuman.tools/harness-model";
 import { InhumanTool } from "@inhuman.tools/plugin-sdk";
-import invariant from "tiny-invariant";
 import { z } from "zod";
 
 import { toolResultSchema } from "../schemas/tool-result.js";

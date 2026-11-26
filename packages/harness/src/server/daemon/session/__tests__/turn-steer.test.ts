@@ -22,7 +22,7 @@ import { mkdtemp } from "fs-extra";
 import { when } from "mobx";
 import { describe, expect, it, onTestFinished } from "vitest";
 
-import { steerMessagesOf } from "@/providers/openai-compat";
+import { steerMessagesOf } from "#harness/providers/openai-compat/index.js";
 
 import { attachScriptedModel, modelOf, scriptedConnectionId } from "../../../testkit/scripted-model.js";
 import { KernelDaemon } from "../../kernel/KernelDaemon.js";
@@ -58,8 +58,7 @@ async function openSession(): Promise<SessionDaemon> {
     project[Symbol.dispose]();
     kernel[Symbol.dispose]();
   });
-  await session.handleRequest("kv/set", { key: "connection", value: scriptedConnectionId() });
-  await session.handleRequest("kv/set", { key: "model", value: "grok-4.6" });
+  await session.patchSettings({ connectionId: scriptedConnectionId(), model: "grok-4.6" });
   return session;
 }
 
@@ -115,7 +114,7 @@ describe("Steer / promptQueue", () => {
     root.head = cancellable;
     await when(() => completionsOf(cancellable).length === 1, { timeout: TIMEOUT });
     admitSteer(root, prompt.user`after stop`, cancellable.uuid);
-    await session.handleRequest("turn/cancel", { turnId: cancellable.uuid });
+    await session.cancelTurn(cancellable.uuid);
     await when(() => cancellable.reducerExited, { timeout: TIMEOUT });
     // The steer was demoted to the queue lane, and the queue drain mints it as the next turn.
     await when(() => root.head !== cancellable, { timeout: TIMEOUT });

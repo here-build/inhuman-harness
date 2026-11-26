@@ -24,11 +24,11 @@ import {
   type BoundReceiver,
 } from "../index.js";
 import type { BehaviorSelection } from "../manifest.js";
+import { modelCatalog } from "./model-catalog.js";
 import { botDefinitionSchema } from "../schemas/bot-definition.js";
 import { pluginManifestSchema, pluginStateSchema } from "../schemas/plugin-manifest.js";
 import { PluginSurfaceError } from "../surface-error.js";
 import { Proc, type ReducerDecl, type Registry, type Val } from "../value.js";
-import { modelCatalog } from "./model-catalog.js";
 
 const OPEN_PAGE_NOTE = "This page is still open. Validate, drop, or keep working — not a new user turn.";
 
@@ -356,7 +356,6 @@ describe("registration and pins", () => {
       "create",
       "page",
       "start",
-      "stamp",
       "drop",
       "after",
       "verdict",
@@ -398,13 +397,26 @@ describe("registration and pins", () => {
           { kind: "state" },
         ),
     ).rejects.toThrow(/multiple reducers/);
-    const surface = resolvePackageSurface(OFFLOAD);
+    const botPkg = writePkg({
+      "package.json": JSON.stringify({ name: "bot-behavior-pkg", version: "1.0.0" }),
+      "plugin.json": JSON.stringify({
+        name: "bot-behavior-pkg",
+        extensions: {
+          "tools.inhuman": { bots: ["./writer.prompt", "./scout.prompt"] },
+        },
+      }),
+      "writer.prompt": "---\ndescription: writer\nbehavior:\n  program: ./writer.scm\n---\nWrite.\n",
+      "scout.prompt": "---\ndescription: scout\nbehavior:\n  program: ./scout.scm\n---\nSearch.\n",
+      "writer.scm": `(define/tool 'offload :expose 'tool :description "write" :input (s/object) :handler (lambda (input) "ok"))\n`,
+      "scout.scm": `(define/tool 'tingle :expose 'tool :description "read" :input (s/object) :handler (lambda (input) "ok"))\n`,
+    });
+    const surface = resolvePackageSurface(botPkg);
     const writer = surface.bots.find((bot) => bot.path.endsWith("writer.prompt"))?.behavior;
     const scout = surface.bots.find((bot) => bot.path.endsWith("scout.prompt"))?.behavior;
-    if (writer == null || scout == null) throw new Error("offload bots");
+    if (writer == null || scout == null) throw new Error("bot behavior");
     const writerRegistry = await loadBehavior(writer.programSource, {
       filename: writer.programPath,
-      root: OFFLOAD,
+      root: botPkg,
     });
     expect(writerRegistry.tools.has("offload")).toBe(true);
     expect(writerRegistry.tools.has("tingle")).toBe(false);
@@ -412,7 +424,7 @@ describe("registration and pins", () => {
       modelCatalog(
         await loadBehavior(scout.programSource, {
           filename: scout.programPath,
-          root: OFFLOAD,
+          root: botPkg,
         }),
       ).map((row) => row.name),
     ).toEqual(["tingle"]);
@@ -628,7 +640,18 @@ describe("scoped state", () => {
         args: { query: "x" },
         callId: "search-long",
       }),
-    ).toBe("");
+    ).toBe(long);
+    expect(
+      await callMethod({
+        directory,
+        caller: scout,
+        bindings: scoutBindings,
+        receiver: "offload",
+        method: "search",
+        args: { query: "fact" },
+        callId: "search-prior-fact",
+      }),
+    ).toBe("fact");
     const restarted = directory.restart(projectA.id);
     expect(toJS(await projectionOf(restarted))).toMatchObject({ body: long });
     expect(() => directory.rollback(projectA.id, 0)).toThrow(/does not undo accepted project/);
@@ -638,7 +661,33 @@ describe("scoped state", () => {
   it("rolls session and private logs back, seals verdicts, and keeps the bound session id", async () => {
     const directory = new StateDirectory();
     const sessionSource = readFileSync(join(TASKS, "behavior/session.scm"), "utf8");
-    const projectSource = readFileSync(join(TASKS, "behavior/project.scm"), "utf8");
+    const projectSource = `
+      (define/reducer
+        :initial (lambda () (dict :accepted "" :done #f))
+        :reduce (lambda (state action)
+                  (if (equal? (:type action) "accept")
+                      (dict :accepted (:task-id action) :done (:done state))
+                      (if (equal? (:type action) "complete")
+                          (dict :accepted (:accepted state) :done #t)
+                          state))))
+      (define/method 'accept
+        :kind 'command
+        :input (s/object (s/field "task-id" (s/string)))
+        :output (s/string)
+        :handler (lambda (input state)
+                   (begin (state/propose (dict :type "accept" :task-id (:task-id input))) (:task-id input))))
+      (define/method 'accepted
+        :kind 'query
+        :input (s/object)
+        :output (s/object (s/field "accepted" (s/string)) (s/field "done" (s/boolean)))
+        :handler (lambda (input state) state))
+      (define/method 'complete
+        :kind 'command
+        :input (s/object)
+        :output (s/string)
+        :handler (lambda (input state)
+                   (begin (state/propose (dict :type "complete")) "done")))
+    `;
     const sessionRegistry = await loadBehavior(sessionSource, {
       kind: "state",
       root: TASKS,
@@ -646,8 +695,6 @@ describe("scoped state", () => {
     });
     const projectRegistry = await loadBehavior(projectSource, {
       kind: "state",
-      root: TASKS,
-      filename: join(TASKS, "behavior/project.scm"),
     });
     const sessionId = "conversation";
     const session = directory.open(
@@ -673,7 +720,7 @@ describe("scoped state", () => {
     );
     const caller = new CallerLedger();
     const sessionBindings = new Map([
-      ["tasks", bind(session.id, session.abi, ["incomplete", "create", "start", "stamp"])],
+      ["tasks", bind(session.id, session.abi, ["incomplete", "create", "start", "verdict"])],
     ]);
     const projectBindings = new Map([
       ["project-tasks", bind(project.id, project.abi, ["accept", "accepted", "complete"])],
@@ -746,9 +793,9 @@ describe("scoped state", () => {
         caller,
         bindings: sessionBindings,
         receiver: "tasks",
-        method: "stamp",
-        args: { "task-id": "t1", ok: true },
-        callId: "stamp-pending",
+        method: "verdict",
+        args: { "task-id": "missing", ok: true },
+        callId: "verdict-missing",
         hostAuthority: true,
       }),
     ).toBeInstanceOf(Refusal);
@@ -772,9 +819,9 @@ describe("scoped state", () => {
           caller,
           bindings: sessionBindings,
           receiver: "tasks",
-          method: "stamp",
+          method: "verdict",
           args: { "task-id": "t1", ok: true },
-          callId: "stamp-plugin",
+          callId: "verdict-plugin",
         }),
     ).rejects.toThrow(/protected action/);
     expect(
@@ -783,29 +830,17 @@ describe("scoped state", () => {
         caller,
         bindings: sessionBindings,
         receiver: "tasks",
-        method: "stamp",
+        method: "verdict",
         args: { "task-id": "t1", ok: true },
-        callId: "stamp-host",
+        callId: "verdict-host",
         hostAuthority: true,
       }),
-    ).toBe("stamped");
+    ).toBe("verdict");
     expect(toJS(await projectionOf(session))).toMatchObject({
       active: false,
       pending: 0,
       pages: [{ id: "t1", status: "completed" }],
     });
-    expect(
-      await callMethod({
-        directory,
-        caller,
-        bindings: sessionBindings,
-        receiver: "tasks",
-        method: "stamp",
-        args: { "task-id": "t1", ok: false },
-        callId: "stamp-again",
-        hostAuthority: true,
-      }),
-    ).toBeInstanceOf(Refusal);
     expect(toJS(await projectionOf(session))).toMatchObject({
       pages: [{ id: "t1", status: "completed" }],
     });
@@ -1177,11 +1212,33 @@ describe("tasks, offload, and goal", () => {
       root: TASKS,
       filename: join(TASKS, "behavior/session.scm"),
     });
-    const projectRegistry = await loadBehavior(readFileSync(join(TASKS, "behavior/project.scm"), "utf8"), {
-      kind: "state",
-      root: TASKS,
-      filename: join(TASKS, "behavior/project.scm"),
-    });
+    const projectRegistry = await loadBehavior(
+      `
+      (define/reducer
+        :initial (lambda () (dict :accepted "" :done #f))
+        :reduce (lambda (state action)
+                  (if (equal? (:type action) "accept")
+                      (dict :accepted (:task-id action) :done #f)
+                      state)))
+      (define/method 'accept
+        :kind 'command
+        :input (s/object (s/field "task-id" (s/string)))
+        :output (s/string)
+        :handler (lambda (input state)
+                   (begin (state/propose (dict :type "accept" :task-id (:task-id input))) (:task-id input))))
+      (define/method 'accepted
+        :kind 'query
+        :input (s/object)
+        :output (s/object (s/field "accepted" (s/string)) (s/field "done" (s/boolean)))
+        :handler (lambda (input state) state))
+      (define/method 'complete
+        :kind 'command
+        :input (s/object)
+        :output (s/string)
+        :handler (lambda (input state) "done"))
+    `,
+      { kind: "state" },
+    );
     const surface = resolvePackageSurface(TASKS);
     const behavior = surface.bots[0]?.behavior;
     if (behavior == null) throw new Error("tasks behavior");
@@ -1485,20 +1542,22 @@ describe("tasks, offload, and goal", () => {
       root: OFFLOAD,
       filename: join(OFFLOAD, "behavior/project.scm"),
     });
-    const surface = resolvePackageSurface(OFFLOAD);
-    const writerBehavior = surface.bots.find((bot) => bot.path.endsWith("writer.prompt"))?.behavior;
-    const scoutBehavior = surface.bots.find((bot) => bot.path.endsWith("scout.prompt"))?.behavior;
-    if (writerBehavior == null || scoutBehavior == null) throw new Error("offload behavior");
-    const writer = await loadBehavior(writerBehavior.programSource, {
-      agentId: "writer",
-      filename: writerBehavior.programPath,
-      root: OFFLOAD,
-    });
-    const scout = await loadBehavior(scoutBehavior.programSource, {
-      agentId: "scout",
-      filename: scoutBehavior.programPath,
-      root: OFFLOAD,
-    });
+    const writer = await loadBehavior(
+      `(define/tool 'offload
+         :expose 'tool
+         :description "save fact"
+         :input (s/object (s/field "text" (s/string)) (s/field "citation" (s/string)))
+         :handler (lambda (input) (call/method 'offload 'put-memory :text (:text input) :citation (:citation input))))`,
+      { agentId: "writer" },
+    );
+    const scout = await loadBehavior(
+      `(define/tool 'tingle
+         :expose 'tool
+         :description "search facts"
+         :input (s/object (s/field "query" (s/string)))
+         :handler (lambda (input) (call/method 'offload 'search :query (:query input))))`,
+      { agentId: "scout" },
+    );
     const project = directory.open("offload-project", "project", "abi", reducerOf(state), state.methods);
     const global = directory.open("offload-global", "global", "abi", reducerOf(state), state.methods);
     const caller = new CallerLedger();

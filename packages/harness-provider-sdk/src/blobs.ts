@@ -9,21 +9,15 @@ import { AsyncLocalStorage } from "node:async_hooks";
 /** Bytes of one stored blob, or null when the hash is unknown or unreadable. */
 export type BlobReader = (sha256: string) => Uint8Array | null;
 
-let reader: BlobReader | null = null;
 const readerContext = new AsyncLocalStorage<BlobReader>();
 
-/** The host that owns the bucket binds it once at boot. `null` unbinds. */
-export function bindBlobReader(read: BlobReader | null): void {
-  reader = read;
-}
-
-/** Binds a reader scoped to the current async execution context (used by multi-kernel hosts). */
+/** Binds a reader scoped to the current async execution context. */
 export function runWithBlobReader<T>(read: BlobReader, fn: () => T): T {
   return readerContext.run(read, fn);
 }
 
 /** Null while nothing is bound, so a caller falls back to the head the document kept. */
 export function readBlob(sha256: string): Uint8Array | null {
-  const active = readerContext.getStore() ?? reader;
+  const active = readerContext.getStore() ?? null;
   return active === null ? null : active(sha256);
 }

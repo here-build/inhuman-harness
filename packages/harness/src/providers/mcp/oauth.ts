@@ -1,35 +1,200 @@
 /**
- * Spec-compliant MCP HTTP OAuth (401 → PRM → AS → PKCE).
+ * Spec-compliant MCP HTTP OAuth via `@modelcontextprotocol/sdk/client/auth.js`
+ * (`auth()`, `OAuthClientProvider`, RFC 9728 PRM, RFC 8414 / OIDC AS discovery,
+ * RFC 8707 `resource`, DCR / manual client fallback, `refreshAuthorization`).
  * Tokens go in secrets.json. Static Authorization and OAuth are exclusive.
- *
- * Same sign-in as completion OIDC adopt: {@link authorizeInBrowser} parks
- * `harness/open-url` and the daemon holds the loopback callback.
  */
-import { createHash, randomBytes } from "node:crypto";
-
+import { invariant } from "@inhuman.tools/error-with-invariant";
 import type { ConnectionSecretsView } from "@inhuman.tools/expectations/driver";
-import { encodeUiDefinition } from "@inhuman.tools/harness-contract";
-import invariant from "tiny-invariant";
+import type { FlowStep } from "@inhuman.tools/rpc-core/flow";
+import type { FlowPromptFn } from "@inhuman.tools/rpc-core/server";
+import {
+  auth,
+  discoverAuthorizationServerMetadata,
+  discoverOAuthProtectedResourceMetadata,
+  extractWWWAuthenticateParams,
+  refreshAuthorization,
+  type OAuthClientProvider,
+  type OAuthDiscoveryState,
+} from "@modelcontextprotocol/sdk/client/auth.js";
+import type {
+  AuthorizationServerMetadata,
+  OAuthClientInformationMixed,
+  OAuthClientMetadata,
+  OAuthProtectedResourceMetadata,
+  OAuthTokens,
+} from "@modelcontextprotocol/sdk/shared/auth.js";
+import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
 
-import { authorizeInBrowser } from "@/providers/auth";
+import { authorizeInBrowser, generateState } from "#harness/providers/auth/index.js";
+import { harnessFetch } from "#harness/providers/http-agent.js";
 
 import { wrapFetchFailure } from "./fetch.js";
-import { asExpiresIn, asNonEmpty, asRecord, asStringArray } from "./json.js";
-import { asAdoptString } from "./quote.js";
+import { asExpiresIn, asNonEmpty, asRecord } from "./json.js";
 
-export type McpOAuthUi = (body: string) => Promise<Readonly<Record<string, unknown>>>;
+export type McpOAuthUi = FlowPromptFn;
 
 export type McpOAuthHost = {
   readonly ui: McpOAuthUi;
   /** The login request's abort: a client cancel while the browser sign-in waits. */
   readonly signal?: AbortSignal;
+  /** Default true; false on server contour to block daemon loopback OAuth callbacks (#05). */
+  readonly allowLoopback?: boolean;
+  /** Per-kernel fixed-port OAuth holder registry (#05). */
+  readonly oauthHolders?: Map<string, () => void>;
   writeSecrets(id: string, secrets: Readonly<Record<string, string>>): void;
   readSecrets(id: string): Readonly<Record<string, string>>;
 };
 
-/** RFC 8252 portless loopback — DCR only. Authorize URL has no redirect_uri. */
-const LOOPBACK_REDIRECT = "http://127.0.0.1/callback";
 const AUTH_STATUS_RE = /401|403|unauthorized|forbidden/i;
+
+/** `OAuthClientProvider` backed by Harness's per-connection secret bag and loopback state. */
+export class HarnessMcpOAuthProvider implements OAuthClientProvider {
+  #redirectUrl = "http://127.0.0.1/callback";
+  readonly #state: string;
+  readonly #interactive: boolean;
+  #clientInfo: OAuthClientInformationMixed | undefined;
+  #tokens: OAuthTokens | undefined;
+  #codeVerifier = "";
+  #discoveryState: OAuthDiscoveryState | undefined;
+  #pendingAuthUrl: URL | undefined;
+  #tokenEndpoint = "";
+
+  constructor(
+    stored: Readonly<Record<string, string>> = {},
+    opts: { readonly state?: string; readonly interactive?: boolean } = {},
+  ) {
+    this.#state = opts.state ?? generateState();
+    this.#interactive = opts.interactive ?? false;
+
+    const clientId = asNonEmpty(stored.client_id);
+    if (clientId !== undefined) {
+      const clientSecret = asNonEmpty(stored.client_secret);
+      const issuer = asNonEmpty(stored.oauth_issuer) ?? asNonEmpty(stored.authorization_server_url);
+      this.#clientInfo = {
+        client_id: clientId,
+        ...(clientSecret === undefined ? {} : { client_secret: clientSecret }),
+        ...(issuer === undefined ? {} : { issuer }),
+      };
+    }
+
+    const accessToken = asNonEmpty(stored.token);
+    const refreshToken = asNonEmpty(stored.refresh_token);
+    if (accessToken !== undefined || refreshToken !== undefined) {
+      this.#tokens = {
+        access_token: accessToken ?? "",
+        token_type: asNonEmpty(stored.token_type) ?? "Bearer",
+        ...(refreshToken === undefined ? {} : { refresh_token: refreshToken }),
+        ...(asNonEmpty(stored.authorization_server_url) === undefined
+          ? {}
+          : { issuer: asNonEmpty(stored.authorization_server_url) }),
+      };
+    }
+
+    this.#tokenEndpoint = asNonEmpty(stored.token_endpoint) ?? "";
+  }
+
+  get redirectUrl(): string {
+    return this.#redirectUrl;
+  }
+
+  setRedirectUrl(url: string): void {
+    this.#redirectUrl = url;
+  }
+
+  get pendingAuthUrl(): URL | undefined {
+    return this.#pendingAuthUrl;
+  }
+
+  get clientMetadata(): OAuthClientMetadata {
+    return {
+      client_name: "Harness",
+      redirect_uris: [this.#redirectUrl],
+      grant_types: ["authorization_code", "refresh_token"],
+      response_types: ["code"],
+      token_endpoint_auth_method: "none",
+    };
+  }
+
+  state(): string {
+    return this.#state;
+  }
+
+  clientInformation(): OAuthClientInformationMixed | undefined {
+    return this.#clientInfo;
+  }
+
+  saveClientInformation(info: OAuthClientInformationMixed): void {
+    this.#clientInfo = info;
+  }
+
+  tokens(): OAuthTokens | undefined {
+    // Interactive sign-in must prompt the user rather than silently reusing an old token.
+    return this.#interactive ? undefined : this.#tokens;
+  }
+
+  saveTokens(tokens: OAuthTokens): void {
+    this.#tokens = tokens;
+  }
+
+  redirectToAuthorization(authorizationUrl: URL): void {
+    this.#pendingAuthUrl = authorizationUrl;
+  }
+
+  saveCodeVerifier(codeVerifier: string): void {
+    this.#codeVerifier = codeVerifier;
+  }
+
+  codeVerifier(): string {
+    return this.#codeVerifier;
+  }
+
+  discoveryState(): OAuthDiscoveryState | undefined {
+    return this.#discoveryState;
+  }
+
+  saveDiscoveryState(state: OAuthDiscoveryState): void {
+    this.#discoveryState = state;
+    const endpoint = asNonEmpty(state.authorizationServerMetadata?.token_endpoint);
+    if (endpoint !== undefined) this.#tokenEndpoint = endpoint;
+  }
+
+  invalidateCredentials(scope: "all" | "client" | "tokens" | "verifier" | "discovery"): void {
+    if (scope === "all" || scope === "tokens") this.#tokens = undefined;
+    if (scope === "all" || scope === "client") this.#clientInfo = undefined;
+    if (scope === "all" || scope === "verifier") this.#codeVerifier = "";
+    if (scope === "all" || scope === "discovery") this.#discoveryState = undefined;
+  }
+
+  toSecretBag(previous: Readonly<Record<string, string>> = {}): Record<string, string> {
+    const accessToken = asNonEmpty(this.#tokens?.access_token);
+    if (accessToken === undefined) throw new Error("mcp oauth: token exchange returned no access_token");
+    const refreshToken = asNonEmpty(this.#tokens?.refresh_token) ?? asNonEmpty(previous.refresh_token);
+    const clientId = asNonEmpty(this.#clientInfo?.client_id) ?? asNonEmpty(previous.client_id);
+    const clientSecret = asNonEmpty(this.#clientInfo?.client_secret) ?? asNonEmpty(previous.client_secret);
+    const tokenEndpoint =
+      asNonEmpty(this.#discoveryState?.authorizationServerMetadata?.token_endpoint) ??
+      asNonEmpty(this.#tokenEndpoint) ??
+      asNonEmpty(previous.token_endpoint);
+    const authServerUrl =
+      asNonEmpty(this.#discoveryState?.authorizationServerUrl) ?? asNonEmpty(previous.authorization_server_url);
+    const expiresIn = asExpiresIn(this.#tokens?.expires_in);
+    const expiresAt =
+      expiresIn === undefined ? (previous.expires_at ?? "") : String(Math.floor(Date.now() / 1000) + expiresIn);
+    const base = Object.fromEntries(Object.entries(previous).filter(([, value]) => value !== ""));
+    return {
+      ...base,
+      token: accessToken,
+      refresh_token: refreshToken ?? "",
+      token_type: asNonEmpty(this.#tokens?.token_type) ?? asNonEmpty(previous.token_type) ?? "Bearer",
+      expires_at: expiresAt,
+      ...(tokenEndpoint === undefined ? {} : { token_endpoint: tokenEndpoint }),
+      ...(authServerUrl === undefined ? {} : { authorization_server_url: authServerUrl }),
+      ...(clientId === undefined ? {} : { client_id: clientId }),
+      ...(clientSecret === undefined ? {} : { client_secret: clientSecret }),
+    };
+  }
+}
 
 /** True when the error is HTTP 401/403 and no static bearer is configured. */
 export function isMcpAuthChallenge(
@@ -44,7 +209,8 @@ export function isMcpAuthChallenge(
 /** True when a 401/403 carries Protected Resource Metadata — OAuth, not a static token. */
 export async function offersMcpOAuth(url: string, signal?: AbortSignal): Promise<boolean> {
   try {
-    return parseResourceMetadata(await wwwAuthenticateFromMcp(url, signal)) !== "";
+    const res = await challengeResponseFromMcp(url, signal);
+    return resolveResourceMetadataUrl(res, url) !== undefined;
   } catch (error) {
     if (isAbortError(error)) throw error;
     return false;
@@ -52,111 +218,105 @@ export async function offersMcpOAuth(url: string, signal?: AbortSignal): Promise
 }
 
 /**
- * Authorization-code + PKCE through {@link authorizeInBrowser}.
- * Pasted text that is not a redirect URL is a static token (OpenRouter dual path).
+ * Authorization-code + PKCE through `@modelcontextprotocol/sdk/client/auth.js`
+ * and {@link authorizeInBrowser}. Pasted text that is not a redirect URL is
+ * a static token (OpenRouter dual path).
  */
 export async function collectMcpHttpOAuth(
   url: string,
   ui: McpOAuthUi,
   stored: Readonly<Record<string, string>> = {},
   signal?: AbortSignal,
+  opts?: { readonly allowLoopback?: boolean; readonly oauthHolders?: Map<string, () => void> },
 ): Promise<Record<string, string>> {
-  const resourceMetadataUrl = await resourceMetadataUrlFromMcp(url, signal);
-  const resourceMeta = asRecord(await fetchJson(resourceMetadataUrl, undefined, signal));
-  const authorizationServers = asStringArray(resourceMeta?.authorization_servers);
-  const issuer = authorizationServers[0];
-  invariant(issuer !== undefined, "mcp oauth: protected resource metadata has no authorization_servers");
-  const asMeta = asRecord(await fetchJson(authorizationServerMetadataUrl(issuer), undefined, signal));
-  const authorizationEndpoint = asNonEmpty(asMeta?.authorization_endpoint);
-  const tokenEndpoint = asNonEmpty(asMeta?.token_endpoint);
+  if (opts?.allowLoopback === false) {
+    throw new Error("mcp oauth: OAuth browser callback is only available in local contour");
+  }
+  const challenge = await challengeResponseFromMcp(url, signal);
+  const resourceMetadataUrl = resolveResourceMetadataUrl(challenge, url);
+  if (resourceMetadataUrl === undefined) {
+    throw new Error("mcp oauth: WWW-Authenticate missing resource_metadata");
+  }
+  const { scope } = extractWWWAuthenticateParams(challenge);
+
+  const expectedState = generateState();
+  const provider = new HarnessMcpOAuthProvider(stored, { state: expectedState, interactive: true });
+  const fetchFn = createMcpOAuthFetch(url, () => provider.redirectUrl, signal);
+
+  let resourceMetadata: OAuthProtectedResourceMetadata | undefined;
+  try {
+    resourceMetadata = await discoverOAuthProtectedResourceMetadata(url, { resourceMetadataUrl }, fetchFn);
+  } catch (error) {
+    if (isAbortError(error)) throw error;
+    throw error;
+  }
+  const authorizationServerUrl = resourceMetadata.authorization_servers?.[0];
   invariant(
-    authorizationEndpoint !== undefined,
+    authorizationServerUrl !== undefined,
+    "mcp oauth: protected resource metadata has no authorization_servers",
+  );
+  const authorizationServerMetadata = await discoverAuthorizationServerMetadata(authorizationServerUrl, { fetchFn });
+  invariant(
+    authorizationServerMetadata?.authorization_endpoint !== undefined,
     "mcp oauth: authorization server metadata missing authorization_endpoint",
   );
-  invariant(tokenEndpoint !== undefined, "mcp oauth: authorization server metadata missing token_endpoint");
-  const storedClientId = asNonEmpty(stored.client_id);
-  const storedClientSecret = asNonEmpty(stored.client_secret);
-  const registrationEndpoint = asNonEmpty(asMeta?.registration_endpoint);
-  let clientId =
-    storedClientId ??
-    (registrationEndpoint === undefined ? "" : await registerPublicClient(registrationEndpoint, signal));
-  let clientSecret = storedClientSecret ?? "";
-  if (clientId === "") {
-    const registered = await resolveRegisteredClient(ui, asMeta);
-    clientId = registered.clientId;
-    clientSecret = registered.clientSecret;
-  }
   invariant(
-    clientId !== "",
-    "mcp oauth: client_id is required — this authorization server has no dynamic registration",
+    authorizationServerMetadata.token_endpoint !== undefined,
+    "mcp oauth: authorization server metadata missing token_endpoint",
   );
 
-  const verifier = randomBytes(32).toString("base64url");
-  const challenge = createHash("sha256").update(verifier).digest("base64url");
-  const state = randomBytes(16).toString("base64url");
-  const authorize = new URL(authorizationEndpoint);
-  authorize.searchParams.set("response_type", "code");
-  authorize.searchParams.set("client_id", clientId);
-  authorize.searchParams.set("code_challenge", challenge);
-  authorize.searchParams.set("code_challenge_method", "S256");
-  authorize.searchParams.set("state", state);
-  const scopes = asStringArray(resourceMeta?.scopes_supported);
-  if (scopes.length > 0) authorize.searchParams.set("scope", scopes.join(" "));
-  try {
-    authorize.searchParams.set("resource", new URL(url).toString());
-  } catch {
-    /* RFC 8707 resource is optional when the MCP URL is not absolute */
+  provider.saveDiscoveryState({
+    authorizationServerUrl,
+    resourceMetadataUrl: resourceMetadataUrl.toString(),
+    resourceMetadata,
+    authorizationServerMetadata,
+  });
+
+  if (provider.clientInformation() === undefined && authorizationServerMetadata.registration_endpoint === undefined) {
+    const registered = await resolveRegisteredClient(ui, authorizationServerMetadata);
+    provider.saveClientInformation({
+      client_id: registered.clientId,
+      ...(registered.clientSecret === "" ? {} : { client_secret: registered.clientSecret }),
+      issuer: authorizationServerUrl,
+    });
   }
 
   const authorized = await authorizeInBrowser(ui, {
-    authUrl: authorize.toString(),
     description: "Authorize MCP in the browser",
     paste: "Or paste a token, or the address the browser ended on",
+    expectedState,
     signal,
+    allowLoopback: opts?.allowLoopback,
+    holders: opts?.oauthHolders,
+    prepareAuth: async (redirectUri) => {
+      provider.setRedirectUrl(redirectUri);
+      const outcome = await auth(provider, {
+        serverUrl: url,
+        resourceMetadataUrl,
+        scope,
+        fetchFn,
+      });
+      if (outcome !== "REDIRECT" || provider.pendingAuthUrl === undefined) {
+        throw new Error("mcp oauth: authorization did not produce redirect URL");
+      }
+      return { authUrl: provider.pendingAuthUrl.toString(), expectedState };
+    },
   });
-  if ("pasted" in authorized) return { token: authorized.pasted };
-  const { code, redirectUri } = authorized;
-  // Strict on a real callback: we always send state, so an absent param is a mismatch.
-  invariant(authorized.state === state, "mcp oauth: sign-in state mismatch");
 
-  const tokenBody = new URLSearchParams({
-    grant_type: "authorization_code",
-    code,
-    redirect_uri: redirectUri,
-    code_verifier: verifier,
+  if ("pasted" in authorized) return { token: authorized.pasted };
+
+  const exchanged = await auth(provider, {
+    serverUrl: url,
+    authorizationCode: authorized.code,
+    resourceMetadataUrl,
+    scope,
+    fetchFn,
   });
-  tokenBody.set("client_id", clientId);
-  if (clientSecret !== "") tokenBody.set("client_secret", clientSecret);
-  const tokens = asRecord(
-    await fetchJson(
-      tokenEndpoint,
-      {
-        method: "POST",
-        headers: {
-          accept: "application/json",
-          "content-type": "application/x-www-form-urlencoded",
-        },
-        body: tokenBody,
-      },
-      signal,
-    ),
-  );
-  const accessToken = asNonEmpty(tokens?.access_token);
-  if (accessToken === undefined) throw new Error("mcp oauth: token exchange returned no access_token");
-  const expiresIn = asExpiresIn(tokens?.expires_in);
-  const expiresAt = expiresIn === undefined ? "" : String(Math.floor(Date.now() / 1000) + expiresIn);
-  return {
-    token: accessToken,
-    refresh_token: asNonEmpty(tokens?.refresh_token) ?? "",
-    token_type: asNonEmpty(tokens?.token_type) ?? "Bearer",
-    expires_at: expiresAt,
-    token_endpoint: tokenEndpoint,
-    client_id: clientId,
-    ...(clientSecret === "" ? {} : { client_secret: clientSecret }),
-  };
+  invariant(exchanged === "AUTHORIZED", "mcp oauth: authorization code exchange did not complete");
+  return provider.toSecretBag();
 }
 
-/** Refresh grant on this MCP row. Never a Grok/ChatGPT token. */
+/** Refresh grant on this MCP row via SDK `refreshAuthorization`. Never a Grok/ChatGPT token. */
 export async function refreshMcpHttpToken(stored: Readonly<Record<string, string>>): Promise<Record<string, string>> {
   const refreshToken = asNonEmpty(stored.refresh_token);
   const tokenEndpoint = asNonEmpty(stored.token_endpoint);
@@ -164,42 +324,40 @@ export async function refreshMcpHttpToken(stored: Readonly<Record<string, string
   invariant(refreshToken !== undefined, "mcp oauth: no refresh_token");
   invariant(tokenEndpoint !== undefined, "mcp oauth: no token_endpoint");
   invariant(clientId !== undefined, "mcp oauth: no client_id");
-  const tokenBody = new URLSearchParams({
-    grant_type: "refresh_token",
-    refresh_token: refreshToken,
-    client_id: clientId,
-  });
+
+  const authorizationServerUrl = asNonEmpty(stored.authorization_server_url) ?? new URL(tokenEndpoint).origin;
   const clientSecret = asNonEmpty(stored.client_secret);
-  if (clientSecret !== undefined) tokenBody.set("client_secret", clientSecret);
-  const tokens = asRecord(
-    await fetchJson(tokenEndpoint, {
-      method: "POST",
-      headers: {
-        accept: "application/json",
-        "content-type": "application/x-www-form-urlencoded",
-      },
-      body: tokenBody,
-    }),
-  );
-  const accessToken = asNonEmpty(tokens?.access_token);
-  if (accessToken === undefined) throw new Error("mcp oauth: refresh returned no access_token");
-  const expiresIn = asExpiresIn(tokens?.expires_in);
-  const expiresAt =
-    expiresIn === undefined ? (stored.expires_at ?? "") : String(Math.floor(Date.now() / 1000) + expiresIn);
-  return {
-    ...Object.fromEntries(Object.entries(stored).filter(([, value]) => value !== "")),
-    token: accessToken,
-    refresh_token: asNonEmpty(tokens?.refresh_token) ?? refreshToken,
-    token_type: asNonEmpty(tokens?.token_type) ?? stored.token_type ?? "Bearer",
-    expires_at: expiresAt,
+  const metadata: AuthorizationServerMetadata = {
+    issuer: authorizationServerUrl,
+    authorization_endpoint: `${authorizationServerUrl}/authorize`,
     token_endpoint: tokenEndpoint,
+    response_types_supported: ["code"],
+  };
+  const clientInformation: OAuthClientInformationMixed = {
     client_id: clientId,
     ...(clientSecret === undefined ? {} : { client_secret: clientSecret }),
   };
+  const fetchFn = createMcpOAuthFetch(authorizationServerUrl, () => "http://127.0.0.1/callback");
+  const tokens = await refreshAuthorization(authorizationServerUrl, {
+    metadata,
+    clientInformation,
+    refreshToken,
+    fetchFn,
+  });
+  const provider = new HarnessMcpOAuthProvider(stored);
+  provider.saveClientInformation(clientInformation);
+  provider.saveTokens(tokens);
+  return provider.toSecretBag(stored);
 }
 
 export async function loginMcpHttp(id: string, url: string, host: McpOAuthHost): Promise<void> {
-  host.writeSecrets(id, await collectMcpHttpOAuth(url, host.ui, host.readSecrets(id), host.signal));
+  host.writeSecrets(
+    id,
+    await collectMcpHttpOAuth(url, host.ui, host.readSecrets(id), host.signal, {
+      allowLoopback: host.allowLoopback,
+      oauthHolders: host.oauthHolders,
+    }),
+  );
 }
 
 export function logoutMcpHttp(id: string, host: Pick<McpOAuthHost, "writeSecrets">): void {
@@ -254,21 +412,24 @@ function throwFetch(error: unknown, opts: { url: string; method: string }): neve
   throw wrapFetchFailure(error, { why: "mcp oauth", method: opts.method, url: opts.url });
 }
 
-async function resourceMetadataUrlFromMcp(url: string, signal?: AbortSignal): Promise<string> {
-  const header = await wwwAuthenticateFromMcp(url, signal);
-  const metadata = parseResourceMetadata(header);
-  if (metadata === "") throw new Error("mcp oauth: WWW-Authenticate missing resource_metadata");
+function resolveResourceMetadataUrl(res: Response, mcpUrl: string): URL | undefined {
+  const extracted = extractWWWAuthenticateParams(res).resourceMetadataUrl;
+  if (extracted !== undefined) return extracted;
+  const header = res.headers.get("www-authenticate") ?? "";
+  const match = header.match(/resource_metadata=(?:"([^"]+)"|([^\s,]+))/i);
+  const raw = (match?.[1] ?? match?.[2] ?? "").trim();
+  if (raw === "") return undefined;
   try {
-    return new URL(metadata, url).toString();
+    return new URL(raw, mcpUrl);
   } catch {
-    return metadata;
+    return undefined;
   }
 }
 
-async function wwwAuthenticateFromMcp(url: string, signal?: AbortSignal): Promise<string> {
+async function challengeResponseFromMcp(url: string, signal?: AbortSignal): Promise<Response> {
   let post: Response;
   try {
-    post = await fetch(url, {
+    post = await harnessFetch(url, {
       method: "POST",
       headers: {
         accept: "application/json, text/event-stream",
@@ -281,12 +442,10 @@ async function wwwAuthenticateFromMcp(url: string, signal?: AbortSignal): Promis
     throwFetch(error, { method: "POST", url });
   }
   await post.arrayBuffer().catch(() => undefined);
-  if (post.status === 401 || post.status === 403) {
-    return post.headers.get("www-authenticate") ?? "";
-  }
+  if (post.status === 401 || post.status === 403) return post;
   let get: Response;
   try {
-    get = await fetch(url, {
+    get = await harnessFetch(url, {
       method: "GET",
       headers: { accept: "application/json" },
       signal,
@@ -295,99 +454,104 @@ async function wwwAuthenticateFromMcp(url: string, signal?: AbortSignal): Promis
     throwFetch(error, { method: "GET", url });
   }
   await get.arrayBuffer().catch(() => undefined);
-  if (get.status === 401 || get.status === 403) {
-    return get.headers.get("www-authenticate") ?? "";
-  }
+  if (get.status === 401 || get.status === 403) return get;
   throw new Error(`mcp oauth: expected 401 from ${url}, got ${post.status}`);
 }
 
-function parseResourceMetadata(header: string): string {
-  const match = header.match(/resource_metadata=(?:"([^"]+)"|([^\s,]+))/i);
-  return (match?.[1] ?? match?.[2] ?? "").trim();
-}
-
-function authorizationServerMetadataUrl(issuer: string): string {
-  const parsed = new URL(issuer);
-  const path = parsed.pathname.replace(/\/+$/, "");
-  parsed.pathname = `/.well-known/oauth-authorization-server${path}`;
-  parsed.search = "";
-  parsed.hash = "";
-  return parsed.toString();
+/**
+ * Wrap `fetch` for `@modelcontextprotocol/sdk/client/auth.js`:
+ * - Propagates `signal` and formats transport errors.
+ * - Fills omitted RFC-required fields on permissive / test OAuth metadata and
+ *   DCR responses (`resource`, `issuer`, `response_types_supported`, `redirect_uris`, `token_type`).
+ */
+function createMcpOAuthFetch(serverUrl: string, getRedirectUrl: () => string, signal?: AbortSignal): FetchLike {
+  return async (input, init) => {
+    const href = input instanceof URL ? input.toString() : typeof input === "string" ? input : String(input);
+    const method = typeof init?.method === "string" && init.method.trim() !== "" ? init.method : "GET";
+    const combinedSignal =
+      signal !== undefined && init?.signal != null ? AbortSignal.any([signal, init.signal]) : (signal ?? init?.signal);
+    let response: Response;
+    try {
+      response = await harnessFetch(href, combinedSignal === undefined ? init : { ...init, signal: combinedSignal });
+    } catch (error) {
+      throwFetch(error, { method, url: href });
+    }
+    if (!response.ok) return response;
+    const text = await response.text().catch(() => "");
+    if (text === "") return new Response(text, { status: response.status, headers: response.headers });
+    let parsed: Record<string, unknown> | null;
+    try {
+      parsed = asRecord(JSON.parse(text) as unknown);
+    } catch {
+      return new Response(text, { status: response.status, headers: response.headers });
+    }
+    if (parsed === null) {
+      return new Response(text, { status: response.status, headers: response.headers });
+    }
+    const copy: Record<string, unknown> = { ...parsed };
+    let modified = false;
+    if (Array.isArray(copy.authorization_servers) && copy.resource === undefined) {
+      copy.resource = serverUrl;
+      modified = true;
+    }
+    if (typeof copy.authorization_endpoint === "string" && typeof copy.token_endpoint === "string") {
+      if (copy.issuer === undefined) {
+        copy.issuer = new URL(href).origin;
+        modified = true;
+      }
+      if (copy.response_types_supported === undefined) {
+        copy.response_types_supported = ["code"];
+        modified = true;
+      }
+    }
+    if (typeof copy.client_id === "string" && copy.redirect_uris === undefined) {
+      copy.redirect_uris = [getRedirectUrl()];
+      modified = true;
+    }
+    if (typeof copy.access_token === "string" && copy.token_type === undefined) {
+      copy.token_type = "Bearer";
+      modified = true;
+    }
+    if (!modified) {
+      return new Response(text, {
+        status: response.status,
+        statusText: response.statusText,
+        headers: response.headers,
+      });
+    }
+    const headers = new Headers(response.headers);
+    headers.delete("content-length");
+    headers.delete("content-encoding");
+    headers.set("content-type", "application/json");
+    return Response.json(copy, { status: response.status, statusText: response.statusText, headers });
+  };
 }
 
 async function resolveRegisteredClient(
   ui: McpOAuthUi,
-  asMeta: Record<string, unknown> | null,
+  asMeta: AuthorizationServerMetadata | undefined,
 ): Promise<{ clientId: string; clientSecret: string }> {
   const docs = asNonEmpty(asMeta?.service_documentation);
   const description =
     "This authorization server has no dynamic registration. Create an OAuth or GitHub App with callback http://127.0.0.1/callback, then paste the client ID.";
-  const idInput = encodeUiDefinition({ kind: "input", name: "OAuth client ID", description });
+  const idInput: FlowStep = { kind: "input", title: "OAuth client ID", description };
   let idAnswer = await ui(
     docs === undefined
       ? idInput
-      : encodeUiDefinition({ kind: "open-url", url: docs, name: "OAuth client ID", description, input: "text" }),
+      : { kind: "open-url", url: docs, title: "OAuth client ID", description, input: "text" },
   );
   // An empty field on the docs park opens the link (`opened`); the client ID is still owed.
   if (idAnswer.kind === "opened") idAnswer = await ui(idInput);
-  const clientId = asAdoptString(idAnswer.input);
+  const clientId = idAnswer.kind === "text" ? idAnswer.input.trim() : "";
   invariant(
     clientId !== "",
     "mcp oauth: client_id is required — this authorization server has no dynamic registration",
   );
-  const secretAnswer = await ui(
-    encodeUiDefinition({
-      kind: "input",
-      name: "OAuth client secret",
-      description: "Optional. GitHub OAuth Apps need this to exchange the code.",
-      secret: true,
-    }),
-  );
-  return { clientId, clientSecret: asAdoptString(secretAnswer.input) };
-}
-
-async function registerPublicClient(registrationEndpoint: string, signal?: AbortSignal): Promise<string> {
-  const rec = asRecord(
-    await fetchJson(
-      registrationEndpoint,
-      {
-        method: "POST",
-        headers: {
-          accept: "application/json",
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({
-          client_name: "Harness",
-          redirect_uris: [LOOPBACK_REDIRECT],
-          grant_types: ["authorization_code", "refresh_token"],
-          response_types: ["code"],
-          token_endpoint_auth_method: "none",
-        }),
-      },
-      signal,
-    ),
-  );
-  const clientId = asNonEmpty(rec?.client_id);
-  if (clientId === undefined) throw new Error("mcp oauth: dynamic client registration returned no client_id");
-  return clientId;
-}
-
-async function fetchJson(url: string, init?: RequestInit, signal?: AbortSignal): Promise<unknown> {
-  let response: Response;
-  try {
-    response = await fetch(url, signal == null ? init : { ...init, signal });
-  } catch (error) {
-    throwFetch(error, {
-      method: typeof init?.method === "string" && init.method.trim() !== "" ? init.method : "GET",
-      url,
-    });
-  }
-  const text = await response.text().catch(() => "");
-  invariant(response.ok, `mcp oauth: ${response.status} ${url}${text === "" ? "" : `: ${text}`}`);
-  if (text === "") return {};
-  try {
-    return JSON.parse(text) as unknown;
-  } catch {
-    throw new Error(`mcp oauth: invalid JSON from ${url}`);
-  }
+  const secretAnswer = await ui({
+    kind: "input",
+    title: "OAuth client secret",
+    description: "Optional. GitHub OAuth Apps need this to exchange the code.",
+    secret: true,
+  });
+  return { clientId, clientSecret: secretAnswer.kind === "text" ? secretAnswer.input.trim() : "" };
 }

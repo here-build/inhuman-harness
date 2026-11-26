@@ -9,6 +9,7 @@ import { when } from "mobx";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
+import { localToolCatalog } from "../../__tests__/helpers/local-plugins.js";
 import { applyPackPlugins } from "../../toolkit/actor.js";
 import { KernelToolCatalog, workerToolAllowed } from "../../toolkit/tool-table.js";
 
@@ -123,7 +124,7 @@ describe("scheme_watch", () => {
   });
 
   it("self/notify seals, replay does not remint, nested scheme_watch stays unbound, and joinReleased follows background", async () => {
-    const catalog = new KernelToolCatalog();
+    const catalog = localToolCatalog();
     const bound = boundToolsOf(catalog);
     const watchExpr = "(meta-reactivity/done-condition #f)";
     const host = hostOf(await packCatalog());

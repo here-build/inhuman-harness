@@ -10,11 +10,18 @@ import { Command, Option } from "clipanion";
 import { makeValidator } from "typanion";
 
 import { KernelCommand, type ShellContext } from "./context.js";
-import { formatResumeCompletion, listResumeCompletions } from "./resume-complete.js";
+import { readLaneSnapshot } from "./lanes.js";
+import {
+  formatResumeCompletion,
+  listResumeCompletions,
+  resumeCompletionsFromRows,
+  type ResumeOverview,
+} from "./resume-complete.js";
 
 /** Tab-complete must not wait sdk defaults or hang the shell. */
 const COMPLETE_SYNC_MS = 400;
 const COMPLETE_AWARENESS_MS = 200;
+const COMPLETE_SESSION_LIMIT = 100;
 
 const isShell = makeValidator({
   test: (value, state): value is "zsh" | "bash" | "fish" => {
@@ -45,6 +52,32 @@ export class CompletionCommand extends Command<ShellContext> {
   }
 }
 
+type KernelSessionGlance = Omit<ResumeOverview, "lastMessageAt"> & {
+  readonly lastMessageAt?: number | null;
+};
+
+export function resumeCompletionsFromGlances(args: {
+  readonly glances: Record<string, KernelSessionGlance | null | undefined>;
+  readonly occupied: ReadonlySet<string>;
+  readonly prefix?: string;
+}) {
+  const sessions: Record<string, ResumeOverview> = {};
+  for (const [id, glance] of Object.entries(args.glances)) {
+    if (glance == null) continue;
+    sessions[id] = {
+      title: glance.title,
+      lastMessageAt: glance.lastMessageAt ?? 0,
+      recipeScope: glance.recipeScope,
+      oneShot: glance.oneShot,
+    };
+  }
+  return listResumeCompletions({
+    sessions,
+    occupied: args.occupied,
+    prefix: args.prefix,
+  });
+}
+
 export class CompleteCommand extends KernelCommand {
   static paths = [["complete"]];
   static usage = Command.Usage({
@@ -65,13 +98,14 @@ export class CompleteCommand extends KernelCommand {
         syncTimeoutMs: COMPLETE_SYNC_MS,
         awarenessWaitMs: COMPLETE_AWARENESS_MS,
       });
-      const sessions: Record<string, { title: string; lastMessageAt: number }> = {};
-      for (const [id, glance] of Object.entries(handle.doc.root.sessions)) {
-        if (glance == null) continue;
-        sessions[id] = { title: glance.title, lastMessageAt: glance.lastMessageAt ?? 0 };
-      }
-      const rows = listResumeCompletions({
-        sessions,
+      const sessionRows = await readLaneSnapshot(
+        handle,
+        "recent_sessions",
+        { limit: COMPLETE_SESSION_LIMIT },
+        COMPLETE_SYNC_MS,
+      );
+      const rows = resumeCompletionsFromRows({
+        rows: sessionRows,
         occupied: occupiedSessionIds(handle.doc.awareness),
         prefix: this.query,
       });
@@ -108,7 +142,7 @@ _inhuman() {
     '--model[model id]:model:' \\
     '(--continue -c)'{--continue,-c}'[restore this tab last session]' \\
     '--restart-daemon[stop a live daemon before attach]' \\
-    '1:command:(start web login logout remote mcp daemon blobs install eval completion complete help)'
+    '1:command:(start web login logout remote mcp daemon blobs install uninstall eval completion complete help)'
 }
 compdef _inhuman inhuman
 `;
@@ -125,7 +159,7 @@ compdef _inhuman inhuman
     COMPREPLY=($(compgen -W "$ids" -- "$cur"))
     return
   fi
-  COMPREPLY=($(compgen -W "start web login logout remote mcp daemon blobs install eval completion complete help --resume --session --continue --connection --model --kernel --restart-daemon" -- "$cur"))
+  COMPREPLY=($(compgen -W "start web login logout remote mcp daemon blobs install uninstall eval completion complete help --resume --session --continue --connection --model --kernel --restart-daemon" -- "$cur"))
 }
 complete -F _inhuman inhuman
 `;
@@ -137,6 +171,6 @@ complete -c inhuman -l connection -r
 complete -c inhuman -l model -r
 complete -c inhuman -l kernel -r
 complete -c inhuman -l restart-daemon
-complete -c inhuman -n '__fish_use_subcommand' -a 'start web login logout remote mcp daemon blobs install eval completion complete help'
+complete -c inhuman -n '__fish_use_subcommand' -a 'start web login logout remote mcp daemon blobs install uninstall eval completion complete help'
 `;
 }

@@ -18,7 +18,7 @@ import {
   TurnPromptChunk,
 } from "@inhuman.tools/harness-model";
 import { mkdtemp } from "fs-extra";
-import { when } from "mobx";
+import { runInAction, when } from "mobx";
 import { describe, expect, it, onTestFinished } from "vitest";
 
 import { attachScriptedModel, modelOf, scriptedConnectionId } from "../../../testkit/scripted-model.js";
@@ -75,6 +75,19 @@ async function openSession(): Promise<SessionDaemon> {
   await kernel.ready;
   const project = new ProjectDaemon(kernel, workspace);
   await project.ready;
+  runInAction(() => {
+    kernel.catalog.packEntries = [
+      ...kernel.catalog.packEntries,
+      {
+        wireName: "echo",
+        description: "Test echo tool",
+        parameters: { type: "object", properties: {} },
+        class: "effect",
+        source: { kind: "pack", pluginName: "test-echo" },
+        representation: "tool",
+      },
+    ];
+  });
   const session = await project.session("s1");
   attachScriptedModel(kernel, session);
   onTestFinished(() => {
@@ -82,8 +95,7 @@ async function openSession(): Promise<SessionDaemon> {
     project[Symbol.dispose]();
     kernel[Symbol.dispose]();
   });
-  await session.handleRequest("kv/set", { key: "connection", value: scriptedConnectionId() });
-  await session.handleRequest("kv/set", { key: "model", value: "grok-4.6" });
+  await session.patchSettings({ connectionId: scriptedConnectionId(), model: "grok-4.6" });
   return session;
 }
 
@@ -356,7 +368,7 @@ describe("Turn interpret", () => {
     modelOf(session).reply({ calls: [responseCall("call_1", "echo")] });
     await when(() => hangTurn.work.some((chunk) => chunk instanceof ToolCallJob), { timeout: TIMEOUT });
     const hangEcho = hangTurn.work.find((chunk) => chunk instanceof ToolCallJob)!;
-    await session.handleRequest("turn/cancel", { turnId: hangTurn.uuid });
+    await session.cancelTurn(hangTurn.uuid);
     await when(() => hangTurn.reducerExited, { timeout: TIMEOUT });
     await new Promise((resolve) => setTimeout(resolve, 50));
     const hanging = {
@@ -384,7 +396,7 @@ describe("Turn interpret", () => {
     root.head = liveTurn;
     await when(() => completionsOf(liveTurn).length === 1, { timeout: TIMEOUT });
     const live = completionsOf(liveTurn)[0]!;
-    await session.handleRequest("turn/cancel", { turnId: liveTurn.uuid });
+    await session.cancelTurn(liveTurn.uuid);
     await when(() => liveTurn.reducerExited, { timeout: TIMEOUT });
     const liveFirst = {
       outcome: live.outcome,
@@ -408,7 +420,7 @@ describe("Turn interpret", () => {
     toolEcho.humanApprove = false;
     await when(() => completionsOf(toolTurn).length === 2, { timeout: TIMEOUT });
     const toolSecond = completionsOf(toolTurn)[1]!;
-    await session.handleRequest("turn/cancel", { turnId: toolTurn.uuid });
+    await session.cancelTurn(toolTurn.uuid);
     await when(() => toolTurn.reducerExited, { timeout: TIMEOUT });
     await new Promise((resolve) => setTimeout(resolve, 50));
     const livePostTool = {

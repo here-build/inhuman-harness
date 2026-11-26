@@ -1,6 +1,8 @@
+import type { SessionRow } from "@inhuman.tools/harness-contract";
 import { expect, it } from "vitest";
 
-import { formatResumeCompletion, listResumeCompletions } from "../resume-complete.js";
+import { resumeCompletionsFromGlances } from "../completion-command.js";
+import { formatResumeCompletion, listResumeCompletions, resumeCompletionsFromRows } from "../resume-complete.js";
 
 const sessions = {
   live: { title: "auth refactor", lastMessageAt: 30 },
@@ -44,4 +46,48 @@ it("lists resume rows, omits workers, filters, and formats", () => {
     filterTitle: ["fresh"],
     sanitized: "s1\ta b c · orphaned",
   });
+});
+
+it("forwards recipeScope and oneShot when projecting kernel glances (#16)", () => {
+  const rows = resumeCompletionsFromGlances({
+    glances: {
+      human: { title: "main chat", lastMessageAt: 50, recipeScope: "", oneShot: false },
+      worker: { title: "subagent", lastMessageAt: 90, recipeScope: "session", oneShot: false },
+      oneshot: { title: "quick eval", lastMessageAt: 80, recipeScope: "", oneShot: true },
+      missing: undefined,
+    },
+    occupied: new Set(["human"]),
+  });
+  expect(rows.map((row) => row.id)).toEqual(["human"]);
+});
+
+it("projects Electric recent_sessions rows and skips workers and archived sessions", () => {
+  const row = (over: Partial<SessionRow> & Pick<SessionRow, "sessionId">): SessionRow => ({
+    kernelId: "local",
+    projectId: "p1",
+    title: "",
+    workspacePath: "/p1",
+    mode: "agentic",
+    permissionMode: "manual",
+    running: false,
+    headTurnId: "",
+    parentSessionId: null,
+    parentCallId: null,
+    depth: 0,
+    revision: 1,
+    createdAtMs: 1,
+    lastActiveAtMs: 10,
+    archivedAtMs: null,
+    ...over,
+  });
+
+  const rows = resumeCompletionsFromRows({
+    rows: [
+      row({ sessionId: "conv-1", title: "main chat", lastActiveAtMs: 50 }),
+      row({ sessionId: "worker-1", title: "subagent", lastActiveAtMs: 90, parentSessionId: "conv-1" }),
+      row({ sessionId: "archived-1", title: "old", lastActiveAtMs: 80, archivedAtMs: 100 }),
+    ],
+    occupied: new Set(["conv-1"]),
+  });
+  expect(rows).toEqual([{ id: "conv-1", title: "main chat", lastMessageAt: 50, occupied: true }]);
 });

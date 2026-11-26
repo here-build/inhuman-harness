@@ -23,14 +23,16 @@ import {
   SessionSystemPrompt,
   SessionTurn,
 } from "@inhuman.tools/harness-model";
+import { createMachineRuntimePlugin, MACHINE_RUNTIME_PLUGIN_NAME } from "@inhuman.tools/plugin-machine-runtime";
 import { recallContext } from "@inhuman.tools/turn/tool-runtime";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
-import { asToolResult, SYSTEM_ENTRIES, ToolError, type ToolResult } from "@/builtin-tools";
-import { historyBehind, policyOfTurn, stampJobRetention, stampRetentionClock, turnRetentionJson } from "@/context";
-import { readConnectionSecrets } from "@/server/secrets";
-import { bindSessionCatalog, KernelToolCatalog } from "@/tool-catalog";
+import { catalogEntryFromTool } from "#harness/builtin-tools/catalog-entry.js";
+import { asToolResult, SYSTEM_ENTRIES, ToolError, type ToolResult } from "#harness/builtin-tools/index.js";
+import { historyBehind, policyOfTurn, stampJobRetention, stampRetentionClock, turnRetentionJson } from "#harness/context/index.js";
+import { readConnectionSecrets } from "#harness/server/secrets.js";
+import { bindSessionCatalog, KernelToolCatalog } from "#harness/tool-catalog/index.js";
 
 import { viewWire, type ChatMessage } from "../actor.js";
 import { usageLedger } from "../model-catalog.js";
@@ -121,7 +123,12 @@ describe.skipIf(connection === undefined || model === undefined)("live elision b
       const apiKey = readConnectionSecrets(kernel, connection).apiKey;
       const root = realpathSync(mkdtempSync(join(tmpdir(), "elision-behavior-")));
       const catalog = new KernelToolCatalog();
-      catalog.replacePack(SYSTEM_ENTRIES);
+      catalog.replacePack([
+        ...SYSTEM_ENTRIES,
+        ...createMachineRuntimePlugin().tools.map((tool) =>
+          catalogEntryFromTool(tool, { kind: "pack", pluginName: MACHINE_RUNTIME_PLUGIN_NAME }),
+        ),
+      ]);
       const doc = SessionDocument.create(`elision-${id}`, root);
       bindSessionCatalog(doc.root, catalog);
       const toolNames = new Set(["write_file", "read_file", "context_recall"]);

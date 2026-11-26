@@ -14,16 +14,23 @@ import {
   SuccessfulOutcome,
   SystemToolJob,
 } from "@inhuman.tools/harness-model";
-import { interpretSchemeRepl, type SchemeReplHost } from "@inhuman.tools/harness-scheme";
+import {
+  interpretSchemeRepl,
+  machineRuntimeSchemeCapability,
+  type SchemeReplHost,
+} from "@inhuman.tools/harness-scheme";
+import { programSourceLoader } from "@inhuman.tools/scheme-program/fs";
 import { DoorSession } from "@inhuman.tools/substrate/doors";
 import type { ToolCall } from "@inhuman.tools/tool-call-normalize";
 import { reaction } from "mobx";
 import { describe, expect, it } from "vitest";
 
-import { KernelToolCatalog } from "../../toolkit/tool-table.js";
+import { localToolCatalog } from "../../__tests__/helpers/local-plugins.js";
 
 const TIMEOUT = 20_000;
-const COMPILER = fileURLToPath(new URL("../../../../../../skill-to-program/skill-to-program.scm", import.meta.url));
+const COMPILER = fileURLToPath(
+  new URL("../../../../../../extras/skill-to-program/skill-to-program.scm", import.meta.url),
+);
 const MARKDOWN = "# Reverse\n\nReverse the input text.\n";
 const SKILL_PATH = "skills/reverse/SKILL.md";
 
@@ -207,8 +214,10 @@ async function runAsks(
 
 function host(extra: Partial<SchemeReplHost> = {}): SchemeReplHost {
   return {
-    catalog: new KernelToolCatalog(),
+    catalog: localToolCatalog(),
     root: "/tmp",
+    loadSource: programSourceLoader,
+    extraCapabilities: [machineRuntimeSchemeCapability],
     doors: new DoorSession(),
     admit: () => {
       throw new Error("must not admit");

@@ -1,3 +1,4 @@
+import type { FlowStep } from "@inhuman.tools/rpc-core/flow";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { hitCallback, parkedUrl } from "../../auth/__tests__/browser.js";
@@ -13,8 +14,8 @@ afterEach(() => {
 describe("OpenRouter PKCE auth", () => {
   it("adopt parks S256 with the daemon callback, pastes sk-, and exchanges a code", async () => {
     let parked: URL | undefined;
-    const pasted = await OpenRouterDriverConnection.adopt({ name: "OpenRouter" }, async (_kind, body) => {
-      parked = parkedUrl(body);
+    const pasted = await OpenRouterDriverConnection.adopt({ name: "OpenRouter" }, async (step) => {
+      parked = parkedUrl(step);
       return { kind: "text", input: "sk-or-pasted" };
     });
     if (parked === undefined) throw new Error("adopt parked no url");
@@ -60,11 +61,11 @@ describe("OpenRouter PKCE auth", () => {
       });
     }) as typeof fetch;
 
-    const exchanged = await OpenRouterDriverConnection.adopt({}, async (_kind, body) => {
-      expect(body).toContain("Authorize OpenRouter in the browser");
-      expect(body).toContain("https://openrouter.ai/auth?");
+    const exchanged = await OpenRouterDriverConnection.adopt({}, async (step) => {
+      expect(step.description).toContain("Authorize OpenRouter in the browser");
+      expect(step.kind === "open-url" ? step.url : "").toContain("https://openrouter.ai/auth?");
       // The browser lands on the daemon's callback, then the client answers `opened`.
-      return hitCallback(body, { code: "or-auth-code" }, originalFetch);
+      return hitCallback(step, { code: "or-auth-code" }, originalFetch);
     });
     expect(exchanged.secrets.apiKey).toBe("sk-or-exchanged");
     expect(exchanged.settings.baseUrl).toBe("https://openrouter.ai/api/v1");
@@ -80,8 +81,40 @@ describe("OpenRouter PKCE auth", () => {
     }) as typeof fetch;
     await expect(
       OpenRouterDriverConnection.adopt({}, async () => ({
+        kind: "text",
         input: "or-auth-code",
       })),
     ).rejects.toThrow(/openrouter key exchange/i);
+  });
+
+  it("prompts for API key or reuses preset secret without loopback when allowLoopback is false (#05)", async () => {
+    const preset = await OpenRouterDriverConnection.adopt(
+      { allowLoopback: false, secrets: { apiKey: "sk-or-preset" } },
+      async () => {
+        throw new Error("should not park UI when secret preset");
+      },
+    );
+    expect(preset).toEqual({
+      name: "OpenRouter",
+      settings: { baseUrl: "https://openrouter.ai/api/v1" },
+      secrets: { apiKey: "sk-or-preset" },
+    });
+
+    const prompted: FlowStep[] = [];
+    const keyed = await OpenRouterDriverConnection.adopt({ allowLoopback: false }, async (step) => {
+      prompted.push(step);
+      return { kind: "text", input: "sk-or-manual" };
+    });
+    expect(prompted).toHaveLength(1);
+    expect(prompted[0]).toMatchObject({ kind: "input", title: "OpenRouter API key", secret: true });
+    expect(keyed).toEqual({
+      name: "OpenRouter",
+      settings: { baseUrl: "https://openrouter.ai/api/v1" },
+      secrets: { apiKey: "sk-or-manual" },
+    });
+
+    await expect(
+      OpenRouterDriverConnection.adopt({ allowLoopback: false }, async () => ({ kind: "text", input: "   " })),
+    ).rejects.toThrow(/OpenRouter needs an API key/);
   });
 });

@@ -13,7 +13,32 @@ import {
 } from "@inhuman.tools/harness-model";
 import type { BoundTool } from "@inhuman.tools/substrate/bound-tool";
 import { orderedFields, type ToolJsonSchema } from "@inhuman.tools/substrate/tool-schema";
-import type { KernelToolCatalog } from "@inhuman.tools/turn/catalog";
+import { isToolAllowedInReadonly, type KernelToolCatalog } from "@inhuman.tools/turn/catalog";
+
+const POSITIONAL_HOST_SLUGS = new Set(["toolkit", "shell", "machine-runtime", "web-search"]);
+const BUILTIN_POSITIONAL_TOOLS = new Set([
+  "read_file",
+  "list_dir",
+  "grep",
+  "glob",
+  "fff_search",
+  "write_file",
+  "edit_file",
+  "shell",
+  "web_search",
+  "web_extract",
+]);
+
+function kwargsSignature(
+  name: string,
+  params: readonly { readonly name: string; readonly optional: boolean; readonly typeToken: string }[],
+): string {
+  const args = params.map(({ name: paramName, optional, typeToken }) => {
+    const pair = typeToken === "any" ? `:${paramName}` : `:${paramName} ${typeToken}`;
+    return optional ? `[${pair}]` : pair;
+  });
+  return args.length === 0 ? `(${name})` : `(${name} ${args.join(" ")})`;
+}
 
 export function boundToolsOf(
   catalog: KernelToolCatalog,
@@ -22,12 +47,7 @@ export function boundToolsOf(
   const tools = new Map<string, BoundTool>();
   for (const entry of catalog.catalogEntries()) {
     if (entry.representation === "tool") continue;
-    if (
-      desk?.readonly === true &&
-      (entry.wireName === "write_file" ||
-        entry.wireName === "edit_file" ||
-        (entry.source.kind === "connection" && entry.class === "write"))
-    ) {
+    if (desk?.readonly === true && !isToolAllowedInReadonly(entry.wireName, entry)) {
       continue;
     }
     const schema =
@@ -55,7 +75,10 @@ export function boundToolsOf(
         });
         let signatureText: string;
         if (entry.source.kind === "connection") {
-          signatureText = `(mcp/call '${slug} '${tool} args)`;
+          signatureText =
+            entry.wireName === entry.source.serverToolName
+              ? kwargsSignature(tool, params)
+              : `(mcp/call '${slug} '${tool} args)`;
         } else
           switch (entry.wireName) {
             case AGENT_VOID: {
@@ -95,14 +118,18 @@ export function boundToolsOf(
               break;
             }
             default: {
-              const required = fields.filter((field) => !field.optional).map((field) => field.name);
-              const optional = fields.filter((field) => field.optional).map((field) => field.name);
-              // glob / fff_search take a trailing dict (optional positional).
-              // Closed toolkit verbs take `:name` kwargs after the positionals.
-              const dictOpts = entry.wireName === "glob" || entry.wireName === "fff_search";
-              const kw = dictOpts ? (optional.length > 0 ? ["…opts"] : []) : optional.map((name) => `:${name}`);
-              const tail = [...required, ...kw].join(" ");
-              signatureText = tail === "" ? `(${entry.wireName})` : `(${entry.wireName} ${tail})`;
+              if (BUILTIN_POSITIONAL_TOOLS.has(entry.wireName) && POSITIONAL_HOST_SLUGS.has(entry.source.pluginName)) {
+                const required = fields.filter((field) => !field.optional).map((field) => field.name);
+                const optional = fields.filter((field) => field.optional).map((field) => field.name);
+                // glob / fff_search take a trailing dict (optional positional).
+                // Closed toolkit verbs take `:name` kwargs after the positionals.
+                const dictOpts = entry.wireName === "glob" || entry.wireName === "fff_search";
+                const kw = dictOpts ? (optional.length > 0 ? ["…opts"] : []) : optional.map((name) => `:${name}`);
+                const tail = [...required, ...kw].join(" ");
+                signatureText = tail === "" ? `(${entry.wireName})` : `(${entry.wireName} ${tail})`;
+              } else {
+                signatureText = kwargsSignature(entry.wireName, params);
+              }
             }
           }
         return { params, signatureText };

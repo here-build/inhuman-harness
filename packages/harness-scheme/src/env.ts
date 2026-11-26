@@ -47,12 +47,13 @@ import {
   toJS,
 } from "@here.build/arrival";
 import { schemaCapability } from "@here.build/arrival/capabilities/schema";
-import { ANil, AString } from "@here.build/arrival/reflect-internals";
+import { ANil, AString, ASymbol } from "@here.build/arrival/reflect-internals";
 import { tagToJsonSchema } from "@here.build/arrival/schema-tag";
 import { type Loader, arrivalLoaderCapability } from "@here.build/arrival-modules";
 import { arrivalYamlCapability } from "@here.build/arrival-modules/yaml";
 import { toSExprString } from "@here.build/arrival-serializer";
 import { promptProgramCapability, type PromptComplete } from "@inhuman.tools/env-capability-module-prompt";
+import { invariant } from "@inhuman.tools/error-with-invariant";
 import {
   AGENT_ASK,
   AGENT_MESSAGE,
@@ -95,7 +96,6 @@ import { DoorSession, internalCallBudgetDoor, unknownToolDoor } from "@inhuman.t
 import type { ToolCall } from "@inhuman.tools/tool-call-normalize";
 import type { KernelToolCatalog } from "@inhuman.tools/turn/catalog";
 import { runInAction, when } from "mobx";
-import invariant from "tiny-invariant";
 import { z } from "zod";
 
 import { boundToolsOf } from "./bound-tools.js";
@@ -103,8 +103,7 @@ import { stampFilePath } from "./file-path.js";
 import { isKeyword, keywordsOf, type KeywordShape, splitKeywords } from "./keywords.js";
 import { DEFAULT_SCHEME_REPL_LIMITS } from "./limits.js";
 
-/** Wire name. Do not import the builtin roster just for this token. */
-const SHELL_TOOL_NAME = "shell";
+/** Wire names intentionally omitted from static imports so `harness-scheme` stays decoupled from plugin packages. */
 const CONTEXT_RECALL_TOOL_NAME = "context_recall";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -143,6 +142,7 @@ export type SchemeReplHost = {
   readonly complete?: PromptComplete;
   readonly connectionId?: string;
   readonly completionModel?: string;
+  readonly extraCapabilities?: readonly EnvCapability[];
 };
 
 /** Per-tick. Verbs read it when they run; it is not baked into the capability. */
@@ -232,10 +232,6 @@ function argsOf(record: Record<string, unknown>): Record<string, unknown> {
   return out;
 }
 
-function jsRecord(record: Record<string, unknown> | undefined): Record<string, unknown> {
-  return record === undefined ? {} : argsOf(record);
-}
-
 /** Open MCP keys cannot use a record `inputRest` — Arrival drops unknown kwargs.
  *  Native contour also does not fold `:k v` (no membrane decode). Both peel
  *  `sz.dynamic` rest / leftover args as a trailing dict or even `:k v` pairs. */
@@ -247,11 +243,19 @@ function restKwargs(rest: readonly unknown[], verb: string): Record<string, unkn
     throw new Error(`${verb}: last argument must be a dict or :key value pairs`);
   }
   if (rest.length % 2 !== 0) {
-    throw new Error(`${verb}: dangling keyword`);
+    throw new Error(`${verb}: dangling keyword ${String(rest.at(-1))}`);
   }
   const out: Record<string, unknown> = {};
   for (let i = 0; i < rest.length; i += 2) {
-    out[String(rest[i]).replace(/^:/, "")] = toJsValue(rest[i + 1]);
+    const rawKey = rest[i];
+    if (!isKeyword(rawKey)) {
+      throw new Error(`${verb}: expected a keyword, got ${String(rawKey)}`);
+    }
+    const key = String(rawKey).slice(1);
+    if (Object.hasOwn(out, key)) {
+      throw new Error(`${verb}: keyword :${key} given twice`);
+    }
+    out[key] = toJsValue(rest[i + 1]);
   }
   return out;
 }
@@ -515,6 +519,55 @@ function resolveToolName(
   );
 }
 
+function resolveDescribeTarget(
+  host: SchemeReplHost,
+  tools: ReadonlyMap<string, BoundTool>,
+  first: string,
+  rest: readonly unknown[],
+): string {
+  if (rest.length > 1) {
+    throw new Error("tool/describe: expected (tool/describe 'name) or (tool/describe 'connection 'tool)");
+  }
+  if (rest.length === 1) {
+    const second = rest[0];
+    if (isKeyword(second)) {
+      throw new Error("tool/describe: expected (tool/describe 'name) or (tool/describe 'connection 'tool)");
+    }
+    const toolName = second instanceof ASymbol ? String(second) : isStringLike(second) ? stringOf(second) : "";
+    if (toolName.trim() === "") {
+      throw new Error("tool/describe: tool name must be a symbol or string");
+    }
+    return resolveToolName(host, tools, first, toolName);
+  }
+  if (tools.has(first)) return first;
+  const slash = first.indexOf("/");
+  if (slash > 0 && slash < first.length - 1) {
+    return resolveToolName(host, tools, first.slice(0, slash), first.slice(slash + 1));
+  }
+  throw new Error(host.doors.render(unknownToolDoor(first, [...tools.keys()], tools, SCHEME_REPL_NAMING), first));
+}
+
+function describeToolJson(
+  host: SchemeReplHost,
+  tools: ReadonlyMap<string, BoundTool>,
+  first: string,
+  rest: readonly unknown[],
+): string {
+  const wireName = resolveDescribeTarget(host, tools, first, rest);
+  const bound = tools.get(wireName);
+  invariant(bound !== undefined, `tool/describe: missing bound tool ${wireName}`);
+  const entry = host.catalog?.catalogEntry(wireName);
+  return JSON.stringify({
+    name: wireName,
+    ...(entry?.source.kind === "connection"
+      ? { connection: entry.source.connectionKey, tool: entry.source.serverToolName }
+      : {}),
+    ...(entry?.description === undefined ? {} : { description: entry.description }),
+    signature: bound.signature().signatureText,
+    parameters: bound.schema ?? entry?.parameters ?? { type: "object", properties: {} },
+  });
+}
+
 async function callTool(
   job: ProgrammaticJob,
   host: SchemeReplHost,
@@ -749,23 +802,6 @@ export const schemeReplCapability = EnvCapability.define("harness/scheme-repl", 
       length: sz.integer.optional(),
     };
     return {
-      read_file: symbol.native`read_file: read a UTF-8 text file under the project root`(
-        {
-          input: [sz.string],
-          inputRest: { offset: sz.integer.optional(), limit: sz.integer.optional() },
-          output: [sz.string],
-          provenance: "source",
-          requiresConfig: ["host"],
-        },
-        async function (path, ...rest: unknown[]) {
-          invariant(path !== undefined, "read_file: path is required");
-          const pathText = stringOf(path);
-          // native contour does not fold record rest into a kwargs object.
-          const raw = await call(this, "read_file", argsOf({ path: pathText, ...restKwargs(rest, "read_file") }));
-          return stampFilePath(new AString(typeof raw === "string" ? raw : String(raw ?? "")), pathText);
-        },
-      ),
-
       [UPDATE_METADATA_TOOL_NAME]:
         symbol.rosetta`update_metadata: record this turn's session-list title and an optional description`(
           {
@@ -794,139 +830,6 @@ export const schemeReplCapability = EnvCapability.define("harness/scheme-repl", 
           },
         ),
 
-      list_dir: symbol.rosetta`list_dir: list a directory under the project root`(
-        {
-          input: [sz.string],
-          inputRest: sz.dynamic,
-          output: [sz.list(sz.string)],
-          provenance: "source",
-          requiresConfig: ["host"],
-        },
-        function (path, ...rest: unknown[]) {
-          const { depth } = keywordsOf("list_dir", rest, { depth: sz.integer.optional() });
-          return call(this, "list_dir", argsOf({ path, depth })) as Promise<string[]>;
-        },
-      ),
-
-      grep: symbol.rosetta`grep: search file contents under the project root`(
-        {
-          input: [sz.string],
-          inputRest: sz.dynamic,
-          output: [sz.list(sz.string)],
-          provenance: "source",
-          requiresConfig: ["host"],
-        },
-        function (pattern, ...rest: unknown[]) {
-          const kwargs = keywordsOf("grep", rest, {
-            path: sz.string.optional(),
-            glob: sz.string.optional(),
-            mode: sz.string.optional(),
-            limit: sz.integer.optional(),
-            before: sz.integer.optional(),
-            after: sz.integer.optional(),
-          });
-          return call(this, "grep", argsOf({ pattern, ...kwargs })) as Promise<string[]>;
-        },
-      ),
-
-      glob: symbol.rosetta`glob: find paths under the project root matching a glob`(
-        {
-          input: [
-            sz.string,
-            sz.dict({ cwd: sz.string.optional(), path: sz.string.optional(), limit: sz.integer.optional() }).optional(),
-          ],
-          output: [sz.list(sz.string)],
-          provenance: "source",
-          requiresConfig: ["host"],
-        },
-        function (pattern, opts) {
-          return call(this, "glob", argsOf({ pattern, ...opts })) as Promise<string[]>;
-        },
-      ),
-
-      fff_search: symbol.alias`glob`,
-
-      write_file: symbol.rosetta`write_file: create a file, or replace one with overwriteExisting`(
-        {
-          input: [sz.string, sz.string],
-          inputRest: sz.dynamic,
-          output: [sz.string],
-          provenance: "source",
-          queries: (path: string) => fsPath(path),
-          effects: (path: string) => fsPath(path),
-          requiresConfig: ["host", "writable"],
-        },
-        function (path, content, ...rest: unknown[]) {
-          const { overwriteExisting } = keywordsOf("write_file", rest, {
-            overwriteExisting: sz.boolean.optional(),
-          });
-          return call(this, "write_file", argsOf({ path, content, overwriteExisting })) as Promise<string>;
-        },
-      ),
-
-      edit_file: symbol.rosetta`edit_file: replace an exact stretch of text in a file`(
-        {
-          input: [sz.string, sz.string, sz.string],
-          inputRest: sz.dynamic,
-          output: [sz.string],
-          provenance: "source",
-          queries: (path: string) => fsPath(path),
-          effects: (path: string) => fsPath(path),
-          requiresConfig: ["host", "writable"],
-        },
-        function (path, old_string, new_string, ...rest: unknown[]) {
-          const { replace_all } = keywordsOf("edit_file", rest, { replace_all: sz.boolean.optional() });
-          return call(this, "edit_file", argsOf({ path, old_string, new_string, replace_all })) as Promise<string>;
-        },
-      ),
-
-      [SHELL_TOOL_NAME]: symbol.rosetta`shell: run a command in the project workspace`(
-        {
-          input: [sz.string],
-          inputRest: sz.dynamic,
-          output: [sz.box],
-          provenance: "source",
-          queries: (_command: string, ...rest: unknown[]) => [["shell", shellCwd(rest)]],
-          effects: (_command: string, ...rest: unknown[]) => [["shell", shellCwd(rest)]],
-          requiresConfig: ["host"],
-        },
-        function (command, ...rest: unknown[]) {
-          const kwargs = keywordsOf(SHELL_TOOL_NAME, rest, {
-            cwd: sz.string.optional(),
-            timeoutMs: sz.integer.optional(),
-          });
-          return call(this, SHELL_TOOL_NAME, argsOf({ command, ...kwargs })) as Promise<object>;
-        },
-      ),
-
-      [WEB_SEARCH_TOOL_NAME]: symbol.rosetta`web_search: search the public web`(
-        {
-          input: [sz.string],
-          inputRest: sz.dynamic,
-          output: [sz.dynamic],
-          provenance: "source",
-          requiresConfig: ["host"],
-        },
-        function (query, ...rest: unknown[]) {
-          const { numResults } = keywordsOf(WEB_SEARCH_TOOL_NAME, rest, { numResults: sz.integer.optional() });
-          return call(this, WEB_SEARCH_TOOL_NAME, argsOf({ query, numResults }));
-        },
-      ),
-
-      [WEB_EXTRACT_TOOL_NAME]: symbol.rosetta`web_extract: fetch a public URL as markdown`(
-        {
-          input: [sz.string],
-          inputRest: sz.dynamic,
-          output: [sz.dynamic],
-          provenance: "source",
-          requiresConfig: ["host"],
-        },
-        function (url, ...rest: unknown[]) {
-          const { charLimit } = keywordsOf(WEB_EXTRACT_TOOL_NAME, rest, { charLimit: sz.integer.optional() });
-          return call(this, WEB_EXTRACT_TOOL_NAME, argsOf({ url, charLimit }));
-        },
-      ),
-
       "mcp/call": symbol.rosetta`mcp/call: invoke a live MCP tool; connection and tool are data`(
         {
           input: [sz.foldName, sz.foldName],
@@ -942,6 +845,36 @@ export const schemeReplCapability = EnvCapability.define("harness/scheme-repl", 
           return call(this, resolveToolName(host, tools, connection, tool), args, "mcp/call");
         },
       ),
+
+      "tool/describe":
+        symbol.rosetta`tool/describe: read a bound tool's description and JSON parameter schema without calling it`(
+          {
+            input: [sz.foldName],
+            inputRest: sz.dynamic,
+            output: [sz.string],
+            provenance: "source",
+            requiresConfig: ["host"],
+          },
+          function (name: string, ...rest: unknown[]) {
+            const { job, host, tools } = replBag(this);
+            const emission = this.runCtx.emission;
+            if (job.trackMatch && emission != null) {
+              const path = claimCrossing(emission, crossingWindow(this));
+              const recorded = job.world[path];
+              if (recorded !== undefined) return recorded;
+              if (host.replayOnly === true || isReplaying(emission)) {
+                throw new Error("replay: tool/describe was not recorded");
+              }
+              const described = describeToolJson(host, tools, stringOf(name), rest);
+              runInAction(() => (job.world[path] = described));
+              return described;
+            }
+            if (host.replayOnly === true) {
+              throw new Error("replay: tool/describe was not recorded");
+            }
+            return describeToolJson(host, tools, stringOf(name), rest);
+          },
+        ),
 
       "bot/send": symbol.rosetta`bot/send: wait for a standing bot to respond or finish without a response`(
         {
@@ -1185,13 +1118,227 @@ export const schemeReplCapability = EnvCapability.define("harness/scheme-repl", 
   },
 });
 
-function extraToolNames(tools: ReadonlyMap<string, BoundTool>): string[] {
-  const skip = new Set<string>([UPDATE_METADATA_TOOL_NAME, CONTEXT_RECALL_TOOL_NAME]);
+export const machineRuntimeSchemeCapability = EnvCapability.define("harness/machine-runtime", {
+  configuration: replConfiguration,
+  symbols: (symbol, sz) => ({
+    read_file: symbol.native`read_file: read a UTF-8 text file under the project root`(
+      {
+        input: [sz.string],
+        inputRest: { offset: sz.integer.optional(), limit: sz.integer.optional() },
+        output: [sz.string],
+        provenance: "source",
+        requiresConfig: ["host"],
+      },
+      async function (path, ...rest: unknown[]) {
+        invariant(path !== undefined, "read_file: path is required");
+        const pathText = stringOf(path);
+        const raw = await call(this, "read_file", argsOf({ path: pathText, ...restKwargs(rest, "read_file") }));
+        return stampFilePath(new AString(typeof raw === "string" ? raw : String(raw ?? "")), pathText);
+      },
+    ),
+
+    list_dir: symbol.rosetta`list_dir: list a directory under the project root`(
+      {
+        input: [sz.string],
+        inputRest: sz.dynamic,
+        output: [sz.list(sz.string)],
+        provenance: "source",
+        requiresConfig: ["host"],
+      },
+      function (path, ...rest: unknown[]) {
+        const { depth } = keywordsOf("list_dir", rest, { depth: sz.integer.optional() });
+        return call(this, "list_dir", argsOf({ path, depth })) as Promise<string[]>;
+      },
+    ),
+
+    grep: symbol.rosetta`grep: search file contents under the project root`(
+      {
+        input: [sz.string],
+        inputRest: sz.dynamic,
+        output: [sz.list(sz.string)],
+        provenance: "source",
+        requiresConfig: ["host"],
+      },
+      function (pattern, ...rest: unknown[]) {
+        const kwargs = keywordsOf("grep", rest, {
+          path: sz.string.optional(),
+          glob: sz.string.optional(),
+          mode: sz.string.optional(),
+          limit: sz.integer.optional(),
+          before: sz.integer.optional(),
+          after: sz.integer.optional(),
+        });
+        return call(this, "grep", argsOf({ pattern, ...kwargs })) as Promise<string[]>;
+      },
+    ),
+
+    glob: symbol.rosetta`glob: find paths under the project root matching a glob`(
+      {
+        input: [
+          sz.string,
+          sz.dict({ cwd: sz.string.optional(), path: sz.string.optional(), limit: sz.integer.optional() }).optional(),
+        ],
+        output: [sz.list(sz.string)],
+        provenance: "source",
+        requiresConfig: ["host"],
+      },
+      function (pattern, opts) {
+        return call(this, "glob", argsOf({ pattern, ...opts })) as Promise<string[]>;
+      },
+    ),
+
+    fff_search: symbol.rosetta`fff_search: find files under the project root by name or intent`(
+      {
+        input: [
+          sz.string,
+          sz.dict({ cwd: sz.string.optional(), path: sz.string.optional(), limit: sz.integer.optional() }).optional(),
+        ],
+        output: [sz.list(sz.string)],
+        provenance: "source",
+        requiresConfig: ["host"],
+      },
+      function (query, opts) {
+        return call(this, "fff_search", argsOf({ query, ...opts })) as Promise<string[]>;
+      },
+    ),
+
+    write_file: symbol.rosetta`write_file: create a file, or replace one with overwriteExisting`(
+      {
+        input: [sz.string, sz.string],
+        inputRest: sz.dynamic,
+        output: [sz.string],
+        provenance: "source",
+        queries: (path: string) => fsPath(path),
+        effects: (path: string) => fsPath(path),
+        requiresConfig: ["host", "writable"],
+      },
+      function (path, content, ...rest: unknown[]) {
+        const { overwriteExisting } = keywordsOf("write_file", rest, {
+          overwriteExisting: sz.boolean.optional(),
+        });
+        return call(this, "write_file", argsOf({ path, content, overwriteExisting })) as Promise<string>;
+      },
+    ),
+
+    edit_file: symbol.rosetta`edit_file: replace an exact stretch of text in a file`(
+      {
+        input: [sz.string, sz.string, sz.string],
+        inputRest: sz.dynamic,
+        output: [sz.string],
+        provenance: "source",
+        queries: (path: string) => fsPath(path),
+        effects: (path: string) => fsPath(path),
+        requiresConfig: ["host", "writable"],
+      },
+      function (path, old_string, new_string, ...rest: unknown[]) {
+        const { replace_all } = keywordsOf("edit_file", rest, { replace_all: sz.boolean.optional() });
+        return call(this, "edit_file", argsOf({ path, old_string, new_string, replace_all })) as Promise<string>;
+      },
+    ),
+
+    shell: symbol.rosetta`shell: run a command in the project workspace`(
+      {
+        input: [sz.string],
+        inputRest: sz.dynamic,
+        output: [sz.box],
+        provenance: "source",
+        queries: (_command: string, ...rest: unknown[]) => [["shell", shellCwd(rest)]],
+        effects: (_command: string, ...rest: unknown[]) => [["shell", shellCwd(rest)]],
+        requiresConfig: ["host"],
+      },
+      function (command, ...rest: unknown[]) {
+        const kwargs = keywordsOf("shell", rest, {
+          cwd: sz.string.optional(),
+          timeoutMs: sz.integer.optional(),
+        });
+        return call(this, "shell", argsOf({ command, ...kwargs })) as Promise<object>;
+      },
+    ),
+  }),
+});
+
+export const webToolsSchemeCapability = EnvCapability.define("harness/web-tools", {
+  configuration: replConfiguration,
+  symbols: (symbol, sz) => ({
+    [WEB_SEARCH_TOOL_NAME]: symbol.rosetta`web_search: search the public web`(
+      {
+        input: [sz.string],
+        inputRest: sz.dynamic,
+        output: [sz.dynamic],
+        provenance: "source",
+        requiresConfig: ["host"],
+      },
+      function (query, ...rest: unknown[]) {
+        const { numResults } = keywordsOf(WEB_SEARCH_TOOL_NAME, rest, { numResults: sz.integer.optional() });
+        return call(this, WEB_SEARCH_TOOL_NAME, argsOf({ query, numResults }));
+      },
+    ),
+
+    [WEB_EXTRACT_TOOL_NAME]: symbol.rosetta`web_extract: fetch a public URL as markdown`(
+      {
+        input: [sz.string],
+        inputRest: sz.dynamic,
+        output: [sz.dynamic],
+        provenance: "source",
+        requiresConfig: ["host"],
+      },
+      function (url, ...rest: unknown[]) {
+        const { charLimit } = keywordsOf(WEB_EXTRACT_TOOL_NAME, rest, { charLimit: sz.integer.optional() });
+        return call(this, WEB_EXTRACT_TOOL_NAME, argsOf({ url, charLimit }));
+      },
+    ),
+  }),
+});
+
+const CORE_RESERVED_SCHEME_NAMES = [
+  SCHEME_REPL_TOOL_NAME,
+  SCHEME_WATCH_TOOL_NAME,
+  UPDATE_METADATA_TOOL_NAME,
+  CONTEXT_RECALL_TOOL_NAME,
+  "context_need",
+  "load",
+  "require",
+  "define",
+  "lambda",
+  "let",
+  "let*",
+  "letrec",
+  "begin",
+  "if",
+  "cond",
+  "and",
+  "or",
+  "set!",
+  "quote",
+  "quasiquote",
+  "list",
+  "map",
+  "dict",
+] as const;
+
+function buildReservedToolNames(): ReadonlySet<string> {
+  const reserved = new Set<string>(CORE_RESERVED_SCHEME_NAMES);
   const own = schemeReplCapability.spec.symbols;
-  if (own != null && typeof own !== "function") for (const name of Object.keys(own)) skip.add(name);
+  if (own != null && typeof own !== "function") {
+    for (const name of Object.keys(own)) reserved.add(name);
+  }
   const schemaSymbols = schemaCapability.spec.symbols;
   if (schemaSymbols != null && typeof schemaSymbols !== "function") {
-    for (const name of Object.keys(schemaSymbols)) skip.add(name);
+    for (const name of Object.keys(schemaSymbols)) reserved.add(name);
+  }
+  return reserved;
+}
+
+/** Names owned by the Scheme REPL host/language that a bare MCP tool must never shadow. */
+export const SCHEME_RESERVED_TOOL_NAMES: ReadonlySet<string> = buildReservedToolNames();
+
+function extraToolNames(tools: ReadonlyMap<string, BoundTool>, extraCapabilities?: readonly EnvCapability[]): string[] {
+  const skip = new Set<string>([UPDATE_METADATA_TOOL_NAME, CONTEXT_RECALL_TOOL_NAME]);
+  for (const cap of [schemeReplCapability, schemaCapability, ...(extraCapabilities ?? [])]) {
+    const symbols = cap.spec.symbols;
+    if (symbols != null && typeof symbols !== "function") {
+      for (const name of Object.keys(symbols)) skip.add(name);
+    }
   }
   const names: string[] = [];
   for (const name of tools.keys()) if (!skip.has(name)) names.push(name);
@@ -1205,25 +1352,28 @@ function deskTools(host: SchemeReplHost): ReadonlyMap<string, BoundTool> {
   return boundToolsOf(catalog, { readonly: host.readonly === true });
 }
 
-/** Pack tools bind as their own symbols for this eval. MCP stays on mcp/call. */
-function packToolCapability(tools: ReadonlyMap<string, BoundTool>): EnvCapability | undefined {
-  const names = extraToolNames(tools);
+/** Pack tools and opted-in bare MCP tools bind as their own symbols taking `:k v` kwargs or a trailing dict. */
+function packToolCapability(
+  tools: ReadonlyMap<string, BoundTool>,
+  extraCapabilities?: readonly EnvCapability[],
+): EnvCapability | undefined {
+  const names = extraToolNames(tools, extraCapabilities);
   if (names.length === 0) return undefined;
   return EnvCapability.define("harness/scheme-repl-pack", {
     configuration: replConfiguration,
     symbols: (symbol, sz) => {
-      const jsonDict = sz.dictRecord(sz.foldName, sz.dynamic).optional();
       const verbs: Record<string, SymbolDeclaration> = {};
       for (const name of names) {
-        verbs[name] = symbol.rosetta`${name}: pack tool`(
+        verbs[name] = symbol.rosetta`${name}: catalog tool`(
           {
-            input: [jsonDict],
+            input: [],
+            inputRest: sz.dynamic,
             output: [sz.dynamic],
             provenance: "source",
             requiresConfig: ["host"],
           },
-          function (args?: Record<string, unknown>) {
-            return call(this, name, jsRecord(args));
+          function (...rest: unknown[]) {
+            return call(this, name, restKwargs(rest, name));
           },
         );
       }
@@ -1241,9 +1391,9 @@ function vocabulary(
   readonly config: object;
 } {
   const tools = deskTools(host);
-  const pack = packToolCapability(tools);
+  const pack = packToolCapability(tools, host.extraCapabilities);
   if (host.replayOnly !== true) {
-    const names = extraToolNames(tools);
+    const names = extraToolNames(tools, host.extraCapabilities);
     runInAction(() => {
       job.trackMatch = true;
       for (const name of names) job.boundTools[name] = "";
@@ -1252,14 +1402,16 @@ function vocabulary(
   const loader =
     moduleRoot == null
       ? undefined
-      : host.replayOnly === true || host.loadSource == null
+      : host.replayOnly === true
         ? recordedModuleLoader(job)
-        : host.loadSource(moduleRoot, job);
+        : host.loadSource?.(moduleRoot, job);
+  const extraCaps = [...new Set(host.extraCapabilities)].filter((cap) => cap !== schemeReplCapability && cap !== pack);
   return {
     capabilities: [
       schemeReplCapability,
       ...(pack == null ? [] : [pack]),
-      ...(moduleRoot == null ? [] : [arrivalYamlCapability, promptProgramCapability, schemeLoadAliasCapability]),
+      ...(loader == null ? [] : [arrivalYamlCapability, promptProgramCapability, schemeLoadAliasCapability]),
+      ...extraCaps,
     ],
     config: {
       ...(host.readonly === true ? {} : { writable: true }),

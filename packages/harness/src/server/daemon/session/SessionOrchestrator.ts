@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 
 import { EvalTrace } from "@here.build/arrival/provenance";
+import { invariant } from "@inhuman.tools/error-with-invariant";
 import { type DriverSpec, Job, walkWork, WorkExpectation } from "@inhuman.tools/expectations";
 import { ConnectionMiss, type DriverConnectionClass, type ExpectationDriver } from "@inhuman.tools/expectations/driver";
 import { dropConnection, Orchestrator } from "@inhuman.tools/expectations/executor";
@@ -52,7 +53,7 @@ import {
   type CompleteResult,
   connectionSupports,
 } from "@inhuman.tools/harness-provider-sdk";
-import { interpretSchemeRepl, liveModelsOf } from "@inhuman.tools/harness-scheme";
+import { interpretSchemeRepl, liveModelsOf, workspaceModuleLoader } from "@inhuman.tools/harness-scheme";
 import { type ToolCall } from "@inhuman.tools/tool-call-normalize";
 import {
   closeTurn,
@@ -63,29 +64,28 @@ import {
   shouldSkipTurnCancel,
   type TurnEnding,
 } from "@inhuman.tools/turn/agent-calls";
-import { createTurnResolvers, SessionOwnershipError } from "@inhuman.tools/turn/runtime";
-import { resolveOwnedWorker } from "@inhuman.tools/turn/tool-runtime";
+import { createTurnResolvers, SessionOwnershipError, internJudgeWire } from "@inhuman.tools/turn/runtime";
+import { resolveOwnedWorker, workspaceEnvOf } from "@inhuman.tools/turn/tool-runtime";
 import { autorun, comparer, computed, reaction, runInAction, when } from "mobx";
-import invariant from "tiny-invariant";
 
-import { admitPrivateMcpTool, type NoteLog } from "@/extensions";
-import { pluginHookTimeoutMs } from "@/extensions/hook-deadline";
-import { license, noteDenied } from "@/policy-processor/license";
-import { scopes } from "@/policy-processor/scope";
+import { pluginHookTimeoutMs } from "#harness/extensions/hook-deadline.js";
+import { admitPrivateMcpTool, type NoteLog } from "#harness/extensions/index.js";
+import { license, noteDenied } from "#harness/policy-processor/license.js";
+import { scopes } from "#harness/policy-processor/scope.js";
 import {
   hydrateMcpAlwaysAllows,
   MCP_HTTP_DRIVER,
   mcpSessionPersistAllows,
   mcpSessionPersistDenies,
-} from "@/providers/mcp";
+} from "#harness/providers/mcp/index.js";
 import {
   borrowedEnsureKey,
   memoBorrowedEnsure,
   NOUS_GATEWAY_CONNECTION_ID,
   nousGatewaySourceOf,
   secretsConnectionId,
-} from "@/providers/nous";
-import { isPrivatePluginConnection, parsePrivateConnectionKey, persistJobIntent } from "@/runtime";
+} from "#harness/providers/nous/index.js";
+import { isPrivatePluginConnection, parsePrivateConnectionKey, persistJobIntent } from "#harness/runtime/index.js";
 import {
   abortParkableWork,
   type CompactHost,
@@ -95,8 +95,8 @@ import {
   isWorkReachable,
   mcpJobOnWire,
   turnLoopStopped,
-} from "@/session";
-import { behaviorEntriesOf } from "@/tool-catalog";
+} from "#harness/session/index.js";
+import { behaviorEntriesOf } from "#harness/tool-catalog/index.js";
 import {
   agentGuardedCall,
   distPolicySource,
@@ -111,7 +111,7 @@ import {
   cancelUnstartedTool,
   stampLicenseDeny,
   stampUnentered,
-} from "@/tool-runtime";
+} from "#harness/tool-runtime/index.js";
 
 import {
   type AgentRuntimeHost,
@@ -129,7 +129,7 @@ import { isParkAbort, SessionBehavior } from "./behavior-host.js";
 import { loadCompactProgram } from "./compact.js";
 import { CompletionFlights } from "./completion-flight.js";
 import { PROJECT_LAYER_POLL_MS, readProjectAuthorization } from "./project-authorization.js";
-import { internJudgeWire, assessTextOnlyContinueIntern } from "./re-act-loop-intent-detected-trigger.js";
+import { assessTextOnlyContinueIntern } from "./re-act-loop-intent-detected-trigger.js";
 import type { SessionDaemon } from "./SessionDaemon.js";
 import { resolveCompactStrategyPath } from "../../defaults/index.js";
 import { internedComplete } from "../../drivers/interned-complete.js";
@@ -183,7 +183,7 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
     this.#behavior = new SessionBehavior(
       sessionDaemon.kernel.behavior,
       this.session.root,
-      sessionDaemon.project.path,
+      () => sessionDaemon.project.projectId || sessionDaemon.project.path,
       sessionDaemon.kernel.catalog,
       {
         syncTools: (turn) => sessionDaemon.syncBehaviorTools(turn),
@@ -201,11 +201,23 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
     ownershipSignal.addEventListener("abort", this.#closeScope, { once: true });
     runInAction(() => {
       scope.cap = this.kernel.root.speculativePolicyProcessingTools;
-      stampSessionPrograms(this.session.root, this.sessionDaemon.kernel.root, this.kernel.root);
+      stampSessionPrograms(
+        this.session.root,
+        this.sessionDaemon.kernel.contour,
+        this.sessionDaemon.kernel.root,
+        this.kernel.root,
+      );
     });
+    const initialWsEnv = this.sessionDaemon.project.workspaceEnv;
+    if (this.sessionDaemon.kernel.contour === "server" || initialWsEnv?.probeWriteTarget == null) {
+      scope.which = () => undefined;
+      scope.checkShell = async () => ({ action: "allow", findings: [] });
+    }
     scope.complete = (req) => this.complete(req);
     scope.judgeFallbackKvs = this.kernel.root.kvs;
     scope.judgeConfiguredModel = (connectionId: string) => this.#configuredModel(connectionId);
+    scope.kernelId = this.sessionDaemon.kernel.kernelId;
+    scope.describeToolCall = this.sessionDaemon.kernel.describeToolCall;
     scope.onPolicyError = (text) => publishPolicyError(this.session, text);
     scope.mcpPersistAllows = (job) =>
       job instanceof MCPToolJob &&
@@ -226,10 +238,18 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
     // mid-session tightening applies to the next call.
     const projectPath = this.sessionDaemon.project.path;
     const projectRoot = this.sessionDaemon.project.root;
-    const isLocalProject = this.sessionDaemon.project.kind === "local";
+    const isLocalProject = this.sessionDaemon.kernel.contour === "local" && this.sessionDaemon.project.kind === "local";
     const syncAuthorization = () => {
       if (!this.canApplyResults) return;
       const session = this.session.root;
+      const managedSet = this.sessionDaemon.kernel.managedAuthSetJson;
+      if (session.authorizationManagedSetJson !== managedSet) session.authorizationManagedSetJson = managedSet;
+      const managedRequire = this.sessionDaemon.kernel.managedAuthRequireJson;
+      if (session.authorizationManagedRequireJson !== managedRequire) {
+        session.authorizationManagedRequireJson = managedRequire;
+      }
+      const allowedModes = this.sessionDaemon.kernel.allowedPermissionModesJson;
+      if (session.allowedPermissionModesJson !== allowedModes) session.allowedPermissionModesJson = allowedModes;
       // The user's own per-project overlay (kernel state) sits on the user layer: both are the user's.
       const user = overlayUserLayer(this.kernel.root.authorizationJson, projectRoot.authorizationJson);
       if (session.authorizationUserJson !== user) session.authorizationUserJson = user;
@@ -303,26 +323,28 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
         signal = this.#ownedSignal(signal);
         if (await this.#bodyRefused(job, signal)) return;
         try {
-          await this.sessionDaemon.kernel.runInStoreContext(() =>
-            executeSystemTool(job, signal, {
-              canApplyResults: () => this.canApplyResults,
-              shellTailBytes: this.kernel.root.shellTailBytes,
-              stopJob: async (jobId): Promise<JobStopReport> => {
-                const nodes = this.session.root.motionWork();
-                const id = jobId.trim();
-                if (id === "") return { ok: true, value: { jobs: await liveBackgroundJobs(nodes) } };
-                for (const node of nodes) {
-                  if (!(node instanceof ProgrammaticJob || node instanceof CallJob || node instanceof SystemToolJob))
-                    continue;
-                  if (!node.isTrackedBackground || node.toolCallId !== id) continue;
-                  if (node.completed) return { ok: true, value: { job_id: id, status: "completed" } };
-                  if (node.cancelled) return { ok: true, value: { job_id: id, status: "cancelled" } };
-                  this.#abortWork(node);
-                  return { ok: true, value: { job_id: id, status: "cancelled" } };
-                }
-                return { ok: true, value: { job_id: id, status: "absent" } };
-              },
-            }),
+          await this.sessionDaemon.kernel.runInStoreContext(
+            () =>
+              executeSystemTool(job, signal, {
+                canApplyResults: () => this.canApplyResults,
+                shellTailBytes: this.kernel.root.shellTailBytes,
+                stopJob: async (jobId): Promise<JobStopReport> => {
+                  const nodes = this.session.root.motionWork();
+                  const id = jobId.trim();
+                  if (id === "") return { ok: true, value: { jobs: await liveBackgroundJobs(nodes) } };
+                  for (const node of nodes) {
+                    if (!(node instanceof ProgrammaticJob || node instanceof CallJob || node instanceof SystemToolJob))
+                      continue;
+                    if (!node.isTrackedBackground || node.toolCallId !== id) continue;
+                    if (node.completed) return { ok: true, value: { job_id: id, status: "completed" } };
+                    if (node.cancelled) return { ok: true, value: { job_id: id, status: "cancelled" } };
+                    this.#abortWork(node);
+                    return { ok: true, value: { job_id: id, status: "cancelled" } };
+                  }
+                  return { ok: true, value: { job_id: id, status: "absent" } };
+                },
+              }),
+            this.session.root.sessionId,
           );
         } finally {
           if (this.canApplyResults) {
@@ -425,58 +447,71 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
         if (!(await this.#waitEvalAdmission(signal))) return;
         if (!this.canApplyResults) return;
         const catalog = sessionCatalog(this.session.root) ?? new KernelToolCatalog();
-        await this.sessionDaemon.kernel.runInStoreContext(() =>
-          interpretSchemeRepl(job, {
-            canApplyResults: () => this.canApplyResults,
-            catalog,
-            root: this.session.root.path.trim() === "" ? process.cwd() : this.session.root.path,
-            signal,
-            sessionId: this.session.root.sessionId,
-            observe: (run) => {
-              const evalTrace = new EvalTrace();
-              evalTrace.withAutoBindings();
-              return run(evalTrace);
-            },
-            readonly: schemeDeskReadonly(
-              this.session.root,
-              enclosingCallOf(this.sessionDaemon.kernel, this.session.root, job),
-            ),
-            session: this.session.root,
-            doors: this.sessionDaemon.doors,
-            evalProgram: (hostingTurnOf(this.session.root, job) ?? this.session.root.head)?.evalSpec != null,
-            connectionId: this.session.root.kvs.connection?.trim() || undefined,
-            completionModel: this.session.root.kvs.model?.trim() || undefined,
-            complete: async (req) => {
-              try {
-                return await this.complete(req);
-              } catch (error) {
-                if (error instanceof ConnectionMiss) throw new TypeError(error.message);
-                throw error;
-              }
-            },
-            connectionModels: (name) => {
-              const spec = this.sessionDaemon.kernel.doc.root.connections[name];
-              invariant(spec != null, `unknown connection ${name}`);
-              return liveModelsOf(spec);
-            },
-            admit: (call: ToolCall) => {
-              if (!this.canApplyResults) throw new SessionOwnershipError();
-              return this.sessionDaemon.project.toolCalls.admit(call, catalog, {
-                session: this.session.root,
-                loadAgentCall: (uuid) => loadOpenCall(this.sessionDaemon.kernel, this.session.root, uuid),
-              });
-            },
-            abort: (leaf: ApprovableJob, reason?: unknown) => this.#abortLeaf(leaf, reason),
-            notify: (note: AgentCallNotification) => {
-              if (!this.canApplyResults) return;
-              const call = enclosingCallOf(this.sessionDaemon.kernel, this.session.root, job);
-              if (call != null) {
-                call.notifications.push(note);
-                return;
-              }
-              job.notifications.push(note);
-            },
-          }),
+        const wsEnv = workspaceEnvOf(this.session.root);
+        const readModuleFile = wsEnv?.readModuleFile;
+        const canApply = () => this.canApplyResults;
+        const loadSource =
+          readModuleFile != null
+            ? (moduleRoot: string, targetJob: ProgrammaticJob) =>
+                workspaceModuleLoader(readModuleFile, moduleRoot, targetJob, canApply)
+            : undefined;
+        const replRoot = readModuleFile != null ? wsEnv!.logicalRoot : "";
+        await this.sessionDaemon.kernel.runInStoreContext(
+          () =>
+            interpretSchemeRepl(job, {
+              canApplyResults: () => this.canApplyResults,
+              catalog,
+              root: replRoot,
+              ...(loadSource === undefined ? {} : { loadSource }),
+              signal,
+              sessionId: this.session.root.sessionId,
+              observe: (run) => {
+                const evalTrace = new EvalTrace();
+                evalTrace.withAutoBindings();
+                return run(evalTrace);
+              },
+              readonly: schemeDeskReadonly(
+                this.session.root,
+                enclosingCallOf(this.sessionDaemon.kernel, this.session.root, job),
+              ),
+              session: this.session.root,
+              doors: this.sessionDaemon.doors,
+              extraCapabilities: this.sessionDaemon.project.pluginEnvCapabilities,
+              evalProgram: (hostingTurnOf(this.session.root, job) ?? this.session.root.head)?.evalSpec != null,
+              connectionId: this.session.root.kvs.connection?.trim() || undefined,
+              completionModel: this.session.root.kvs.model?.trim() || undefined,
+              complete: async (req) => {
+                try {
+                  return await this.complete(req);
+                } catch (error) {
+                  if (error instanceof ConnectionMiss) throw new TypeError(error.message);
+                  throw error;
+                }
+              },
+              connectionModels: (name) => {
+                const spec = this.sessionDaemon.kernel.doc.root.connections[name];
+                invariant(spec != null, `unknown connection ${name}`);
+                return liveModelsOf(spec);
+              },
+              admit: (call: ToolCall) => {
+                if (!this.canApplyResults) throw new SessionOwnershipError();
+                return this.sessionDaemon.project.toolCalls.admit(call, catalog, {
+                  session: this.session.root,
+                  loadAgentCall: (uuid) => loadOpenCall(this.sessionDaemon.kernel, this.session.root, uuid),
+                });
+              },
+              abort: (leaf: ApprovableJob, reason?: unknown) => this.#abortLeaf(leaf, reason),
+              notify: (note: AgentCallNotification) => {
+                if (!this.canApplyResults) return;
+                const call = enclosingCallOf(this.sessionDaemon.kernel, this.session.root, job);
+                if (call != null) {
+                  call.notifications.push(note);
+                  return;
+                }
+                job.notifications.push(note);
+              },
+            }),
+          this.session.root.sessionId,
         );
       },
       { seal: false },
@@ -503,62 +538,65 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
           const connectionId = session.kvs.connection?.trim() ?? "";
           const model = session.kvs.model?.trim() ?? "";
           trace("harness:turn", `open ${turn.uuid} connection=${connectionId || "(none)"} model=${model || "(none)"}`);
-          await this.sessionDaemon.kernel.runInStoreContext(() =>
-            this.sessionDaemon.sessionRuntime.run(
-              turn,
-              {
-                session,
-                resolvers: createTurnResolvers({
-                  complete: (req) => this.complete(req),
-                  join: (job, abort) => waitCompleted(job, abort, this.sessionDaemon.kernel.catalog),
-                  compactHost: () => this.#compactHost(turn, session, connectionId, model),
-                }),
-                notes: this.#behaviorNotes,
-                diagnostics: { step, trace, fail },
-                compactKeepTurns: this.kernel.root.compactKeepTurns,
-                hardCompactTrigger: this.kernel.root.compactTriggers.hard,
-                loopLimits: () => {
-                  const root = this.kernel.root;
-                  // A thread reached through bot/ask has its own round cap.
-                  const bot = session.agent.spec.botDepth > 0;
-                  return {
-                    maxRounds: bot ? root.maxBotRounds : root.maxRounds,
-                    lengthContinuations: root.lengthContinuations,
-                  };
-                },
-                remoteMcp: (key) => this.kernel.root.connections[key]?.driver?.name === MCP_HTTP_DRIVER,
-                admit: (call) => {
-                  if (!this.canApplyResults) throw new SessionOwnershipError();
-                  const catalog = sessionCatalog(session) ?? toolCalls.kernel.catalog;
-                  const ctx = {
-                    session,
-                    originTurn: turn,
-                    parent: turn,
-                    loadAgentCall: (uuid: string) => loadOpenCall(this.sessionDaemon.kernel, session, uuid),
-                  };
-                  return toolCalls.admit(call, catalog, ctx);
-                },
-                waitInbound: (abort) => this.#inboundResumed(turn, abort, () => turnLoopStopped(turn, abort)),
-                openRound: async (resumed) => {
-                  const behavior = await this.#behavior.enterTurn(turn, resumed, signal);
-                  return (
-                    behavior != null &&
-                    !turnLoopStopped(turn, signal) &&
-                    (await this.#behavior.openRound(turn, behavior))
-                  );
-                },
-                closeRound: (settle) => this.#behavior.closeRound(turn, settle),
-                classifyIntent: (expectation, abort) => this.#reActLoopIntentDetectedTrigger(turn, expectation, abort),
-                startAmbientCompact: (options) => {
-                  void startAmbientCompact({
-                    ...options,
+          await this.sessionDaemon.kernel.runInStoreContext(
+            () =>
+              this.sessionDaemon.sessionRuntime.run(
+                turn,
+                {
+                  session,
+                  resolvers: createTurnResolvers({
                     complete: (req) => this.complete(req),
-                    inflight: this.#ambientInflight,
-                  });
+                    join: (job, abort) => waitCompleted(job, abort, this.sessionDaemon.kernel.catalog),
+                    compactHost: () => this.#compactHost(turn, session, connectionId, model),
+                  }),
+                  notes: this.#behaviorNotes,
+                  diagnostics: { step, trace, fail },
+                  compactKeepTurns: this.kernel.root.compactKeepTurns,
+                  hardCompactTrigger: this.kernel.root.compactTriggers.hard,
+                  loopLimits: () => {
+                    const root = this.kernel.root;
+                    // A thread reached through bot/ask has its own round cap.
+                    const bot = session.agent.spec.botDepth > 0;
+                    return {
+                      maxRounds: bot ? root.maxBotRounds : root.maxRounds,
+                      lengthContinuations: root.lengthContinuations,
+                    };
+                  },
+                  remoteMcp: (key) => this.kernel.root.connections[key]?.driver?.name === MCP_HTTP_DRIVER,
+                  admit: (call) => {
+                    if (!this.canApplyResults) throw new SessionOwnershipError();
+                    const catalog = sessionCatalog(session) ?? toolCalls.kernel.catalog;
+                    const ctx = {
+                      session,
+                      originTurn: turn,
+                      parent: turn,
+                      loadAgentCall: (uuid: string) => loadOpenCall(this.sessionDaemon.kernel, session, uuid),
+                    };
+                    return toolCalls.admit(call, catalog, ctx);
+                  },
+                  waitInbound: (abort) => this.#inboundResumed(turn, abort, () => turnLoopStopped(turn, abort)),
+                  openRound: async (resumed) => {
+                    const behavior = await this.#behavior.enterTurn(turn, resumed, signal);
+                    return (
+                      behavior != null &&
+                      !turnLoopStopped(turn, signal) &&
+                      (await this.#behavior.openRound(turn, behavior))
+                    );
+                  },
+                  closeRound: (settle) => this.#behavior.closeRound(turn, settle),
+                  classifyIntent: (expectation, abort) =>
+                    this.#reActLoopIntentDetectedTrigger(turn, expectation, abort),
+                  startAmbientCompact: (options) => {
+                    void startAmbientCompact({
+                      ...options,
+                      complete: (req) => this.complete(req),
+                      inflight: this.#ambientInflight,
+                    });
+                  },
                 },
-              },
-              signal,
-            ),
+                signal,
+              ),
+            this.session.root.sessionId,
           );
         } catch (error) {
           if (!this.canApplyResults) return;
@@ -1208,11 +1246,13 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
     if (ownership.aborted) onOwnershipLost();
     else if (req.signal?.aborted) onCallerAbort();
     return this.sessionDaemon.kernel
-      .runInStoreContext(() =>
-        this.#flights.complete({
-          ...req,
-          signal: abort.signal,
-        }),
+      .runInStoreContext(
+        () =>
+          this.#flights.complete({
+            ...req,
+            signal: abort.signal,
+          }),
+        this.session.root.sessionId,
       )
       .finally(() => {
         ownership.removeEventListener("abort", onOwnershipLost);
@@ -1467,7 +1507,7 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
     });
   }
 
-  [Symbol.dispose](): void {
+  override [Symbol.dispose](): void {
     if (!this.#stop()) return;
     if (this.canApplyResults) {
       for (const job of this.inFlightJobs()) {
@@ -1489,7 +1529,8 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
       connectionId,
       model,
       complete: (req) => this.complete(req),
-      loadProgram: (spec, root) => loadCompactProgram(spec, root),
+      loadProgram: (spec, root) =>
+        loadCompactProgram(spec, root, { allowExternalPaths: this.sessionDaemon.kernel.contour !== "server" }),
       checkpoint: () => this.sessionDaemon.sessionRuntime.flush().then(() => undefined),
       log: (message) => step(message),
       fail: (label, error) => fail(label, error),
@@ -1697,12 +1738,23 @@ async function waitUntil(pred: () => boolean, signal: AbortSignal): Promise<"set
 
 function stampSessionPrograms(
   session: SessionRoot,
+  contour: "local" | "server",
   kernelFsRoot: string,
   kernel: { readonly autoModeClassifier: string },
 ): void {
-  session.policyProgram = loadPolicySource(kernelFsRoot) ?? distPolicySource();
+  session.policyProgram =
+    contour === "server" ? distPolicySource() : (loadPolicySource(kernelFsRoot) ?? distPolicySource());
+  if (kernel.autoModeClassifier.trim() === "") {
+    session.judgeAskProgram = "";
+    return;
+  }
   try {
-    session.judgeAskProgram = readFileSync(resolveCompactStrategyPath(kernel.autoModeClassifier, kernelFsRoot), "utf8");
+    const resolved = resolveCompactStrategyPath(
+      kernel.autoModeClassifier,
+      kernelFsRoot,
+      contour === "server" ? { allowExternalPaths: false } : undefined,
+    );
+    session.judgeAskProgram = readFileSync(resolved, "utf8");
   } catch {
     session.judgeAskProgram = "";
   }

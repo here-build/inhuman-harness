@@ -1,7 +1,7 @@
 import { ConnectionSpec, DriverSpec } from "@inhuman.tools/expectations";
 import { describe, expect, it } from "vitest";
 
-import { FIRECRAWL_NOUS_GATEWAY_URL } from "@/providers/web/wire";
+import { FIRECRAWL_NOUS_GATEWAY_URL } from "#harness/providers/web/wire/index.js";
 
 import { NOUS_GATEWAY_CONNECTION_ID, NOUS_GATEWAY_DRIVER_NAME } from "../ids.js";
 import {

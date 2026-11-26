@@ -106,7 +106,7 @@ test("caches unsupported schema only for that configured judge wire", async () =
       ).length,
     }).toEqual({ status: "unsupported", children: expectedChildren });
   }
-  await live.session.handleRequest("kv/set", { key: "judgeModel", value: "another-model" });
+  await live.kernel.patchConfig({ judgeModel: "another-model" });
   const { turn } = await startTurn(live);
   live.model.judge({ text: vote(false) });
   live.model.reply({ text: "Done." });

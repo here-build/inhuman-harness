@@ -21,8 +21,8 @@ import {
 import { when } from "mobx";
 import { describe, expect, it, onTestFinished } from "vitest";
 
-import { chatContentText, notificationMessagesOf, toolsFor, viewWire } from "@/providers/openai-compat";
-import { catalogRecipe } from "@/tool-catalog";
+import { chatContentText, notificationMessagesOf, toolsFor, viewWire } from "#harness/providers/openai-compat/index.js";
+import { catalogRecipe } from "#harness/tool-catalog/index.js";
 
 import { attachScriptedModel, modelOf, scriptedConnectionId } from "../../../testkit/scripted-model.js";
 import { KernelDaemon } from "../../kernel/KernelDaemon.js";

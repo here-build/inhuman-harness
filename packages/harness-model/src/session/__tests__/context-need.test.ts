@@ -1,8 +1,9 @@
 /** Context request validation and successful legacy-call projection. */
+import { CONTEXT_NEED_FOCUS_MAX_CHARS } from "@inhuman.tools/activity";
 import { prompt } from "@inhuman.tools/harness-commons";
 import { expect, test } from "vitest";
 
-import { CONTEXT_NEED_FOCUS_MAX_CHARS, contextNeedAdmitSchema } from "../../schemas/index.js";
+import { contextNeedAdmitSchema } from "../../schemas/index.js";
 import { CONTEXT_NEED_TOOL_NAME, type ContextNeed } from "../context-need.js";
 import { CompactJob } from "../jobs/CompactJob.js";
 import { ContextNeedToolJob } from "../jobs/ContextNeedToolJob.js";

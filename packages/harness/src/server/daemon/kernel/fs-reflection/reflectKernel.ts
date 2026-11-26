@@ -31,16 +31,16 @@ import { parseRetentionLayer } from "@inhuman.tools/turn/context";
 import fs from "fs-extra";
 import { runInAction } from "mobx";
 
-import { applyRegistryToDrivers, openDriverRegistry, type DriverRegistry } from "@/connections";
-import { readPluginInventory, type PluginInventory } from "@/extensions";
-import { MCP_STDIO_DRIVER } from "@/providers/mcp/registration";
-import { mcpStdioConfigurationSchema } from "@/providers/mcp/schemas/mcp";
+import { applyRegistryToDrivers, openDriverRegistry, type DriverRegistry } from "#harness/connections/index.js";
+import { readPluginInventory, type PluginInventory } from "#harness/extensions/index.js";
+import { MCP_STDIO_DRIVER } from "#harness/providers/mcp/registration.js";
+import { mcpStdioConfigurationSchema } from "#harness/providers/mcp/schemas/mcp.js";
 import {
   projectNousGatewayConnection,
   sourceNousConnectionId,
   NOUS_GATEWAY_CONNECTION_ID,
   NOUS_GATEWAY_DRIVER_NAME,
-} from "@/providers/nous";
+} from "#harness/providers/nous/index.js";
 
 import { PRODUCT_PROVIDERS } from "../../../composition.js";
 import { defaultCommands, defaultCompactSource } from "../../../defaults/index.js";

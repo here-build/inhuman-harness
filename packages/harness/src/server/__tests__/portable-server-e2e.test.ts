@@ -3,14 +3,16 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { createHarnessClient, isRpcContractError, type HarnessClient } from "@inhuman.tools/harness-client";
 import { defineTool, InhumanPlugin, type WorkspaceEnvPort } from "@inhuman.tools/plugin-sdk";
+import type { FlowAnswer, FlowResult, FlowStep } from "@inhuman.tools/rpc-core";
 import { SqliteKvStore } from "@inhuman.tools/scope-plane-sqlite";
+import sharp from "sharp";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { WebSocket } from "ws";
 import { z } from "zod";
 
-import { pluginDiskReadCount, resetPluginDiskReadCount } from "@/extensions";
-
+import { createKernelTestClients, createTestExtraRpcPlanes } from "./rpc-test-helper.js";
 import { blobKeyOf } from "../blobs/bucket.js";
 import {
   AsyncCachedBlobBucket,
@@ -20,6 +22,7 @@ import {
   KernelDaemon,
   MemoryAsyncBlobBucket,
   MultiKernelRegistry,
+  type PortablePrincipal,
   SecretsAuthError,
   type SecretsKeyRing,
   SqliteSecretsBackend,
@@ -42,6 +45,21 @@ async function waitUntil(predicate: () => boolean, timeoutMs = 10_000, label = "
   throw new Error(`Timed out after ${timeoutMs}ms waiting for ${label}`);
 }
 
+async function driveFlow<T>(
+  client: HarnessClient,
+  initial: FlowResult<T>,
+  answer: (step: FlowStep) => FlowAnswer | Promise<FlowAnswer> = () => ({ kind: "dismiss" }),
+): Promise<FlowResult<T>> {
+  let current = initial;
+  while (current.status === "needs_input") {
+    current = (await client.flow.submit({
+      flowId: current.flowId,
+      answer: await answer(current.step),
+    })) as FlowResult<T>;
+  }
+  return current;
+}
+
 async function httpJson(
   url: string,
   options: {
@@ -62,38 +80,39 @@ async function httpJson(
   return { status: res.status, json: text === "" ? null : (JSON.parse(text) as unknown) };
 }
 
-type JsonRpcClient = {
+type PlaneDelta = {
+  readonly subscriptionId: string;
+  readonly offset: number;
+  readonly upserts: ReadonlyArray<Record<string, unknown>>;
+  readonly deletes: readonly string[];
+};
+
+type PlaneWsClient = {
   readonly ws: WebSocket;
-  readonly deltas: Array<{
-    readonly subscriptionId: string;
-    readonly offset: number;
-    readonly upserts: ReadonlyArray<Record<string, unknown>>;
-    readonly deletes: readonly string[];
-  }>;
-  request(method: string, params?: unknown): Promise<unknown>;
+  readonly deltas: PlaneDelta[];
   sendFrame(frame: Record<string, unknown>): void;
   waitClose(): Promise<number>;
   close(): Promise<void>;
 };
 
-async function openWsClient(url: string, headers: Record<string, string>): Promise<JsonRpcClient> {
+async function openPlaneWs(url: string, headers: Record<string, string>): Promise<PlaneWsClient> {
   const ws = new WebSocket(url, { headers });
-  const pending = new Map<
-    string,
-    { readonly resolve: (value: unknown) => void; readonly reject: (error: Error) => void }
-  >();
-  const deltas: Array<{
-    readonly subscriptionId: string;
-    readonly offset: number;
-    readonly upserts: ReadonlyArray<Record<string, unknown>>;
-    readonly deletes: readonly string[];
-  }> = [];
-  let nextId = 1;
+  const deltas: PlaneDelta[] = [];
   const closed = Promise.withResolvers<number>();
 
   ws.on("message", (raw) => {
     const text = typeof raw === "string" ? raw : Buffer.from(raw as Buffer).toString("utf8");
-    const msg = JSON.parse(text) as Record<string, unknown>;
+    if (text === " ping") {
+      ws.send(" pong");
+      return;
+    }
+    if (text === " pong") return;
+    let msg: Record<string, unknown>;
+    try {
+      msg = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      return;
+    }
     if (msg.kind === "shape/delta" && typeof msg.subscriptionId === "string") {
       deltas.push({
         subscriptionId: msg.subscriptionId,
@@ -101,28 +120,10 @@ async function openWsClient(url: string, headers: Record<string, string>): Promi
         upserts: Array.isArray(msg.upserts) ? (msg.upserts as Array<Record<string, unknown>>) : [],
         deletes: Array.isArray(msg.deletes) ? (msg.deletes as string[]) : [],
       });
-      return;
-    }
-    const id = msg.id;
-    if (typeof id === "string" || typeof id === "number") {
-      const waiter = pending.get(String(id));
-      if (waiter !== undefined) {
-        pending.delete(String(id));
-        if (msg.error !== undefined && typeof msg.error === "object" && msg.error !== null) {
-          const errMsg = String((msg.error as Record<string, unknown>).message ?? "RPC error");
-          waiter.reject(new Error(errMsg));
-        } else {
-          waiter.resolve(msg.result);
-        }
-      }
     }
   });
 
   ws.once("close", (code) => {
-    for (const waiter of pending.values()) {
-      waiter.reject(new Error(`WebSocket closed (${code})`));
-    }
-    pending.clear();
     closed.resolve(code);
   });
 
@@ -137,13 +138,6 @@ async function openWsClient(url: string, headers: Record<string, string>): Promi
   return {
     ws,
     deltas,
-    request(method: string, params: unknown = {}): Promise<unknown> {
-      const id = String(nextId++);
-      return new Promise((resolve, reject) => {
-        pending.set(id, { resolve, reject });
-        ws.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
-      });
-    },
     sendFrame(frame: Record<string, unknown>): void {
       ws.send(JSON.stringify(frame));
     },
@@ -173,6 +167,24 @@ async function expectWsRejected(url: string, headers: Record<string, string>): P
       /* unexpected-response handles handshake failure */
     });
   });
+}
+
+function extractVisualIdFromDeltas(deltas: readonly PlaneDelta[]): string | undefined {
+  for (const delta of deltas) {
+    for (const row of delta.upserts) {
+      const rawJson = row.rowJson ?? row.row_json;
+      if (typeof rawJson !== "string") continue;
+      const parsed = JSON.parse(rawJson) as {
+        readonly tag?: unknown;
+        readonly state?: { readonly visualsJson?: unknown };
+      };
+      if (parsed.tag !== "harness:session:turn" || typeof parsed.state?.visualsJson !== "string") continue;
+      const visuals = JSON.parse(parsed.state.visualsJson) as Array<{ readonly id?: unknown }>;
+      const id = visuals[0]?.id;
+      if (typeof id === "string" && id !== "") return id;
+    }
+  }
+  return undefined;
 }
 
 describe("Wave 5: EncryptedSecretsVault, HostRuntimePluginCatalog, AsyncCachedBlobBucket, and Portable Server E2E", () => {
@@ -260,7 +272,7 @@ describe("Wave 5: EncryptedSecretsVault, HostRuntimePluginCatalog, AsyncCachedBl
     expect(k2OnlyVault.readConnectionSecrets("openai-2")).toEqual({ token: "tok-rot-2" });
   });
 
-  it("warms HostRuntimePluginCatalog so server kernels boot with zero plugin disk reads and reject plugin/install", async () => {
+  it("warms HostRuntimePluginCatalog so server kernels boot with zero plugin disk reads and reject local plugin installs", async () => {
     const dir = tempDir("w5-plugins-");
     const bundledDir = join(dir, "bundled-plugin");
     mkdirSync(join(bundledDir, "skills", "demo-skill"), { recursive: true });
@@ -289,7 +301,7 @@ describe("Wave 5: EncryptedSecretsVault, HostRuntimePluginCatalog, AsyncCachedBl
     const db = new SqliteKvStore(join(dir, "harness.db"));
     onTestFinished(() => db.close());
 
-    resetPluginDiskReadCount();
+    catalog.cache.resetDiskReadCount();
     const k1 = new KernelDaemon({
       contour: "server",
       kernelId: "srv-1",
@@ -311,9 +323,29 @@ describe("Wave 5: EncryptedSecretsVault, HostRuntimePluginCatalog, AsyncCachedBl
     onTestFinished(() => k2[Symbol.asyncDispose]());
 
     await Promise.all([k1.ready, k2.ready]);
-    expect(pluginDiskReadCount()).toBe(0);
+    expect(catalog.cache.diskReadCount).toBe(0);
 
-    await expect(k1.handleRequest("plugin/install", { spec: bundledDir })).rejects.toThrow(/server contour/);
+    const defaultHttpRes = await k1.httpRpc().handleRpc(
+      new Request("http://harness.local/rpc/local/plugins/install", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ json: { spec: bundledDir } }),
+      }),
+      {
+        requestId: "req-local-test",
+        contour: "server",
+        remote: true,
+        principal: { tenantId: "local", kernelId: k1.kernelId, role: "operator" },
+      },
+    );
+    expect(defaultHttpRes?.status ?? 404).toBe(404);
+
+    const clients = createKernelTestClients(k1, {
+      contour: "server",
+      extraRpcPlanes: createTestExtraRpcPlanes(),
+    });
+    onTestFinished(() => clients.dispose());
+    await expect(clients.local.plugins.install({ spec: bundledDir })).rejects.toThrow(/"server" contour/);
   });
 
   it("pins dirty blobs in AsyncCachedBlobBucket, enforces clean LRU maxCacheBytes on flush, and warms cold caches", async () => {
@@ -338,7 +370,7 @@ describe("Wave 5: EncryptedSecretsVault, HostRuntimePluginCatalog, AsyncCachedBl
     const b3 = new Uint8Array(60).fill(3);
     const r1 = cache.putSync(b1, "application/octet-stream");
     const b1First = b1[0];
-    b1[0] = (b1First ?? 1) ^ 0xff; // Verify defensive copy inside putSync.
+    b1[0] = (b1First ?? 1) ^ 0xff;
     const r2 = cache.putSync(b2, "application/octet-stream");
     const r3 = cache.putSync(b3, "application/octet-stream");
 
@@ -346,7 +378,6 @@ describe("Wave 5: EncryptedSecretsVault, HostRuntimePluginCatalog, AsyncCachedBl
     const k2 = blobKeyOf(r2.sha256);
     const k3 = blobKeyOf(r3.sha256);
 
-    // Dirty entries stay pinned above maxCacheBytes until remote upload completes.
     expect(cache.dirtyCount).toBe(3);
     expect(cache.cacheBytes).toBe(180);
     expect(cache.getSync(k1)?.[0]).toBe(1);
@@ -363,7 +394,6 @@ describe("Wave 5: EncryptedSecretsVault, HostRuntimePluginCatalog, AsyncCachedBl
     expect(cache.getSync(k2)).toBeNull();
     expect(cache.getSync(k3)?.[0]).toBe(3);
 
-    // Cold cache misses sync read until warm([k1]) fetches from async remote.
     const cold = new AsyncCachedBlobBucket({ remote, maxCacheBytes: 100 });
     onTestFinished(() => cold[Symbol.dispose]());
     expect(cold.getSync(k1)).toBeNull();
@@ -371,7 +401,7 @@ describe("Wave 5: EncryptedSecretsVault, HostRuntimePluginCatalog, AsyncCachedBl
     expect(cold.getSync(k1)?.[0]).toBe(1);
   });
 
-  it("isolates tenants across HTTP, RPC, WebSocket, and LiveShape while decrypting secrets and supporting eviction/rehydration", async () => {
+  it("isolates tenants across HTTP oRPC v2, WebSocket planes, Electric lanes, and /assets/* while decrypting secrets and supporting eviction/rehydration", async () => {
     const dir = tempDir("w5-e2e-");
     const db = new SqliteKvStore(join(dir, "harness.db"));
     onTestFinished(() => db.close());
@@ -440,7 +470,8 @@ describe("Wave 5: EncryptedSecretsVault, HostRuntimePluginCatalog, AsyncCachedBl
     const registry = new MultiKernelRegistry({
       db,
       ownsDb: false,
-      idleEvictMs: 50,
+      idleEvictMs: 0,
+      egressAllowlist: ["127.0.0.1"],
       ...catalog.kernelOptions(),
       createSecretsVault: (kernelId) =>
         new EncryptedSecretsVault({
@@ -456,10 +487,10 @@ describe("Wave 5: EncryptedSecretsVault, HostRuntimePluginCatalog, AsyncCachedBl
       },
     });
 
-    const tokens = new Map<string, { readonly tenantId: string; readonly kernelId: string }>([
-      ["token-a", { tenantId: "tenant-a", kernelId: "kernel-a" }],
-      ["token-b", { tenantId: "tenant-b", kernelId: "kernel-b" }],
-      ["token-impostor", { tenantId: "tenant-c", kernelId: "kernel-a" }],
+    const tokens = new Map<string, PortablePrincipal>([
+      ["token-a", { tenantId: "tenant-a", kernelId: "kernel-a", role: "operator" }],
+      ["token-b", { tenantId: "tenant-b", kernelId: "kernel-b", role: "operator" }],
+      ["token-impostor", { tenantId: "tenant-c", kernelId: "kernel-a", role: "operator" }],
     ]);
 
     const server = createPortableHarnessServer({
@@ -501,68 +532,86 @@ describe("Wave 5: EncryptedSecretsVault, HostRuntimePluginCatalog, AsyncCachedBl
 
     const addr = await server.listen(0, "127.0.0.1");
     const allowedOrigin = "https://app.example.com";
+    const originHeaders = { origin: allowedOrigin };
+    const clientA = createHarnessClient({ baseUrl: addr.url, token: "token-a", headers: originHeaders });
+    const clientB = createHarnessClient({ baseUrl: addr.url, token: "token-b", headers: originHeaders });
 
-    // 1. Health, Origin, Auth, and kernel-tenant binding checks.
+    // 1. Health, Origin, Auth, removed /sessions*, and kernel-tenant binding checks.
     expect(await httpJson(`${addr.url}/healthz`)).toEqual({ status: 200, json: { ok: true } });
     expect((await httpJson(`${addr.url}/healthz`, { headers: { origin: "https://evil.example" } })).status).toBe(403);
-    expect((await httpJson(`${addr.url}/sessions`, { headers: { origin: allowedOrigin } })).status).toBe(401);
     expect(
-      (await httpJson(`${addr.url}/sessions`, { headers: { origin: allowedOrigin, authorization: "Bearer bad" } }))
-        .status,
+      (await httpJson(`${addr.url}/rpc/runtime/sessions/create`, { method: "POST", headers: originHeaders })).status,
     ).toBe(401);
+    expect(
+      (
+        await httpJson(`${addr.url}/assets/sessions/sess-a/visuals/v1`, {
+          headers: { ...originHeaders, authorization: "Bearer bad" },
+        })
+      ).status,
+    ).toBe(401);
+    expect(
+      (
+        await httpJson(`${addr.url}/sessions`, {
+          headers: { ...originHeaders, authorization: "Bearer token-a" },
+        })
+      ).status,
+    ).toBe(404);
 
-    // 2. Configure Tenant A connection with secret + virtual VFS project via POST /rpc.
+    // 2. Configure Tenant A connection with encrypted secret + virtual VFS project via HTTP oRPC v2 + driveFlow.
     const liveSecret = "sk-live-tenant-a-secret-42";
-    const adoptRes = await httpJson(`${addr.url}/rpc`, {
-      method: "POST",
-      headers: { origin: allowedOrigin, authorization: "Bearer token-a" },
-      body: {
-        id: 1,
-        method: "connect/adopt",
-        params: {
-          driver: "openai-compat",
-          name: "Work",
-          settings: { baseUrl: compat.baseUrl },
-          secrets: { apiKey: liveSecret },
-        },
-      },
-    });
-    expect(adoptRes.status).toBe(200);
-    const adoptedId = String((adoptRes.json as { result: { id: string } }).result.id);
+    const adopted = await driveFlow(
+      clientA,
+      await clientA.control.connections.create({
+        source: { kind: "driver", driver: "openai-compat" },
+        name: "Work",
+        settings: { baseUrl: compat.baseUrl },
+        secrets: { apiKey: liveSecret },
+      }),
+    );
+    if (adopted.status !== "done") throw new Error("expected connection adopt to finish");
+    const adoptedId = adopted.result.connectionId;
     expect(readFileSync(secretsDbPath, "utf8")).not.toContain(liveSecret);
 
     // Once kernel-a is bound to tenant-a, another tenant cannot bind to kernel-a.
-    const impostorRes = await httpJson(`${addr.url}/sessions`, {
-      headers: { origin: allowedOrigin, authorization: "Bearer token-impostor" },
+    const impostorRes = await httpJson(`${addr.url}/rpc/runtime/sessions/create`, {
+      method: "POST",
+      headers: {
+        origin: allowedOrigin,
+        authorization: "Bearer token-impostor",
+        "content-type": "application/json",
+      },
+      body: { json: { sessionId: "sess-impostor", scope: { kind: "global" } } },
     });
     expect(impostorRes.status).toBe(403);
 
     const workspaceA = "/virtual/tenant-a/ws";
-    const cfgRes = await httpJson(`${addr.url}/rpc`, {
-      method: "POST",
-      headers: { origin: allowedOrigin, authorization: "Bearer token-a" },
-      body: {
-        id: 2,
-        method: "project/configure",
-        params: {
-          projectId: "proj-a",
-          workspacePath: workspaceA,
-          kind: "virtual",
-          title: "Tenant A Virtual Repo",
-          enabledPlugins: ["vfs-plugin"],
-          pluginConfigs: {
-            "vfs-plugin": {
-              rootLabel: "tenant-a-vfs",
-              files: { "secret.txt": "TENANT_A_VFS_PAYLOAD" },
-            },
+    await expect(
+      clientA.control.projects.create({
+        projectId: "proj-a",
+        workspacePath: workspaceA,
+        kind: "virtual",
+        title: "Tenant A Virtual Repo",
+        enabledPlugins: ["vfs-plugin"],
+        pluginConfigs: {
+          "vfs-plugin": {
+            rootLabel: "tenant-a-vfs",
+            files: { "secret.txt": "TENANT_A_VFS_PAYLOAD" },
           },
         },
-      },
-    });
-    expect(cfgRes.status).toBe(200);
+      }),
+    ).resolves.toMatchObject({ projectId: "proj-a" });
 
-    // 3. Connect Tenant A WebSocket to /kernel (seat presence) + /session, subscribe LiveShape, and run mocked-LLM turn with tool execution.
-    const wsAKernel = await openWsClient(`${addr.wsUrl}/kernel`, {
+    // Explicitly create session via HTTP RPC before opening WS /session?sessionId=sess-a.
+    await expect(
+      clientA.runtime.sessions.create({
+        sessionId: "sess-a",
+        scope: { kind: "project", projectId: "proj-a" },
+      }),
+    ).resolves.toMatchObject({ sessionId: "sess-a" });
+
+    // 3. Connect Tenant A WS to /kernel (seat presence + active/recent_sessions) & /session (session_nodes + pending_approvals),
+    // run mocked-LLM turn with visual attachment + tool execution, decide approval, and read visual via /assets/*.
+    const wsAKernel = await openPlaneWs(`${addr.wsUrl}/kernel`, {
       origin: allowedOrigin,
       authorization: "Bearer token-a",
     });
@@ -571,8 +620,14 @@ describe("Wave 5: EncryptedSecretsVault, HostRuntimePluginCatalog, AsyncCachedBl
       kind: "presence/update",
       entries: [[1, { seat: { sessionId: "sess-a" } }, 1]],
     });
+    wsAKernel.sendFrame({
+      kind: "shape/subscribe",
+      subscriptionId: "recent-a",
+      lane: "recent_sessions",
+      params: { limit: 20 },
+    });
 
-    const wsA = await openWsClient(`${addr.wsUrl}/session?path=${encodeURIComponent(workspaceA)}&sessionId=sess-a`, {
+    const wsA = await openPlaneWs(`${addr.wsUrl}/session?sessionId=sess-a`, {
       origin: allowedOrigin,
       authorization: "Bearer token-a",
     });
@@ -586,115 +641,117 @@ describe("Wave 5: EncryptedSecretsVault, HostRuntimePluginCatalog, AsyncCachedBl
     });
     wsA.sendFrame({
       kind: "shape/subscribe",
-      subscriptionId: "asks-a",
-      lane: "pending_asks",
+      subscriptionId: "approvals-a",
+      lane: "pending_approvals",
       params: { sessionId: "sess-a" },
     });
 
-    await wsA.request("kv/set", { key: "connection", value: adoptedId });
-    await wsA.request("kv/set", { key: "model", value: "m1" });
-    await expect(wsA.request("turn", { prompt: "read secret.txt" })).resolves.toEqual({ ok: true });
-
-    await waitUntil(
-      () => wsA.deltas.some((delta) => delta.subscriptionId === "asks-a" && delta.upserts.length > 0),
-      10_000,
-      "Tenant A pending_asks delta",
-    );
-    const askRow = wsA.deltas.find((delta) => delta.subscriptionId === "asks-a" && delta.upserts.length > 0)
-      ?.upserts[0];
-    expect(askRow?.kernelId).toBe("kernel-a");
     await expect(
-      wsA.request("ask/answer", { sessionId: "sess-a", jobId: String(askRow?.jobId ?? ""), allow: true }),
-    ).resolves.toMatchObject({ ok: true });
+      clientA.runtime.sessions.patchSettings({
+        sessionId: "sess-a",
+        connectionId: adoptedId,
+        model: "m1",
+      }),
+    ).resolves.toEqual({ ok: true });
+
+    const pngBytes = await sharp({
+      create: { width: 1, height: 1, channels: 4, background: { r: 10, g: 20, b: 30, alpha: 1 } },
+    })
+      .png()
+      .toBuffer();
+
+    await expect(
+      clientA.runtime.turns.start({
+        sessionId: "sess-a",
+        prompt: "read secret.txt",
+        visuals: [{ mime: "image/png", bytesBase64: pngBytes.toString("base64") }],
+      }),
+    ).resolves.toMatchObject({ turnId: expect.any(String) });
 
     await waitUntil(
-      () => wsA.deltas.some((delta) => JSON.stringify(delta.upserts).includes("Verified tool output")),
+      () => wsA.deltas.some((delta) => delta.subscriptionId === "approvals-a" && delta.upserts.length > 0),
+      10_000,
+      "Tenant A pending_approvals delta",
+    );
+    const approvalRow = wsA.deltas.find((delta) => delta.subscriptionId === "approvals-a" && delta.upserts.length > 0)
+      ?.upserts[0];
+    expect(approvalRow?.kernelId).toBe("kernel-a");
+
+    await expect(
+      clientA.runtime.approvals.decide({
+        sessionId: "sess-a",
+        approvalId: String(approvalRow?.approvalId ?? ""),
+        decision: "allow",
+      }),
+    ).resolves.toMatchObject({ settled: true });
+
+    await waitUntil(
+      () => {
+        const upserts = JSON.stringify(
+          wsA.deltas.filter((d) => d.subscriptionId === "sub-a").flatMap((d) => d.upserts),
+        );
+        return upserts.includes("Verified tool output") && upserts.includes("TENANT_A_VFS_PAYLOAD");
+      },
       10_000,
       "Tenant A shape/delta assistant response",
     );
-    // Ensure session finishes running cleanly before inspecting HTTP & closing socket.
-    let sessAState: { status: number; json: { session?: { running?: boolean }; nodes?: unknown[] } } = {
-      status: 0,
-      json: {},
-    };
-    await waitUntil(
-      () => {
-        return compat.posts.length >= 2;
-      },
-      10_000,
-      "2 compat rounds",
-    );
+    await waitUntil(() => compat.posts.length >= 2, 10_000, "2 compat rounds");
+
+    let sessARow = await db.get("sessions", "sess-a");
     for (let attempt = 0; attempt < 50; attempt += 1) {
-      sessAState = (await httpJson(`${addr.url}/sessions/sess-a`, {
-        headers: { origin: allowedOrigin, authorization: "Bearer token-a" },
-      })) as typeof sessAState;
-      if (sessAState.status === 200 && sessAState.json.session?.running === false) break;
+      sessARow = await db.get("sessions", "sess-a");
+      if (sessARow !== undefined && !sessARow.running) break;
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
-
-    expect(sessAState.status).toBe(200);
-    expect(sessAState.json.session?.running).toBe(false);
-    expect(JSON.stringify(sessAState.json.nodes)).toContain("TENANT_A_VFS_PAYLOAD");
+    expect(sessARow?.running).toBe(false);
     expect(compat.requestHeaders.length).toBeGreaterThanOrEqual(2);
     expect(compat.requestHeaders.every((h) => h.authorization === `Bearer ${liveSecret}`)).toBe(true);
 
-    const listA = await httpJson(`${addr.url}/sessions`, {
-      headers: { origin: allowedOrigin, authorization: "Bearer token-a" },
-    });
-    expect(listA.status).toBe(200);
-    expect(JSON.stringify(listA.json)).toContain("sess-a");
+    await waitUntil(
+      () =>
+        wsAKernel.deltas.some(
+          (delta) => delta.subscriptionId === "recent-a" && JSON.stringify(delta.upserts).includes("sess-a"),
+        ),
+      10_000,
+      "Tenant A recent_sessions delta",
+    );
 
-    // 4. Cross-tenant isolation: Tenant B must never see, query, subscribe, or open Tenant A resources.
+    const visualId = extractVisualIdFromDeltas(wsA.deltas);
+    expect(typeof visualId).toBe("string");
+    const assetRes = await clientA.fetchAsset("sess-a", "visuals", visualId!);
+    expect(assetRes.status).toBe(200);
+    expect(Buffer.from(await assetRes.arrayBuffer()).equals(pngBytes)).toBe(true);
+    const etag = assetRes.headers.get("etag");
+    expect(etag).toBe(`"visual-${visualId!}"`);
+    expect(
+      (await clientA.fetchAsset("sess-a", "visuals", visualId!, { headers: { "if-none-match": etag! } })).status,
+    ).toBe(304);
+
+    // 4. Cross-tenant isolation: Tenant B must never see, mutate, subscribe, or read assets from Tenant A.
     const workspaceB = "/virtual/tenant-b/ws";
-    const cfgB = await httpJson(`${addr.url}/rpc`, {
-      method: "POST",
-      headers: { origin: allowedOrigin, authorization: "Bearer token-b" },
-      body: {
-        id: 3,
-        method: "project/configure",
-        params: {
-          projectId: "proj-b",
-          workspacePath: workspaceB,
-          kind: "virtual",
-          enabledPlugins: ["vfs-plugin"],
-          pluginConfigs: { "vfs-plugin": { rootLabel: "tenant-b-vfs", files: { "other.txt": "B" } } },
-        },
-      },
-    });
-    expect(cfgB.status).toBe(200);
+    await expect(
+      clientB.control.projects.create({
+        projectId: "proj-b",
+        workspacePath: workspaceB,
+        kind: "virtual",
+        enabledPlugins: ["vfs-plugin"],
+        pluginConfigs: { "vfs-plugin": { rootLabel: "tenant-b-vfs", files: { "other.txt": "B" } } },
+      }),
+    ).resolves.toMatchObject({ projectId: "proj-b" });
 
-    const listB = await httpJson(`${addr.url}/sessions`, {
-      headers: { origin: allowedOrigin, authorization: "Bearer token-b" },
-    });
-    expect(listB).toEqual({ status: 200, json: { kernelId: "kernel-b", sessions: [] } });
+    const crossPatchErr = await clientB.runtime.sessions
+      .patchSettings({ sessionId: "sess-a", model: "x" })
+      .catch((error: unknown) => error);
+    expect(isRpcContractError(crossPatchErr)).toBe(true);
+    expect((crossPatchErr as { code?: string }).code).toBe("NOT_FOUND");
 
-    expect(
-      (
-        await httpJson(`${addr.url}/sessions/sess-a`, {
-          headers: { origin: allowedOrigin, authorization: "Bearer token-b" },
-        })
-      ).status,
-    ).toBe(404);
+    const crossProjErr = await clientB.control.projects
+      .patch({ projectId: "proj-a", title: "Hijack" })
+      .catch((error: unknown) => error);
+    expect(isRpcContractError(crossProjErr)).toBe(true);
+    expect((crossProjErr as { code?: string }).code).toBe("NOT_FOUND");
 
-    expect(
-      (
-        await httpJson(`${addr.url}/rpc`, {
-          method: "POST",
-          headers: { origin: allowedOrigin, authorization: "Bearer token-b" },
-          body: { id: 4, method: "kv/get", params: { key: "model" }, scope: { kind: "session", sessionId: "sess-a" } },
-        })
-      ).status,
-    ).toBe(404);
-
-    expect(
-      (
-        await httpJson(`${addr.url}/rpc`, {
-          method: "POST",
-          headers: { origin: allowedOrigin, authorization: "Bearer token-b" },
-          body: { id: 5, method: "project/get", params: {}, scope: { kind: "project", path: workspaceA } },
-        })
-      ).status,
-    ).toBe(404);
+    expect((await clientB.fetchAsset("sess-a", "visuals", visualId!)).status).toBe(404);
 
     await expect(
       expectWsRejected(`${addr.wsUrl}/session?sessionId=sess-a`, {
@@ -710,8 +767,7 @@ describe("Wave 5: EncryptedSecretsVault, HostRuntimePluginCatalog, AsyncCachedBl
       }),
     ).resolves.toBe(404);
 
-    // Tenant B subscribing without explicit kernelId gets 0 rows for Tenant A's sessionId.
-    const wsBKernel = await openWsClient(`${addr.wsUrl}/kernel`, {
+    const wsBKernel = await openPlaneWs(`${addr.wsUrl}/kernel`, {
       origin: allowedOrigin,
       authorization: "Bearer token-b",
     });
@@ -719,19 +775,26 @@ describe("Wave 5: EncryptedSecretsVault, HostRuntimePluginCatalog, AsyncCachedBl
 
     wsBKernel.sendFrame({
       kind: "shape/subscribe",
+      subscriptionId: "probe-recent-b",
+      lane: "recent_sessions",
+      params: { limit: 20 },
+    });
+    wsBKernel.sendFrame({
+      kind: "shape/subscribe",
       subscriptionId: "probe-cross",
       lane: "session_nodes",
       params: { sessionId: "sess-a" },
     });
     await waitUntil(
-      () => wsBKernel.deltas.some((d) => d.subscriptionId === "probe-cross"),
+      () =>
+        wsBKernel.deltas.some((d) => d.subscriptionId === "probe-recent-b") &&
+        wsBKernel.deltas.some((d) => d.subscriptionId === "probe-cross"),
       5_000,
       "Tenant B zero-row initial delta",
     );
-    const crossDelta = wsBKernel.deltas.find((d) => d.subscriptionId === "probe-cross");
-    expect(crossDelta?.upserts).toEqual([]);
+    expect(wsBKernel.deltas.find((d) => d.subscriptionId === "probe-recent-b")?.upserts).toEqual([]);
+    expect(wsBKernel.deltas.find((d) => d.subscriptionId === "probe-cross")?.upserts).toEqual([]);
 
-    // Tenant B attempting explicit kernelId: "kernel-a" must be closed with 1008 Policy Violation.
     const closePromise = wsBKernel.waitClose();
     wsBKernel.sendFrame({
       kind: "shape/subscribe",
@@ -741,7 +804,7 @@ describe("Wave 5: EncryptedSecretsVault, HostRuntimePluginCatalog, AsyncCachedBl
     });
     await expect(closePromise).resolves.toBe(1008);
 
-    // 5. Idle eviction & cold re-hydration from harness.db (seat disconnect auto-parks sess-a -> idle eviction).
+    // 5. Idle eviction & cold re-hydration from harness.db & shared remote BlobBucket.
     await wsAKernel.close();
     await wsA.close();
     await waitUntil(
@@ -754,14 +817,33 @@ describe("Wave 5: EncryptedSecretsVault, HostRuntimePluginCatalog, AsyncCachedBl
     );
     expect(registry.has("kernel-a")).toBe(false);
 
-    const rehydrated = await httpJson(`${addr.url}/sessions/sess-a`, {
-      headers: { origin: allowedOrigin, authorization: "Bearer token-a" },
+    // Rehydrate cold kernel via /assets/* and via WS session_nodes subscription.
+    const rehydratedAsset = await clientA.fetchAsset("sess-a", "visuals", visualId!);
+    expect(rehydratedAsset.status).toBe(200);
+    expect(Buffer.from(await rehydratedAsset.arrayBuffer()).equals(pngBytes)).toBe(true);
+
+    const wsA2 = await openPlaneWs(`${addr.wsUrl}/session?sessionId=sess-a`, {
+      origin: allowedOrigin,
+      authorization: "Bearer token-a",
     });
-    expect(rehydrated.status).toBe(200);
-    expect(JSON.stringify(rehydrated.json)).toContain("TENANT_A_VFS_PAYLOAD");
+    onTestFinished(() => wsA2.close());
+    wsA2.sendFrame({
+      kind: "shape/subscribe",
+      subscriptionId: "rehydrated-nodes",
+      lane: "session_nodes",
+      params: { sessionId: "sess-a" },
+    });
+    await waitUntil(
+      () =>
+        wsA2.deltas.some(
+          (d) => d.subscriptionId === "rehydrated-nodes" && JSON.stringify(d.upserts).includes("TENANT_A_VFS_PAYLOAD"),
+        ),
+      5_000,
+      "rehydrated session_nodes delta",
+    );
   }, 30_000);
 
-  it("supports prepareRequest and prepareRpc hooks for virtual project auto-provisioning and RPC normalization", async () => {
+  it("supports prepareRequest hook for virtual project/session auto-provisioning and HTTP route rewriting", async () => {
     const dir = tempDir("w5-prepare-hooks-");
     const db = new SqliteKvStore(join(dir, "harness.db"));
     onTestFinished(() => db.close());
@@ -771,62 +853,116 @@ describe("Wave 5: EncryptedSecretsVault, HostRuntimePluginCatalog, AsyncCachedBl
       registry,
       authenticate: (req) => {
         if (req.headers.authorization !== "Bearer token-a") return null;
-        return { tenantId: "tenant-a", kernelId: "tenant-a:u1", subjectId: "u1" };
+        return { tenantId: "tenant-a", kernelId: "tenant-a:u1", subjectId: "u1", role: "operator" };
       },
       async prepareRequest({ kind, req, principal, kernel }) {
-        if (kind !== "upgrade") return;
         const url = new URL(req.url ?? "/", "http://portable.invalid");
+        if (kind === "http") {
+          if (url.pathname.startsWith("/alias/")) {
+            req.url = `${url.pathname.slice("/alias".length)}${url.search}`;
+          }
+          return;
+        }
         if (url.pathname !== "/session" || url.searchParams.has("path")) return;
         const sessionId = url.searchParams.get("sessionId");
         const projectId = url.searchParams.get("projectId") ?? "default-proj";
         const workspacePath = `/virtual/${principal.tenantId}/${projectId}`;
         if (!kernel.hasProject(workspacePath)) {
-          await kernel.handleRequest(
-            "project/configure",
-            { workspacePath, projectId, kind: "virtual" },
-            { requestId: "auto-proj", connectionId: "internal", remote: false },
-          );
+          await kernel.createProject({ workspacePath, projectId, kind: "virtual" });
+        }
+        if (
+          sessionId !== null &&
+          sessionId !== "" &&
+          !kernel.hasStoredSession(sessionId) &&
+          kernel.liveSession(sessionId) === undefined
+        ) {
+          await kernel.createSession({ sessionId, scope: { kind: "project", projectId } });
         }
         req.url = `/session?path=${encodeURIComponent(workspacePath)}${sessionId ? `&sessionId=${encodeURIComponent(sessionId)}` : ""}`;
-      },
-      prepareRpc({ body }) {
-        if (body.method !== "project/configure" || typeof body.params !== "object" || body.params === null) {
-          return undefined;
-        }
-        const params = body.params as Record<string, unknown>;
-        const rawProjectId = typeof params.projectId === "string" ? params.projectId : "";
-        if (!rawProjectId.startsWith("prefix:")) return undefined;
-        return {
-          params: { ...params, projectId: rawProjectId.slice("prefix:".length) },
-        };
       },
     });
     onTestFinished(() => server[Symbol.asyncDispose]());
 
     const addr = await server.listen(0, "127.0.0.1");
+    const client = createHarnessClient({ baseUrl: addr.url, token: "token-a" });
+    const aliasedClient = createHarnessClient({ baseUrl: `${addr.url}/alias`, token: "token-a" });
 
-    const ws = await openWsClient(`${addr.wsUrl}/session?sessionId=auto-sess-1&projectId=proj-auto`, {
+    const ws = await openPlaneWs(`${addr.wsUrl}/session?sessionId=auto-sess-1&projectId=proj-auto`, {
       authorization: "Bearer token-a",
     });
     onTestFinished(() => ws.close());
-    await expect(ws.request("kv/set", { key: "topic", value: "hooks", scope: "session" })).resolves.toEqual({ ok: true });
+    await expect(
+      client.runtime.sessions.patchSettings({ sessionId: "auto-sess-1", context: "hooks" }),
+    ).resolves.toEqual({ ok: true });
 
-    const listed = await httpJson(`${addr.url}/sessions?projectId=proj-auto`, {
-      headers: { authorization: "Bearer token-a" },
-    });
-    expect(listed.status).toBe(200);
-    expect(JSON.stringify(listed.json)).toContain("auto-sess-1");
+    const sessionRow = await db.get("sessions", "auto-sess-1");
+    expect(sessionRow?.projectId).toBe("proj-auto");
 
-    const cfgRes = await httpJson(`${addr.url}/rpc`, {
-      method: "POST",
-      headers: { authorization: "Bearer token-a" },
-      body: {
-        id: 10,
-        method: "project/configure",
-        params: { projectId: "prefix:proj-normalized", workspacePath: "/virtual/tenant-a/norm", kind: "virtual" },
-      },
-    });
-    expect(cfgRes.status).toBe(200);
-    expect((cfgRes.json as { result?: { projectId?: string } }).result?.projectId).toBe("proj-normalized");
+    await expect(
+      aliasedClient.control.projects.create({
+        projectId: "proj-aliased",
+        workspacePath: "/virtual/tenant-a/aliased",
+        kind: "virtual",
+      }),
+    ).resolves.toMatchObject({ projectId: "proj-aliased" });
   }, 15_000);
+
+  it("isolates PluginArtifactCache instances across separate catalogs and kernels (#26)", async () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "harness-cache-iso-")));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+
+    const pkgA = join(dir, "pack-a");
+    const pkgB = join(dir, "pack-b");
+    for (const [rootDir, name] of [
+      [pkgA, "cache-pack-a"],
+      [pkgB, "cache-pack-b"],
+    ] as const) {
+      mkdirSync(join(rootDir, "skills", "s"), { recursive: true });
+      writeFileSync(join(rootDir, "package.json"), JSON.stringify({ name: `@test/${name}`, version: "0.0.1" }));
+      writeFileSync(
+        join(rootDir, "plugin.json"),
+        JSON.stringify({
+          name,
+          description: name,
+          extensions: { "tools.inhuman": { skills: ["./skills/s"] } },
+        }),
+      );
+      writeFileSync(join(rootDir, "skills", "s", "SKILL.md"), `---\nname: s-${name}\n---\nhi\n`);
+    }
+
+    const catalogA = await new HostRuntimePluginCatalog({
+      includeSeedPackages: false,
+      bundledPlugins: [{ npmName: "@test/cache-pack-a", rootPath: pkgA }],
+    }).warm();
+    const catalogB = await new HostRuntimePluginCatalog({
+      includeSeedPackages: false,
+      bundledPlugins: [{ npmName: "@test/cache-pack-b", rootPath: pkgB }],
+    }).warm();
+
+    expect(catalogA.cache).not.toBe(catalogB.cache);
+    expect(catalogA.cache.fileTextCache.has(join(pkgB, "plugin.json"))).toBe(false);
+    expect(catalogB.cache.fileTextCache.has(join(pkgA, "plugin.json"))).toBe(false);
+
+    const kA = new KernelDaemon({
+      contour: "server",
+      kernelId: "cache-iso-a",
+      secrets: new MemorySecretsVault(),
+      ...catalogA.kernelOptions(),
+    });
+    const kB = new KernelDaemon({
+      contour: "server",
+      kernelId: "cache-iso-b",
+      secrets: new MemorySecretsVault(),
+      ...catalogB.kernelOptions(),
+    });
+    onTestFinished(async () => {
+      await Promise.all([kA[Symbol.asyncDispose](), kB[Symbol.asyncDispose]()]);
+    });
+    await Promise.all([kA.ready, kB.ready]);
+
+    expect(kA.pluginCache).toBe(catalogA.cache);
+    expect(kB.pluginCache).toBe(catalogB.cache);
+    expect(kA.pluginCache.fileTextCache.has(join(pkgB, "plugin.json"))).toBe(false);
+    expect(kB.pluginCache.fileTextCache.has(join(pkgA, "plugin.json"))).toBe(false);
+  });
 });

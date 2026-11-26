@@ -9,8 +9,10 @@ import { join } from "node:path";
 import { mkdtemp, writeFile } from "fs-extra";
 import { describe, expect, it, onTestFinished } from "vitest";
 
+import { createKernelTestClients } from "../../__tests__/rpc-test-helper.js";
 import { listenCompat } from "../../testkit/compat-server.js";
 import { sequenceReply } from "../../testkit/sequence-provider.js";
+import { probeCompletionCatalog } from "../kernel/completion-catalog.js";
 import { KernelDaemon } from "../kernel/KernelDaemon.js";
 import { ProjectDaemon } from "../project/ProjectDaemon.js";
 
@@ -60,35 +62,40 @@ describe("local production runtime composition", () => {
       mcp: ["mcp"],
     });
 
-    const work = (await kernel.handleRequest("connect/adopt", {
-      driver: "openai-compat",
+    const clients = createKernelTestClients(kernel);
+    onTestFinished(() => clients.dispose());
+    const workFlow = await clients.control.connections.create({
+      source: { kind: "driver", driver: "openai-compat" },
       name: "Work",
       settings: { baseUrl: compat.baseUrl },
-    })) as { id: string };
-    const files = (await kernel.handleRequest("connect/adopt", {
-      driver: "mcp-stdio",
+    });
+    if (workFlow.status !== "done") throw new Error(`unexpected work flow status: ${workFlow.status}`);
+    const work = workFlow.result;
+    const filesFlow = await clients.control.connections.create({
+      source: { kind: "mcp" },
       name: "Files",
       settings: {
         command: process.execPath,
         args: [filesystemServerEntry(), workspace],
         cwd: workspace,
       },
-    })) as { id: string };
-    const models = (await kernel.handleRequest("connect/models", { id: work.id })) as {
-      connections: Array<{ id: string; models: string[]; error: string }>;
-    };
+    });
+    if (filesFlow.status !== "done") throw new Error(`unexpected files flow status: ${filesFlow.status}`);
+    const files = filesFlow.result;
+    await clients.control.connections.refreshModels({ connectionId: work.connectionId });
+    const probed = await probeCompletionCatalog(kernel, kernel, work.connectionId);
     const project = new ProjectDaemon(kernel, workspace);
     onTestFinished(() => project[Symbol.dispose]());
     await project.ready;
     const session = await project.session("s1");
-    await session.orchestrator.ensure(files.id);
+    await session.orchestrator.ensure(files.connectionId);
     const mcpTools = kernel.catalog.connectionEntries
-      .filter((entry) => entry.source.kind === "connection" && entry.source.connectionKey === files.id)
+      .filter((entry) => entry.source.kind === "connection" && entry.source.connectionKey === files.connectionId)
       .map((entry) => (entry.source.kind === "connection" ? entry.source.serverToolName : entry.wireName));
     expect({
-      work: work.id,
-      files: files.id,
-      models: models.connections.map((row) => ({ id: row.id, models: [...row.models].sort(), error: row.error })),
+      work: work.connectionId,
+      files: files.connectionId,
+      models: probed.map((row) => ({ id: row.id, models: [...row.models].sort(), error: row.error })),
       listed: mcpTools.some((name) => /list/i.test(name)),
       read: mcpTools.some((name) => /read/i.test(name)),
       replica: kernel.sessionDoc("s1") === session.doc,

@@ -1,39 +1,28 @@
-import { contract, methodOf } from "@inhuman.tools/harness-contract";
 import { describe, expect, it } from "vitest";
 
-import { createBlobCache } from "../blobs.js";
+import { BLOB_FAILURE_MS, createBlobCache, decodeBlobText, sessionBlobAssetUrl } from "../blobs.js";
 
 const sha = (n: number): string => n.toString(16).padStart(64, "0");
+const utf8 = (text: string): Uint8Array => new TextEncoder().encode(text);
 
-type Call = { readonly method: string; readonly params: unknown };
-
-/** A session port that answers only when the test says so. */
-function fakePort() {
-  const calls: Call[] = [];
-  const waiting = new Map<string, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
-  const request = (method: string, params: unknown): Promise<unknown> => {
-    calls.push({ method, params });
-    const key = (params as { sha256: string }).sha256;
+function fakeLoader() {
+  const calls: Array<{ readonly sessionId: string; readonly sha256: string }> = [];
+  const waiting = new Map<string, { resolve: (value: Uint8Array | null) => void; reject: (error: Error) => void }>();
+  const loadBlob = (sessionId: string, sha256: string): Promise<Uint8Array | null> => {
+    calls.push({ sessionId, sha256 });
     return new Promise((resolve, reject) => {
-      waiting.set(key, { resolve, reject });
+      waiting.set(sha256, { resolve, reject });
     });
   };
   return {
     calls,
-    request,
-    answer(hash: string, text: string | null, extra: Record<string, unknown> = {}) {
-      waiting.get(hash)?.resolve({
-        sha256: hash,
-        bytes: text?.length ?? 4,
-        mime: text === null ? "image/png" : "text/plain",
-        text,
-        bytesBase64: text === null ? "AAAA" : null,
-        ...extra,
-      });
+    loadBlob,
+    answer(hash: string, bytes: Uint8Array | null) {
+      waiting.get(hash)?.resolve(bytes);
       waiting.delete(hash);
     },
-    refuse(hash: string) {
-      waiting.get(hash)?.reject(new Error("unknown blob"));
+    refuse(hash: string, message = "unknown blob") {
+      waiting.get(hash)?.reject(new Error(message));
       waiting.delete(hash);
     },
   };
@@ -42,22 +31,36 @@ function fakePort() {
 const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe("createBlobCache", () => {
-  it("asks blob/get by the contract's wire name", () => {
-    expect(methodOf(contract.session.blob.get)).toBe("blob/get");
+  it("builds canonical HTTP session blob asset URLs", () => {
+    expect(sessionBlobAssetUrl("sess/1", sha(1), "http://127.0.0.1:4321/")).toBe(
+      `http://127.0.0.1:4321/assets/sessions/sess%2F1/blobs/${sha(1)}`,
+    );
+    expect(sessionBlobAssetUrl("s1", sha(2))).toBe(`/assets/sessions/s1/blobs/${sha(2)}`);
   });
 
-  it("serves text after it lands, asks once for concurrent wants, and calls onArrive once", async () => {
-    const port = fakePort();
+  it("decodes UTF-8 preserving BOM and rejects NUL bytes, invalid UTF-8, and binary MIME types", () => {
+    const bomText = `\uFEFFhéllo wörld 😀\n`;
+    expect(decodeBlobText(utf8(bomText), "text/plain; charset=utf-8")).toBe(bomText);
+    expect(decodeBlobText(new Uint8Array([]), "text/plain")).toBe("");
+    expect(decodeBlobText(Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0, 1, 2, 255]))).toBeNull();
+    expect(decodeBlobText(Uint8Array.from([0xff, 0xfe]))).toBeNull();
+    expect(decodeBlobText(utf8("AAAA"), "image/png")).toBeNull();
+    expect(decodeBlobText(utf8('{"ok":true}'), "application/json")).toBe('{"ok":true}');
+  });
+
+  it("serves text after loadBlob resolves, asks once for concurrent wants, and calls onArrive once", async () => {
+    const port = fakeLoader();
     const arrived: string[] = [];
-    const cache = createBlobCache(port.request, (hash) => arrived.push(hash));
+    const cache = createBlobCache({ sessionId: "s1", loadBlob: port.loadBlob }, (hash) => arrived.push(hash));
+
     expect(cache.peek(sha(1))).toBeNull();
     cache.want(sha(1));
     cache.want(sha(1));
     cache.want(sha(1));
-    expect(port.calls).toEqual([{ method: "blob/get", params: { sha256: sha(1) } }]);
+    expect(port.calls).toEqual([{ sessionId: "s1", sha256: sha(1) }]);
     expect(cache.has(sha(1))).toBe(false);
 
-    port.answer(sha(1), "export const a = 1;\n");
+    port.answer(sha(1), utf8("export const a = 1;\n"));
     await settle();
     expect({ text: cache.peek(sha(1)), has: cache.has(sha(1)), size: cache.size, arrived }).toEqual({
       text: "export const a = 1;\n",
@@ -65,17 +68,87 @@ describe("createBlobCache", () => {
       size: 1,
       arrived: [sha(1)],
     });
+
     cache.want(sha(1));
     expect(port.calls).toHaveLength(1);
   });
 
-  it("holds a blob that is not text as a marker: peek stays null and it is not asked for again", async () => {
-    const port = fakePort();
+  it("fetches immutable blobs over HTTP fetch with dynamic sessionId and headers", async () => {
+    const requests: Array<{ url: string; method: string; auth: string | null }> = [];
+    let activeSession: string | null = "sess-1";
     const arrived: string[] = [];
-    const cache = createBlobCache(port.request, (hash) => arrived.push(hash));
+
+    const mockFetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const headers = new Headers(init?.headers);
+      requests.push({ url, method: init?.method ?? "GET", auth: headers.get("authorization") });
+      if (url.endsWith(sha(1))) {
+        return new Response(utf8("from-http"), {
+          status: 200,
+          headers: { "content-type": "text/plain; charset=utf-8" },
+        });
+      }
+      if (url.endsWith(sha(2))) {
+        return new Response(Uint8Array.from([0x41, 0x41, 0x41, 0x41]), {
+          status: 200,
+          headers: { "content-type": "image/png" },
+        });
+      }
+      return new Response(JSON.stringify({ error: "unknown blob" }), {
+        status: 404,
+        headers: { "content-type": "application/json" },
+      });
+    };
+
+    const cache = createBlobCache(
+      {
+        baseUrl: "http://127.0.0.1:4100",
+        sessionId: () => activeSession,
+        fetch: mockFetch,
+        headers: () => ({ authorization: "Bearer token-123" }),
+      },
+      (hash) => arrived.push(hash),
+    );
+
+    cache.want(sha(1));
     cache.want(sha(2));
-    port.answer(sha(2), null);
     await settle();
+
+    expect(requests).toEqual([
+      { url: `http://127.0.0.1:4100/assets/sessions/sess-1/blobs/${sha(1)}`, method: "GET", auth: "Bearer token-123" },
+      { url: `http://127.0.0.1:4100/assets/sessions/sess-1/blobs/${sha(2)}`, method: "GET", auth: "Bearer token-123" },
+    ]);
+    expect({
+      text: cache.peek(sha(1)),
+      binaryPeek: cache.peek(sha(2)),
+      binaryHas: cache.has(sha(2)),
+      arrived,
+    }).toEqual({
+      text: "from-http",
+      binaryPeek: null,
+      binaryHas: true,
+      arrived: [sha(1), sha(2)],
+    });
+
+    activeSession = null;
+    cache.want(sha(3));
+    expect(requests).toHaveLength(2);
+
+    cache.want(sha(3), "sess-override");
+    await settle();
+    expect(requests[2]?.url).toBe(`http://127.0.0.1:4100/assets/sessions/sess-override/blobs/${sha(3)}`);
+    expect(cache.has(sha(3))).toBe(false);
+  });
+
+  it("holds a non-text blob as a marker: peek stays null and it is not asked for again", async () => {
+    const port = fakeLoader();
+    const arrived: string[] = [];
+    const cache = createBlobCache({ sessionId: "s1", loadBlob: port.loadBlob }, (hash) => arrived.push(hash));
+
+    cache.want(sha(2));
+    port.answer(sha(2), Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0, 1, 2]));
+    await settle();
+
     expect({ peek: cache.peek(sha(2)), has: cache.has(sha(2)), arrived }).toEqual({
       peek: null,
       has: true,
@@ -85,13 +158,16 @@ describe("createBlobCache", () => {
     expect(port.calls).toHaveLength(1);
   });
 
-  it("remembers a failure for the window, then asks again", async () => {
-    const port = fakePort();
+  it("remembers null/failed fetches for BLOB_FAILURE_MS, then retries", async () => {
+    const port = fakeLoader();
     const arrived: string[] = [];
     let clock = 1_000;
-    const cache = createBlobCache(port.request, (hash) => arrived.push(hash), { now: () => clock });
+    const cache = createBlobCache({ sessionId: "s1", loadBlob: port.loadBlob }, (hash) => arrived.push(hash), {
+      now: () => clock,
+    });
+
     cache.want(sha(3));
-    port.refuse(sha(3));
+    port.answer(sha(3), null);
     await settle();
     expect({ peek: cache.peek(sha(3)), has: cache.has(sha(3)), arrived }).toEqual({
       peek: null,
@@ -99,70 +175,67 @@ describe("createBlobCache", () => {
       arrived: [],
     });
 
-    clock += 29_999;
+    clock += BLOB_FAILURE_MS - 1;
     cache.want(sha(3));
     expect(port.calls).toHaveLength(1);
 
     clock += 1;
     cache.want(sha(3));
     expect(port.calls).toHaveLength(2);
-    port.answer(sha(3), "second try");
+    port.refuse(sha(3), "temporary error");
     await settle();
-    expect({ peek: cache.peek(sha(3)), arrived }).toEqual({ peek: "second try", arrived: [sha(3)] });
+    expect(cache.has(sha(3))).toBe(false);
+
+    clock += BLOB_FAILURE_MS;
+    cache.want(sha(3));
+    expect(port.calls).toHaveLength(3);
+    port.answer(sha(3), utf8("recovered"));
+    await settle();
+    expect({ peek: cache.peek(sha(3)), arrived }).toEqual({ peek: "recovered", arrived: [sha(3)] });
   });
 
-  it("treats a request that throws, an answer for another hash, and a malformed answer as failures", async () => {
+  it("treats synchronous loader errors as failures without crashing want", async () => {
     const throwing = createBlobCache(
-      () => {
-        throw new Error("socket is not open");
+      {
+        sessionId: "s1",
+        loadBlob: () => {
+          throw new Error("network unavailable");
+        },
       },
       () => {
         throw new Error("must not arrive");
       },
     );
-    throwing.want(sha(4));
+    expect(() => throwing.want(sha(4))).not.toThrow();
     await settle();
     expect({ has: throwing.has(sha(4)), size: throwing.size }).toEqual({ has: false, size: 0 });
-
-    const port = fakePort();
-    const arrived: string[] = [];
-    const cache = createBlobCache(port.request, (hash) => arrived.push(hash));
-    cache.want(sha(5));
-    port.answer(sha(5), "wrong blob", { sha256: sha(6) });
-    cache.want(sha(7));
-    port.answer(sha(7), "malformed", { bytes: "many" });
-    await settle();
-    expect({ five: cache.has(sha(5)), seven: cache.has(sha(7)), arrived }).toEqual({
-      five: false,
-      seven: false,
-      arrived: [],
-    });
   });
 
-  it("does not ask for a hash that is not 64 lowercase hex", () => {
-    const port = fakePort();
-    const cache = createBlobCache(port.request, () => undefined);
+  it("ignores invalid hashes and blank/missing sessionId", () => {
+    const port = fakeLoader();
+    const cache = createBlobCache({ sessionId: "   ", loadBlob: port.loadBlob }, () => undefined);
     cache.want("abc");
     cache.want(sha(0xabc).toUpperCase());
     cache.want("");
+    cache.want(sha(1));
     expect(port.calls).toEqual([]);
   });
 
   it("drops the least recently used text past the budget", async () => {
-    const port = fakePort();
-    const cache = createBlobCache(port.request, () => undefined, { maxChars: 10 });
+    const port = fakeLoader();
+    const cache = createBlobCache({ sessionId: "s1", loadBlob: port.loadBlob }, () => undefined, { maxChars: 10 });
     for (const [n, text] of [
       [1, "aaaa"],
       [2, "bbbb"],
     ] as const) {
       cache.want(sha(n));
-      port.answer(sha(n), text);
+      port.answer(sha(n), utf8(text));
     }
     await settle();
-    // Reading one makes it the newest.
+
     expect(cache.peek(sha(1))).toBe("aaaa");
     cache.want(sha(3));
-    port.answer(sha(3), "cccc");
+    port.answer(sha(3), utf8("cccc"));
     await settle();
     expect({ one: cache.peek(sha(1)), two: cache.peek(sha(2)), three: cache.peek(sha(3)), size: cache.size }).toEqual({
       one: "aaaa",
@@ -170,24 +243,21 @@ describe("createBlobCache", () => {
       three: "cccc",
       size: 2,
     });
-    // An evicted blob is asked for again.
+
     cache.want(sha(2));
-    expect(port.calls.map((call) => (call.params as { sha256: string }).sha256)).toEqual([
-      sha(1),
-      sha(2),
-      sha(3),
-      sha(2),
-    ]);
+    expect(port.calls.map((call) => call.sha256)).toEqual([sha(1), sha(2), sha(3), sha(2)]);
   });
 
-  it("holds a text larger than the whole budget as a marker and keeps what it had", async () => {
-    const port = fakePort();
+  it("holds text larger than maxChars as a marker and keeps existing entries", async () => {
+    const port = fakeLoader();
     const arrived: string[] = [];
-    const cache = createBlobCache(port.request, (hash) => arrived.push(hash), { maxChars: 10 });
+    const cache = createBlobCache({ sessionId: "s1", loadBlob: port.loadBlob }, (hash) => arrived.push(hash), {
+      maxChars: 10,
+    });
     cache.want(sha(1));
-    port.answer(sha(1), "small");
+    port.answer(sha(1), utf8("small"));
     cache.want(sha(2));
-    port.answer(sha(2), "x".repeat(11));
+    port.answer(sha(2), utf8("x".repeat(11)));
     await settle();
     expect({ small: cache.peek(sha(1)), huge: cache.peek(sha(2)), hugeHeld: cache.has(sha(2)), arrived }).toEqual({
       small: "small",
@@ -200,11 +270,11 @@ describe("createBlobCache", () => {
   });
 
   it("clear drops what is held, forgets failures, and lets a fetch already on the wire land", async () => {
-    const port = fakePort();
+    const port = fakeLoader();
     const arrived: string[] = [];
-    const cache = createBlobCache(port.request, (hash) => arrived.push(hash));
+    const cache = createBlobCache({ sessionId: "s1", loadBlob: port.loadBlob }, (hash) => arrived.push(hash));
     cache.want(sha(1));
-    port.answer(sha(1), "held");
+    port.answer(sha(1), utf8("held"));
     cache.want(sha(2));
     port.refuse(sha(2));
     cache.want(sha(3));
@@ -213,24 +283,24 @@ describe("createBlobCache", () => {
 
     cache.clear();
     expect({ size: cache.size, one: cache.peek(sha(1)) }).toEqual({ size: 0, one: null });
-    // The failure is forgotten: asking again goes out at once.
+
     cache.want(sha(2));
-    expect(port.calls.filter((call) => (call.params as { sha256: string }).sha256 === sha(2))).toHaveLength(2);
-    // The fetch that was in flight across the clear is not asked twice, and lands.
+    expect(port.calls.filter((call) => call.sha256 === sha(2))).toHaveLength(2);
+
     cache.want(sha(3));
-    expect(port.calls.filter((call) => (call.params as { sha256: string }).sha256 === sha(3))).toHaveLength(1);
-    port.answer(sha(3), "late");
+    expect(port.calls.filter((call) => call.sha256 === sha(3))).toHaveLength(1);
+    port.answer(sha(3), utf8("late"));
     await settle();
     expect({ three: cache.peek(sha(3)), arrived }).toEqual({ three: "late", arrived: [sha(1), sha(3)] });
   });
 
   it("keeps the text when the arrival hook throws", async () => {
-    const port = fakePort();
-    const cache = createBlobCache(port.request, () => {
+    const port = fakeLoader();
+    const cache = createBlobCache({ sessionId: "s1", loadBlob: port.loadBlob }, () => {
       throw new Error("repaint failed");
     });
     cache.want(sha(1));
-    port.answer(sha(1), "kept");
+    port.answer(sha(1), utf8("kept"));
     await settle();
     expect(cache.peek(sha(1))).toBe("kept");
   });

@@ -13,6 +13,7 @@ export type CompletionFace = {
 export type SchemeReplFaces = {
   readonly connections: readonly CompletionFace[];
   readonly modelsUsage: Readonly<Record<string, number>>;
+  readonly hasModuleLoader?: boolean;
 };
 
 export function liveModelsOf(spec: ConnectionSpec): string[] {

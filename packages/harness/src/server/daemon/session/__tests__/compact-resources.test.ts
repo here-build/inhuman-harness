@@ -13,8 +13,8 @@ import {
 } from "@inhuman.tools/harness-model";
 import { expect, onTestFinished, test } from "vitest";
 
-import { textOfCell, Transcript } from "@/context";
-import { applyCompact, runCompactJob } from "@/session";
+import { textOfCell, Transcript } from "#harness/context/index.js";
+import { applyCompact, runCompactJob } from "#harness/session/index.js";
 
 import { loadCompactProgram } from "../compact.js";
 

@@ -57,9 +57,3 @@ export const contextNeedAdmitSchema = z.preprocess(
       };
     }),
 );
-
-export {
-  CONTEXT_NEED_FOCUS_MAX_CHARS,
-  CONTEXT_NEED_TOKENS_MAX,
-  CONTEXT_NEED_PRESERVE_MAX,
-} from "@inhuman.tools/activity";

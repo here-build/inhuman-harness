@@ -11,9 +11,9 @@ import {
 } from "@inhuman.tools/harness-model";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { ChatGptDriverConnection } from "@/providers/chatgpt";
-import { OpenAiCompatDriverConnection } from "@/providers/openai-compat";
-import { bindSessionCatalog } from "@/tool-catalog";
+import { ChatGptDriverConnection } from "#harness/providers/chatgpt/index.js";
+import { OpenAiCompatDriverConnection } from "#harness/providers/openai-compat/index.js";
+import { bindSessionCatalog } from "#harness/tool-catalog/index.js";
 
 import { KernelToolCatalog } from "../../toolkit/tool-table.js";
 

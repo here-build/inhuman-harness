@@ -8,6 +8,7 @@ import { join } from "node:path";
 
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
+import { createKernelTestClients } from "../../../__tests__/rpc-test-helper.js";
 import { KernelDaemon } from "../KernelDaemon.js";
 
 vi.mock("@inhuman.tools/expectations/executor", async (importOriginal) => ({
@@ -28,8 +29,10 @@ describe("floating rejections", () => {
     onTestFinished(() => {
       process.off("unhandledRejection", record);
     });
-    const [id] = Object.keys(kernel.connections);
-    expect(await kernel.handleRequest("connect/logout", { id })).toEqual({ ok: true });
+    const clients = createKernelTestClients(kernel);
+    onTestFinished(() => clients.dispose());
+    const [connectionId] = Object.keys(kernel.connections);
+    expect(await clients.control.connections.logout({ connectionId: connectionId! })).toEqual({ ok: true });
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(unhandled).toEqual([]);
   });

@@ -7,8 +7,8 @@ import { KernelDocument, type KernelRoot } from "@inhuman.tools/harness-model";
 import { observable, when } from "mobx";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { DriverRegistry, memoryCredentialsStore, openDriverRegistry } from "@/connections";
-import { mcpStdioConfigurationSchema } from "@/providers/mcp/schemas/mcp";
+import { DriverRegistry, memoryCredentialsStore, openDriverRegistry } from "#harness/connections/index.js";
+import { mcpStdioConfigurationSchema } from "#harness/providers/mcp/schemas/mcp.js";
 
 import { PRODUCT_PROVIDERS } from "../../../composition.js";
 import { reflectKernel } from "../fs-reflection/reflectKernel.js";
@@ -233,13 +233,13 @@ it("retires a public plugin transport on descriptor changes and disable, then re
     reminted: true,
     command: "replacement-driver",
   });
-  await kernel.handleRequest("plugin/set", { name: "desktop", enabled: false });
+  await kernel.patchPlugin({ plugin: "desktop", enabled: false });
   await when(() => disposed.length === 2, { timeout: 2_000 });
   expect({ present: kernel.doc.root.connections[id] != null, disposed: [...disposed] }).toEqual({
     present: false,
     disposed: ["first-driver", "replacement-driver"],
   });
-  await kernel.handleRequest("plugin/set", { name: "desktop", enabled: true });
+  await kernel.patchPlugin({ plugin: "desktop", enabled: true });
   const reenabled = await ensure();
   expect({ fresh: reenabled !== replacement, command: reenabled.settings.command }).toEqual({
     fresh: true,
@@ -255,7 +255,7 @@ it("retires a public plugin transport on descriptor changes and disable, then re
   });
   await when(() => disposed.length === 3, { timeout: 2_000 });
   const user = await ensure();
-  await kernel.handleRequest("plugin/set", { name: "desktop", enabled: false });
+  await kernel.patchPlugin({ plugin: "desktop", enabled: false });
   kernel.adjustConfig((config) => {
     config.connections[id]!.settings = { command: "user-edited" };
   });

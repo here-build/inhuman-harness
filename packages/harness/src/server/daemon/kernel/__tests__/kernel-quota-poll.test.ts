@@ -12,8 +12,8 @@ import { mkdtemp } from "fs-extra";
 import { when } from "mobx";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
-import { ChatGptDriverConnection } from "@/providers/chatgpt";
-import { ACCOUNT_IDLE_MS, ACCOUNT_STALE_MS, type AccountSnapshot } from "@/providers/openai-compat";
+import { ChatGptDriverConnection } from "#harness/providers/chatgpt/index.js";
+import { ACCOUNT_IDLE_MS, ACCOUNT_STALE_MS, type AccountSnapshot } from "#harness/providers/openai-compat/index.js";
 
 import { writeConnectionSecrets } from "../../../secrets.js";
 import { ProjectDaemon } from "../../project/ProjectDaemon.js";

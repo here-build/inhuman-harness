@@ -23,7 +23,7 @@ import { mkdtemp, realpath } from "fs-extra";
 import { runInAction, when } from "mobx";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
-import { catalogRecipe } from "@/tool-catalog";
+import { catalogRecipe } from "#harness/tool-catalog/index.js";
 
 import { applyPackPlugins } from "../../../toolkit/actor.js";
 import { KernelDaemon } from "../../kernel/KernelDaemon.js";
@@ -181,7 +181,7 @@ describe("agent acceptance step 3", () => {
           held: session.sessionRuntime.admissionHeld,
           obligation: worker.root.agentCallbacks[call.uuid],
         }).toEqual({ held: true, obligation: session.sessionId });
-        if (mode === "exact retry") await session.handleRequest("turn/retry", {});
+        if (mode === "exact retry") await session.sessionRuntime.flush();
         const resumed = await project.session(call.workerSessionId);
         const repeated = new AgentCallbackJob({
           name: mode === "changed reply" ? "agent__respond" : "agent__void",

@@ -1,10 +1,17 @@
-export {
-  mintProjectDocGuid as mintProjectDocGuid,
-  PROJECT_DOC_KIND as PROJECT_DOC_KIND,
-  ProjectDocument as ProjectDocument,
-} from "@inhuman.tools/harness-model/kernel";
+export { ProjectDocument as ProjectDocument } from "@inhuman.tools/harness-model/kernel";
 export * from "./paths.js";
-export { Client as Client, RestoreNotFound as RestoreNotFound, type KernelRpc as KernelRpc } from "./client.js";
+export {
+  Client as Client,
+  createUnixRpc as createUnixRpc,
+  RestoreNotFound as RestoreNotFound,
+  type AssetKind as AssetKind,
+  type ClientStartOptions as ClientStartOptions,
+  type HarnessRpc as HarnessRpc,
+  type KernelHandle as KernelHandle,
+  type KernelRpc as KernelRpc,
+  type PlaneClient as PlaneClient,
+  type UnixRpcOptions as UnixRpcOptions,
+} from "./client.js";
 export { hostAskEscalateSessionId as hostAskEscalateSessionId } from "./client-agents.js";
 export {
   delegatesPermissionMode as delegatesPermissionMode,
@@ -22,6 +29,15 @@ export {
   projectRecentSessions as projectRecentSessions,
   type AgentDrawerRow as AgentDrawerRow,
 } from "./client-agents-tree.js";
-export { openUnixRoom as openUnixRoom } from "./transport/unix.js";
+export {
+  authorizedUnixWebSocket as authorizedUnixWebSocket,
+  detachLocalPresence as detachLocalPresence,
+  harnessUpgradePath as harnessUpgradePath,
+  openUnixRoom as openUnixRoom,
+  RoomNotFound as RoomNotFound,
+  type HarnessTarget as HarnessTarget,
+  type OpenUnixRoomOptions as OpenUnixRoomOptions,
+  type UnixRoomName as UnixRoomName,
+} from "./transport/unix.js";
 export * from "./observable-abort-signal.js";
 export * from "./open-external.js";

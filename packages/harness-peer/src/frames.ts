@@ -1,7 +1,9 @@
 import {
   planeWireFrameSchema,
   storedModelRowSchema,
+  type PingFrame,
   type PlaneWireFrame,
+  type PongFrame,
   type PresenceEntryTuple,
   type PresenceQueryFrame,
   type PresenceStateFrame,
@@ -12,23 +14,34 @@ import {
 } from "@inhuman.tools/harness-contract/schema";
 import type { DocumentContainer, Model, PresenceEntry, SerializedModelRow } from "@inhuman.tools/model";
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
 export function encodePlaneFrame(frame: PlaneWireFrame): string {
   return JSON.stringify(frame);
+}
+
+/** Validate an already-parsed JSON object record as a plane wire frame without re-parsing JSON. */
+export function decodePlaneRecord(record: Record<string, unknown>): PlaneWireFrame | null {
+  if (typeof record.kind !== "string") return null;
+  const parsed = planeWireFrameSchema.safeParse(record);
+  return parsed.success ? parsed.data : null;
 }
 
 export function decodePlaneFrame(raw: unknown): PlaneWireFrame | null {
   let value = raw;
   if (typeof raw === "string") {
     const trimmed = raw.trim();
-    if (trimmed === "" || trimmed === "ping" || trimmed === "pong") return null;
+    if (trimmed === "" || trimmed === "ping" || trimmed === "pong" || trimmed[0] !== "{") return null;
     try {
       value = JSON.parse(raw);
     } catch {
       return null;
     }
   }
-  const parsed = planeWireFrameSchema.safeParse(value);
-  return parsed.success ? parsed.data : null;
+  if (!isRecord(value)) return null;
+  return decodePlaneRecord(value);
 }
 
 export function encodePresenceQuery(room?: string): string {
@@ -55,6 +68,16 @@ export function encodePresenceState(entries: readonly PresenceEntry[], room?: st
   const frame: PresenceStateFrame = room
     ? { kind: "presence/state", room, entries: normalized }
     : { kind: "presence/state", entries: normalized };
+  return JSON.stringify(frame);
+}
+
+export function encodePing(ts?: number): string {
+  const frame: PingFrame = ts === undefined ? { kind: "ping" } : { kind: "ping", ts };
+  return JSON.stringify(frame);
+}
+
+export function encodePong(ts?: number): string {
+  const frame: PongFrame = ts === undefined ? { kind: "pong" } : { kind: "pong", ts };
   return JSON.stringify(frame);
 }
 
@@ -85,7 +108,13 @@ export function applyNodeShapeDelta<TRoot extends Model>(
     const parsedRow = storedModelRowSchema.parse(JSON.parse(rawRowJson));
     modelUpserts.push(parsedRow);
 
-    const isRoot = raw.isRoot === true || raw.isRoot === 1 || raw.is_root === true || raw.is_root === 1;
+    const isRoot =
+      raw.isRoot === true ||
+      raw.isRoot === 1 ||
+      raw.is_root === true ||
+      raw.is_root === 1 ||
+      raw.is_root === "true" ||
+      raw.is_root === "t";
     if (isRoot) {
       rootId = parsedRow.uuid;
     }
@@ -105,13 +134,53 @@ export function applyNodeShapeDelta<TRoot extends Model>(
 }
 
 export {
+  UPDATE_LANE_NAMES,
+  pingFrameSchema,
+  planeWireFrameSchema,
+  pongFrameSchema,
+  presenceFrameSchema,
+  presenceQueryFrameSchema,
+  presenceStateFrameSchema,
+  presenceUpdateFrameSchema,
+  shapeDeltaFrameSchema,
+  shapeFrameSchema,
+  shapeSubscribeFrameSchema,
+  shapeUnsubscribeFrameSchema,
+  updateLaneNameSchema,
+  type ActiveSessionsLaneParams,
+  type ActiveSessionsSubscribeFrame,
+  type ChildSessionsLaneParams,
+  type ChildSessionsSubscribeFrame,
+  type ConnectionsLaneParams,
+  type ConnectionsSubscribeFrame,
+  type GrantsLaneParams,
+  type GrantsSubscribeFrame,
+  type KernelMetaLaneParams,
+  type KernelMetaSubscribeFrame,
+  type PendingApprovalsLaneParams,
+  type PendingApprovalsSubscribeFrame,
+  type PingFrame,
   type PlaneWireFrame,
+  type PongFrame,
   type PresenceEntryTuple,
+  type PresenceFrame,
   type PresenceQueryFrame,
   type PresenceStateFrame,
   type PresenceUpdateFrame,
+  type ProjectsLaneParams,
+  type ProjectsSubscribeFrame,
+  type RecentSessionsLaneParams,
+  type RecentSessionsSubscribeFrame,
+  type ScmResourcesLaneParams,
+  type ScmResourcesSubscribeFrame,
+  type ScopeNodesLaneParams,
+  type ScopeNodesSubscribeFrame,
+  type SessionNodesLaneParams,
+  type SessionNodesSubscribeFrame,
   type ShapeDeltaFrame,
+  type ShapeFrame,
   type ShapeSubscribeFrame,
   type ShapeUnsubscribeFrame,
-  type StreamDeltaFrame,
+  type UpdateLaneName,
+  type UpdateLaneParamsMap,
 } from "@inhuman.tools/harness-contract/schema";

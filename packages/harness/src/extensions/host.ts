@@ -1,5 +1,6 @@
 import { relative, resolve as resolvePath } from "node:path";
 
+import { activePluginArtifactCache } from "./cache.js";
 import { programDigest } from "./consent.js";
 import {
   type BoundaryOutcome,
@@ -26,8 +27,6 @@ export type PluginPackage = {
   /** True when this package is a host-bundled immutable plugin root whose files may be served from memory cache. */
   readonly immutable?: boolean;
 };
-
-const immutablePinCache = new Map<string, PinnedBehavior>();
 
 /** Paths are relative to `root`, so a pin names modules, not files on disk. */
 export type PinnedBehavior = BehaviorPin & {
@@ -135,6 +134,7 @@ async function loadBotProgram(choice: BotChoice): Promise<Registry> {
 }
 
 export async function pinChoice(choice: BotChoice): Promise<PinnedBehavior> {
+  const cache = activePluginArtifactCache();
   const behavior = choice.bot.behavior;
   PluginSurfaceError.invariant(behavior != null, `${choice.bot.name} selects no behavior`);
   const useImmutable = choice.plugin.immutable === true || isImmutablePluginRoot(choice.plugin.root);
@@ -142,7 +142,7 @@ export async function pinChoice(choice: BotChoice): Promise<PinnedBehavior> {
     ? `${resolvePath(choice.plugin.root)}\0${choice.plugin.name}\0${choice.bot.name}\0${JSON.stringify(behavior.configuration ?? {})}\0${JSON.stringify(behavior.bindings ?? {})}`
     : null;
   if (cacheKey !== null) {
-    const cached = immutablePinCache.get(cacheKey);
+    const cached = cache.immutablePinCache.get(cacheKey);
     if (cached !== undefined) return cached;
   }
   const registry = await loadBotProgram(choice);
@@ -158,7 +158,7 @@ export async function pinChoice(choice: BotChoice): Promise<PinnedBehavior> {
     root: choice.plugin.root,
   };
   if (cacheKey !== null) {
-    immutablePinCache.set(cacheKey, pinned);
+    cache.immutablePinCache.set(cacheKey, pinned);
   }
   return pinned;
 }

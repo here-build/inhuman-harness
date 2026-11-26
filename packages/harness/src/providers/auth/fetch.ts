@@ -11,11 +11,6 @@ export type FetchFailureOpts = {
 
 const GENERIC_FETCH = /^(?:fetch failed|Failed to fetch)$/i;
 
-export const FORM_HEADERS = {
-  accept: "application/json",
-  "content-type": "application/x-www-form-urlencoded",
-} as const;
-
 export function describeFetchLine(opts: FetchFailureOpts, rest: string): string {
   const bits = [opts.why?.trim(), opts.method?.trim().toUpperCase(), opts.url.trim()].filter(
     (bit): bit is string => bit != null && bit !== "",
@@ -54,21 +49,4 @@ export function wrapFetchFailure(error: unknown, opts: FetchFailureOpts): Error 
   const text = describeFetchLine(opts, parts.join(": "));
   if (error instanceof Error && error.message === text) return error;
   return new Error(text, { cause: error });
-}
-
-export async function postForm(
-  url: string,
-  body: Record<string, string>,
-  why: string,
-  fetchImpl: typeof fetch = fetch,
-): Promise<Response> {
-  try {
-    return await fetchImpl(url, {
-      method: "POST",
-      headers: FORM_HEADERS,
-      body: new URLSearchParams(body),
-    });
-  } catch (error) {
-    throw wrapFetchFailure(error, { why, method: "POST", url });
-  }
 }

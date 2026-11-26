@@ -6,8 +6,9 @@
  * listener, so a browser client signs in the same way the TUI does.
  */
 
-import { encodeUiDefinition } from "@inhuman.tools/harness-contract";
 import { fail, step } from "@inhuman.tools/harness-diagnostics";
+import type { FlowStep } from "@inhuman.tools/rpc-core/flow";
+import type { FlowPromptFn } from "@inhuman.tools/rpc-core/server";
 
 import {
   listenOAuthLoopback,
@@ -23,22 +24,35 @@ export const BROWSER_SIGN_IN_TIMEOUT_MS = 5 * 60_000;
 export type BrowserAuthorization =
   { readonly pasted: string } | { readonly code: string; readonly state: string; readonly redirectUri: string };
 
-export type BrowserAuthorizeOptions = {
-  readonly authUrl: string;
+type BrowserAuthTarget =
+  | { readonly authUrl: string; readonly prepareAuth?: never }
+  | {
+      readonly authUrl?: never;
+      readonly prepareAuth: (
+        redirectUri: string,
+      ) => Promise<{ readonly authUrl: string; readonly expectedState?: string }>;
+    };
+
+export type BrowserAuthorizeOptions = BrowserAuthTarget & {
   readonly description: string;
   /**
    * Offer a paste field, named for what it takes: a key, or the address the
    * browser ended on when it runs on another machine than the daemon.
    */
   readonly paste?: string;
+  readonly expectedState?: string;
   readonly signal?: AbortSignal;
   readonly timeoutMs?: number;
   /** Listen address instead of the dialect's (tests keep ChatGPT's fixed port off 1455). */
   readonly listen?: OAuthLoopbackListen;
+  /** Default true; false on server contour to block daemon loopback HTTP listeners (#05). */
+  readonly allowLoopback?: boolean;
+  /** Per-kernel fixed-port holder map so tenants cannot supersede each other (#05). */
+  readonly holders?: Map<string, () => void>;
 };
 
-/** The parked UI door: Scheme body in, `ui/resolve` answer out. */
-export type BrowserAuthorizeUi = (body: string) => Promise<Readonly<Record<string, unknown>>>;
+/** Typed interactive prompt door: FlowStep in, FlowAnswer out. */
+export type BrowserAuthorizeUi = FlowPromptFn;
 
 /** Fixed-port callbacks (ChatGPT's 1455): the live sign-in per `host:port`, so the latest one wins. */
 const holders = new Map<string, () => void>();
@@ -52,7 +66,11 @@ export async function authorizeInBrowser(
   ui: BrowserAuthorizeUi,
   opts: BrowserAuthorizeOptions,
 ): Promise<BrowserAuthorization> {
-  const dialect = oauthCallbackFor(opts.authUrl);
+  if (opts.allowLoopback === false) {
+    throw new Error("OAuth loopback callback is only available in local contour");
+  }
+  const activeHolders = opts.holders ?? holders;
+  const dialect = oauthCallbackFor(opts.authUrl ?? "");
   const style = { ...dialect, listen: { ...dialect.listen, ...opts.listen } };
   const stop = new AbortController();
   let loopback: OAuthLoopback | undefined;
@@ -63,8 +81,8 @@ export async function authorizeInBrowser(
     stop.abort(new DOMException("browser sign-in superseded", "AbortError"));
   };
   if (key !== undefined) {
-    holders.get(key)?.();
-    holders.set(key, supersede);
+    activeHolders.get(key)?.();
+    activeHolders.set(key, supersede);
   }
   const timer = setTimeout(
     () => stop.abort(new Error("browser sign-in timed out")),
@@ -89,18 +107,38 @@ export async function authorizeInBrowser(
   };
 
   try {
-    loopback = await listenOAuthLoopback(style.listen);
+    const expectedState = opts.expectedState ?? style.listen.expectedState;
+    loopback = await listenOAuthLoopback({
+      ...style.listen,
+      ...(expectedState === undefined ? {} : { expectedState }),
+    });
     stop.signal.throwIfAborted();
     const { callbackUrl, wait } = loopback;
     step(`browser sign-in listen ${callbackUrl}`);
-    const url = withCallbackParam(opts.authUrl, callbackUrl, style.param);
-    const answer = await until(ui(openUrlBody(url, opts.description, opts.paste ?? "")));
-    const pasted = typeof answer.input === "string" ? answer.input.trim() : "";
+    let resolvedExpectedState = expectedState;
+    let url: string;
+    if (opts.prepareAuth !== undefined) {
+      const prepared = await until(opts.prepareAuth(callbackUrl));
+      url = prepared.authUrl;
+      resolvedExpectedState ??= prepared.expectedState;
+    } else {
+      url = withCallbackParam(opts.authUrl, callbackUrl, style.param);
+    }
+    const answer = await until(ui(openUrlStep(url, opts.description, opts.paste ?? "")));
+    if (answer.kind === "dismiss") {
+      throw new DOMException("aborted", "AbortError");
+    }
+    const pasted = answer.kind === "text" ? answer.input.trim() : "";
     if (pasted !== "") {
       step(`browser sign-in pasted chars=${pasted.length}`);
-      return pastedAuthorization(pasted, callbackUrl);
+      return pastedAuthorization(pasted, callbackUrl, resolvedExpectedState);
     }
     const callback = await until(wait);
+    if (resolvedExpectedState !== undefined && callback.state !== resolvedExpectedState) {
+      throw new Error(
+        callback.state === "" ? "OAuth sign-in state mismatch (missing state)" : "OAuth sign-in state mismatch",
+      );
+    }
     step(`browser sign-in callback code=${callback.code.length} state=${callback.state.length}`);
     return { code: callback.code, state: callback.state, redirectUri: callbackUrl };
   } catch (error) {
@@ -111,26 +149,40 @@ export async function authorizeInBrowser(
     clearTimeout(timer);
     opts.signal?.removeEventListener("abort", forward);
     loopback?.close();
-    if (key !== undefined && holders.get(key) === supersede) holders.delete(key);
+    if (key !== undefined && activeHolders.get(key) === supersede) activeHolders.delete(key);
   }
 }
 
-function pastedAuthorization(pasted: string, redirectUri: string): BrowserAuthorization {
+function pastedAuthorization(
+  pasted: string,
+  redirectUri: string,
+  expectedState: string | undefined,
+): BrowserAuthorization {
+  let url: URL;
   try {
-    const url = new URL(pasted);
-    const code = url.searchParams.get("code")?.trim() ?? "";
-    if (code !== "") return { code, state: url.searchParams.get("state")?.trim() ?? "", redirectUri };
+    url = new URL(pasted);
   } catch {
     /* not a URL: the text itself is the paste */
+    return { pasted };
+  }
+  const error = url.searchParams.get("error")?.trim() ?? "";
+  if (error !== "") throw new Error(error);
+  const code = url.searchParams.get("code")?.trim() ?? "";
+  if (code !== "") {
+    const state = url.searchParams.get("state")?.trim() ?? "";
+    if (expectedState !== undefined && state !== expectedState) {
+      throw new Error(state === "" ? "OAuth sign-in state mismatch (missing state)" : "OAuth sign-in state mismatch");
+    }
+    return { code, state, redirectUri };
   }
   return { pasted };
 }
 
-function openUrlBody(url: string, description: string, paste: string): string {
-  return encodeUiDefinition({
+function openUrlStep(url: string, description: string, paste: string): FlowStep {
+  return {
     kind: "open-url",
     url,
     description,
-    ...(paste === "" ? {} : { name: paste, input: "password" as const }),
-  });
+    ...(paste === "" ? {} : { title: paste, input: "password" as const }),
+  };
 }

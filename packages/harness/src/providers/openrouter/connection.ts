@@ -1,14 +1,19 @@
-import { randomBytes } from "node:crypto";
+import { invariant } from "@inhuman.tools/error-with-invariant";
+import type { FlowPromptFn } from "@inhuman.tools/rpc-core/server";
 
-import invariant from "tiny-invariant";
-
-import { authorizeInBrowser, pkceChallenge } from "@/providers/auth";
+import {
+  authorizeInBrowser,
+  generateCodeVerifier,
+  pkceChallenge,
+  wrapFetchFailure,
+} from "#harness/providers/auth/index.js";
+import { harnessFetch } from "#harness/providers/http-agent.js";
 import {
   getOpenRouterAccount,
   OpenAiCompatDriverConnection,
   type AccountSnapshot,
   type CacheFlavor,
-} from "@/providers/openai-compat";
+} from "#harness/providers/openai-compat/index.js";
 
 const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 const AUTH_ORIGIN = "https://openrouter.ai";
@@ -31,24 +36,45 @@ export class OpenRouterDriverConnection extends OpenAiCompatDriverConnection {
     args: {
       name?: string;
       settings?: Record<string, unknown>;
+      reauthenticate?: boolean;
       signal?: AbortSignal;
+      secrets?: Readonly<Record<string, string>>;
+      allowLoopback?: boolean;
+      oauthHolders?: Map<string, () => void>;
     },
-    callback: (kind: "UI", body: string) => Promise<Readonly<Record<string, unknown>>>,
+    callback: FlowPromptFn,
   ): Promise<{
     readonly name?: string;
     readonly settings: Record<string, unknown>;
     readonly secrets: Record<string, string>;
   }> {
     const settings = { ...(args.settings ?? {}), baseUrl: OPENROUTER_BASE_URL };
-    const minted = mintOpenRouterPkce();
-    const authorized = await authorizeInBrowser((body) => callback("UI", body), {
+    const name = asAdoptString(args.name) || "OpenRouter";
+    if (args.allowLoopback === false) {
+      const preset = args.reauthenticate === true ? "" : asAdoptString(args.secrets?.apiKey);
+      if (preset !== "") {
+        return { name, settings, secrets: { apiKey: preset } };
+      }
+      const answer = await callback({
+        kind: "input",
+        title: "OpenRouter API key",
+        description: "Paste an OpenRouter API key",
+        secret: true,
+      });
+      const apiKey = answer.kind === "text" ? answer.input.trim() : "";
+      if (apiKey === "") throw new Error("OpenRouter needs an API key");
+      return { name, settings, secrets: { apiKey } };
+    }
+    const minted = await mintOpenRouterPkce();
+    const authorized = await authorizeInBrowser(callback, {
       authUrl: minted.url,
       description: LOGIN_HINT,
       paste: "Or paste an OpenRouter key",
       signal: args.signal,
+      allowLoopback: args.allowLoopback,
+      holders: args.oauthHolders,
     });
     const code = "pasted" in authorized ? authorized.pasted : authorized.code;
-    const name = asAdoptString(args.name) || "OpenRouter";
     if (code.startsWith("sk-")) return { name, settings, secrets: { apiKey: code } };
     return {
       name,
@@ -78,10 +104,10 @@ export class OpenRouterDriverConnection extends OpenAiCompatDriverConnection {
   }
 }
 
-function mintOpenRouterPkce(): { verifier: string; url: string } {
-  const verifier = randomBytes(32).toString("base64url");
+async function mintOpenRouterPkce(): Promise<{ verifier: string; url: string }> {
+  const verifier = generateCodeVerifier();
   const url = new URL("/auth", AUTH_ORIGIN);
-  url.searchParams.set("code_challenge", pkceChallenge(verifier));
+  url.searchParams.set("code_challenge", await pkceChallenge(verifier));
   url.searchParams.set("code_challenge_method", "S256");
   url.searchParams.set("key_label", KEY_LABEL);
   return { verifier, url: url.toString() };
@@ -90,7 +116,7 @@ function mintOpenRouterPkce(): { verifier: string; url: string } {
 async function exchangeOpenRouterCode(code: string, verifier: string): Promise<string> {
   let response: Response;
   try {
-    response = await fetch(KEYS_URL, {
+    response = await harnessFetch(KEYS_URL, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
@@ -100,10 +126,7 @@ async function exchangeOpenRouterCode(code: string, verifier: string): Promise<s
       }),
     });
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`openrouter key exchange POST ${KEYS_URL}: ${message}`, {
-      cause: error,
-    });
+    throw wrapFetchFailure(error, { why: "openrouter key exchange", method: "POST", url: KEYS_URL });
   }
   invariant(response.ok, `OpenRouter key exchange failed (${response.status})`);
   const body: unknown = await response.json();

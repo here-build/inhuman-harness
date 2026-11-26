@@ -34,7 +34,7 @@ import { SqliteKvStore } from "@inhuman.tools/scope-plane-sqlite";
 import { joinReleased, type CallsCatalog } from "@inhuman.tools/turn/agent-calls";
 import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 
-import { KernelToolCatalog, type CatalogEntry } from "@/tool-catalog";
+import { KernelToolCatalog, type CatalogEntry } from "#harness/tool-catalog/index.js";
 
 import { persistJobIntent, recoverSessionJobs } from "../intent-recovery.js";
 

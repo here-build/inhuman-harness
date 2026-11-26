@@ -28,6 +28,8 @@ export {
   isPermissionMode,
   parsePermissionMode,
   sessionMintPermissionMode,
+  parseAllowedPermissionModes,
+  clampPermissionMode,
 } from "../shared/permission-mode.js";
 
 /** Unattended subset of {@link PERMISSION_MODES}. */

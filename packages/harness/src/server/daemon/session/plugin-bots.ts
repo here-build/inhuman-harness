@@ -12,8 +12,8 @@ import {
   pinJson,
   type PluginPackage,
   resolvePackageSurface,
-} from "@/extensions";
-import { catalogRecipe, type CatalogRecipe } from "@/tool-catalog";
+} from "#harness/extensions/index.js";
+import { catalogRecipe, type CatalogRecipe } from "#harness/tool-catalog/index.js";
 
 const botReferenceSchema = z.object({ plugin: z.string().min(1), bot: z.string().min(1) }).strict();
 

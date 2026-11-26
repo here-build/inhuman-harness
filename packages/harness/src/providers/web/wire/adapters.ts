@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 
 import { isRetryableFailure, isRateLimitish, mcpToolCall, postJson, SearchHttpError } from "./http.js";
 import { parseJsonUnknown, readField } from "./json.js";
+import { currentEgressPolicy, publicHttpUrl } from "./ssrf.js";
 import { hitsOf, type KeylessVendor, type SearchHit, type SearchOutcome, type SearchRequest } from "./types.js";
 
 export const EXA_MCP_URL = "https://mcp.exa.ai/mcp";
@@ -31,6 +32,7 @@ function fail(vendor: KeylessVendor, error: unknown): SearchOutcome {
     error: message,
     throttled,
     retryable: isRetryableFailure(error),
+    ...(error instanceof SearchHttpError && error.status !== undefined ? { status: error.status } : {}),
     vendor,
   };
 }
@@ -204,6 +206,10 @@ export async function searchParallel(req: SearchRequest): Promise<SearchOutcome>
 
 export async function searchFirecrawl(req: SearchRequest): Promise<SearchOutcome> {
   const base = (req.apiUrl ?? FIRECRAWL_CLOUD_URL).replace(/\/$/, "");
+  const policy = currentEgressPolicy();
+  if (policy?.blockPrivateNetwork === true) {
+    publicHttpUrl(base, { allowlist: policy.allowlist });
+  }
   try {
     const { text } = await postJson({
       url: `${base}/v2/search`,

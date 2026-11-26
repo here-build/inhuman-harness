@@ -1,6 +1,6 @@
 import { parseProviderRegistration, PROVIDER_SDK_CONTRACT } from "@inhuman.tools/harness-provider-sdk";
 
-import { NOUS_GATEWAY_DRIVER_NAME } from "@/providers/nous";
+import { NOUS_GATEWAY_DRIVER_NAME } from "#harness/providers/nous/index.js";
 
 import { NousGatewayWebSearchConnection } from "../drivers/web-search/nous-gateway.js";
 

@@ -7,11 +7,16 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { ConnectionSpec, DriverSpec } from "@inhuman.tools/expectations";
-import { action, autorun, type IReactionDisposer, observable } from "mobx";
+import { DisposableClass } from "@inhuman.tools/harness-commons";
+import { autorun, type IReactionDisposer, observable, runInAction } from "mobx";
 
-import { pluginContributionRevision, type PrivateMcpInstallState, type PrivateMcpPluginRecord } from "@/extensions";
-import { parseListedTools, type McpListedTool } from "@/providers/mcp/wire";
-import type { CatalogEntry } from "@/tool-catalog";
+import {
+  pluginContributionRevision,
+  type PrivateMcpInstallState,
+  type PrivateMcpPluginRecord,
+} from "#harness/extensions/index.js";
+import { parseListedTools, type McpListedTool } from "#harness/providers/mcp/wire.js";
+import type { CatalogEntry } from "#harness/tool-catalog/index.js";
 
 export const PRIVATE_CONNECTION_PREFIX = "__prv_";
 
@@ -106,98 +111,107 @@ export function privateMcpCatalogEntries(
   return out;
 }
 
-export class PrivatePluginMcpHost implements Disposable {
+export class PrivatePluginMcpHost extends DisposableClass {
   readonly #catalog: { readonly pluginInstall: PrivateMcpInstallState };
   readonly #workspacePath: string;
-  readonly #pluginRoots: ReadonlyMap<string, string>;
+  readonly #pluginRoots: Pick<ReadonlyMap<string, string>, "get">;
   readonly #writeSecrets: (connectionId: string, secrets: Readonly<Record<string, string>>) => void;
+  readonly #lastSecrets = new Map<string, string>();
+  #lastListedJson = "";
   readonly #dispose: IReactionDisposer;
   @observable.shallow accessor listedToolsByConnection: Record<string, McpListedTool[]> = {};
 
   constructor(ops: {
     readonly catalog: { readonly pluginInstall: PrivateMcpInstallState };
     readonly workspacePath: string;
-    readonly pluginRoots: ReadonlyMap<string, string>;
+    readonly pluginRoots: Pick<ReadonlyMap<string, string>, "get">;
     readonly connections: {
       [connectionKey: string]: ConnectionSpec | undefined;
     };
     readonly drivers: { [name: string]: DriverSpec | undefined };
     readonly writeSecrets: (connectionId: string, secrets: Readonly<Record<string, string>>) => void;
   }) {
+    super();
     this.#catalog = ops.catalog;
     this.#workspacePath = ops.workspacePath;
     this.#pluginRoots = ops.pluginRoots;
     this.#writeSecrets = ops.writeSecrets;
     this.#dispose = autorun(() => {
       this.sync(ops.connections, ops.drivers);
-      const listed: Record<string, McpListedTool[]> = {};
-      for (const record of this.#catalog.pluginInstall.plugins.values()) {
-        for (const server of record.privateServers) {
-          if (server.definition.scope !== "workspace") continue;
-          const key = privateConnectionKey(this.#workspacePath, record.pluginName, server.definition.name);
-          const spec = ops.connections[key];
-          if (spec == null) continue;
-          listed[key] = [...parseListedTools(spec.live.tools)];
-        }
-      }
-      this.listedToolsByConnection = listed;
     });
   }
 
-  @action
   sync(
     connections: { [connectionKey: string]: ConnectionSpec | undefined },
     drivers: { [name: string]: DriverSpec | undefined },
   ): void {
     const keep = new Set<string>();
     const listed: Record<string, McpListedTool[]> = {};
-    for (const record of this.#catalog.pluginInstall.plugins.values()) {
-      for (const server of record.privateServers) {
-        if (server.definition.visibility !== "private") continue;
-        if (server.definition.scope !== "workspace") continue;
-        const key = privateConnectionKey(this.#workspacePath, record.pluginName, server.definition.name);
-        keep.add(key);
-        const driver = drivers["mcp-stdio"];
-        if (driver == null) continue;
-        const pluginRoot = resolvePluginRoot(this.#pluginRoots.get(record.pluginName) ?? "");
-        const cwd = server.definition.transport.cwd === "plugin" ? pluginRoot : this.#workspacePath;
-        const entry = server.definition.transport.args[0];
-        if (typeof entry === "string" && entry.trim() !== "") {
-          const executable = resolve(cwd, entry);
-          // Plugin transport path is operator-authored, not a user upload.
-          // eslint-disable-next-line security/detect-non-literal-fs-filename
-          if (!existsSync(executable)) continue;
+    const driver = drivers["mcp-stdio"];
+    runInAction(() => {
+      for (const record of this.#catalog.pluginInstall.plugins.values()) {
+        for (const server of record.privateServers) {
+          if (server.definition.visibility !== "private") continue;
+          if (server.definition.scope !== "workspace") continue;
+          const key = privateConnectionKey(this.#workspacePath, record.pluginName, server.definition.name);
+          keep.add(key);
+          if (driver == null) continue;
+          const pluginRoot = resolvePluginRoot(this.#pluginRoots.get(record.pluginName) ?? "");
+          const cwd = server.definition.transport.cwd === "plugin" ? pluginRoot : this.#workspacePath;
+          const entry = server.definition.transport.args[0];
+          if (typeof entry === "string" && entry.trim() !== "") {
+            const executable = resolve(cwd, entry);
+            // Plugin transport path is operator-authored, not a user upload.
+            // eslint-disable-next-line security/detect-non-literal-fs-filename
+            if (!existsSync(executable)) continue;
+          }
+          let spec = connections[key];
+          if (spec == null) {
+            spec = new ConnectionSpec({ driver, name: key });
+            connections[key] = spec;
+          }
+          if (spec.driver !== driver) spec.driver = driver;
+          if (spec.name !== key) spec.name = key;
+          if (spec.annotation !== "@private-plugin") spec.annotation = "@private-plugin";
+          const nextConfig = {
+            command: server.definition.transport.command,
+            args: [...server.definition.transport.args],
+            cwd,
+            enabled: true,
+          };
+          const nextConfigJson = JSON.stringify(nextConfig);
+          if (JSON.stringify(spec.configuration) !== nextConfigJson) {
+            spec.configuration = nextConfig;
+          }
+          const env = resolveTransportEnv(record, pluginRoot, server.definition.name, this.#workspacePath);
+          const secrets: Record<string, string> = {};
+          for (const [name, value] of Object.entries(env)) {
+            secrets[`env_${name}`] = value;
+          }
+          const secretsJson = JSON.stringify(secrets);
+          if (this.#lastSecrets.get(key) !== secretsJson) {
+            this.#lastSecrets.set(key, secretsJson);
+            this.#writeSecrets(key, secrets);
+          }
+          listed[key] = [...parseListedTools(spec.live.tools)];
         }
-        const spec = connections[key] ?? new ConnectionSpec({ driver, name: key });
-        spec.driver = driver;
-        spec.name = key;
-        spec.annotation = "@private-plugin";
-        spec.configuration = {
-          command: server.definition.transport.command,
-          args: [...server.definition.transport.args],
-          cwd,
-          enabled: true,
-        };
-        connections[key] = spec;
-        const env = resolveTransportEnv(record, pluginRoot, server.definition.name, this.#workspacePath);
-        const secrets: Record<string, string> = {};
-        for (const [name, value] of Object.entries(env)) {
-          secrets[`env_${name}`] = value;
-        }
-        this.#writeSecrets(key, secrets);
-        listed[key] = [...parseListedTools(spec.live.tools)];
       }
-    }
-    for (const id of Object.keys(connections)) {
-      if (!isPrivatePluginConnection(id)) continue;
-      if (keep.has(id)) continue;
-      delete connections[id];
-      this.#writeSecrets(id, {});
-    }
-    this.listedToolsByConnection = listed;
+      for (const id of Object.keys(connections)) {
+        if (!isPrivatePluginConnection(id)) continue;
+        if (keep.has(id)) continue;
+        delete connections[id];
+        this.#lastSecrets.delete(id);
+        this.#writeSecrets(id, {});
+      }
+      const listedJson = JSON.stringify(listed);
+      if (listedJson !== this.#lastListedJson) {
+        this.#lastListedJson = listedJson;
+        this.listedToolsByConnection = listed;
+      }
+    });
   }
 
-  [Symbol.dispose](): void {
+  protected override dispose(): void {
     this.#dispose();
   }
 }

@@ -12,17 +12,21 @@ import {
 } from "@inhuman.tools/harness-model";
 import {
   boundToolsOf,
+  machineRuntimeSchemeCapability,
   replRuntimeOf,
+  SCHEME_RESERVED_TOOL_NAMES,
   type SchemeReplHost,
   filePathOf,
   interpretSchemeRepl,
+  webToolsSchemeCapability,
 } from "@inhuman.tools/harness-scheme";
 import { DoorSession } from "@inhuman.tools/substrate/doors";
 import { reaction } from "mobx";
 import { describe, expect, it } from "vitest";
 
-import { catalogRecipe } from "@/tool-catalog";
+import { catalogRecipe } from "#harness/tool-catalog/index.js";
 
+import { localToolCatalog } from "../../__tests__/helpers/local-plugins.js";
 import { KernelToolCatalog } from "../../toolkit/tool-table.js";
 
 const YES_NO = {
@@ -35,7 +39,7 @@ const YES_NO = {
 type Tape = Array<{ kind: string; payload: unknown }>;
 
 function catalogOf(pack: boolean): KernelToolCatalog {
-  const catalog = new KernelToolCatalog();
+  const catalog = localToolCatalog();
   catalog.connectionHost = {
     connectionEntries: [
       {
@@ -75,6 +79,7 @@ function hostOf(
   return {
     catalog: catalogOf(opts?.pack === true),
     root: "/tmp",
+    extraCapabilities: [machineRuntimeSchemeCapability, webToolsSchemeCapability],
     doors: new DoorSession(),
     readonly: opts?.readonly === true,
     connectionModels(connection) {
@@ -255,7 +260,7 @@ describe("harness/scheme-repl", () => {
     });
   });
 
-  it("dispatch: toolkit positionals, MCP/pack identity, bot/send/ask and agent/call/ask; readonly desk drops write_file; doors the rest", async () => {
+  it("dispatch: toolkit positionals, MCP/pack identity, bot/send/ask and agent/call/ask; readonly desk drops write_file, edit_file, shell, and mcp write; doors the rest", async () => {
     const calls: Tape = [];
 
     const read = await run('(read_file "src/a.ts" :offset 2 :limit 10)', calls);
@@ -280,7 +285,7 @@ describe("harness/scheme-repl", () => {
     const askRoTyped = await run('(bot/ask "pick" (dict :answer (s/enum "yes" "no")) :readonly #t)', calls);
     const askRoOff = await run('(bot/ask "classify this" :readonly #f)', calls);
     const writtenOpen = await run('(write_file "out.txt" "hello")', calls);
-    const shReadonly = await run('(shell "echo hi")', calls, false);
+    const shReadonly = await door(() => run('(shell "echo hi")', calls, false));
     const oneShotSent = await run('(agent/call \'reviewer "look at the diff")', calls);
     const oneShotAsked = await run('(agent/ask \'reviewer "look at the diff")', calls);
     const oneShotRoNamed = await run('(agent/ask \'reviewer "look at the diff" :readonly #t)', calls);
@@ -388,7 +393,7 @@ describe("harness/scheme-repl", () => {
         invokes: [],
       }),
     ]);
-    const mail = new KernelToolCatalog();
+    const mail = localToolCatalog();
     mail.connectionHost = {
       connectionEntries: [
         {
@@ -410,12 +415,13 @@ describe("harness/scheme-repl", () => {
     const open = boundToolsOf(mail);
     const readonlyDesk = boundToolsOf(mail, { readonly: true });
 
-    const catalog = new KernelToolCatalog();
+    const catalog = localToolCatalog();
     const admitted: string[] = [];
     function interpretHost(readonly: boolean): SchemeReplHost {
       return {
         catalog,
         root: "/tmp",
+        extraCapabilities: [machineRuntimeSchemeCapability, webToolsSchemeCapability],
         doors: new DoorSession(),
         readonly,
         admit: (call) => {
@@ -567,7 +573,7 @@ describe("harness/scheme-repl", () => {
         askRoTyped: joined(AGENT_ASK, { message: "pick" }),
         askRoOff: joined(AGENT_ASK, { message: "classify this" }),
         writtenOpen: 'write_file:{"path":"out.txt","content":"hello"}',
-        shReadonly: { command: "echo hi" },
+        shReadonly: expect.stringMatching(/shell|not a tool|readonly|door/i),
       },
       oneShot: {
         oneShotSent: joined(AGENT_SEND, { spec: "reviewer", message: "look at the diff" }),
@@ -606,7 +612,7 @@ describe("harness/scheme-repl", () => {
         search: true,
         deskWrite: false,
         deskEdit: false,
-        deskShell: true,
+        deskShell: false,
         deskSend: false,
         deskSearch: true,
         askSig:
@@ -627,8 +633,8 @@ describe("harness/scheme-repl", () => {
         openOk: true,
         openInv: ["write_file"],
         openAdmitted: ["write_file"],
-        shOk: true,
-        shAdmitted: ["shell"],
+        shOk: false,
+        shAdmitted: [],
       },
       spawns: [
         spawned(AGENT_SEND, "bot", { spec: "reviewer", message: "look at the diff" }, { botName: "reviewer" }),
@@ -735,6 +741,159 @@ describe("harness/scheme-repl", () => {
       titleOnly: { name: "update_metadata", args: { current_turn_title: title } },
       nilDescription: { name: "update_metadata", args: { current_turn_title: title } },
       signature: "(update_metadata current_turn_title [current_turn_description])",
+    });
+  });
+
+  it("supports bare native MCP symbols with kwargs/dict and tool/describe across bare and namespaced MCP tools", async () => {
+    const catalog = new KernelToolCatalog();
+    catalog.replacePack([
+      {
+        wireName: "list_documents",
+        description: "pack docs",
+        parameters: { type: "object", properties: {} },
+        class: "read",
+        source: { kind: "pack", pluginName: "pack" },
+      },
+    ]);
+    catalog.connectionHost = {
+      connectionEntries: [
+        {
+          wireName: "update_field",
+          description: "Update a field schema",
+          parameters: {
+            type: "object",
+            properties: {
+              tableId: { type: "string" },
+              name: { type: "string" },
+            },
+            required: ["tableId"],
+          },
+          class: "write",
+          representation: "symbol",
+          source: { kind: "connection", connectionKey: "kley", serverToolName: "update_field" },
+        },
+        {
+          wireName: "mcp__kley__list_documents",
+          description: "List workspace documents via MCP",
+          parameters: {
+            type: "object",
+            properties: { limit: { type: "integer" } },
+          },
+          class: "read",
+          representation: "symbol",
+          source: { kind: "connection", connectionKey: "kley", serverToolName: "list_documents" },
+        },
+      ],
+    };
+    const invokes: { name: string; args: unknown }[] = [];
+    const runWithCatalog = async (expr: string) => {
+      const job = new ProgrammaticJob({ toolCallId: "native-mcp", argsJson: "{}" });
+      const host: SchemeReplHost = {
+        catalog,
+        root: "/tmp/native-mcp",
+        doors: new DoorSession(() => {}),
+        admit(call) {
+          const args = JSON.parse(call.function.arguments);
+          invokes.push({ name: call.function.name, args });
+          const inner = new SystemToolJob({
+            name: call.function.name,
+            toolCallId: call.id,
+            humanApprove: true,
+            outcomeJson: JSON.stringify({ ok: true, value: `${call.function.name}:${call.function.arguments}` }),
+          });
+          queueMicrotask(() => inner.markComplete());
+          return inner;
+        },
+      };
+      const runtime = replRuntimeOf(job, host);
+      runtime.arm({ watching: false, moduleRoot: undefined });
+      const signal = new AbortController().signal;
+      runtime.beginTick({ signal, origin: 0, maxInternalCalls: undefined });
+      return (
+        await exec(expr, {
+          capabilities: runtime.capabilities,
+          config: runtime.config,
+          signal,
+        })
+      ).at(-1);
+    };
+
+    const bareKw = await runWithCatalog('(update_field :tableId "t1" :name "Title")');
+    const bareDict = await runWithCatalog('(update_field (dict :tableId "t2"))');
+    const describedBare = JSON.parse(String(await runWithCatalog("(tool/describe 'update_field)"))) as Record<
+      string,
+      unknown
+    >;
+    const describedMcpPair = JSON.parse(
+      String(await runWithCatalog("(tool/describe 'kley 'list_documents)")),
+    ) as Record<string, unknown>;
+    const describedMcpSlash = JSON.parse(
+      String(await runWithCatalog("(tool/describe 'kley/list_documents)")),
+    ) as Record<string, unknown>;
+    const missingDoor = await door(() => runWithCatalog("(tool/describe 'missing_tool)"));
+    const badKwargs = await door(() => runWithCatalog('(update_field "t1" "Title")'));
+
+    expect({
+      bareKw,
+      bareDict,
+      invokes,
+      describedBare,
+      describedMcpPair,
+      describedMcpSlash,
+      missingDoor,
+      badKwargs,
+      reservedHasGlob: SCHEME_RESERVED_TOOL_NAMES.has("glob"),
+      reservedHasAgentAsk: SCHEME_RESERVED_TOOL_NAMES.has("agent/ask"),
+      reservedHasDescribe: SCHEME_RESERVED_TOOL_NAMES.has("tool/describe"),
+    }).toEqual({
+      bareKw: 'update_field:{"tableId":"t1","name":"Title"}',
+      bareDict: 'update_field:{"tableId":"t2"}',
+      invokes: [
+        { name: "update_field", args: { tableId: "t1", name: "Title" } },
+        { name: "update_field", args: { tableId: "t2" } },
+      ],
+      describedBare: {
+        name: "update_field",
+        connection: "kley",
+        tool: "update_field",
+        description: "Update a field schema",
+        signature: "(update_field :tableId string [:name string])",
+        parameters: {
+          type: "object",
+          properties: {
+            tableId: { type: "string" },
+            name: { type: "string" },
+          },
+          required: ["tableId"],
+        },
+      },
+      describedMcpPair: {
+        name: "mcp__kley__list_documents",
+        connection: "kley",
+        tool: "list_documents",
+        description: "List workspace documents via MCP",
+        signature: "(mcp/call 'kley 'list_documents args)",
+        parameters: {
+          type: "object",
+          properties: { limit: { type: "integer" } },
+        },
+      },
+      describedMcpSlash: {
+        name: "mcp__kley__list_documents",
+        connection: "kley",
+        tool: "list_documents",
+        description: "List workspace documents via MCP",
+        signature: "(mcp/call 'kley 'list_documents args)",
+        parameters: {
+          type: "object",
+          properties: { limit: { type: "integer" } },
+        },
+      },
+      missingDoor: expect.stringMatching(/missing_tool/),
+      badKwargs: "update_field: expected a keyword, got t1",
+      reservedHasGlob: false,
+      reservedHasAgentAsk: true,
+      reservedHasDescribe: true,
     });
   });
 });

@@ -21,8 +21,9 @@ import { mkdtemp, realpath } from "fs-extra";
 import { when } from "mobx";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
-import { toolsFor, viewWire } from "@/providers/openai-compat";
+import { toolsFor, viewWire } from "#harness/providers/openai-compat/index.js";
 
+import { localRuntimePlugins } from "../../../__tests__/helpers/local-plugins.js";
 import { attachScriptedModel, modelOf, scriptedConnectionId } from "../../../testkit/scripted-model.js";
 import { sessionCatalog } from "../../../toolkit/tool-table.js";
 import { KernelDaemon } from "../../kernel/KernelDaemon.js";
@@ -58,7 +59,7 @@ async function openSession() {
   const workspace = await realpath(await mkdtemp(join(tmpdir(), "harness-prefix-p-")));
   git(workspace, "init", "-b", "main");
   git(workspace, "commit", "--allow-empty", "-m", "init");
-  const kernel = new KernelDaemon(system);
+  const kernel = new KernelDaemon({ root: system, runtimePlugins: localRuntimePlugins() });
   await kernel.ready;
   const project = new ProjectDaemon(kernel, workspace);
   await project.ready;
@@ -69,8 +70,7 @@ async function openSession() {
     project[Symbol.dispose]();
     kernel[Symbol.dispose]();
   });
-  await session.handleRequest("kv/set", { key: "connection", value: scriptedConnectionId() });
-  await session.handleRequest("kv/set", { key: "model", value: "grok-4.6" });
+  await session.patchSettings({ connectionId: scriptedConnectionId(), model: "grok-4.6" });
   return { session, workspace };
 }
 
@@ -87,7 +87,7 @@ describe("prompt prefix stability", () => {
     const model = modelOf(session);
 
     // Turn 1, round 1: a tool call, so a second round follows.
-    await session.handleRequest("turn", { prompt: "one" });
+    await session.startTurn({ prompt: "one" });
     const turn1 = root.head as SessionTurn;
     await when(() => completionsOf(turn1).length === 1, { timeout: TIMEOUT });
     const round1 = prefixOf(completionsOf(turn1)[0]!);
@@ -95,7 +95,7 @@ describe("prompt prefix stability", () => {
     expect(text).toContain("Workspace:");
     expect(text).toContain("date: 2026-10-25");
     expect(text).toContain("branch: main");
-    expect(text).toContain("Mode: act");
+    expect(text).toContain("Mode: agentic");
 
     // Stir everything that used to move the prefix, in the middle of the turn.
     vi.setSystemTime(new Date("2026-10-26T10:00:00Z"));
@@ -111,10 +111,10 @@ describe("prompt prefix stability", () => {
 
     model.reply({ text: "done" });
     await when(() => turn1.reducerExited, { timeout: TIMEOUT });
-    root.mode = "act";
+    root.mode = "agentic";
 
     // Turn 2, a day later on another branch: still the same bytes.
-    await session.handleRequest("turn", { prompt: "two" });
+    await session.startTurn({ prompt: "two" });
     await when(() => root.head !== turn1 && root.head instanceof SessionTurn && completionsOf(root.head).length === 1, {
       timeout: TIMEOUT,
     });
@@ -128,13 +128,13 @@ describe("prompt prefix stability", () => {
     const { session } = await openSession();
     const root = session.root;
     const model = modelOf(session);
-    await session.handleRequest("turn", { prompt: "one" });
+    await session.startTurn({ prompt: "one" });
     const turn1 = root.head as SessionTurn;
     await when(() => completionsOf(turn1).length === 1, { timeout: TIMEOUT });
     model.reply({ text: "done" });
     await when(() => turn1.reducerExited, { timeout: TIMEOUT });
     root.mode = "plan";
-    await session.handleRequest("turn", { prompt: "two" });
+    await session.startTurn({ prompt: "two" });
     await when(() => root.head !== turn1 && root.head instanceof SessionTurn && completionsOf(root.head).length === 1, {
       timeout: TIMEOUT,
     });

@@ -26,11 +26,12 @@ import {
   CompactJob,
   userVisualsJson,
 } from "@inhuman.tools/harness-model";
-import { PNG } from "pngjs";
+import { runWithVisualReader } from "@inhuman.tools/harness-provider-sdk";
+import sharp from "sharp";
 import { describe, expect, it, onTestFinished } from "vitest";
 
-import { BACKGROUND_TOOL, IN_FLIGHT_TOOL, NO_TOOLS_SYSTEM } from "@/context";
-import { bindVisualStore, writeVisual } from "@/server/daemon/session/visual-store";
+import { BACKGROUND_TOOL, IN_FLIGHT_TOOL, NO_TOOLS_SYSTEM } from "#harness/context/index.js";
+import { FsVisualStore } from "#harness/server/daemon/session/visual-store.js";
 
 import { viewWire, type ChatMessage } from "../actor.js";
 import type { ReasoningDialect } from "../reasoning-flavor.js";
@@ -541,12 +542,16 @@ describe("viewWire", () => {
     expect(got).toEqual(want());
   });
 
-  it("encodes a seated picture as a data url and names a missing one", () => {
+  it("encodes a seated picture as a data url and names a missing one", async () => {
     const root = mkdtempSync(join(tmpdir(), "wire-pics-"));
     onTestFinished(() => rmSync(root, { recursive: true, force: true }));
-    bindVisualStore(root);
-    const png = PNG.sync.write(new PNG({ width: 2, height: 2 }));
-    writeVisual("wire-pics", "kept", png);
+    const visuals = new FsVisualStore(root);
+    const png = await sharp({
+      create: { width: 2, height: 2, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 1 } },
+    })
+      .png()
+      .toBuffer();
+    visuals.write("wire-pics", "kept", png);
     const tip = new CompletionExpectation({ connectionId: "c1", promptText: prompt.user`see` });
     const doc = session("wire-pics", "/work");
     doc.root.head = new SessionTurn({
@@ -565,7 +570,10 @@ describe("viewWire", () => {
       ]),
       queue: [new TurnPromptChunk(), new CompletionJob({ expectation: tip })],
     });
-    const user = [...viewWire(tip)].find((row) => row.role === "user");
+    const user = runWithVisualReader(
+      (sessionId, id) => visuals.read(sessionId, id),
+      () => [...viewWire(tip)].find((row) => row.role === "user"),
+    );
     const content = user?.content;
     if (typeof content === "string" || content == null) throw new Error("expected image parts");
     expect(content.find((part) => part.type === "image_url")).toEqual({

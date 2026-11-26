@@ -17,7 +17,7 @@ import { DoorSession } from "@inhuman.tools/substrate/doors";
 import { KernelToolCatalog, type CatalogEntry } from "@inhuman.tools/turn/catalog";
 import { describe, expect, it, onTestFinished } from "vitest";
 
-import { interpretSchemeRepl, type SchemeReplHost } from "../index.js";
+import { interpretSchemeRepl, machineRuntimeSchemeCapability, type SchemeReplHost } from "../index.js";
 import { replayScheme } from "../replay.js";
 
 const EXPR = `(map (lambda (p)
@@ -50,6 +50,7 @@ describe("program replay", () => {
     const host: SchemeReplHost = {
       catalog,
       root: "/tmp/scheme-replay",
+      extraCapabilities: [machineRuntimeSchemeCapability],
       doors: new DoorSession(() => {}),
       admit(call) {
         const args = JSON.parse(call.function.arguments) as { path?: string };
@@ -129,5 +130,80 @@ describe("program replay", () => {
       { card: "b", job: "b", value: "b" },
       { card: "same", job: "same", value: "1" },
     ]);
+  });
+
+  it("replays bare MCP kwargs calls and tool/describe via recorded job.world without the live catalog", async () => {
+    const catalog = new KernelToolCatalog();
+    catalog.connectionHost = {
+      connectionEntries: [
+        {
+          wireName: "update_field",
+          description: "Rename a field",
+          parameters: {
+            type: "object",
+            properties: { tableId: { type: "string" }, name: { type: "string" } },
+            required: ["tableId", "name"],
+          },
+          class: "write",
+          representation: "symbol",
+          source: { kind: "connection", connectionKey: "kley", serverToolName: "update_field" },
+        },
+      ],
+    };
+    const host: SchemeReplHost = {
+      catalog,
+      root: "/tmp/scheme-replay-mcp",
+      doors: new DoorSession(() => {}),
+      admit(call) {
+        const job = new SystemToolJob({
+          name: call.function.name,
+          toolCallId: call.id,
+          argsJson: call.function.arguments,
+        });
+        queueMicrotask(() => {
+          job.outcomeSnap = { ok: true, value: JSON.parse(call.function.arguments) };
+          job.markComplete();
+        });
+        return job;
+      },
+    };
+    const kernel = KernelDocument.bootstrap();
+    const session = SessionDocument.create("scheme-replay-mcp", "/tmp/scheme-replay-mcp");
+    onTestFinished(() => {
+      session.destroy();
+      kernel.destroy();
+    });
+    const program = new ProgrammaticJob({
+      toolCallId: "bare-mcp",
+      argsJson: JSON.stringify({
+        description: "describe and call bare mcp",
+        expr: `(tool/describe 'update_field)\n(update_field :tableId "t1" :name "Title")`,
+      }),
+    });
+    const turn = new SessionTurn({
+      turnTail: new SessionSystemPrompt(),
+      prompt: prompt.user`replay bare mcp`,
+      queue: [program],
+    });
+    turn.pushChild(program);
+    session.root.head = turn;
+    await interpretSchemeRepl(program, host);
+    const live = JSON.parse(program.receiptJson ?? "null") as { ok: boolean; value?: unknown[] };
+    expect(live.ok).toBe(true);
+    expect(live.value?.[0]).toContain("Rename a field");
+
+    const trace = new EvalTrace();
+    trace.withAutoBindings();
+    await replayScheme(program, trace, new AbortController().signal);
+    const leaves = traceToRegions(trace).roots.filter((node) => node.kind === "leaf");
+    const callLeaf = leaves.find(
+      (node) =>
+        node.meta != null && typeof node.meta === "object" && "name" in node.meta && node.meta.name === "update_field",
+    );
+    expect(callLeaf?.meta).toMatchObject({
+      kind: "tool",
+      name: "update_field",
+      args: { tableId: "t1", name: "Title" },
+    });
   });
 });

@@ -2,6 +2,7 @@
  * Resolution table: which resolver licenses a soft-deny or an ask, for a mode, cluster and class.
  * Pure. The layers are parsed configs; `resolveCall` merges them.
  *
+ *   yolo: the bypass. No layer, rule, class override or broken config is consulted; every cell is allow.
  *   base = first layer that defines the cell: managed.set > session > user > dist
  *   eff  = strictest(base, managed.require, project)          (project and require only tighten)
  *   call = strictest over the call's classes
@@ -284,6 +285,10 @@ function withoutHuman(resolver: Resolver): Resolver {
 }
 
 export function resolveCall(layers: Layers, q: CallQuery): Resolution {
+  // Yolo is the bypass itself: nothing in any configuration layer outranks it — not managed cells,
+  // not class overrides, not specific rules, not a broken config. The floor's `block` tier is decided
+  // before resolution and stays a denial; everything the table can say is overridden by allow.
+  if (q.mode === "yolo") return { resolver: { kind: "allow" }, layer: "dist", interaction: NO_INTERACTION };
   const keys: ReadonlyArray<AuthMode | "unattended"> = q.unattended ? ["unattended", q.mode] : [q.mode];
   const candidates: ReadonlyArray<readonly [LayerName, AuthorizationConfig | undefined]> = [
     ["managed", layers.managedSet],

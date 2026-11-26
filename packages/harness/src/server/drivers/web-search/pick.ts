@@ -8,7 +8,7 @@
  */
 import { ConnectionSpec, DriverSpec } from "@inhuman.tools/expectations";
 
-import { NOUS_GATEWAY_CONNECTION_ID } from "@/providers/nous";
+import { NOUS_GATEWAY_CONNECTION_ID } from "#harness/providers/nous/index.js";
 
 import {
   isCompletionCan,
@@ -23,7 +23,12 @@ import {
 
 export type WebSearchCanFace = {
   readonly driver: { readonly abilityClaim: readonly string[] };
+  readonly configuration?: { readonly enabled?: unknown };
 };
+
+function isConnectionEnabled(spec: WebSearchCanFace): boolean {
+  return spec.configuration?.enabled !== false;
+}
 
 export type WebSearchPickKernel = {
   readonly kvs: { readonly [key: string]: string };
@@ -76,7 +81,7 @@ function pickByCan(
 ): string | null {
   const ids: string[] = [];
   for (const [id, spec] of Object.entries(kernel.connections)) {
-    if (spec !== undefined && opts.eligible(spec)) ids.push(id);
+    if (spec !== undefined && isConnectionEnabled(spec) && opts.eligible(spec)) ids.push(id);
   }
   if (opts.pin !== "" && ids.includes(opts.pin)) return opts.pin;
   const dedicated = ids.find((id) => {

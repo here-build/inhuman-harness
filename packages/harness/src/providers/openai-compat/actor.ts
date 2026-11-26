@@ -16,8 +16,8 @@
  * from `completionApi()`. The round does not branch on that token.
  */
 import { randomUUID } from "node:crypto";
-import { ReadableStreamReadResult } from "node:stream/web";
 
+import { invariant } from "@inhuman.tools/error-with-invariant";
 import {
   ConnectionMiss,
   ConnectionNotReady,
@@ -45,8 +45,8 @@ import {
   type OpenAiChatChunk,
   type ToolCall,
 } from "@inhuman.tools/tool-call-normalize";
+import { EventSourceParserStream } from "eventsource-parser/stream";
 import { runInAction } from "mobx";
-import invariant from "tiny-invariant";
 
 import {
   approvalNoteMessagesOf as contextApprovalNotes,
@@ -55,7 +55,7 @@ import {
   selectCompletionTools,
   steerMessagesOf as contextSteers,
   type HistoryMessage,
-} from "@/context";
+} from "#harness/context/index.js";
 
 import { emitsCacheControl, withCacheBreakpoints } from "./anthropic-cache.js";
 import { ARG_ALIASES, type OpenAiTool } from "./arg-aliases.js";
@@ -657,18 +657,18 @@ export async function* readSseJson(
 ): AsyncGenerator<unknown> {
   signal.throwIfAborted();
   if (!body) return;
-  const reader = body.getReader();
-  const decoder = new TextDecoder();
-  let buf = "";
+  const reader = body.pipeThrough(new TextDecoderStream()).pipeThrough(new EventSourceParserStream()).getReader();
   let armTimer: ReturnType<typeof setTimeout> | undefined;
   let stalled: StreamStallError | undefined;
   let rejectInterrupted!: (reason: unknown) => void;
   const interrupted = new Promise<never>((_resolve, reject) => {
     rejectInterrupted = reject;
   });
+  interrupted.catch(() => undefined);
   const onAbort = (): void => {
-    rejectInterrupted(signal.reason ?? new Error("completion aborted"));
-    void reader.cancel(signal.reason).catch(() => undefined);
+    const reason: unknown = signal.reason ?? new Error("completion aborted");
+    rejectInterrupted(reason);
+    void reader.cancel(reason).catch(() => undefined);
   };
   if (signal.aborted) onAbort();
   else signal.addEventListener("abort", onAbort, { once: true });
@@ -688,7 +688,7 @@ export async function* readSseJson(
     timer.unref();
     armTimer = timer;
   };
-  const read = async (): Promise<ReadableStreamReadResult<Uint8Array>> => {
+  const read = async () => {
     try {
       const next = await Promise.race([reader.read(), interrupted]);
       if (stalled !== undefined) throw stalled;
@@ -701,51 +701,19 @@ export async function* readSseJson(
   try {
     arm();
     while (!signal.aborted) {
-      const { done, value } = await read();
+      const { done, value: event } = await read();
       if (done) break;
-      buf += decoder.decode(value, { stream: true });
-      let yielded = false;
-      for (;;) {
-        const separator = /\r?\n\r?\n/.exec(buf);
-        if (separator === null) break;
-        const event = buf.slice(0, separator.index);
-        buf = buf.slice(separator.index + separator[0].length);
-        for (const line of event.split(/\r?\n/)) {
-          const trimmed = line.trimEnd();
-          if (!trimmed.startsWith("data:")) continue;
-          const data = trimmed.slice(5).trimStart();
-          if (!data || data === "[DONE]") {
-            if (data === "[DONE]") return;
-            continue;
-          }
-          try {
-            const parsed = parseJsonUnknown(data);
-            yield parsed;
-            if (streamFrameProgress(parsed)) yielded = true;
-          } catch {
-            // skip malformed line
-          }
-        }
-      }
-      if (yielded) arm();
-    }
-    if (buf.trim().length > 0) {
-      for (const line of buf.split(/\r?\n/)) {
-        const trimmed = line.trimEnd();
-        if (!trimmed.startsWith("data:")) continue;
-        const data = trimmed.slice(5).trimStart();
-        if (!data || data === "[DONE]") continue;
-        try {
-          yield parseJsonUnknown(data);
-        } catch {
-          /* skip */
-        }
-      }
+      const trimmed = event.data.trim();
+      if (trimmed === "") continue;
+      if (trimmed === "[DONE]") return;
+      const parsed = parseJsonUnknown(event.data);
+      if (streamFrameProgress(parsed)) arm();
+      yield parsed;
     }
   } finally {
     clearArm();
     signal.removeEventListener("abort", onAbort);
-    void reader.cancel().catch(() => undefined);
+    await reader.cancel().catch(() => undefined);
     try {
       reader.releaseLock();
     } catch {

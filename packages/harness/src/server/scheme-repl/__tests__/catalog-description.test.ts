@@ -9,20 +9,20 @@ import {
 } from "@inhuman.tools/harness-scheme";
 import { describe, expect, it } from "vitest";
 
-import { schemeWatchTool } from "@/builtin-tools";
+import { schemeWatchTool } from "#harness/builtin-tools/index.js";
 
+import { localToolCatalog } from "../../__tests__/helpers/local-plugins.js";
 import { openAiTools } from "../../toolkit/catalog.js";
-import { KernelToolCatalog } from "../../toolkit/tool-table.js";
 
 describe("schemeReplDescription", () => {
   it("shows readable delegation and truthful continuation guidance on the live tool surface", () => {
-    const description = schemeReplDescription(new KernelToolCatalog());
+    const description = schemeReplDescription(localToolCatalog());
     expect(description).toContain(AGENT_BRIEF_GUIDANCE);
     expect(description).toContain(AGENT_STATUS_GUIDANCE);
   });
 
   it("CHARACTERIZE dump: live signatures, no unbound domains, no tasks/list; models enumerate/recency", () => {
-    const catalog = new KernelToolCatalog();
+    const catalog = localToolCatalog();
     catalog.connectionHost = {
       connectionEntries: [
         {
@@ -169,5 +169,33 @@ Each iteration runs in a fresh Scheme scope; reactivity state persists across it
         inventory: true,
       },
     });
+  });
+
+  it("renders compact typed kwargs signatures for bare native MCP tools and documents tool/describe", () => {
+    const catalog = localToolCatalog();
+    catalog.connectionHost = {
+      connectionEntries: [
+        {
+          wireName: "update_field",
+          description: "Rename a field",
+          parameters: {
+            type: "object",
+            properties: {
+              tableId: { type: "string" },
+              name: { type: "string" },
+            },
+            required: ["tableId"],
+          },
+          class: "write",
+          representation: "symbol",
+          source: { kind: "connection", connectionKey: "kley", serverToolName: "update_field" },
+        },
+      ],
+    };
+    const description = schemeReplDescription(catalog);
+    expect(description).toContain("(tool/describe 'name)");
+    expect(description).toContain("(update_field :tableId string [:name string])");
+    expect(description).not.toContain(":tableId value");
+    expect(description).not.toContain("skill-to-program");
   });
 });

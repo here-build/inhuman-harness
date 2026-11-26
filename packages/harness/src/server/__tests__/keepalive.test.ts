@@ -1,4 +1,9 @@
-import { decodePlaneFrame, encodePresenceQuery, encodePresenceUpdate } from "@inhuman.tools/harness-peer";
+import {
+  decodePlaneFrame,
+  encodePlaneFrame,
+  encodePresenceQuery,
+  encodePresenceUpdate,
+} from "@inhuman.tools/harness-peer";
 import { ReactiveAwareness } from "@inhuman.tools/model";
 import { describe, expect, it, vi } from "vitest";
 
@@ -42,10 +47,9 @@ function fakeSocket(): {
 }
 
 describe("plane keep-alive and presence routing", () => {
-  it("plane keep-alive: WS ping + JSON ping/pong round-trip, presence relay with no echo to sender", () => {
+  it("plane keep-alive: RFC 6455 WS ping without unsolicited JSON pings, JSON ping/pong reply, presence relay with no echo to sender", () => {
     vi.useFakeTimers();
     try {
-      const outbound: string[] = [];
       let pings = 0;
       let onClose = (): void => undefined;
       keepPlaneAlive(
@@ -53,9 +57,6 @@ describe("plane keep-alive and presence routing", () => {
           readyState: 1,
           ping: () => {
             pings += 1;
-          },
-          sendText: (text: string) => {
-            outbound.push(text);
           },
           on: (_event: "close", listener: () => void) => {
             onClose = listener;
@@ -68,18 +69,16 @@ describe("plane keep-alive and presence routing", () => {
       const peer = fakeSocket();
       const room = new PresenceRoom();
       peer.socket.onText(attachPlane({ socket: peer.socket, connectionId: "peer", room }));
-      peer.deliver(outbound[0]!);
+      peer.deliver(encodePlaneFrame({ kind: "ping" }));
       peer.deliver(encodePresenceQuery());
       onClose();
       vi.advanceTimersByTime(PLANE_PING_MS);
 
       expect({
         pings,
-        outbound: outbound.map((text) => decodePlaneFrame(text)?.kind),
         inbound: peer.sent.map((text) => decodePlaneFrame(text)?.kind),
       }).toEqual({
         pings: 1,
-        outbound: ["ping"],
         inbound: ["pong", "presence/state"],
       });
       room.close(1000, "done");
@@ -132,14 +131,20 @@ describe("plane keep-alive and presence routing", () => {
     expect({
       kernel: classifyPublicUpgrade("/kernel"),
       project: classifyPublicUpgrade("/project?path=%2Ftmp%2Fp"),
+      missingProjectPath: classifyPublicUpgrade("/project"),
       restore: classifyPublicUpgrade("/session?sessionId=s1"),
-      mint: classifyPublicUpgrade("/session?path=%2Ftmp%2Fp&sessionId=s1"),
+      sessionWithPath: classifyPublicUpgrade("/session?path=%2Ftmp%2Fp&sessionId=s1"),
+      missingSessionId: classifyPublicUpgrade("/session"),
+      pathOnlySession: classifyPublicUpgrade("/session?path=%2Ftmp%2Fp"),
       missing: classifyPublicUpgrade("/unknown"),
     }).toEqual({
       kernel: { action: "open", key: { kind: "kernel" } },
       project: { action: "open", key: { kind: "projects", id: "/tmp/p" } },
+      missingProjectPath: { action: "refuse", status: 400, reason: "missing path" },
       restore: { action: "open", key: { kind: "sessions", id: "s1" } },
-      mint: { action: "create", room: "session", path: "/tmp/p", sessionId: "s1" },
+      sessionWithPath: { action: "open", key: { kind: "sessions", id: "s1" } },
+      missingSessionId: { action: "refuse", status: 400, reason: "missing sessionId" },
+      pathOnlySession: { action: "refuse", status: 400, reason: "missing sessionId" },
       missing: { action: "refuse", status: 404, reason: "not found" },
     });
   });

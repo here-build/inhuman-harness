@@ -3,7 +3,7 @@
  * a global bot sees connections with no project, and a project or session
  * bot sees connections pinned to the session's project.
  */
-import { botMcpGrantSchema, type BotMcpGrant } from "@/extensions/schemas";
+import { botMcpGrantSchema, type BotMcpGrant } from "#harness/extensions/schemas/index.js";
 
 export type McpServerFace = {
   readonly id: string;
@@ -108,4 +108,4 @@ function fieldText(bag: Record<string, unknown> | null, key: string): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
-export { type BotMcpGrant } from "@/extensions/schemas";
+export { type BotMcpGrant } from "#harness/extensions/schemas/index.js";

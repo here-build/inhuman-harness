@@ -36,7 +36,7 @@ export class ProgrammaticJob extends SequenceJob<unknown, string> {
   override readonly intent: string =
     "The bag does not dispatch external I/O. Inner ToolCallJobs require their own durable intent. periodChildAt is the resume checkpoint so replay does not remint a prior tick.";
   override readonly checkpoint: string =
-    "periodChildAt, periodWaitUntilMs, orchestrationResult, children, notifications, modules, world, boundTools on the session document.";
+    "periodChildAt, periodWaitUntilMs, watchBaselineJson, orchestrationResult, children, notifications, modules, world, boundTools on the session document.";
   override readonly dispatch: string =
     "runProgram / runWatch. The harness tool run is that call. Inner admits are nested ToolCallJobs; complete() for prompts is CompletionJob/expectation.";
   override readonly settlement: string = "outcomeJson + completed. Sealing the bag does not wait on inner children.";
@@ -54,6 +54,7 @@ export class ProgrammaticJob extends SequenceJob<unknown, string> {
   @state.childList accessor notifications: AgentCallNotification[] = [];
   @state accessor periodChildAt: number = 0;
   @state accessor periodWaitUntilMs: number | null = null;
+  @state accessor watchBaselineJson: string = "";
   @state.record accessor pluginMeta: Record<string, string> = {};
   /** Normalized definition policy frozen when this invocation was admitted. Empty on legacy documents. */
   @state accessor continuationJson: string = "";
@@ -87,6 +88,7 @@ export class ProgrammaticJob extends SequenceJob<unknown, string> {
           readonly notifications?: AgentCallNotification[];
           readonly periodChildAt?: number;
           readonly periodWaitUntilMs?: number | null;
+          readonly watchBaselineJson?: string;
           readonly pluginMeta?: Record<string, string>;
           readonly continuationJson?: string;
           readonly triggersReactLoop?: boolean;

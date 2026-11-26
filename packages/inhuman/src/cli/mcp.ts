@@ -1,34 +1,55 @@
 /**
- * Kernel-plane writer over ConnectionSpec. No session, no TUI.
+ * Kernel-plane writer over HTTP oRPC v2 (`control` / `flow`) & Electric `connections` lane. No session, no TUI.
  */
-import { createInterface } from "node:readline";
-
-import { isUiForm, parseUiDefinition, type UiAnswer, type UiForm } from "@inhuman.tools/harness-contract";
-import { type KernelRpc, openExternalUrl } from "@inhuman.tools/harness-sdk";
+import type { ConnectionRow } from "@inhuman.tools/harness-contract";
+import type { KernelHandle, KernelRpc } from "@inhuman.tools/harness-sdk";
+import type { ControlContract } from "@inhuman.tools/rpc-control";
+import type { InferContractRouterInputs } from "@inhuman.tools/rpc-core";
 
 import { type ShellContext, type Streams } from "./context.js";
-import { openKernelRpc } from "./kernel-client.js";
+import { confirmCliAction, driveCliFlow } from "./flow.js";
+import { openKernelHandle, openKernelRpc } from "./kernel-client.js";
+import { hasSubscribeLane, readLaneSnapshot } from "./lanes.js";
 
-export type McpVerb = "add" | "list" | "get" | "remove" | "login" | "logout" | "enable" | "disable";
+export type McpVerb = "add" | "list" | "get" | "remove" | "login" | "logout" | "enable" | "disable" | "search";
 
 export type McpArgv = {
   readonly kernel: string;
   readonly mcpVerb: McpVerb;
   readonly name?: string;
+  readonly query?: string;
+  readonly limit?: number;
+  readonly limitRaw?: string;
   readonly url?: string;
   readonly tokenEnv?: string;
   readonly login?: boolean;
   readonly json?: boolean;
   readonly browser?: boolean;
   readonly noBrowser?: boolean;
+  readonly yes?: boolean;
   readonly "--"?: ReadonlyArray<string | number>;
 };
 
 export type McpDeps = {
   readonly rpc?: KernelRpc;
+  readonly handle?: Pick<KernelHandle, "subscribeLane" | typeof Symbol.asyncDispose>;
   readonly env?: NodeJS.ProcessEnv;
   readonly openBrowser?: (url: string) => void;
   readonly readLine?: (stdin: NodeJS.ReadStream) => Promise<string>;
+};
+
+type CreateConnectionInput = InferContractRouterInputs<ControlContract>["connections"]["create"];
+
+type McpConnectionView = {
+  readonly id: string;
+  readonly name: string;
+  readonly driver: string;
+  readonly abilityClaim: readonly string[];
+  readonly enabled: boolean;
+  readonly status: ConnectionRow["status"];
+  readonly toolCount: number;
+  readonly error: string;
+  readonly settings: Record<string, unknown>;
 };
 
 export async function runMcp(args: McpArgv, streams: ShellContext, deps: McpDeps = {}): Promise<{ code: number }> {
@@ -37,25 +58,30 @@ export async function runMcp(args: McpArgv, streams: ShellContext, deps: McpDeps
       case "add":
         return await runAdd(args, streams, deps);
       case "list":
-        return await withRpc(args, deps, (rpc) => runList(rpc, streams, args.json === true));
+        return await withHandle(args, deps, (handle) => runList(handle, streams, args.json === true));
       case "get":
-        return await withRpc(args, deps, (rpc) => runGet(rpc, streams, requireName(args), args.json === true));
+        return await withHandle(args, deps, (handle) => runGet(handle, streams, requireName(args), args.json === true));
       case "remove":
-        return await withRpc(args, deps, (rpc) => runRemove(rpc, requireName(args)));
+        return await runRemove(args, streams, deps);
       case "login":
         return await withRpc(args, deps, (rpc) => runLogin(rpc, streams, requireName(args), args, deps));
       case "logout":
-        return await withRpc(args, deps, (rpc) =>
-          rpc.request("connect/logout", { id: requireName(args) }).then(() => ({ code: 0 })),
-        );
+        return await withRpc(args, deps, async (rpc) => {
+          await rpc.control.connections.logout({ connectionId: requireName(args) });
+          return { code: 0 };
+        });
       case "enable":
-        return await withRpc(args, deps, (rpc) =>
-          rpc.request("connect/set-enabled", { id: requireName(args), enabled: true }).then(() => ({ code: 0 })),
-        );
+        return await withRpc(args, deps, async (rpc) => {
+          await rpc.control.connections.patch({ connectionId: requireName(args), enabled: true });
+          return { code: 0 };
+        });
       case "disable":
-        return await withRpc(args, deps, (rpc) =>
-          rpc.request("connect/set-enabled", { id: requireName(args), enabled: false }).then(() => ({ code: 0 })),
-        );
+        return await withRpc(args, deps, async (rpc) => {
+          await rpc.control.connections.patch({ connectionId: requireName(args), enabled: false });
+          return { code: 0 };
+        });
+      case "search":
+        return await runSearch(args, streams, deps);
     }
   } catch (error) {
     streams.writeErr(error);
@@ -70,7 +96,7 @@ function requireName(args: McpArgv): string {
 }
 
 class UsageError extends Error {
-  readonly name = "UsageError";
+  override readonly name = "UsageError";
 }
 
 async function runAdd(args: McpArgv, streams: ShellContext, deps: McpDeps): Promise<{ code: number }> {
@@ -99,33 +125,58 @@ async function runAdd(args: McpArgv, streams: ShellContext, deps: McpDeps): Prom
     return { code: 2 };
   }
 
-  let adopt: Record<string, unknown>;
+  let createInput: CreateConnectionInput;
   if (url === "") {
     const command = rest[0]?.trim() ?? "";
     if (command === "") {
       streams.writeErr("add requires --url or -- <command>");
       return { code: 2 };
     }
-    adopt = { driver: "mcp-stdio", name, settings: { command, args: rest.slice(1) } };
-  } else {
-    const settings: Record<string, unknown> = { url };
-    adopt = { driver: "mcp-http", name, settings };
-    if (tokenEnv !== "") {
-      const env = deps.env ?? process.env;
-      const token = env[tokenEnv];
-      if (token === undefined || token === "") {
-        streams.writeErr(`${tokenEnv} is not set`);
-        return { code: 2 };
-      }
-      adopt.secrets = { token };
+    createInput = {
+      source: { kind: "driver", driver: "mcp-stdio" },
+      name,
+      settings: { command, args: rest.slice(1) },
+    };
+  } else if (tokenEnv !== "") {
+    const env = deps.env ?? process.env;
+    const token = env[tokenEnv];
+    if (token === undefined || token === "") {
+      streams.writeErr(`${tokenEnv} is not set`);
+      return { code: 2 };
     }
+    createInput = {
+      source: { kind: "driver", driver: "mcp-http" },
+      name,
+      settings: { url },
+      secrets: { token },
+    };
+  } else if (args.login === true) {
+    createInput = {
+      source: { kind: "driver", driver: "mcp-http" },
+      name,
+      settings: { url },
+    };
+  } else {
+    createInput = {
+      source: { kind: "mcp", input: url },
+      name,
+    };
   }
 
   return await withRpc(args, deps, async (rpc) => {
-    const adopted = await rpc.request("connect/adopt", adopt);
-    const id = adoptedId(adopted);
-    if (id === undefined) {
-      streams.writeErr("adopt did not return an id");
+    const initial = await rpc.control.connections.create(createInput);
+    const created = await driveCliFlow(initial, rpc.flow, streams, {
+      noBrowser: args.noBrowser === true || args.browser === false,
+      openBrowser: deps.openBrowser,
+      readLine: deps.readLine,
+    });
+    if (created.status === "cancelled") {
+      streams.writeErr("add cancelled");
+      return { code: 1 };
+    }
+    const id = created.result.connectionId.trim();
+    if (id === "") {
+      streams.writeErr("connections.create did not return a connectionId");
       return { code: 1 };
     }
     streams.stdout.write(`${id}\n`);
@@ -137,42 +188,63 @@ async function runAdd(args: McpArgv, streams: ShellContext, deps: McpDeps): Prom
   });
 }
 
-async function runList(rpc: KernelRpc, streams: Streams, json: boolean): Promise<{ code: number }> {
-  const payload = await rpc.request("connect/list", { can: "mcp" });
+async function runList(
+  handle: Pick<KernelHandle, "subscribeLane">,
+  streams: Streams,
+  json: boolean,
+): Promise<{ code: number }> {
+  const connections = (await readLaneSnapshot(handle, "connections", {}))
+    .map(toMcpView)
+    .filter((row) => row.abilityClaim.includes("mcp"));
   if (json) {
-    streams.stdout.write(`${JSON.stringify(payload)}\n`);
+    streams.stdout.write(`${JSON.stringify({ connections })}\n`);
     return { code: 0 };
   }
-  for (const row of asRows(payload)) {
+  for (const row of connections) {
     streams.stdout.write(`${formatRow(row)}\n`);
   }
   return { code: 0 };
 }
 
-async function runGet(rpc: KernelRpc, streams: ShellContext, id: string, json: boolean): Promise<{ code: number }> {
-  let payload: unknown;
-  try {
-    payload = await rpc.request("connect/get", { id });
-  } catch (error) {
-    streams.writeErr(error);
-    return { code: 1 };
-  }
-  if (payload == null) {
+async function runGet(
+  handle: Pick<KernelHandle, "subscribeLane">,
+  streams: ShellContext,
+  id: string,
+  json: boolean,
+): Promise<{ code: number }> {
+  const rows = await readLaneSnapshot(handle, "connections", {});
+  const found = rows.find((row) => row.connectionId === id || row.id === id);
+  if (found === undefined) {
     streams.writeErr(`${id} not found`);
     return { code: 1 };
   }
+  const view = toMcpView(found);
   if (json) {
-    streams.stdout.write(`${JSON.stringify(payload)}\n`);
+    streams.stdout.write(`${JSON.stringify(view)}\n`);
     return { code: 0 };
   }
-  streams.stdout.write(`${formatRow(asConnection(payload, id))}\n`);
+  streams.stdout.write(`${formatRow(view)}\n`);
   return { code: 0 };
 }
 
-async function runRemove(rpc: KernelRpc, id: string): Promise<{ code: number }> {
-  // CONFIRM_AHEAD: KernelDaemon parks harness/confirm unless confirm:true.
-  await rpc.request("connect/drop", { id, confirm: true });
-  return { code: 0 };
+async function runRemove(args: McpArgv, streams: ShellContext, deps: McpDeps): Promise<{ code: number }> {
+  const id = requireName(args);
+  const confirmed = await confirmCliAction(`Remove MCP connection "${id}"?`, streams, {
+    yes: args.yes,
+    readLine: deps.readLine,
+  });
+  if (!confirmed) {
+    streams.stderr.write("aborted\n");
+    return { code: 1 };
+  }
+  return await withRpc(args, deps, async (rpc) => {
+    const res = await rpc.control.connections.delete({ connectionId: id });
+    if (!res.deleted) {
+      streams.writeErr(`${id} not found`);
+      return { code: 1 };
+    }
+    return { code: 0 };
+  });
 }
 
 async function runLogin(
@@ -182,47 +254,46 @@ async function runLogin(
   args: McpArgv,
   deps: McpDeps,
 ): Promise<{ code: number }> {
-  const noBrowser = args.noBrowser === true || args.browser === false;
-  let result: unknown = await rpc.request("connect/login", { id });
-  while (isUiForm(result)) {
-    const answer = await handleUi(result, streams, {
-      noBrowser,
-      openBrowser: deps.openBrowser ?? openExternalUrl,
-      readLine: deps.readLine ?? readStdinLine,
-    });
-    result = await rpc.request("ui/resolve", { pending: result.pending, ...answer });
+  const initial = await rpc.control.connections.startAuth({ connectionId: id });
+  const outcome = await driveCliFlow(initial, rpc.flow, streams, {
+    noBrowser: args.noBrowser === true || args.browser === false,
+    openBrowser: deps.openBrowser,
+    readLine: deps.readLine,
+  });
+  if (outcome.status === "cancelled") {
+    streams.stderr.write("login cancelled\n");
+    return { code: 1 };
   }
   return { code: 0 };
 }
 
-type UiHandle = {
-  readonly noBrowser: boolean;
-  readonly openBrowser: (url: string) => void;
-  readonly readLine: (stdin: NodeJS.ReadStream) => Promise<string>;
-};
-
-async function handleUi(form: UiForm, streams: Streams, opts: UiHandle): Promise<UiAnswer> {
-  const def = parseUiDefinition(form.body);
-  if (def?.kind === "open-url") {
-    return await handleOAuth(def.url, streams, opts);
+async function runSearch(args: McpArgv, streams: ShellContext, deps: McpDeps): Promise<{ code: number }> {
+  const query = args.query?.trim() ?? "";
+  if (query === "") throw new UsageError("query is required");
+  let limit = args.limit;
+  if (args.limitRaw !== undefined) {
+    const parsed = Number(args.limitRaw);
+    if (!Number.isInteger(parsed) || parsed < 1) {
+      throw new UsageError("--limit must be a positive integer");
+    }
+    limit = parsed;
   }
-  if (def?.kind === "confirm") {
-    return { kind: "accept" };
-  }
-  throw new Error("unsupported ui park");
-}
-
-/** The daemon holds the loopback; this client opens the URL, or hands back what the user pasted. */
-async function handleOAuth(authorizeUrl: string, streams: Streams, opts: UiHandle): Promise<UiAnswer> {
-  streams.stderr.write(`${authorizeUrl}\n`);
-  if (opts.noBrowser) {
-    streams.stderr.write("Paste the full redirect URL:\n");
-    const line = (await opts.readLine(streams.stdin)).trim();
-    if (line === "") throw new Error("redirect URL is empty");
-    return { kind: "text", input: line };
-  }
-  opts.openBrowser(authorizeUrl);
-  return { kind: "opened", url: authorizeUrl };
+  return await withRpc(args, deps, async (rpc) => {
+    const res = await rpc.control.registries.searchMcp({
+      query,
+      ...(limit === undefined ? {} : { limit }),
+    });
+    if (args.json === true) {
+      streams.stdout.write(`${JSON.stringify(res)}\n`);
+      return { code: 0 };
+    }
+    for (const server of res.servers) {
+      const cols = [server.name, server.title, server.description].filter((part) => part !== "");
+      if (server.install !== undefined && server.install !== "") cols.push(server.install);
+      streams.stdout.write(`${cols.join("  ")}\n`);
+    }
+    return { code: 0 };
+  });
 }
 
 async function withRpc(
@@ -239,70 +310,59 @@ async function withRpc(
   }
 }
 
-function adoptedId(result: unknown): string | undefined {
-  if (typeof result !== "object" || result === null) return undefined;
-  const id = (result as { id?: unknown }).id;
-  return typeof id === "string" && id.trim() !== "" ? id.trim() : undefined;
-}
-
-function asRows(payload: unknown): unknown[] {
-  if (Array.isArray(payload)) return payload;
-  if (typeof payload === "object" && payload !== null) {
-    const rec = payload as Record<string, unknown>;
-    if (Array.isArray(rec.connections)) return rec.connections;
-    if (Array.isArray(rec.items)) return rec.items;
-  }
-  return [];
-}
-
-function asConnection(payload: unknown, id: string): unknown {
-  if (typeof payload === "object" && payload !== null) {
-    const rec = payload as Record<string, unknown>;
-    if (rec.connection !== undefined) return rec.connection;
-    if (rec.id !== undefined || rec.name !== undefined) return payload;
-  }
-  return { id };
-}
-
-function formatRow(row: unknown): string {
-  const rec = typeof row === "object" && row !== null ? (row as Record<string, unknown>) : {};
-  const id = stringOf(rec.id) || stringOf(rec.name);
-  const status = stringOf(rec.status) || stringOf(rec.readyState) || (rec.issue === "failed" ? "failed" : "");
-  const driver = driverName(rec.driver);
-  const tools = toolCount(rec);
-  const error = stringOf(rec.error);
-  const cols = [id, status, driver, `tools:${tools}`];
-  if (error !== "") cols.push(error);
-  return cols.join("  ");
-}
-
-function driverName(value: unknown): string {
-  if (typeof value === "string") return value;
-  if (typeof value === "object" && value !== null && "name" in value) {
-    return stringOf((value as { name?: unknown }).name);
-  }
-  return "";
-}
-
-function toolCount(rec: Record<string, unknown>): number {
-  if (Array.isArray(rec.tools)) return rec.tools.length;
-  if (typeof rec.tools === "number" && Number.isFinite(rec.tools)) return rec.tools;
-  if (typeof rec.toolCount === "number" && Number.isFinite(rec.toolCount)) return rec.toolCount;
-  return 0;
-}
-
-function stringOf(value: unknown): string {
-  return typeof value === "string" ? value : "";
-}
-
-async function readStdinLine(stdin: NodeJS.ReadStream): Promise<string> {
-  const rl = createInterface({ input: stdin, crlfDelay: Infinity });
+async function withHandle(
+  args: McpArgv,
+  deps: McpDeps,
+  run: (handle: Pick<KernelHandle, "subscribeLane">) => Promise<{ code: number }>,
+): Promise<{ code: number }> {
+  if (deps.handle !== undefined) return await run(deps.handle);
+  if (hasSubscribeLane(deps.rpc)) return await run(deps.rpc);
+  const handle = await openKernelHandle(args.kernel);
   try {
-    for await (const line of rl) {
-      return line.trim();
-    }
-    throw new Error("stdin closed");
+    return await run(handle);
   } finally {
-    rl.close();
+    await handle[Symbol.asyncDispose]();
   }
+}
+
+function parseJsonStringArray(raw: string): string[] {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function parseJsonObject(raw: string): Record<string, unknown> {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+    return {};
+  } catch {
+    return {};
+  }
+}
+
+function toMcpView(row: ConnectionRow): McpConnectionView {
+  return {
+    id: row.connectionId,
+    name: row.name,
+    driver: row.driver,
+    abilityClaim: parseJsonStringArray(row.abilityClaimJson),
+    enabled: Boolean(row.enabled),
+    status: row.status,
+    toolCount: row.toolCount,
+    error: row.error,
+    settings: parseJsonObject(row.settingsJson),
+  };
+}
+
+function formatRow(row: McpConnectionView): string {
+  const id = row.id || row.name;
+  const cols = [id, row.status, row.driver, `tools:${row.toolCount}`];
+  if (row.error !== "") cols.push(row.error);
+  return cols.join("  ");
 }

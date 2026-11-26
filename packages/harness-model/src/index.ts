@@ -7,6 +7,9 @@ export {
   hydrateSessionOverview,
   writeOverviewFace,
   isConversationOverview,
+  sessionLifecyclePhaseOf,
+  type SessionLifecycleInput,
+  type SessionLifecyclePhase,
 } from "./kernel/SessionOverview.js";
 export * from "./kernel/KernelAgentRelation.js";
 export { applyAgentRelations, writeAgentRelations } from "./kernel/agent-relations.js";
@@ -36,5 +39,4 @@ export * from "./kernel/ProjectRoot.js";
 export * from "./kernel/ProjectDocument.js";
 export * from "./kernel/CommandSpec.js";
 export * from "./kernel/KernelDocument.js";
-export * from "./records.js";
 export * from "./session/index.js";

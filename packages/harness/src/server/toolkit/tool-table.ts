@@ -6,13 +6,13 @@
  * session views, and private MCP lookup. Two kernel catalogs with the same
  * workspace path do not share overlay tables.
  */
+import { invariant } from "@inhuman.tools/error-with-invariant";
 import { asSystemPrompt, prompt, type SystemPrompt } from "@inhuman.tools/harness-commons";
 import { AGENT_VOID, AskAgentSpec, mcpToolListHas, mcpToolListStamp, SessionRoot } from "@inhuman.tools/harness-model";
 import { action, observable } from "mobx";
-import invariant from "tiny-invariant";
 
-import type { McpListedTool } from "@/providers/mcp";
-import { botMcpAllows, mcpFaceOf, privateMcpCatalogEntries } from "@/runtime";
+import type { McpListedTool } from "#harness/providers/mcp/index.js";
+import { botMcpAllows, mcpFaceOf, privateMcpCatalogEntries } from "#harness/runtime/index.js";
 import {
   KernelToolCatalog as CatalogTable,
   behaviorEntriesOf,
@@ -20,12 +20,11 @@ import {
   type CatalogEntry,
   type CatalogRecipe,
   type WorkerToolHost,
-} from "@/tool-catalog";
-import { workerToolAllowed } from "@/tool-runtime";
+} from "#harness/tool-catalog/index.js";
+import { workerToolAllowed } from "#harness/tool-runtime/index.js";
 
-import { mergePluginInstallState, type PluginInstallState } from "./plugin-registry.js";
-import { SYSTEM_ENTRIES, SYSTEM_PLUGIN_NAMES, expandPluginNames, systemEntriesFor } from "../system-plugins/index.js";
-import { namedAgentsInstall } from "../system-plugins/named-agents/agent-stdlib.js";
+import { mergePluginInstallState, type InstalledPluginRecord, type PluginInstallState } from "./plugin-registry.js";
+import { SYSTEM_ENTRIES, SYSTEM_PLUGIN_NAMES } from "../system-plugins/index.js";
 
 const PRODUCT_TOOLS_ADDENDUM: SystemPrompt = prompt.system`
   You have real tools. Call them through the API tool-calling interface — never print fake tool JSON or narrate a function call in message text.
@@ -55,71 +54,107 @@ const STANDARD_JSON_TOOLS = [
   "task__validate",
 ] as const;
 
-/** Build the tools addendum matching the active catalog, returning DEFAULT_PRODUCT_TOOLS_ADDENDUM verbatim when standard FS+shell tools are loaded. */
+/** Build the tools addendum matching the active catalog dynamically from live entries. */
 export function buildProductToolsAddendum(catalog: CatalogTable): SystemPrompt {
+  const entries = catalog.catalogEntries();
   const hasReadFile = catalog.catalogEntry("read_file") != null;
   const hasWriteFile = catalog.catalogEntry("write_file") != null;
   const hasEditFile = catalog.catalogEntry("edit_file") != null;
   const hasShell = catalog.catalogEntry("shell") != null;
-  if (hasWriteFile && hasEditFile && hasShell) {
-    return DEFAULT_PRODUCT_TOOLS_ADDENDUM;
-  }
-  const jsonTools = STANDARD_JSON_TOOLS.filter((name) => {
-    if (name === "write_file") return hasWriteFile;
-    if (name === "edit_file") return hasEditFile;
-    if (name === "shell") return hasShell;
-    return true;
-  });
+  const hasFsTool =
+    hasReadFile ||
+    hasWriteFile ||
+    hasEditFile ||
+    catalog.catalogEntry("list_dir") != null ||
+    catalog.catalogEntry("grep") != null ||
+    catalog.catalogEntry("glob") != null ||
+    catalog.catalogEntry("fff_search") != null;
+  const hasPolicyTools = entries.some((entry) => entry.class === "write" || entry.class === "effect");
+  const liveJsonTools = new Set(
+    entries
+      .filter(
+        (entry) =>
+          (entry.representation === "tool" || entry.representation === "both") && entry.wireName !== "agent__respond",
+      )
+      .map((entry) => entry.wireName),
+  );
+  const canonicalJsonTools = STANDARD_JSON_TOOLS.filter((name) => liveJsonTools.has(name));
+  const canonicalSet = new Set<string>(STANDARD_JSON_TOOLS);
+  const customJsonTools = [...liveJsonTools].filter((name) => !canonicalSet.has(name)).sort();
+  const jsonTools = [...canonicalJsonTools, ...customJsonTools];
+  const hasSchemeRepl = liveJsonTools.has("scheme_repl") || catalog.catalogEntry("scheme_repl") != null;
+  const hasAnyTool = entries.length > 0;
   const lines = [
-    "You have real tools. Call them through the API tool-calling interface — never print fake tool JSON or narrate a function call in message text.",
-    `JSON tools are ${jsonTools.join(", ")}.`,
-    "Plugin tools appear in the live catalog. Everything else is inside scheme_repl — its description is the live catalog.",
+    ...(hasAnyTool
+      ? [
+          "You have real tools. Call them through the API tool-calling interface — never print fake tool JSON or narrate a function call in message text.",
+        ]
+      : []),
+    ...(jsonTools.length > 0 ? [`JSON tools are ${jsonTools.join(", ")}.`] : []),
+    ...(hasSchemeRepl
+      ? [
+          "Plugin tools appear in the live catalog. Everything else is inside scheme_repl — its description is the live catalog.",
+        ]
+      : hasAnyTool
+        ? ["Available tools appear in the live catalog."]
+        : []),
   ];
   const policySubjects: string[] = [];
   if (hasWriteFile) policySubjects.push("writes");
   if (hasEditFile) policySubjects.push("edits");
   if (hasShell) policySubjects.push("shell");
-  if (policySubjects.length > 0) {
-    const subjectLine =
-      policySubjects.length === 1 && hasShell
-        ? "Shell calls"
-        : policySubjects
-            .map((word, index) => (index === 0 ? `${word.charAt(0).toUpperCase()}${word.slice(1)}` : word))
-            .reduce((acc, word, index, all) =>
-              index === 0
-                ? word
-                : index === all.length - 1
-                  ? `${all.length === 2 ? `${acc} and ` : `${acc}, and `}${word}`
-                  : `${acc}, ${word}`,
-            );
-    lines.push(
-      `${subjectLine} go through policy. A call can come back refused — that is an answer, not a transport error.`,
-    );
+  if (hasPolicyTools) {
+    if (policySubjects.length > 0) {
+      const subjectLine =
+        policySubjects.length === 1 && hasShell
+          ? "Shell calls"
+          : policySubjects
+              .map((word, index) => (index === 0 ? `${word.charAt(0).toUpperCase()}${word.slice(1)}` : word))
+              .reduce((acc, word, index, all) =>
+                index === 0
+                  ? word
+                  : index === all.length - 1
+                    ? `${all.length === 2 ? `${acc} and ` : `${acc}, and `}${word}`
+                    : `${acc}, ${word}`,
+              );
+      lines.push(
+        `${subjectLine} go through policy. A call can come back refused — that is an answer, not a transport error.`,
+      );
+    } else {
+      lines.push("Policy-governed calls can come back refused — that is an answer, not a transport error.");
+    }
     lines.push(
       "Policy prohibit: do not bypass; ask the user to do it if it is crucial. Classifier dangerous: ask the user to confirm. User refuse: do not repeat that call.",
     );
   }
-  if (hasReadFile || hasWriteFile || hasEditFile) {
+  if (hasFsTool) {
     lines.push("File paths resolve from the project root, not /.");
   }
-  lines.push(
-    "context_need requests working context and history to retain for the next stretch — do not wait for a result.",
-    "After the tools you need have answered, reply to the user in prose.",
-    "An open worker call does not close with prose. Close it with the agent__respond JSON tool — not as assistant text.",
-  );
+  if (liveJsonTools.has("context_need") || catalog.catalogEntry("context_need") != null) {
+    lines.push(
+      "context_need requests working context and history to retain for the next stretch — do not wait for a result.",
+    );
+  }
+  lines.push("After the tools you need have answered, reply to the user in prose.");
+  if (hasAnyTool) {
+    lines.push(
+      "An open worker call does not close with prose. Close it with the agent__respond JSON tool — not as assistant text.",
+    );
+  }
   return asSystemPrompt(lines.join("\n"));
 }
 
 export class KernelToolCatalog extends CatalogTable {
   @observable.ref
-  accessor pluginInstall: PluginInstallState = mergePluginInstallState([namedAgentsInstall]);
+  accessor pluginInstall: PluginInstallState = mergePluginInstallState([]);
 
-  @observable.ref
-  accessor enabledHostPlugins: ReadonlySet<string> | undefined = undefined;
-
-  readonly #sourceCatalog?: KernelToolCatalog;
-  #nonSystemPackEntries: readonly CatalogEntry[] = [];
-  #hasLocalNonSystemPack = false;
+  #runtimePackEntries: readonly CatalogEntry[] = [];
+  #runtimeInstallRecords: readonly InstalledPluginRecord[] = [];
+  #packInstallRecords: readonly InstalledPluginRecord[] = [];
+  #jsPackEntries: readonly CatalogEntry[] = [];
+  #abiPackEntries: readonly CatalogEntry[] = [];
+  readonly #customPackOverrides = new Map<string, CatalogEntry>();
+  #lastRebuiltByWire: Map<string, CatalogEntry> | null = null;
   #lastManagedAddendum: SystemPrompt = PRODUCT_TOOLS_ADDENDUM;
 
   constructor(source?: CatalogTable, permits?: (name: string) => boolean) {
@@ -127,26 +162,50 @@ export class KernelToolCatalog extends CatalogTable {
     if (!(source instanceof KernelToolCatalog)) this.workerHost = workerToolHostFor(this);
     this.TOOLS_SYSTEM_ADDENDUM = PRODUCT_TOOLS_ADDENDUM;
     if (source instanceof KernelToolCatalog) {
-      this.#sourceCatalog = source;
       this.pluginInstall = source.pluginInstall;
-      this.enabledHostPlugins = source.enabledHostPlugins;
       this.TOOLS_SYSTEM_ADDENDUM = source.TOOLS_SYSTEM_ADDENDUM;
       this.#lastManagedAddendum = source.#lastManagedAddendum;
+      if (permits !== undefined && source.hasManagedAddendum()) {
+        this.refreshManagedAddendum();
+      }
     } else if (source == null) {
       this.packEntries = [...SYSTEM_ENTRIES];
-      this.compiledRecipes = [...namedAgentsInstall.compiledRecipes];
-      this.pluginInstall = mergePluginInstallState([namedAgentsInstall]);
+      this.#recordLastRebuilt();
+      this.compiledRecipes = [];
+      this.pluginInstall = mergePluginInstallState([]);
+      this.refreshManagedAddendum();
     }
   }
 
-  #effectiveNonSystemPackEntries(excludePlugins?: ReadonlySet<string>): readonly CatalogEntry[] {
-    const entries = this.#hasLocalNonSystemPack
-      ? this.#nonSystemPackEntries
-      : (this.#sourceCatalog ?? this).packEntries.filter(
-          (entry) => entry.source.kind === "pack" && !SYSTEM_PLUGIN_NAMES.has(entry.source.pluginName),
-        );
-    if (excludePlugins === undefined || excludePlugins.size === 0) return entries;
-    return entries.filter((entry) => entry.source.kind !== "pack" || !excludePlugins.has(entry.source.pluginName));
+  #recordLastRebuilt(): void {
+    const map = new Map<string, CatalogEntry>();
+    for (const entry of this.packEntries) map.set(entry.wireName, entry);
+    this.#lastRebuiltByWire = map;
+  }
+
+  #captureExternalPackOverrides(): void {
+    if (this.#lastRebuiltByWire === null) return;
+    for (const entry of this.packEntries) {
+      if (this.#lastRebuiltByWire.get(entry.wireName) !== entry) {
+        this.#customPackOverrides.set(entry.wireName, entry);
+      }
+    }
+  }
+
+  #rebuildPackEntries(): void {
+    this.#captureExternalPackOverrides();
+    const managed = this.hasManagedAddendum();
+    const byWire = new Map<string, CatalogEntry>();
+    for (const entry of SYSTEM_ENTRIES) byWire.set(entry.wireName, entry);
+    for (const entry of this.#runtimePackEntries) byWire.set(entry.wireName, entry);
+    for (const entry of this.#jsPackEntries) byWire.set(entry.wireName, entry);
+    for (const entry of this.#abiPackEntries) byWire.set(entry.wireName, entry);
+    for (const [wireName, entry] of this.#customPackOverrides) byWire.set(wireName, entry);
+    super.replacePack([...byWire.values()]);
+    this.#recordLastRebuilt();
+    if (managed) {
+      this.refreshManagedAddendum();
+    }
   }
 
   hasManagedAddendum(): boolean {
@@ -159,31 +218,32 @@ export class KernelToolCatalog extends CatalogTable {
     this.TOOLS_SYSTEM_ADDENDUM = next;
   }
 
-  @action
-  setEnabledHostPlugins(enabled: ReadonlySet<string> | undefined): void {
-    const managed = this.hasManagedAddendum();
-    this.enabledHostPlugins = enabled === undefined ? undefined : expandPluginNames(enabled);
-    super.replacePack([...systemEntriesFor(this.enabledHostPlugins), ...this.#effectiveNonSystemPackEntries()]);
-    if (managed) {
-      this.refreshManagedAddendum();
-    }
+  get runtimeInstallRecords(): readonly InstalledPluginRecord[] {
+    return this.#runtimeInstallRecords;
+  }
+
+  #rebuildPluginInstall(): void {
+    const state = mergePluginInstallState([...this.#runtimeInstallRecords, ...this.#packInstallRecords]);
+    super.replaceCompiledPlugins(state);
+    this.pluginInstall = state;
   }
 
   @action
   syncHostAndRuntimePlugins(
-    enabledHostPlugins: ReadonlySet<string> | undefined,
-    runtimePluginNames: ReadonlySet<string>,
+    _runtimePluginNames: ReadonlySet<string>,
     runtimeEntries: readonly CatalogEntry[],
+    runtimeInstallRecords: readonly InstalledPluginRecord[] = [],
   ): void {
-    const managed = this.hasManagedAddendum();
-    this.enabledHostPlugins = enabledHostPlugins === undefined ? undefined : expandPluginNames(enabledHostPlugins);
-    const preserved = this.#effectiveNonSystemPackEntries(runtimePluginNames);
-    this.#nonSystemPackEntries = [...preserved, ...runtimeEntries];
-    this.#hasLocalNonSystemPack = false;
-    super.replacePack([...systemEntriesFor(this.enabledHostPlugins), ...preserved, ...runtimeEntries]);
-    if (managed) {
-      this.refreshManagedAddendum();
-    }
+    this.#runtimePackEntries = [...runtimeEntries];
+    this.#runtimeInstallRecords = [...runtimeInstallRecords];
+    this.#rebuildPluginInstall();
+    this.#rebuildPackEntries();
+  }
+
+  @action
+  replacePackInstalledRecords(records: readonly InstalledPluginRecord[]): void {
+    this.#packInstallRecords = [...records];
+    this.#rebuildPluginInstall();
   }
 
   @action
@@ -210,13 +270,21 @@ export class KernelToolCatalog extends CatalogTable {
         `replacePack: ${entry.wireName} is a host plugin; those are seeded, not replaced`,
       );
     }
-    const managed = this.hasManagedAddendum();
-    this.#nonSystemPackEntries = [...entries];
-    this.#hasLocalNonSystemPack = true;
-    super.replacePack([...systemEntriesFor(this.enabledHostPlugins), ...entries]);
-    if (managed) {
-      this.refreshManagedAddendum();
+    this.#jsPackEntries = [...entries];
+    this.#rebuildPackEntries();
+  }
+
+  @action
+  replaceAbiPack(entries: readonly CatalogEntry[]): void {
+    for (const entry of entries) {
+      invariant(entry.source.kind === "pack", `replaceAbiPack: entry ${entry.wireName} has kind ${entry.source.kind}`);
+      invariant(
+        !SYSTEM_PLUGIN_NAMES.has(entry.source.pluginName),
+        `replaceAbiPack: ${entry.wireName} is a host plugin; those are seeded, not replaced`,
+      );
     }
+    this.#abiPackEntries = [...entries];
+    this.#rebuildPackEntries();
   }
 
   override view(permits?: (name: string) => boolean): KernelToolCatalog {
@@ -351,4 +419,4 @@ function workerToolHostFor(kernel: CatalogTable): WorkerToolHost {
   };
 }
 
-export { workerToolAllowed } from "@/tool-runtime";
+export { workerToolAllowed } from "#harness/tool-runtime/index.js";

@@ -4,7 +4,7 @@
  */
 import { ConnectionSpec, DriverSpec } from "@inhuman.tools/expectations";
 
-import { FIRECRAWL_NOUS_GATEWAY_URL } from "@/providers/web/wire";
+import { FIRECRAWL_NOUS_GATEWAY_URL } from "#harness/providers/web/wire/index.js";
 
 import {
   NOUS_DRIVER_NAME,

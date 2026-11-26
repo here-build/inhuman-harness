@@ -1,7 +1,7 @@
 import { ConnectionSpec, DriverSpec } from "@inhuman.tools/expectations";
 import { describe, expect, it } from "vitest";
 
-import { KernelToolCatalog } from "@/tool-catalog";
+import { KernelToolCatalog } from "#harness/tool-catalog/index.js";
 
 import { McpConnectionToolCatalogHost } from "../connection-tools.js";
 import { PRIVATE_CONNECTION_PREFIX } from "../private-plugin-mcp.js";

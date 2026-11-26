@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { SessionDocument } from "@inhuman.tools/harness-model";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
-import { catalogRecipe } from "@/tool-catalog";
+import { catalogRecipe } from "#harness/tool-catalog/index.js";
 
 import { KernelDaemon } from "../kernel/KernelDaemon.js";
 import { ProjectDaemon } from "../project/ProjectDaemon.js";

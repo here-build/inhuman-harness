@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { WebSocketServer } from "ws";
 
+import { createKernelTestClients, createTestExtraRpcPlanes } from "../../../__tests__/rpc-test-helper.js";
 import { writeConnectionSecrets } from "../../../secrets.js";
 import { KernelDaemon } from "../KernelDaemon.js";
 import { REMOTE_TOKENS_ID } from "../remote-access.js";
@@ -56,12 +57,14 @@ it("connects at boot when logged in, reports connected, and logout drops the soc
 
   using kernel = new KernelDaemon(root);
   await kernel.ready;
-  const status = () => kernel.handleRequest("remote/status", {}) as Promise<{ connected: boolean; loggedIn: boolean }>;
-  await until(async () => (await status()).connected, "connected");
+  const clients = createKernelTestClients(kernel, { extraRpcPlanes: createTestExtraRpcPlanes() });
+  cleanups.push(() => clients.dispose());
+  const status = () => kernel.remoteStatus();
+  await until(async () => status().connected, "connected");
   expect(auth).toEqual(["Bearer tok-1"]);
-  expect(await status()).toMatchObject({ loggedIn: true, connected: true });
+  expect(status()).toMatchObject({ loggedIn: true, connected: true });
 
-  await kernel.handleRequest("remote/logout", {});
-  expect(await status()).toMatchObject({ loggedIn: false, connected: false });
+  await clients.local.remote.logout({});
+  expect(status()).toMatchObject({ loggedIn: false, connected: false });
   await until(() => Promise.resolve(drops === 1), "control socket closed");
 });

@@ -26,8 +26,8 @@ import { joinReleased } from "@inhuman.tools/turn/agent-calls";
 import { observable, runInAction, when } from "mobx";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
-import { persistJobIntent } from "@/runtime";
-import type { CatalogEntry } from "@/tool-catalog";
+import { persistJobIntent } from "#harness/runtime/index.js";
+import type { CatalogEntry } from "#harness/tool-catalog/index.js";
 
 import { KernelDaemon } from "../kernel/KernelDaemon.js";
 import { ProjectDaemon } from "../project/ProjectDaemon.js";

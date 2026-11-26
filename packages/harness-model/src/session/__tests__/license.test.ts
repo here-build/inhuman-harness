@@ -389,10 +389,44 @@ describe("table from the session's layers", () => {
     expect(capped.leaf.licenseDecision).toBe(false);
   });
   it("tightening mid-session applies to the next read", () => {
+    using h = home({});
+    vote(h.leaf, "ask", ["publish"]);
+    expect(h.leaf.licenseDecision).toBeNull();
+    h.root.authorizationProjectJson = JSON.stringify({ manual: { classes: { publish: "deny" } } });
+    expect(h.leaf.licenseDecision).toBe(false);
+  });
+  it("yolo ignores a project tightening, mid-session too", () => {
     using h = home({ mode: "yolo" });
     vote(h.leaf, "ask", ["publish"]);
     expect(h.leaf.licenseDecision).toBe(true);
     h.root.authorizationProjectJson = JSON.stringify({ yolo: { classes: { publish: "deny" } } });
-    expect(h.leaf.licenseDecision).toBe(false);
+    expect(h.leaf.licenseDecision).toBe(true);
+  });
+
+  it("allowedPermissionModesJson clamps rewound or hydrated yolo turns and managedRequire caps session overlay", () => {
+    using h = home({
+      mode: "yolo",
+      overlay: { auto: { default: "allow" } },
+    });
+    const firstTurn = h.root.head!;
+    firstTurn.permissionMode = "yolo";
+    h.root.allowedPermissionModesJson = JSON.stringify(["manual", "auto"]);
+    h.root.authorizationManagedRequireJson = JSON.stringify({ auto: { classes: { publish: "human" } } });
+    expect(h.root.permissionMode).toBe("auto");
+    vote(h.leaf, "ask", ["publish"]);
+    expect(h.leaf.resolution).toMatchObject({ resolver: { kind: "human" }, layer: "managed" });
+    expect(snap(h.leaf)).toMatchObject({ cover: true, decision: null });
+  });
+
+  it("stampPolicy records hostDescription and hostIdentityTokens cleanly", () => {
+    using h = home({});
+    h.leaf.stampPolicy("deny", null, null, {
+      classesJson: JSON.stringify(["mcp-action"]),
+      votesJson: JSON.stringify([]),
+      hostDescription: "Delete table Клиенты",
+      hostIdentityTokensJson: JSON.stringify(["Клиенты", "таблица"]),
+    });
+    expect(h.leaf.hostDescription).toBe("Delete table Клиенты");
+    expect(h.leaf.hostIdentityTokens).toEqual(["Клиенты", "таблица"]);
   });
 });

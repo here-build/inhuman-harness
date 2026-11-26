@@ -1,23 +1,17 @@
 /**
- * Product composition: shipped driver-provider roster, hypervisor descriptor
- * (supervised daemon bin), and the in-process daemon host. Importing this module
- * loads runtime and providers. The public barrel must not.
+ * Product composition: shipped driver-provider roster and server/local provider
+ * contours. Importing this module loads providers. The public barrel must not.
  */
-import { existsSync } from "node:fs";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-
 import { registerProviders } from "@inhuman.tools/harness-provider-sdk";
 
-import type { RestartPolicy, ServerRoster } from "@/protocol/schemas";
-import { chatgptProvider } from "@/providers/chatgpt";
-import { grokProvider } from "@/providers/grok";
-import { mcpProvider } from "@/providers/mcp";
-import { nousProvider } from "@/providers/nous";
-import { cacheFlavorFromBaseUrl, type CacheFlavor } from "@/providers/openai-compat";
-import { openaiCompatProvider } from "@/providers/openai-compat/register";
-import { openrouterProvider } from "@/providers/openrouter";
-import { webProvider } from "@/providers/web/registrations";
+import { chatgptProvider } from "#harness/providers/chatgpt/index.js";
+import { grokProvider } from "#harness/providers/grok/index.js";
+import { mcpProvider, mcpServerProvider } from "#harness/providers/mcp/index.js";
+import { nousProvider } from "#harness/providers/nous/index.js";
+import { cacheFlavorFromBaseUrl, type CacheFlavor } from "#harness/providers/openai-compat/index.js";
+import { openaiCompatProvider, openaiCompatServerProvider } from "#harness/providers/openai-compat/register.js";
+import { openrouterProvider } from "#harness/providers/openrouter/index.js";
+import { webProvider } from "#harness/providers/web/registrations/index.js";
 
 import { nousGatewayIntern } from "./provider-roster/nous.js";
 
@@ -31,6 +25,20 @@ export const PRODUCT_PROVIDERS = registerProviders([
   webProvider,
   nousGatewayIntern,
 ]);
+
+/** Server contour excludes local subprocess drivers, personal loopback OAuth providers, and localhost discovery (#01, #05, #06). */
+export const SERVER_PROVIDERS = registerProviders([
+  openaiCompatServerProvider,
+  openrouterProvider,
+  nousProvider,
+  mcpServerProvider,
+  webProvider,
+  nousGatewayIntern,
+]);
+
+export function providersForContour(contour: "local" | "server") {
+  return contour === "server" ? SERVER_PROVIDERS : PRODUCT_PROVIDERS;
+}
 
 /**
  * Dedicated vendor for a pasted generic openai-compat URL.
@@ -62,51 +70,4 @@ export function dedicatedCompatDriver(baseUrl: string): string | null {
     return "nous";
   }
   return null;
-}
-
-const PRODUCT_RESTART: RestartPolicy = {
-  mode: "on-failure",
-  maxAttempts: 5,
-  backoffMs: 250,
-};
-
-export type ProductBins = {
-  readonly runtime: {
-    readonly executable: string;
-    readonly args: readonly string[];
-  };
-};
-
-/** Built daemon bin in supervised mode. Source resolves `dist/server`; emit resolves the sibling. */
-function runtimeBin(): { executable: string; args: string[] } {
-  const here = fileURLToPath(new URL(".", import.meta.url));
-  const sibling = join(here, "bin.js");
-  const fromSource = join(here, "../../dist/server/bin.js");
-  return {
-    executable: process.execPath,
-    args: [existsSync(sibling) ? sibling : fromSource, "--supervised"],
-  };
-}
-
-/** Built package bins named by the hypervisor descriptors. */
-export function productBins(): ProductBins {
-  return {
-    runtime: runtimeBin(),
-  };
-}
-
-/** Hypervisor descriptor for the single SQLite-backed runtime process. */
-export function productRoster(bins: ProductBins = productBins()): ServerRoster {
-  return {
-    servers: [
-      {
-        id: "runtime",
-        role: "runtime",
-        executable: bins.runtime.executable,
-        args: [...bins.runtime.args],
-        requires: [],
-        restart: PRODUCT_RESTART,
-      },
-    ],
-  };
 }

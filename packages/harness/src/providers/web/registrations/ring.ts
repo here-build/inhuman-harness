@@ -34,6 +34,7 @@ type Failure = {
   readonly error: string;
   readonly throttled: boolean;
   readonly retryable?: boolean;
+  readonly status?: number;
 };
 
 async function walk<T extends { readonly ok: true } | Failure>(
@@ -60,7 +61,9 @@ async function walk<T extends { readonly ok: true } | Failure>(
     }
     signal.throwIfAborted();
     if (expired()) break;
-    if (result.ok || (!result.throttled && !result.retryable)) return result;
+    const hoppable =
+      result.ok || result.throttled || result.retryable === true || result.status === 401 || result.status === 403;
+    if (result.ok || !hoppable) return result;
     failures.push(`${vendor}: ${result.error}`);
     allThrottled &&= result.throttled;
   }

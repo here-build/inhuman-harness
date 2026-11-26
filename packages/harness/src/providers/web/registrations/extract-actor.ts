@@ -13,7 +13,8 @@ export class WebExtractActor extends ExpectationActor<WebExtractExpectation> {
   }
 
   protected async run(): Promise<void> {
-    const raw = this.expectation.url.trim();
+    // See WebSearchActor: a reconciled scalar can be undefined; demand "url", don't crash.
+    const raw = (this.expectation.url ?? "").trim();
     DemandIncomplete.invariant(raw !== "", "url");
     if (this.signal.aborted) return;
     const result = await this.web.webExtract({

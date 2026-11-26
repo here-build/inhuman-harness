@@ -5,18 +5,24 @@
  */
 import { spawn } from "node:child_process";
 
+function detachSpawn(command: string, args: readonly string[]): void {
+  const child = spawn(command, args, { detached: true, stdio: "ignore" });
+  child.once("error", () => undefined);
+  child.unref();
+}
+
 export function openExternalUrl(url: string): void {
   if (!/^https?:\/\//i.test(url.trim())) return;
   try {
     const target = url.trim();
     if (process.platform === "darwin") {
-      spawn("open", [target], { detached: true, stdio: "ignore" }).unref();
+      detachSpawn("open", [target]);
       return;
     }
     if (process.platform === "win32") {
-      spawn("cmd", ["/c", "start", "", target], { detached: true, stdio: "ignore" }).unref();
+      detachSpawn("cmd", ["/c", "start", "", target]);
       return;
     }
-    spawn("xdg-open", [target], { detached: true, stdio: "ignore" }).unref();
+    detachSpawn("xdg-open", [target]);
   } catch {}
 }

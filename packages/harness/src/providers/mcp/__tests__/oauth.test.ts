@@ -7,8 +7,8 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 
 import { expect, it } from "vitest";
 
-import { followAuthorize, hitCallback } from "../../auth/__tests__/browser.js";
-import { loginMcpHttp, logoutMcpHttp, type McpOAuthHost } from "../oauth.js";
+import { followAuthorize, hitCallback, parkedUrl } from "../../auth/__tests__/browser.js";
+import { loginMcpHttp, logoutMcpHttp, refreshMcpHttpToken, type McpOAuthHost } from "../oauth.js";
 
 const LOOPBACK = "http://127.0.0.1/callback";
 
@@ -126,19 +126,19 @@ async function startOwnedMcpAuth(): Promise<OwnedAuth> {
 }
 
 function echoHost(overrides: Partial<McpOAuthHost> = {}): {
-  parked: { body: string };
+  parked: { body: unknown };
   written: Array<{ id: string; secrets: Readonly<Record<string, string>> }>;
   host: McpOAuthHost;
 } {
-  const parked = { body: "" };
+  const parked: { body: unknown } = { body: undefined };
   const written: Array<{
     id: string;
     secrets: Readonly<Record<string, string>>;
   }> = [];
   const host: McpOAuthHost = {
-    ui: async (body) => {
-      parked.body = body;
-      return followAuthorize(body);
+    ui: async (step) => {
+      parked.body = step;
+      return followAuthorize(step);
     },
     writeSecrets(id, secrets) {
       written.push({ id, secrets });
@@ -147,12 +147,6 @@ function echoHost(overrides: Partial<McpOAuthHost> = {}): {
     ...overrides,
   };
   return { parked, written, host };
-}
-
-function authorizeFrom(body: string): URL {
-  const urlMatch = body.match(/https?:\/\/[^\s"]+/);
-  if (urlMatch === null) throw new Error(`parked body has no authorize URL: ${body}`);
-  return new URL(urlMatch[0]);
 }
 
 async function settledMessage(run: () => Promise<unknown>): Promise<string> {
@@ -167,9 +161,9 @@ it("MCP OAuth lifecycle", async () => {
   try {
     const pkce = echoHost();
     await loginMcpHttp("row-1", server.mcpUrl, pkce.host);
-    const authorize = authorizeFrom(pkce.parked.body);
+    const authorize = parkedUrl(pkce.parked.body as Parameters<typeof parkedUrl>[0]);
     expect({
-      parked: pkce.parked.body.includes('"kind":"open-url"'),
+      parked: (pkce.parked.body as { kind?: string } | undefined)?.kind === "open-url",
       origin: authorize.origin,
       pathname: authorize.pathname,
       response_type: authorize.searchParams.get("response_type"),
@@ -239,4 +233,84 @@ it("MCP OAuth lifecycle", async () => {
   } finally {
     await server.close();
   }
+});
+
+it("MCP OAuth refresh exchanges refresh_token via SDK refreshAuthorization", async () => {
+  const seen: Array<{ auth: string | undefined; form: Record<string, string> }> = [];
+  const httpServer = createServer((req, res) => {
+    void (async () => {
+      if (req.url === "/token" && req.method === "POST") {
+        const body = await readBody(req);
+        seen.push({
+          auth: req.headers.authorization,
+          form: Object.fromEntries(new URLSearchParams(body)),
+        });
+        sendJson(res, 200, {
+          access_token: "mcp-refreshed-at",
+          refresh_token: "mcp-rt-2",
+          token_type: "Bearer",
+          expires_in: 1800,
+        });
+        return;
+      }
+      sendJson(res, 404, { error: "not_found" });
+    })();
+  });
+  await new Promise<void>((resolve, reject) => {
+    httpServer.listen(0, "127.0.0.1", () => resolve());
+    httpServer.once("error", reject);
+  });
+  const origin = `http://127.0.0.1:${(httpServer.address() as { port: number }).port}`;
+  try {
+    const refreshed = await refreshMcpHttpToken({
+      token: "mcp-old-at",
+      refresh_token: "mcp-rt-1",
+      token_endpoint: `${origin}/token`,
+      authorization_server_url: origin,
+      client_id: "cid-1",
+      client_secret: "sec-1",
+    });
+    expect(refreshed).toMatchObject({
+      token: "mcp-refreshed-at",
+      refresh_token: "mcp-rt-2",
+      token_type: "Bearer",
+      token_endpoint: `${origin}/token`,
+      client_id: "cid-1",
+      client_secret: "sec-1",
+    });
+    expect(seen).toEqual([
+      {
+        auth: `Basic ${Buffer.from("cid-1:sec-1").toString("base64")}`,
+        form: {
+          grant_type: "refresh_token",
+          refresh_token: "mcp-rt-1",
+        },
+      },
+    ]);
+  } finally {
+    await new Promise<void>((resolve, reject) => {
+      httpServer.close((error) => (error ? reject(error) : resolve()));
+    });
+  }
+});
+
+it("refuses loginMcpHttp when allowLoopback is false and prompts static token in adoptMcp (#05)", async () => {
+  await expect(
+    loginMcpHttp("row-1", "https://mcp.example/mcp", echoHost({ allowLoopback: false }).host),
+  ).rejects.toThrow(/only available in local contour/);
+
+  const { adoptMcp } = await import("../adopt.js");
+  const prompts: unknown[] = [];
+  const adopted = await adoptMcp({ input: "https://mcp.example/mcp", allowLoopback: false }, async (step) => {
+    prompts.push(step);
+    return { kind: "text", input: "mcp-static-tok" };
+  });
+  expect(prompts).toHaveLength(1);
+  expect(prompts[0]).toMatchObject({ kind: "input", title: "Token", secret: true });
+  expect(adopted).toEqual({
+    driver: "mcp-http",
+    name: "mcp.example",
+    settings: { url: "https://mcp.example/mcp" },
+    secrets: { token: "mcp-static-tok" },
+  });
 });

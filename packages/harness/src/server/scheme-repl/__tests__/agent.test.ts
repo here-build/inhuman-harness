@@ -22,10 +22,12 @@ import { mkdtemp, writeJson } from "fs-extra";
 import { when } from "mobx";
 import { describe, expect, it, onTestFinished } from "vitest";
 
-import { catalogRecipe } from "@/tool-catalog";
+import { catalogRecipe } from "#harness/tool-catalog/index.js";
 
+import { localRuntimePlugins } from "../../__tests__/helpers/local-plugins.js";
 import { KernelDaemon } from "../../daemon/kernel/KernelDaemon.js";
 import { ProjectDaemon } from "../../daemon/project/ProjectDaemon.js";
+import { installScriptedModel, scriptedConnectionId } from "../../testkit/scripted-model.js";
 import { sessionCatalog } from "../../toolkit/tool-table.js";
 
 const TIMEOUT = 12_000;
@@ -34,7 +36,7 @@ async function openHarness() {
   const system = await mkdtemp(join(tmpdir(), "harness-sr-agent-k-"));
   await writeJson(join(system, "config.json"), { connections: {} });
   const workspace = await mkdtemp(join(tmpdir(), "harness-sr-agent-p-"));
-  const kernel = new KernelDaemon(system);
+  const kernel = new KernelDaemon({ root: system, runtimePlugins: localRuntimePlugins() });
   await kernel.ready;
   kernel.catalog.replaceRecipes([
     catalogRecipe({
@@ -519,4 +521,30 @@ describe("scheme_repl agent mixer", () => {
       resumeC: { ok: true, value: ["resumed report"] },
     });
   }, 60_000);
+
+  it("applies pinned model onto an omitted-spec agent__ask worker session", async () => {
+    const { kernel, project, session } = await openHarness();
+    installScriptedModel(kernel, "askconn");
+    const connId = scriptedConnectionId("askconn");
+    kernel.doc.root.connections[connId]!.live = { models: ["m-override"] };
+
+    const askCall = new AgentCallJob({
+      toolCallId: "ask-pinned",
+      name: "agent__ask",
+      argsJson: JSON.stringify({ model: `${connId}/m-override`, message: "hi" }),
+      humanApprove: true,
+    });
+    session.root.head = new SessionTurn({
+      turnTail: session.root.head ?? new SessionSystemPrompt(),
+      queue: [],
+      doneWork: [askCall],
+      reducerExited: true,
+    });
+    await when(() => askCall.workerSessionId !== "" && project.sessions[askCall.workerSessionId]?.root != null, {
+      timeout: TIMEOUT,
+    });
+    const worker = project.sessions[askCall.workerSessionId]!;
+    expect(worker.root.kvs.connection).toBe(connId);
+    expect(worker.root.kvs.model).toBe("m-override");
+  });
 });

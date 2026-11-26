@@ -9,7 +9,9 @@
  * with the answer. Not an elicit protocol.
  */
 
-export type AdoptCallback = (kind: "UI", body: string) => Promise<Readonly<Record<string, unknown>>>;
+import type { FlowPromptFn } from "@inhuman.tools/rpc-core/server";
+
+export type AdoptCallback = FlowPromptFn;
 
 export type DriverAdoptArgs = {
   name?: string;
@@ -20,6 +22,10 @@ export type DriverAdoptArgs = {
   signal?: AbortSignal;
   /** Secrets the caller already holds (`connect/adopt` with `secrets`): a driver does not ask for them again. */
   secrets?: Readonly<Record<string, string>>;
+  /** Default true; false on server contour to forbid daemon loopback OAuth callbacks (#05). */
+  allowLoopback?: boolean;
+  /** Per-kernel fixed-port OAuth holder registry to prevent cross-tenant supersede DoS (#05). */
+  oauthHolders?: Map<string, () => void>;
 };
 
 export type DriverAdoptBags = {

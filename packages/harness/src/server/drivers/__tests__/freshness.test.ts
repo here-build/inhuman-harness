@@ -2,10 +2,10 @@ import { extraLiveFromState, ConnectionMiss } from "@inhuman.tools/expectations/
 import { runInAction, when } from "mobx";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { OIDC_REFRESH_BACKOFF_MS, OIDC_REFRESH_SKEW_MS } from "@/providers/auth";
-import { ChatGptDriverConnection } from "@/providers/chatgpt";
-import { GrokDriverConnection } from "@/providers/grok";
-import { OpenAiCompatDriverConnection } from "@/providers/openai-compat";
+import { OIDC_REFRESH_BACKOFF_MS, OIDC_REFRESH_SKEW_MS } from "#harness/providers/auth/index.js";
+import { ChatGptDriverConnection } from "#harness/providers/chatgpt/index.js";
+import { GrokDriverConnection } from "#harness/providers/grok/index.js";
+import { OpenAiCompatDriverConnection } from "#harness/providers/openai-compat/index.js";
 
 const originalFetch = globalThis.fetch;
 

@@ -1,6 +1,6 @@
 # Node protocol (daemon connector <-> relay)
 
-For the connector (phase 3b). Everything below is implemented in `src/machine-do.ts` and `src/plane.ts`; `src/tunnel/protocol.ts` has the control frame types.
+For the connector. Everything below is implemented in `src/machine-do.ts`, `src/plane.ts`, and `src/index.ts`; `src/tunnel/protocol.ts` has the control frame types.
 
 ## Sockets
 
@@ -24,11 +24,17 @@ Text JSON frames.
 ```
 { "t": "open",   "room": "/session?sessionId=s1&path=%2Fwork" }
 { "t": "req",    "id": 12, "method": "GET", "url": "/app/index.html?v=2", "headers": [["accept","text/html"]] }
+{ "t": "req",    "id": 13, "method": "POST", "url": "/rpc/runtime/sessions", "headers": [["content-type","application/json"]], "bodyBase64": "eyJzY29wZSI6eyJraW5kIjoiZ2xvYmFsIn19" }
 { "t": "cancel", "id": 12 }
 ```
 
-- `open`: a browser wants a room and no room socket exists. Dial `/d/<id>/room` + `room` verbatim (path and query exactly as given; an upgrade can create a session, so replay it unchanged), then bridge it to the daemon socket with the same path and query. Idempotent: the relay repeats `open` for a room at most every 10 s, and again when the control socket reconnects while browsers wait. Ignore it if the room is already dialed.
-- `req`: GET or HEAD only. `url` is the path after `/m/<id>` plus the query (`/app/...`, `/file?path=...`). Headers are allowlisted (accept, accept-language, cache-control, content-type, if-*, range, user-agent); cookies and `x-relay-*` never arrive. Answer with `head`, binary chunks, `end`.
+- `open`: a browser wants a room and no room socket exists. Dial `/d/<id>/room` + `room` verbatim (path and query exactly as given, then bridge it to the daemon socket with the same path and query). Idempotent: the relay repeats `open` for a room at most every 10 s, and again when the control socket reconnects while browsers wait. Ignore it if the room is already dialed.
+- `req`: `url` is the path after `/m/<id>` plus the query:
+  - `/rpc/*`: HTTP oRPC v2 methods (`GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`). Mutating methods (`POST`, `PUT`, `PATCH`, `DELETE`) require fail-closed same-origin `Origin` matching `url.origin` at the relay (missing or cross-origin `Origin` is rejected with `403`). Request bodies are passed via optional `bodyBase64` (omitted when empty or on `GET`/`HEAD`).
+  - `/assets/*`: immutable session blobs and visuals (`GET` and `HEAD` only).
+  - `/app*`: static web app bundle (`GET` and `HEAD` only).
+  - `/file?path=...`: project workspace files (`GET` and `HEAD` only; active web files are hardened to `text/plain` + attachment + sandbox CSP).
+  Headers are allowlisted (`accept`, `accept-language`, `cache-control`, `content-type`, `if-*`, `range`, `user-agent`); cookies and `x-relay-*` never arrive. Answer with `head`, binary chunks, `end`.
 - `cancel`: the caller went away; abort the local fetch for `id`.
 
 ## Control socket: node -> relay
@@ -39,7 +45,7 @@ Text JSON frames.
 { "t": "err",  "id": 12, "message": "ENOENT" }
 ```
 
-Body bytes go as binary frames: `[uint32 big-endian id][bytes]`. Send chunks of 256 KiB or less (`NODE_CHUNK_BYTES`); the transport would split larger ones, but small chunks stream better and keep memory flat. Order: one `head`, any number of chunks, then `end`. `err` (before or after `head`) fails the call: before `head` the browser gets 502 with the message, after `head` the response stream errors. No `head` within 30 s fails the call with 502 and sends `cancel`. `set-cookie` and hop-by-hop headers are dropped by the relay. Statuses 101, 204, 205, 304 carry no body.
+Body bytes go as binary frames: `[uint32 big-endian id][bytes]`. Send chunks of 256 KiB or less (`NODE_CHUNK_BYTES`); the transport would split larger ones, but small chunks stream better and keep memory flat. Order: one `head`, any number of chunks, then `end`. `err` (before or after `head`) fails the call: before `head` the browser gets 502 with the message, after `head` the response stream errors. No `head` within 30 s fails the call with 502 and sends `cancel`. `set-cookie` and hop-by-hop headers are dropped by the relay. Statuses `101`, `204`, `205`, `304`, and `HEAD` requests construct the `Response` with a `null` body.
 
 If the control socket drops, every call riding it fails; the relay does not retry.
 
@@ -47,7 +53,7 @@ If the control socket drops, every call riding it fails; the relay does not retr
 
 - Path: `/d/<id>/room` + the daemon's upgrade path and query (`/kernel`, `/project?path=...`, `/session?...`). Other paths are closed `4400`.
 - Room identity: path plus query sorted by name. `/session?sessionId=s&path=p` and `/session?path=p&sessionId=s` are one room. `/session?sessionId=s` and `/session?sessionId=s&path=p` are two.
-- Bridge UTF-8 text frames both ways between this socket and the daemon socket: reactivity plane JSON frames (`shape/*`, `presence/*`, `stream/delta`, `ping`/`pong`) and JSON-RPC 2.0 frames. Drop daemon `{"kind":"ping"}` keepalives at the connector so idle browsers do not wake the Durable Object.
+- Keepalive on relay sockets uses `" ping"` / `" pong"` (handled by Durable Object auto-response without waking the DO), while local UDS sockets use RFC 6455 `ws.ping()`. Room sockets bridge ONLY UTF-8 JSON reactivity plane frames (`shape/*` across the 11 Electric lanes, `presence/*`, and `ping`/`pong`). Browser `{"kind":"ping"}` frames are answered with `{"kind":"pong"}` directly by the relay; daemon JSON `ping`/`pong` frames are dropped at the connector and `routeDaemonPlaneRecord` so idle browsers do not wake. Legacy WS-RPC frames (`i`/`t`/`p`), `pending_asks`, `stream/delta`, and unrecognized frames are dropped.
 - Close the room socket when the daemon socket closes. Pass the cause in the close code:
   - daemon refused the upgrade (404 / 400 / 500): close `4000 + status` (`4404`, `4400`, `4500`) with a short reason. The relay forwards that code and reason to the browsers.
   - anything else: any code; browsers get `4504`.
@@ -61,18 +67,19 @@ If the control socket drops, every call riding it fails; the relay does not retr
 | `4503` `offline` | no control socket (machine off), or it was lost for over 60 s |
 | `4504` | the daemon's room socket closed |
 | `4400` | not a room the daemon serves |
+| `4413` | browser exceeded per-socket subscription/presence/attachment limits (explicit error, never silently dropped) |
 | `4404`, `4400`, `4500` | refusal passed through from the connector |
 
-## JSON-RPC ids
+## Shape Subscriptions (`LiveShape` / 11 Electric Lanes)
 
-The daemon sees one socket per room, so the relay rewrites request ids: `"<clientTag>:<original id as JSON>"`, with `clientTag` 12 hex characters per browser socket. `7` becomes `"3fa9c1d02b7e:7"`, `"a:b"` becomes `"3fa9c1d02b7e:\"a:b\""`, `null` becomes `"3fa9c1d02b7e:null"`. The daemon must echo the id it received (it does). Responses are routed back by prefix and the original id is restored. A frame without `id` is a notification: forwarded untouched from a browser, broadcast to every browser in the room from the daemon. The daemon sends no requests on this channel today; a frame with `method` is broadcast as is. Malformed JSON and invalid requests are answered by the relay and never reach the daemon. With no room socket, a call fails at once with error `-32000 machine offline`.
+Room WebSockets support the 11 canonical Electric/LiveShape lanes (`kernel_meta`, `projects`, `connections`, `scope_nodes`, `session_nodes`, `active_sessions`, `recent_sessions`, `child_sessions`, `pending_approvals`, `grants`, `scm_resources`) validated by `shapeSubscribeFrameSchema`. Requests for non-canonical lanes (such as `pending_asks`) or invalid parameters are dropped.
 
-## Shape Subscriptions (`LiveShape`)
+Because the daemon sees one socket per room, the relay prefixes each browser's `subscriptionId` with `<clientTag>:` (`clientTag` is 12 random hex characters per browser socket) on outbound `shape/subscribe` and `shape/unsubscribe` frames, and strips the prefix when routing inbound `shape/delta` frames back to the owning browser.
 
-The relay is stateless across Durable Object hibernation: it holds no in-memory document state. Instead, each browser attachment persists its active `shape/subscribe` descriptors (`subs`). The relay prefixes `subscriptionId` with `<clientTag>:` when forwarding `shape/subscribe` and `shape/unsubscribe` to the daemon room socket, and strips the prefix when routing `shape/delta` back to the subscribing browser. When a room socket connects (or reconnects after hibernation), the relay replays all active browser `shape/subscribe` frames to the daemon. Forged `shape/delta` frames from browsers are dropped; clients write exclusively through JSON-RPC.
+The relay keeps no in-memory document state across Durable Object hibernation. Active `shape/subscribe` descriptors are persisted in the DO's SQLite table `ws_subscriptions` (`client_tag`, `sub_id`, `room_key`, `lane`, `params_json`), capped explicitly per socket (64 subscriptions, 16 KiB params — overflow closes `4413` instead of dropping existing subscriptions). When a **daemon** room socket connects or redials, the relay replays active `ws_subscriptions` for that room (stripping stale subscribe-time offsets) so `ShapeSource` establishes fresh streams; normal DO hibernation wakes keep sockets open and do not re-trigger `shape/subscribe` snapshots. Forged `shape/delta` frames from browsers are dropped; clients mutate exclusively through HTTP `/m/<id>/rpc/*`.
 
 ## Presence (`presence/*`)
 
-Presence frames (`presence/update`, `presence/state`, `presence/query`) are UTF-8 JSON text frames carrying `[clientId, state | null, clock?]` entry tuples. The relay tracks `[clientId, clock]` pairs per browser attachment; when a browser disconnects, the relay synthesizes a `presence/update` removal (`[clientId, null, clock + 1]`) to the daemon and peer browsers in the room. When a browser joins and the room socket is open, `presence/query` is forwarded so the daemon's presence state reaches the newcomer.
+Presence frames (`presence/update`, `presence/state`, `presence/query`) are UTF-8 JSON text frames carrying `[clientId, state | null, clock?]` entry tuples. The relay tracks `[clientId, clock]` pairs per browser attachment (capped explicitly, no silent eviction); when a browser disconnects, the relay synthesizes a `presence/update` removal (`[clientId, null, clock + 1]`) to the daemon and peer browsers in the room. When a browser joins while a daemon room socket is open, `presence/query` is sent to the daemon; when a daemon room socket connects/redials, `presence/query` is sent to both the daemon and connected browsers so browsers re-announce their presence state.
 
-The daemon sees one connection per room, not one per browser. Its per-connection cleanup (aborting in-flight calls and parked UI on close) runs when the room socket closes, not when a single browser leaves, and a parked UI form can be resolved from any browser in the room. Acceptable while every browser in a room is the same owner.
+The daemon sees one connection per room, not one per browser. Its per-connection cleanup runs when the room socket closes, not when a single browser leaves.

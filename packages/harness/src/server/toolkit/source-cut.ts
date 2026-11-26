@@ -16,7 +16,7 @@ import {
   reactChunks,
 } from "@inhuman.tools/harness-model";
 
-import { squeezeToolCall } from "@/context";
+import { squeezeToolCall } from "#harness/context/index.js";
 
 import { workspaceIdFromRoot } from "./plugin-workspace.js";
 

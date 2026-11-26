@@ -4,10 +4,16 @@
  */
 import type { BotCallToolDefinition, NormalizedPluginDefinition } from "@inhuman.tools/plugin-sdk";
 
-import type { InstalledPrivateMcpServer, PluginBotBinding } from "@/extensions";
-import { catalogRecipe, type CatalogRecipe, type RecipeScope } from "@/tool-catalog";
+import type { InstalledPrivateMcpServer, PluginBotBinding } from "#harness/extensions/index.js";
+import { catalogRecipe, type CatalogRecipe, type RecipeScope } from "#harness/tool-catalog/index.js";
 
 import { NAMED_AGENTS_PLUGIN_NAME } from "../system-plugins/named-agents/agent-catalog.js";
+
+export const SYSTEM_BOT_PLUGIN_NAMES: ReadonlySet<string> = new Set([
+  NAMED_AGENTS_PLUGIN_NAME,
+  "@inhuman.tools/plugin-machine-runtime",
+  "@inhuman.tools/plugin-system-bots",
+]);
 
 export type InstalledPluginRecord = {
   readonly pluginName: string;
@@ -49,7 +55,7 @@ export function compilePluginBots(
       description: bot.description,
       instructions: bot.instructions,
       tools: bot.tools ?? [],
-      category: pluginName === NAMED_AGENTS_PLUGIN_NAME ? "internal" : "plugin",
+      category: SYSTEM_BOT_PLUGIN_NAMES.has(pluginName) ? "internal" : "plugin",
       invokes: bot.invokes ?? [],
       reasoningEffort: bot.reasoningEffort,
       modelPreferences: bot.modelPreferences,
@@ -120,4 +126,9 @@ export function mergePluginInstallState(records: readonly InstalledPluginRecord[
     recipeNames.add(recipe.spec.name);
   }
   return { plugins, compiledRecipes, exclusiveSlots };
+}
+
+export function filterPluginInstallState(state: PluginInstallState, enabled: ReadonlySet<string>): PluginInstallState {
+  const kept = [...state.plugins.values()].filter((record) => enabled.has(record.pluginName));
+  return mergePluginInstallState(kept);
 }

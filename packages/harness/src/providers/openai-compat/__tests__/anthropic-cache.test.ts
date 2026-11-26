@@ -8,7 +8,7 @@ import {
 } from "@inhuman.tools/harness-model";
 import { describe, expect, it } from "vitest";
 
-import { bindSessionCatalog, KernelToolCatalog } from "@/tool-catalog";
+import { bindSessionCatalog, KernelToolCatalog } from "#harness/tool-catalog/index.js";
 
 import type { ChatMessage } from "../actor.js";
 import { breakpointIndices, emitsCacheControl, withCacheBreakpoints } from "../anthropic-cache.js";

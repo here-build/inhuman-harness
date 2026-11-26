@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { DEVICE_CODE_GRANT as NOUS_DEVICE_GRANT } from "@/providers/auth";
+import { DEVICE_CODE_GRANT as NOUS_DEVICE_GRANT } from "#harness/providers/auth/index.js";
 
 import {
   NOUS_CLIENT_ID,
@@ -45,6 +45,7 @@ describe("nous device-code oauth", () => {
     }) as typeof fetch;
     await expect(requestNousDeviceCode()).resolves.toEqual({
       deviceCode: "dev-1",
+      userCode: "ABCD-EFGH",
       verificationUriComplete: "https://portal.nousresearch.com/manage-subscription?user_code=ABCD-EFGH",
       expiresInSec: 600,
       intervalSec: 5,

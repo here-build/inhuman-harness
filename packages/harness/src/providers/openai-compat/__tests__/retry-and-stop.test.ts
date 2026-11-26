@@ -11,7 +11,7 @@ import {
 import { reaction } from "mobx";
 import { describe, expect, it } from "vitest";
 
-import { bindSessionCatalog, KernelToolCatalog } from "@/tool-catalog";
+import { bindSessionCatalog, KernelToolCatalog } from "#harness/tool-catalog/index.js";
 
 import { retryAfterMs } from "../actor.js";
 import { OpenAiCompatActor, OpenAiCompatDriverConnection } from "../index.js";

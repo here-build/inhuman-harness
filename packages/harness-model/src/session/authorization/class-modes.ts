@@ -3,8 +3,9 @@
  *
  *   manual → `human`   auto → the dist auto judge   always → `allow`
  *
- * A class override holds in every permission mode; the session mode is the default for classes
- * without one. Risky classes never take `always`: they cap at `auto`, so the judge still runs.
+ * A class override holds in every permission mode but yolo (the bypass ignores the table); the
+ * session mode is the default for classes without one. Risky classes never take `always`: they cap
+ * at `auto`, so the judge still runs.
  * Labels and the risky set copy `@inhuman.tools/policy` classes.ts (a parity test pins them).
  */
 import {

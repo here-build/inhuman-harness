@@ -17,7 +17,7 @@ import {
   type GuardPoint,
   type ToolOutcome,
   type Val,
-} from "@/extensions";
+} from "#harness/extensions/index.js";
 
 export type GuardedCall = {
   readonly point: GuardPoint;

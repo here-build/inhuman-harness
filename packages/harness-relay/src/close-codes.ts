@@ -9,6 +9,8 @@ export const CLOSE_OFFLINE = 4503;
 export const CLOSE_ROOM_CLOSED = 4504;
 /** Browser room: the room path is not one the daemon serves. */
 export const CLOSE_BAD_ROOM = 4400;
+/** Browser room: client exceeded subscription or presence limits (no silent eviction). */
+export const CLOSE_SUBSCRIPTION_LIMIT = 4413;
 /** A socket this relay closed because a newer one took its place (control, or daemon room). */
 export const CLOSE_REPLACED = 1012;
 

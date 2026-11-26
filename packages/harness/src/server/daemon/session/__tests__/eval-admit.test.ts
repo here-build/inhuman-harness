@@ -16,12 +16,13 @@ import {
   findEvalTurnByRequestId,
   hostingTurnOf,
 } from "@inhuman.tools/harness-model";
+import { isRpcContractError } from "@inhuman.tools/rpc-core";
 import { SqliteKvStore } from "@inhuman.tools/scope-plane-sqlite";
 import { mkdtemp, writeJson } from "fs-extra";
 import { when } from "mobx";
 import { describe, expect, it, onTestFinished } from "vitest";
 
-import { RpcInvalidParams } from "../../../contract.js";
+import { localRuntimePlugins } from "../../../__tests__/helpers/local-plugins.js";
 import { KernelDaemon } from "../../kernel/KernelDaemon.js";
 import { ProjectDaemon } from "../../project/ProjectDaemon.js";
 import type { SessionDaemon } from "../SessionDaemon.js";
@@ -32,7 +33,7 @@ async function openSession(): Promise<SessionDaemon> {
   const system = await mkdtemp(join(tmpdir(), "harness-eval-k-"));
   const workspace = await mkdtemp(join(tmpdir(), "harness-eval-p-"));
   await writeJson(join(system, "config.json"), { connections: {} });
-  const kernel = new KernelDaemon(system);
+  const kernel = new KernelDaemon({ root: system, runtimePlugins: localRuntimePlugins() });
   await kernel.ready;
   const project = new ProjectDaemon(kernel, workspace);
   await project.ready;
@@ -48,14 +49,14 @@ async function openSession(): Promise<SessionDaemon> {
 describe("eval admission", () => {
   it("admit machine: pure Scheme no wire; duplicate reuses; manual refused; busy refused; policy_denied vs residual ask; result/cancel follow admitted turn after head moves; failed persist creates no turn", async () => {
     const session = await openSession();
-    const first = (await session.handleRequest("eval", {
+    const first = (await session.admitEval({
       requestId: "req-1",
       expr: "(+ 1 2)",
       policy: "auto",
     })) as { ok: true; turnId: string; programId: string };
     const again = await Promise.all([
-      session.handleRequest("eval", { requestId: "req-1", expr: "(+ 1 2)", policy: "auto" }),
-      session.handleRequest("eval", { requestId: "req-1", expr: "(+ 1 2)", policy: "auto" }),
+      session.admitEval({ requestId: "req-1", expr: "(+ 1 2)", policy: "auto" }),
+      session.admitEval({ requestId: "req-1", expr: "(+ 1 2)", policy: "auto" }),
     ]);
     const turn = findEvalTurnByRequestId(session.root, "req-1");
     const program = evalProgramOf(turn!);
@@ -79,12 +80,12 @@ describe("eval admission", () => {
       outcome: { ok: true, value: ["3"] },
     });
 
-    const manual = await session.handleRequest("eval", {
+    const manual = await session.admitEval({
       requestId: "req-off",
       expr: "(+ 1 2)",
       policy: "manual",
     });
-    const unknown = await session.handleRequest("eval", {
+    const unknown = await session.admitEval({
       requestId: "req-unknown",
       expr: "(+ 1 2)",
       policy: "always-approve",
@@ -101,14 +102,14 @@ describe("eval admission", () => {
       unknownTurn: null,
     });
 
-    const admitted = (await session.handleRequest("eval", {
+    const admitted = (await session.admitEval({
       requestId: "req-2",
       expr: "(+ 1 2)",
       policy: "yolo",
     })) as { ok: true; turnId: string; programId: string };
-    await expect(
-      session.handleRequest("eval", { requestId: "req-2", expr: "(+ 3 4)", policy: "yolo" }),
-    ).rejects.toBeInstanceOf(RpcInvalidParams);
+    await expect(session.admitEval({ requestId: "req-2", expr: "(+ 3 4)", policy: "yolo" })).rejects.toSatisfy(
+      (error: unknown) => isRpcContractError(error),
+    );
     expect({ duplicateInput: findEvalTurnByRequestId(session.root, "req-2")?.uuid }).toEqual({
       duplicateInput: admitted.turnId,
     });
@@ -135,7 +136,7 @@ describe("eval admission", () => {
       requestId: "req-1",
       policy: "auto",
     });
-    await expect(session.handleRequest("turn/cancel", { turnId: first.turnId })).resolves.toEqual({
+    await expect(session.cancelTurn(first.turnId)).resolves.toEqual({
       ok: true,
     });
     expect({
@@ -147,7 +148,7 @@ describe("eval admission", () => {
     const secret = join(session.root.path, ".env");
     const allowed = join(session.root.path, "allowed.txt");
     const chat = join(session.root.path, "chat.txt");
-    await session.handleRequest("eval", {
+    await session.admitEval({
       requestId: "req-deny",
       expr: '(write_file ".env" "secret")',
       policy: "auto",
@@ -156,7 +157,7 @@ describe("eval admission", () => {
     const denyProgram = evalProgramOf(denyTurn);
     await when(() => denyProgram?.completed === true && denyTurn.reducerExited, { timeout: TIMEOUT });
     const denyLeaf = [...walkWork(denyTurn)].find((node): node is SystemToolJob => node instanceof SystemToolJob);
-    await session.handleRequest("eval", {
+    await session.admitEval({
       requestId: "req-write",
       expr: '(write_file "allowed.txt" "ok")',
       policy: "yolo",
@@ -164,7 +165,7 @@ describe("eval admission", () => {
     const writeTurn = findEvalTurnByRequestId(session.root, "req-write")!;
     const writeProgram = evalProgramOf(writeTurn);
     await when(() => writeProgram?.completed === true && writeTurn.reducerExited, { timeout: TIMEOUT });
-    await session.handleRequest("eval", {
+    await session.admitEval({
       requestId: "req-ask",
       expr: '(shell "curl x")',
       policy: "auto",
@@ -254,9 +255,9 @@ describe("eval admission", () => {
       queue: [pending],
     });
     await when(() => busySession.root.findRunningTurn() != null, { timeout: TIMEOUT });
-    await expect(
-      busySession.handleRequest("eval", { requestId: "req-busy", expr: "(+ 1 2)", policy: "auto" }),
-    ).rejects.toBeInstanceOf(RpcInvalidParams);
+    await expect(busySession.admitEval({ requestId: "req-busy", expr: "(+ 1 2)", policy: "auto" })).rejects.toSatisfy(
+      (error: unknown) => isRpcContractError(error),
+    );
     expect({ busy: findEvalTurnByRequestId(busySession.root, "req-busy") }).toEqual({ busy: null });
 
     const persistSession = await openSession();
@@ -267,12 +268,12 @@ describe("eval admission", () => {
     });
     const target = join(persistSession.root.path, "escaped.txt");
     await expect(
-      persistSession.handleRequest("eval", {
+      persistSession.admitEval({
         requestId: "req-persist",
         expr: '(write_file "escaped.txt" "nope")',
         policy: "yolo",
       }),
-    ).rejects.toBeInstanceOf(RpcInvalidParams);
+    ).rejects.toSatisfy((error: unknown) => isRpcContractError(error));
     const leftover = findEvalTurnByRequestId(persistSession.root, "req-persist");
     expect({
       file: existsSync(target),

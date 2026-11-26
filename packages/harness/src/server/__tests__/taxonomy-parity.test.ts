@@ -4,10 +4,13 @@
  * wire's grant and tier shapes accept exactly what the model produces.
  */
 import {
-  contract,
   CLASS_IDS as CONTRACT_CLASS_IDS,
+  controlContract,
+  flowContract,
   grantRowSchema,
   grantSubjectSchema,
+  listProcedures,
+  runtimeContract,
 } from "@inhuman.tools/harness-contract";
 import {
   CAPPED_CLASSES,
@@ -74,14 +77,17 @@ describe("taxonomy parity", () => {
     expect(modelGrantRow.safeParse({ ...row, source: "migration" }).success).toBe(false);
   });
 
-  it("every contract method of the policy engine is declared once", () => {
-    expect(Object.keys(contract.kernel.grant).toSorted()).toEqual(["add", "list", "revoke"]);
-    expect(Object.keys(contract.session.policy).toSorted()).toEqual([
-      "classMode",
-      "configGet",
-      "explain",
-      "overlay",
-      "set",
-    ]);
+  it("every contract method of the policy engine is declared once across runtime, control, and flow planes", () => {
+    expect(Object.keys(controlContract.grants).toSorted()).toEqual(["create", "revoke"]);
+    expect(Object.keys(runtimeContract.policy).toSorted()).toEqual(["explain", "setClassMode", "setMode"]);
+    expect(Object.keys(runtimeContract.approvals).toSorted()).toEqual(["decide"]);
+    expect(Object.keys(controlContract.projects).includes("setClassMode")).toBe(true);
+
+    const routes = [
+      ...listProcedures(runtimeContract),
+      ...listProcedures(controlContract),
+      ...listProcedures(flowContract),
+    ].map((entry) => `${entry.procedure["~orpc"].route.method} ${entry.procedure["~orpc"].route.path}`);
+    expect(new Set(routes).size).toBe(routes.length);
   });
 });

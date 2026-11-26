@@ -3,31 +3,24 @@
  * Run: `pnpm --filter @inhuman.tools/harness-relay test:e2e` (needs the built cli, relay and web app).
  * Scenarios are ordered; the daemon is restarted and stopped near the end.
  */
-import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 import { KernelDocument, SessionDocument } from "@inhuman.tools/harness-peer";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { Browser, type Room } from "./browser.js";
+import { Browser } from "./browser.js";
 import { OWNER, STRANGER, startStack, until, webClientDir, type Stack } from "./stack.js";
 
 let stack: Stack;
 let owner: Browser;
 let machineId = "";
+let projectId = "";
 let sessionId = "";
 
 beforeAll(async () => {
   stack = await startStack();
-  // A 2 MiB blob in the kernel's bucket, written before the daemon boots.
-  const bytes = randomBytes(2 * 1024 * 1024);
-  const hex = createHash("sha256").update(bytes).digest("hex");
-  const dir = join(stack.kernel, "blobs", "sha256", hex.slice(0, 2));
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, hex), bytes);
-  blob = { hex, bytes };
-  for (const who of ["a", "b"] as const) putBlob(`client ${who}`, who);
   await stack.startDaemon();
   owner = await Browser.login(stack.base, OWNER);
 });
@@ -39,18 +32,6 @@ afterAll(async () => {
   await stack?.stop();
   /* eslint-enable @typescript-eslint/no-unnecessary-condition */
 });
-
-let blob: { hex: string; bytes: Buffer };
-const small = {} as Record<"a" | "b", { hex: string; text: string }>;
-
-function putBlob(text: string, who: "a" | "b"): void {
-  const bytes = Buffer.from(text);
-  const hex = createHash("sha256").update(bytes).digest("hex");
-  const dir = join(stack.kernel, "blobs", "sha256", hex.slice(0, 2));
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, hex), bytes);
-  small[who] = { hex, text };
-}
 
 /** Print the processes' output when a scenario fails. */
 async function scenario<T>(run: () => Promise<T>): Promise<T> {
@@ -73,49 +54,73 @@ describe("relay chain", () => {
       expect(found.name).not.toBe("");
     }));
 
-  it("2. kernel room syncs with content and answers JSON-RPC", () =>
+  it("2. kernel room syncs with content and HTTP RPC enforces CSRF", () =>
     scenario(async () => {
       const room = owner.room(machineId, "kernel", {}, "harness:kernel");
       await room.synced();
       const kernel = KernelDocument.connect(room.doc);
       expect(Object.keys(kernel.root.plugins).length).toBeGreaterThan(0);
-      const status = await room.call("remote/status");
-      expect(status).toMatchObject({ loggedIn: true, email: OWNER.email, connected: true, machineId });
+
+      // Missing Origin on mutating /rpc/* is rejected fail-closed with 403.
+      const noOrigin = await owner.fetch(`/m/${machineId}/rpc/control/projects`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ kind: "local", workspacePath: stack.project }),
+      });
+      expect(noOrigin.status).toBe(403);
+
+      const created = await owner.rpc<{ projectId: string }>(machineId, "/control/projects", {
+        kind: "local",
+        workspacePath: stack.project,
+      });
+      projectId = created.projectId;
+      expect(projectId).toBeTruthy();
     }));
 
-  it("3. a session room is created, answers RPC, and daemon-side document updates reach the client", () =>
+  it("3. a session is created via HTTP RPC, answers eval, and daemon-side document updates reach the client", () =>
     scenario(async () => {
       sessionId = randomUUID();
+      await owner.rpc(machineId, "/runtime/sessions", {
+        sessionId,
+        scope: { kind: "project", projectId },
+      });
       const room = owner.room(machineId, "session", { sessionId, path: stack.project }, `harness:session:${sessionId}`);
       await room.synced();
       const session = SessionDocument.connect(room.doc);
       expect(session.root.path).toBe(stack.project);
       const revBefore = room.doc.revision;
-      const result = await room.call("eval", { requestId: randomUUID(), expr: "(+ 1 2)", policy: "auto" });
+      const result = await owner.rpc<{ ok: boolean }>(machineId, `/control/sessions/${sessionId}/evals`, {
+        requestId: randomUUID(),
+        expr: "(+ 1 2)",
+        policy: "auto",
+      });
       expect(result).toMatchObject({ ok: true });
       // The program's turn is written by the daemon into SQLite and arrives as a shape/delta update.
       await until("daemon update", () => room.doc.revision > revBefore || session.root.head != null);
     }));
 
-  it("4. two clients in one room get their own responses", () =>
+  it("4. two clients in one room both sync via Electric shape lanes and HTTP RPC mutations reach both", () =>
     scenario(async () => {
       const a = owner.room(machineId, "session", { sessionId, path: stack.project }, `harness:session:${sessionId}`);
       const b = owner.room(machineId, "session", { sessionId, path: stack.project }, `harness:session:${sessionId}`);
       await Promise.all([a.synced(), b.synced()]);
-      // Both clients number their calls from 1; the relay's client tag keeps the answers apart.
-      const read = async (room: Room, hex: string) => (await room.call("blob/get", { sha256: hex })).text as string;
-      const calls: Array<[Room, "a" | "b"]> = Array.from({ length: 6 }, (_, i) => (i % 2 === 0 ? [a, "a"] : [b, "b"]));
-      const answers = await Promise.all(calls.map(([room, who]) => read(room, small[who].hex)));
-      expect(answers).toEqual(calls.map(([, who]) => small[who].text));
+      const nextTitle = `Title ${randomUUID().slice(0, 8)}`;
+      const renamed = await owner.rpc<{ title: string }>(
+        machineId,
+        `/runtime/sessions/${sessionId}/title`,
+        { title: nextTitle },
+        "PUT",
+      );
+      expect(renamed.title).toBe(nextTitle);
+      const docA = SessionDocument.connect(a.doc, { readOnly: true });
+      const docB = SessionDocument.connect(b.doc, { readOnly: true });
+      await until("both clients see title", () => docA.root.title === nextTitle && docB.root.title === nextTitle);
     }));
 
-  it("5. a response over 1 MiB arrives intact", () =>
+  it("5. /assets/* routes through the tunnel", () =>
     scenario(async () => {
-      const room = owner.room(machineId, "session", { sessionId, path: stack.project }, `harness:session:${sessionId}`);
-      await room.synced();
-      const got = await room.call("blob/get", { sha256: blob.hex });
-      expect(got.bytes).toBe(blob.bytes.length);
-      expect(Buffer.from(got.bytesBase64, "base64").equals(blob.bytes)).toBe(true);
+      const unknown = await owner.fetch(`/m/${machineId}/assets/sessions/${sessionId}/blobs/${"0".repeat(64)}`);
+      expect(unknown.status).toBe(404);
     }));
 
   it("6. the app is served under /m/<id>/app/ with cache headers", () =>
@@ -175,7 +180,6 @@ describe("relay chain", () => {
       await until("client sees the drop", () => !room.provider.wsconnected);
       await stack.startDaemon();
       await until("client reconnects", () => room.provider.wsconnected && room.provider.synced, 60_000);
-      expect(await room.call("remote/status")).toMatchObject({ loggedIn: true, connected: true, machineId });
       // The daemon's room socket dropped (4504), or the relay already knew the machine was gone (4503).
       expect([4503, 4504]).toContain(room.closes[0]?.code);
       expect(room.statuses).toContain("disconnected");

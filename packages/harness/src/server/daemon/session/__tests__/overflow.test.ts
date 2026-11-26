@@ -16,8 +16,8 @@ import {
 import { mkdtemp } from "fs-extra";
 import { expect, test } from "vitest";
 
-import { compactRejectReason, Transcript } from "@/context";
-import { applyCompact } from "@/session";
+import { compactRejectReason, Transcript } from "#harness/context/index.js";
+import { applyCompact } from "#harness/session/index.js";
 
 import { KernelDaemon } from "../../kernel/KernelDaemon.js";
 import { ProjectDaemon } from "../../project/ProjectDaemon.js";
@@ -110,14 +110,14 @@ test("compact refuse + RPC door; loadCompactProgram reads KernelRoot.compactStra
   };
 
   using hosts = await fixture();
-  const noHead = await hosts.session.handleRequest("compact", {});
+  const noHead = await hosts.session.compact({});
   hosts.session.root.head = new SessionTurn({
     turnTail: new SessionSystemPrompt(),
     prompt: prompt.user`hi`,
     queue: [],
     reducerExited: true,
   });
-  const emptyEat = await hosts.session.handleRequest("compact", { focus: "keep" });
+  const emptyEat = await hosts.session.compact({ focus: "keep" });
   const rpcPrior = new CompletionExpectation({ connectionId: "c1" });
   hosts.session.root.head = new SessionTurn({
     turnTail: new SessionTurn({
@@ -132,7 +132,7 @@ test("compact refuse + RPC door; loadCompactProgram reads KernelRoot.compactStra
     queue: [],
     reducerExited: true,
   });
-  const compactOnCompact = await hosts.session.handleRequest("compact", { focus: "keep" });
+  const compactOnCompact = await hosts.session.compact({ focus: "keep" });
   const admittedPrior = new CompletionExpectation({ connectionId: "c1" });
   admittedPrior.totalTokens = 80;
   admittedPrior.contextLimit = 100;
@@ -145,7 +145,7 @@ test("compact refuse + RPC door; loadCompactProgram reads KernelRoot.compactStra
     reducerExited: true,
   });
   hosts.session.root.head = admitted;
-  const minted = await hosts.session.handleRequest("compact", { focus: "keep" });
+  const minted = await hosts.session.compact({ focus: "keep" });
   const head = hosts.session.root.head;
   const tape = head instanceof SessionTurn ? reactChunks(head) : [];
   const rpc = {
@@ -188,10 +188,10 @@ test("compact refuse + RPC door; loadCompactProgram reads KernelRoot.compactStra
       noShrink: { ok: false, reason: "did-not-shrink" },
     },
     rpc: {
-      noHead: { ok: false, reason: "no-head" },
-      emptyEat: { ok: false, reason: "empty" },
-      compactOnCompact: { ok: false, reason: "already-compacted" },
-      minted: { ok: true, compacted: false },
+      noHead: { accepted: false, reason: "no-head" },
+      emptyEat: { accepted: false, reason: "empty" },
+      compactOnCompact: { accepted: false, reason: "already-compacted" },
+      minted: { accepted: true },
       turn: true,
       sameAsAdmitted: false,
       work: 1,

@@ -22,8 +22,8 @@ import { mkdtemp } from "fs-extra";
 import { when } from "mobx";
 import { expect, onTestFinished, test } from "vitest";
 
-import { compactDue, MessageChunk, payloadSuffix, Transcript } from "@/context";
-import { applyCompact } from "@/session";
+import { compactDue, MessageChunk, payloadSuffix, Transcript } from "#harness/context/index.js";
+import { applyCompact } from "#harness/session/index.js";
 
 import {
   useKeepFirstCompact,
@@ -279,6 +279,6 @@ async function openSession(): Promise<SessionDaemon> {
     project[Symbol.dispose]();
     kernel[Symbol.dispose]();
   });
-  await session.handleRequest("kv/set", { key: "connection", value: scriptedConnectionId() });
+  await session.patchSettings({ connectionId: scriptedConnectionId() });
   return session;
 }

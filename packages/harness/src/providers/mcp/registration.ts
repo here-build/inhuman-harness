@@ -37,3 +37,20 @@ export const mcpProvider: RegisteredProvider = parseProviderRegistration({
     },
   ],
 });
+
+/** Server contour omits stdio subprocess spawning and retains HTTP MCP only (#01). */
+export const mcpServerProvider: RegisteredProvider = parseProviderRegistration({
+  id: MCP_PROVIDER_ID,
+  name: "MCP",
+  description: "Model Context Protocol HTTP driver",
+  contract: PROVIDER_SDK_CONTRACT,
+  drivers: [
+    {
+      name: MCP_HTTP_DRIVER,
+      description: "MCP Streamable HTTP",
+      abilityClaim: ["mcp"],
+      multiplicity: "add-as-secondary",
+      connection: McpHttpDriverConnection,
+    },
+  ],
+});

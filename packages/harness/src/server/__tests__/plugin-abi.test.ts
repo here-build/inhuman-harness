@@ -22,12 +22,14 @@ import { when } from "mobx";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { z } from "zod";
 
-import { usesGenericSilentProjection } from "@/context";
-import { pluginContributionRevision } from "@/extensions";
-import { chatContentText, viewWire } from "@/providers/openai-compat";
+import { usesGenericSilentProjection } from "#harness/context/index.js";
+import { pluginContributionRevision } from "#harness/extensions/index.js";
+import { chatContentText, viewWire } from "#harness/providers/openai-compat/index.js";
 
+import { localRuntimePlugins, localToolCatalog } from "./helpers/local-plugins.js";
 import { KernelDaemon } from "../daemon/kernel/KernelDaemon.js";
 import { ProjectDaemon } from "../daemon/project/ProjectDaemon.js";
+import { MACHINE_RUNTIME_PLUGIN_NAME } from "../system-plugins/index.js";
 import { applyPackPlugins } from "../toolkit/actor.js";
 import { compilePluginInstall } from "../toolkit/plugin-registry.js";
 import { KernelToolCatalog } from "../toolkit/tool-table.js";
@@ -101,7 +103,7 @@ describe("plugin ABI step 2", () => {
     const slotOne = { apiVersion: 1 as const, exclusiveSlots: ["slot-a"], tools: [] };
     const slotTwo = { apiVersion: 1 as const, exclusiveSlots: ["slot-a"], tools: [] };
     const sketch = compilePluginInstall("one", resolveReferences(normalizeDefinitions(slotOne, "one"), "one"), {});
-    const catalog = new KernelToolCatalog();
+    const catalog = localToolCatalog();
     const report = await applyPackPlugins(catalog, [
       { pluginName: "one", module: slotOne },
       { pluginName: "two", module: slotTwo },
@@ -110,21 +112,21 @@ describe("plugin ABI step 2", () => {
       exclusive: sketch.definition.exclusiveSlots.includes("slot-a"),
       conflict: report.errors.some((row) => row.includes("slot-a")),
       plugins: {
-        named: catalog.pluginInstall.plugins.has("named-agents"),
+        machine: catalog.pluginInstall.plugins.has(MACHINE_RUNTIME_PLUGIN_NAME),
         one: catalog.pluginInstall.plugins.has("one"),
         two: catalog.pluginInstall.plugins.has("two"),
       },
     }).toEqual({
       exclusive: true,
       conflict: true,
-      plugins: { named: true, one: false, two: false },
+      plugins: { machine: true, one: false, two: false },
     });
 
     const mod = await import(FIXTURE_PLUGIN);
     mod.resetFixtureSeen();
     const system = await mkdtemp(join(tmpdir(), "harness-abi-k-"));
     const workspace = await mkdtemp(join(tmpdir(), "harness-abi-p-"));
-    const kernel = new KernelDaemon(system);
+    const kernel = new KernelDaemon({ root: system, runtimePlugins: localRuntimePlugins() });
     await kernel.ready;
     await applyPackPlugins(kernel.catalog, [{ pluginName: "abi-fixture", module: mod }]);
     const project = new ProjectDaemon(kernel, workspace);
@@ -216,7 +218,7 @@ describe("plugin ABI step 2", () => {
 
     const system = await mkdtemp(join(tmpdir(), "harness-abi-disable-k-"));
     const workspace = await mkdtemp(join(tmpdir(), "harness-abi-disable-p-"));
-    const kernel = new KernelDaemon(system);
+    const kernel = new KernelDaemon({ root: system, runtimePlugins: localRuntimePlugins() });
     await kernel.ready;
     const fixture = await import(FIXTURE_PLUGIN);
     await applyPackPlugins(kernel.catalog, [{ pluginName: "abi-fixture", module: fixture }]);

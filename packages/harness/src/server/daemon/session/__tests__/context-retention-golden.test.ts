@@ -45,8 +45,8 @@ import {
   parseClock,
   type HistoryMessage,
   type HistoryUserPart,
-} from "@/context";
-import { viewWire } from "@/providers/openai-compat/actor";
+} from "#harness/context/index.js";
+import { viewWire } from "#harness/providers/openai-compat/actor.js";
 
 const PIC = (id: string): UserVisualIdentity => ({
   id,

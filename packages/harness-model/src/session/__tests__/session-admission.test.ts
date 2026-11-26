@@ -18,10 +18,10 @@ import {
   isTitledOnlyCompletion,
   ReACTChunk,
   responseCall,
-  retractLastQueued,
+  removeQueuedItem,
   SessionAdmission,
   SessionTurnEvalSpec,
-  steerFirstQueued,
+  steerQueuedItem,
   SessionDocument,
   SessionSystemPrompt,
   SessionTurn,
@@ -61,10 +61,12 @@ describe("Session admission decks", () => {
       prompt: prompt.user`hello`,
     });
     const verbsTurn = verbs.root.head!;
-    admitQueue(verbs.root, prompt.user`a`, verbsTurn.uuid);
-    admitQueue(verbs.root, prompt.user`b`, verbsTurn.uuid);
-    const steered = steerFirstQueued(verbs.root);
-    const retracted = retractLastQueued(verbs.root);
+    const itemA = admitQueue(verbs.root, prompt.user`a`, verbsTurn.uuid);
+    const itemB = admitQueue(verbs.root, prompt.user`b`, verbsTurn.uuid);
+    const steered = steerQueuedItem(verbs.root, itemA.uuid);
+    const retracted = removeQueuedItem(verbs.root, itemB.uuid);
+    expect(steerQueuedItem(verbs.root, "missing-id")).toBeUndefined();
+    expect(removeQueuedItem(verbs.root, "missing-id")).toBeUndefined();
     expect({
       replica: {
         steer: replica.root.steerQueue,

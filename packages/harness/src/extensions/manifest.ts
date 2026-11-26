@@ -1,71 +1,70 @@
-import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
-import { basename, dirname, extname, resolve, sep } from "node:path";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, extname, join, resolve, sep } from "node:path";
 
-import { parse as parseYaml } from "yaml";
+import { parseSkillMarkdown, splitFrontmatter } from "@inhuman.tools/project-skills";
 import type { z } from "zod";
 
+import { activePluginArtifactCache } from "./cache.js";
 import { jailedInside } from "./jail.js";
 import { behaviorSelectionSchema } from "./schemas/bot-definition.js";
 import { pluginManifestSchema } from "./schemas/plugin-manifest.js";
 import { PluginSurfaceError } from "./surface-error.js";
 
 const WARM_TEXT_EXTS = new Set([".json", ".scm", ".prompt", ".md", ".hbs", ".yaml", ".yml", ".txt"]);
-const immutableRoots = new Set<string>();
-const fileTextCache = new Map<string, string>();
-const surfaceCache = new Map<string, ResolvedSurface>();
-const warmedPaths = new Set<string>();
-let diskReadCount = 0;
 
 export function pluginDiskReadCount(): number {
-  return diskReadCount;
+  return activePluginArtifactCache().diskReadCount;
 }
 
 export function resetPluginDiskReadCount(): void {
-  diskReadCount = 0;
+  activePluginArtifactCache().resetDiskReadCount();
 }
 
 export function markImmutablePluginRoot(root: string): void {
+  const cache = activePluginArtifactCache();
   const resolved = resolve(root);
-  immutableRoots.add(resolved);
-  warmedPaths.add(resolved);
+  cache.immutableRoots.add(resolved);
+  cache.warmedPaths.add(resolved);
   try {
     const real = realpathSync(resolved);
-    immutableRoots.add(real);
-    warmedPaths.add(real);
+    cache.immutableRoots.add(real);
+    cache.warmedPaths.add(real);
   } catch {
     /* non-existent path stays registered under its resolved form */
   }
 }
 
 export function isImmutablePluginRoot(pathOrRoot: string): boolean {
+  const cache = activePluginArtifactCache();
   const resolved = resolve(pathOrRoot);
-  for (const root of immutableRoots) {
+  for (const root of cache.immutableRoots) {
     if (resolved === root || resolved.startsWith(`${root}${sep}`)) return true;
   }
   return false;
 }
 
 export function hasCachedPluginText(filePath: string): boolean {
-  return fileTextCache.has(resolve(filePath));
+  return activePluginArtifactCache().fileTextCache.has(resolve(filePath));
 }
 
 export function readPluginText(filePath: string, immutable?: boolean): string {
+  const cache = activePluginArtifactCache();
   const resolved = resolve(filePath);
   const useCache = immutable === true || isImmutablePluginRoot(resolved);
   if (useCache) {
-    const cached = fileTextCache.get(resolved);
+    const cached = cache.fileTextCache.get(resolved);
     if (cached !== undefined) return cached;
   }
-  diskReadCount += 1;
+  cache.diskReadCount += 1;
   const text = readFileSync(resolved, "utf8");
   if (useCache) {
-    fileTextCache.set(resolved, text);
-    warmedPaths.add(resolved);
+    cache.fileTextCache.set(resolved, text);
+    cache.warmedPaths.add(resolved);
     try {
       const real = realpathSync(resolved);
       if (real !== resolved) {
-        fileTextCache.set(real, text);
-        warmedPaths.add(real);
+        cache.fileTextCache.set(real, text);
+        cache.warmedPaths.add(real);
       }
     } catch {
       /* ignore realpath miss */
@@ -75,15 +74,16 @@ export function readPluginText(filePath: string, immutable?: boolean): string {
 }
 
 function walkWarmDir(dir: string): void {
+  const cache = activePluginArtifactCache();
   const entries = readdirSync(dir, { withFileTypes: true });
   for (const entry of entries) {
     if (entry.name === "node_modules" || entry.name === ".git") continue;
     const child = resolve(dir, entry.name);
     if (entry.isDirectory()) {
-      warmedPaths.add(child);
+      cache.warmedPaths.add(child);
       walkWarmDir(child);
     } else if (entry.isFile()) {
-      warmedPaths.add(child);
+      cache.warmedPaths.add(child);
       if (WARM_TEXT_EXTS.has(extname(entry.name).toLowerCase())) {
         readPluginText(child, true);
       }
@@ -159,16 +159,12 @@ function frontmatter(text: string): {
   readonly head: Record<string, unknown>;
   readonly body: string;
 } {
-  if (!text.startsWith("---")) return { head: {}, body: text };
-  const close = text.indexOf("\n---", 3);
-  PluginSurfaceError.invariant(close !== -1, "unterminated frontmatter");
-  const raw: unknown = parseYaml(text.slice(3, close).replace(/^\n/, ""));
-  PluginSurfaceError.invariant(
-    !(raw == null || typeof raw !== "object" || Array.isArray(raw)),
-    "frontmatter must be a map",
-  );
-  const body = text.slice(close + 4).replace(/^\r?\n/, "");
-  return { head: raw as Record<string, unknown>, body };
+  const split = splitFrontmatter(text);
+  if (split.status === "missing") return { head: {}, body: split.body };
+  if (split.status === "unterminated") throw new PluginSurfaceError("unterminated frontmatter");
+  if (split.status === "invalid-yaml") throw split.error;
+  if (split.status === "non-map") throw new PluginSurfaceError("frontmatter must be a map");
+  return { head: split.head, body: split.body };
 }
 
 export function parseBehaviorBlock(raw: unknown): BehaviorSelection | null {
@@ -179,10 +175,11 @@ export function parseBehaviorBlock(raw: unknown): BehaviorSelection | null {
 }
 
 export function resolvePackageSurface(root: string, options?: { readonly immutable?: boolean }): ResolvedSurface {
+  const cache = activePluginArtifactCache();
   const resolvedRoot = resolve(root);
   const useImmutable = options?.immutable === true || isImmutablePluginRoot(resolvedRoot);
   if (useImmutable) {
-    const cached = surfaceCache.get(resolvedRoot);
+    const cached = cache.surfaceCache.get(resolvedRoot);
     if (cached !== undefined) return cached;
   }
   const manifest = pluginManifestSchema.parse(
@@ -251,7 +248,7 @@ export function resolvePackageSurface(root: string, options?: { readonly immutab
   for (const skill of ext.skills) {
     const path = jailedInside(resolvedRoot, resolve(resolvedRoot, skill));
     PluginSurfaceError.invariant(path != null, `package escape: ${skill}`);
-    const alreadyKnown = useImmutable && (warmedPaths.has(path) || hasCachedPluginText(path));
+    const alreadyKnown = useImmutable && (cache.warmedPaths.has(path) || hasCachedPluginText(path));
     PluginSurfaceError.invariant(alreadyKnown || existsSync(path), `missing source: ${skill}`);
   }
   const surface: ResolvedSurface = {
@@ -265,7 +262,76 @@ export function resolvePackageSurface(root: string, options?: { readonly immutab
     })),
   };
   if (useImmutable) {
-    surfaceCache.set(resolvedRoot, surface);
+    cache.surfaceCache.set(resolvedRoot, surface);
   }
   return surface;
+}
+
+export type ResolvedPluginSkill = {
+  readonly pluginName: string;
+  readonly name: string;
+  readonly description: string;
+  readonly location: string;
+  readonly source: string;
+};
+
+/** Resolve and validate markdown skills declared in `extensions["tools.inhuman"].skills`. */
+export function resolvePluginSkills(
+  packages: ReadonlyArray<{ readonly name: string; readonly root: string; readonly immutable?: boolean }>,
+): readonly ResolvedPluginSkill[] {
+  const out: ResolvedPluginSkill[] = [];
+  for (const pkg of packages) {
+    let surface: ResolvedSurface;
+    try {
+      surface = resolvePackageSurface(pkg.root, { immutable: pkg.immutable });
+    } catch {
+      continue;
+    }
+    if (surface.skills.length === 0) continue;
+    const useImmutable = pkg.immutable === true || isImmutablePluginRoot(pkg.root);
+    for (const spec of surface.skills) {
+      const target = jailedInside(pkg.root, resolve(pkg.root, spec));
+      if (target === null) continue;
+      let skillFile: string | null = null;
+      let dirName = "";
+      if (basename(target) === "SKILL.md") {
+        skillFile = target;
+        dirName = basename(dirname(target));
+      } else {
+        const dirSkillFile = jailedInside(pkg.root, join(target, "SKILL.md"));
+        const dirHasSkill =
+          dirSkillFile !== null && ((useImmutable && hasCachedPluginText(dirSkillFile)) || existsSync(dirSkillFile));
+        if (dirHasSkill) {
+          skillFile = dirSkillFile;
+          dirName = basename(target);
+        } else {
+          const isPlainFile =
+            (useImmutable && hasCachedPluginText(target)) || (existsSync(target) && statSync(target).isFile());
+          if (isPlainFile) {
+            skillFile = target;
+            dirName = basename(target, extname(target));
+          }
+        }
+      }
+      if (skillFile === null || dirName === "") continue;
+      const available = (useImmutable && hasCachedPluginText(skillFile)) || existsSync(skillFile);
+      if (!available) continue;
+      let source: string;
+      try {
+        source = readPluginText(skillFile, useImmutable);
+      } catch {
+        continue;
+      }
+      const parsed = parseSkillMarkdown(source, dirName);
+      if (parsed === null) continue;
+      out.push({
+        pluginName: pkg.name,
+        name: parsed.name,
+        description: parsed.description,
+        location: `plugin://${encodeURIComponent(pkg.name)}/${encodeURIComponent(parsed.name)}`,
+        source,
+      });
+    }
+  }
+  return out;
 }

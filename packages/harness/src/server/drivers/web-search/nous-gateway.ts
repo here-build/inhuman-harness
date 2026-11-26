@@ -1,10 +1,10 @@
-import { NOUS_GATEWAY_DRIVER_NAME } from "@/providers/nous";
+import { NOUS_GATEWAY_DRIVER_NAME } from "#harness/providers/nous/index.js";
 import {
   firecrawlConfigurationSchema,
   WebSearchDriverConnection,
   webSearchSecretsSchema,
-} from "@/providers/web/registrations";
-import { FIRECRAWL_NOUS_GATEWAY_URL } from "@/providers/web/wire";
+} from "#harness/providers/web/registrations/index.js";
+import { FIRECRAWL_NOUS_GATEWAY_URL } from "#harness/providers/web/wire/index.js";
 
 /** Dedicated intern. Token is the live Nous OIDC bag; bootstrap is a no-op. */
 export class NousGatewayWebSearchConnection extends WebSearchDriverConnection {

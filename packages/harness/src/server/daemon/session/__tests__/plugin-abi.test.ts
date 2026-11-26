@@ -12,8 +12,9 @@ import { mkdtemp } from "fs-extra";
 import { when } from "mobx";
 import { expect, it, onTestFinished } from "vitest";
 
-import { loadProgram } from "@/extensions";
+import { loadProgram } from "#harness/extensions/index.js";
 
+import { localRuntimePlugins } from "../../../__tests__/helpers/local-plugins.js";
 import { KernelDaemon } from "../../kernel/KernelDaemon.js";
 import { ProjectDaemon } from "../../project/ProjectDaemon.js";
 import type { SessionDaemon } from "../SessionDaemon.js";
@@ -33,7 +34,7 @@ async function run(session: SessionDaemon, name: string, args: object): Promise<
 it("a task exam's shell port waits on the session license, then runs once approved", async () => {
   const system = await mkdtemp(join(tmpdir(), "harness-abi-k-"));
   const workspace = await mkdtemp(join(tmpdir(), "harness-abi-p-"));
-  const kernel = new KernelDaemon(system);
+  const kernel = new KernelDaemon({ root: system, runtimePlugins: localRuntimePlugins() });
   await kernel.ready;
   const project = new ProjectDaemon(kernel, workspace);
   await project.ready;
@@ -73,7 +74,7 @@ it("a task exam's shell port waits on the session license, then runs once approv
 it("task program errors teach recovery before creation and after a program has been saved", async () => {
   const system = await mkdtemp(join(tmpdir(), "harness-exam-door-k-"));
   const workspace = await mkdtemp(join(tmpdir(), "harness-exam-door-p-"));
-  const kernel = new KernelDaemon(system);
+  const kernel = new KernelDaemon({ root: system, runtimePlugins: localRuntimePlugins() });
   await kernel.ready;
   const project = new ProjectDaemon(kernel, workspace);
   await project.ready;

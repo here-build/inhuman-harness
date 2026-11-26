@@ -1,16 +1,18 @@
 import { mkdirSync } from "node:fs";
 
+import { DisposableClass } from "@inhuman.tools/harness-commons";
+
 import { FileSetWatcher } from "../fs/watchFiles.js";
 
-export class BotsWatcher implements Disposable {
+export class BotsWatcher extends DisposableClass {
   readonly ready: Promise<void>;
   readonly #watcher: FileSetWatcher;
-  #closed = false;
 
   constructor(
     readonly dir: string,
     onChange: () => void,
   ) {
+    super();
     mkdirSync(dir, { recursive: true });
     this.#watcher = new FileSetWatcher([dir], onChange, {
       debounceMs: 120,
@@ -20,9 +22,7 @@ export class BotsWatcher implements Disposable {
     this.ready = Promise.resolve();
   }
 
-  [Symbol.dispose](): void {
-    if (this.#closed) return;
-    this.#closed = true;
+  protected override dispose(): void {
     this.#watcher[Symbol.dispose]();
   }
 }

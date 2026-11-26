@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { isAbsolute, join, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { shippedPolicyFile } from "./policy-asset.js";
@@ -36,16 +36,29 @@ export function packageStrategyPath(): string {
  * The default `@inhuman.tools/harness/compact.scm` token names this package.
  * Other bare specifiers resolve as npm packages installed in the kernel root.
  */
-export function resolveCompactStrategyPath(spec: string, root: string): string {
+export function resolveCompactStrategyPath(
+  spec: string,
+  root: string,
+  opts?: { readonly allowExternalPaths?: boolean },
+): string {
   const trimmed = spec.trim();
   if (trimmed === "") throw new Error("compact strategy path is empty");
-  if (trimmed.startsWith(".") || isAbsolute(trimmed)) return resolve(root, trimmed);
   if (trimmed.startsWith(POLICY_PROCESSOR_PREFIX)) {
     return shippedPolicyFile(trimmed.slice(POLICY_PROCESSOR_PREFIX.length));
   }
   if (trimmed.startsWith(HARNESS_PACKAGE_PREFIX)) {
-    return join(packageRoot(), trimmed.slice(HARNESS_PACKAGE_PREFIX.length));
+    const base = packageRoot();
+    const candidate = resolve(base, trimmed.slice(HARNESS_PACKAGE_PREFIX.length));
+    const rel = relative(base, candidate);
+    if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) {
+      throw new Error(`harness strategy path escapes package root: ${spec}`);
+    }
+    return candidate;
   }
+  if (opts?.allowExternalPaths === false) {
+    throw new Error(`external strategy path is not allowed on server contour: ${spec}`);
+  }
+  if (trimmed.startsWith(".") || isAbsolute(trimmed)) return resolve(root, trimmed);
   return createRequire(join(root, "package.json")).resolve(trimmed);
 }
 

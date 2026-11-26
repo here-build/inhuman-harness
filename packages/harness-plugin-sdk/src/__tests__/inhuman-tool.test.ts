@@ -29,8 +29,8 @@ describe("InhumanTool", () => {
     await expect(echo.execute({ msg: 1 }, { root: "/tmp" })).rejects.toThrow();
   });
 
-  it("requires ctx.root for read and write", async () => {
-    await expect(echo.execute({ msg: "x" }, {})).rejects.toThrow(/ctx.root/);
+  it("allows read and write without ctx.root (virtual/non-FS tools)", async () => {
+    expect(await echo.execute({ msg: "x" }, {})).toEqual({ msg: "x" });
     const write = new InhumanTool({
       name: "put",
       class: "write",
@@ -38,7 +38,7 @@ describe("InhumanTool", () => {
       output: z.object({ ok: z.boolean() }),
       run: () => ({ ok: true }),
     });
-    await expect(write.execute({}, {})).rejects.toThrow(/ctx.root/);
+    expect(await write.execute({}, {})).toEqual({ ok: true });
   });
 
   it("allows effect without root", async () => {

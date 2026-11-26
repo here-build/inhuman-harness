@@ -8,15 +8,21 @@ import { basename, join } from "node:path";
 import { asSystemPrompt } from "@inhuman.tools/harness-commons";
 import { fail } from "@inhuman.tools/harness-diagnostics";
 import { BotSpec, type RecipeScope, type ReasoningEffort } from "@inhuman.tools/harness-model";
+import { splitFrontmatter } from "@inhuman.tools/project-skills";
 import equal from "fast-deep-equal";
-import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 
-import { botDefinitionSchema } from "@/extensions/schemas";
-import { mcpJsonOf } from "@/runtime";
-import { invokeCyclePath, type CatalogRecipe } from "@/tool-catalog";
+import { botDefinitionSchema } from "#harness/extensions/schemas/index.js";
+import { mcpJsonOf } from "#harness/runtime/index.js";
+import { invokeCyclePath, type CatalogRecipe } from "#harness/tool-catalog/index.js";
 
-import { asRecord } from "../../util/read-field.js";
+import { assertLocalFsPath } from "./paths.js";
+
+export type BotMarkdownSource = {
+  readonly stem: string;
+  readonly label: string;
+  readonly source: string;
+};
 
 export function recipeAuthoring(spec: BotSpec): {
   readonly recipeScope: RecipeScope;
@@ -46,21 +52,16 @@ export function recipeAuthoring(spec: BotSpec): {
   };
 }
 
-export function overlayBotDir(
-  dir: string,
-  backing: readonly CatalogRecipe[],
-): {
-  readonly recipes: CatalogRecipe[];
-  readonly faces: BotSpec[];
-  readonly snap: ReadonlyMap<string, string>;
-} {
+/** Read markdown bot sources from a local `.inhuman/bots` directory. */
+export function readBotDirSources(dir: string): BotMarkdownSource[] {
+  assertLocalFsPath(dir, "readBotDirSources");
   let names: string[];
   try {
     names = readdirSync(dir);
   } catch {
     names = [];
   }
-  const walked: BotSpec[] = [];
+  const entries: BotMarkdownSource[] = [];
   for (const name of names) {
     if (name.startsWith(".") || !name.endsWith(".md")) continue;
     const path = join(dir, name);
@@ -71,28 +72,52 @@ export function overlayBotDir(
     }
     const stem = basename(name, ".md");
     if (stem === "") continue;
-    const text = readFileSync(path, "utf8").replace(/^\uFEFF/, "");
-    if (!text.startsWith("---")) {
+    entries.push({ stem, label: path, source: readFileSync(path, "utf8") });
+  }
+  return entries;
+}
+
+export function overlayBotDir(
+  dir: string,
+  backing: readonly CatalogRecipe[],
+): {
+  readonly recipes: CatalogRecipe[];
+  readonly faces: BotSpec[];
+  readonly snap: ReadonlyMap<string, string>;
+} {
+  return overlayBotSources(readBotDirSources(dir), backing, (name) => join(dir, `${name}.md`));
+}
+
+export function overlayBotSources(
+  entries: readonly BotMarkdownSource[],
+  backing: readonly CatalogRecipe[],
+  admitLabelFor: (name: string) => string = (name) =>
+    entries.find((entry) => entry.stem === name)?.label ?? `server://bot/${name}`,
+): {
+  readonly recipes: CatalogRecipe[];
+  readonly faces: BotSpec[];
+  readonly snap: ReadonlyMap<string, string>;
+} {
+  const walked: BotSpec[] = [];
+  for (const entry of entries) {
+    const stem = entry.stem;
+    const path = entry.label;
+    if (stem === "") continue;
+    const split = splitFrontmatter(entry.source);
+    if (split.status === "missing") {
       fail(`bot ${path}`, "missing frontmatter");
       continue;
     }
-    const close = text.indexOf("\n---", 3);
-    if (close === -1) {
+    if (split.status === "unterminated") {
       fail(`bot ${path}`, "unterminated frontmatter");
       continue;
     }
-    const rawHead = text.slice(3, close).replace(/^\n/, "");
-    const body = text.slice(close + 4).replace(/^\n/, "");
-    let bag: Record<string, unknown>;
-    try {
-      const record = asRecord(parseYaml(rawHead) ?? {});
-      if (record == null) {
-        fail(`bot ${path}`, "frontmatter must be a YAML map");
-        continue;
-      }
-      bag = record;
-    } catch (error) {
-      fail(`bot ${path}`, error instanceof Error ? error.message : String(error));
+    if (split.status === "invalid-yaml") {
+      fail(`bot ${path}`, split.error.message);
+      continue;
+    }
+    if (split.status === "non-map") {
+      fail(`bot ${path}`, "frontmatter must be a YAML map");
       continue;
     }
     const parsed = botDefinitionSchema
@@ -111,7 +136,7 @@ export function overlayBotDir(
             .default(stem),
         }),
       )
-      .safeParse({ ...bag, instructions: body });
+      .safeParse({ ...split.head, instructions: split.body });
     if (!parsed.success) {
       const issues = parsed.error.issues;
       fail(
@@ -161,7 +186,7 @@ export function overlayBotDir(
   }
   const { recipes, errors } = admitRecipes(candidates, backing);
   for (const [name, error] of errors) {
-    fail(`bot ${join(dir, `${name}.md`)}`, error);
+    fail(`bot ${admitLabelFor(name)}`, error);
   }
   const kept = new Set(recipes.map((recipe) => recipe.spec.name));
   const admitted = walked.filter((row) => kept.has(row.name));

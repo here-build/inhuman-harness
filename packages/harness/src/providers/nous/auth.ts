@@ -11,7 +11,7 @@ import {
   type DeviceClient,
   type OidcProfile,
   type OidcTokens,
-} from "@/providers/auth";
+} from "#harness/providers/auth/index.js";
 
 export const NOUS_PORTAL_URL = "https://portal.nousresearch.com";
 export const NOUS_BASE_URL = "https://inference-api.nousresearch.com/v1";
@@ -35,7 +35,7 @@ export const NOUS_OIDC_PROFILE: OidcProfile = {
 
 export type NousDeviceCode = Pick<
   DeviceAuthorization,
-  "deviceCode" | "verificationUriComplete" | "expiresInSec" | "intervalSec"
+  "deviceCode" | "userCode" | "verificationUriComplete" | "expiresInSec" | "intervalSec"
 >;
 
 const NOUS_DEVICE_CLIENT: DeviceClient = {
@@ -54,12 +54,19 @@ export async function requestNousDeviceCode(): Promise<NousDeviceCode> {
   const device = await requestDeviceCode(NOUS_DEVICE_CLIENT);
   return {
     deviceCode: device.deviceCode,
+    userCode: device.userCode,
     verificationUriComplete: device.verificationUriComplete,
     expiresInSec: device.expiresInSec,
     intervalSec: device.intervalSec,
   };
 }
 
-export async function pollNousDeviceToken(device: NousDeviceCode, signal?: AbortSignal): Promise<OidcTokens> {
+export async function pollNousDeviceToken(
+  device: Pick<DeviceAuthorization, "deviceCode" | "expiresInSec" | "intervalSec"> & {
+    readonly userCode?: string;
+    readonly verificationUriComplete?: string;
+  },
+  signal?: AbortSignal,
+): Promise<OidcTokens> {
   return pollDeviceToken(NOUS_DEVICE_CLIENT, device, undefined, signal);
 }

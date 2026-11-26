@@ -9,8 +9,8 @@ import { join } from "node:path";
 
 import { KERNEL_SCOPE_ID } from "@inhuman.tools/harness-contract/schema";
 import { KernelDocument, SessionDocument, SessionSystemPrompt, SessionTurn } from "@inhuman.tools/harness-model";
-import { bindJsonRpc, destroyRoomConnection, RoomConnection, waitForSync } from "@inhuman.tools/harness-peer";
-import { Client } from "@inhuman.tools/harness-sdk";
+import { destroyRoomConnection, RoomConnection, waitForSync } from "@inhuman.tools/harness-peer";
+import { authorizedUnixWebSocket, Client } from "@inhuman.tools/harness-sdk";
 import { daemonSocketPath } from "@inhuman.tools/harness-sdk/paths";
 import {
   commitScopeNodesInBatch,
@@ -21,7 +21,6 @@ import {
 import { SqliteKvStore } from "@inhuman.tools/scope-plane-sqlite";
 import { runInAction, when } from "mobx";
 import { describe, expect, it } from "vitest";
-import { WebSocket } from "ws";
 
 import { HarnessDaemon } from "../server/HarnessDaemon.js";
 
@@ -34,7 +33,7 @@ describe("continue rehydrate", () => {
     const client = await Client.start(kernel, workspace);
     const sessionId = client.sessionId;
     try {
-      await client.request("kv/set", { key: "head", value: "yes" });
+      await client.patchSettings({ model: "head-model" });
       const host = await daemon.kernel();
       const project = await daemon.project(workspace);
       await host.flushSession(project.sessions[sessionId].doc);
@@ -67,7 +66,7 @@ describe("continue rehydrate", () => {
         revision: loadedKernel.revision,
       });
       runInAction(() => {
-        kernelDoc.root.termContinue.desk = sessionId;
+        kernelDoc.root.lastUsedConnectionModel.desk = sessionId;
       });
       const kernelDelta = kernelDoc.peekNodeDelta();
       await db.batch((tx) => {
@@ -87,12 +86,12 @@ describe("continue rehydrate", () => {
       await new Promise((resolve) => setTimeout(resolve, 250));
       const grew = host.sessionStoredBytes(sessionId) - beforeBytes;
       expect({
-        head: restored.sessionRoot.kvs.head,
+        head: restored.sessionRoot.kvs.model,
         tail: restored.sessionRoot.kvs.tail,
-        desk: restored.kernelRoot.termContinue.desk,
+        desk: restored.kernelRoot.lastUsedConnectionModel.desk,
         settled: grew === 0,
       }).toEqual({
-        head: "yes",
+        head: "head-model",
         tail: "yes",
         desk: sessionId,
         settled: true,
@@ -162,13 +161,15 @@ describe("continue rehydrate", () => {
       const socketPath = daemonSocketPath(kernel);
       const webDoc = SessionDocument.create(`harness:session:${webSessionId}`);
       const webConn = new RoomConnection(`ws+unix://${socketPath}:`, "session", webDoc, {
-        WebSocketPolyfill: WebSocket as unknown as typeof globalThis.WebSocket,
+        WebSocketPolyfill: authorizedUnixWebSocket(socketPath) as unknown as typeof globalThis.WebSocket,
         params: { sessionId: webSessionId },
       });
       try {
         await waitForSync(webConn, "session", 8_000);
-        const rpc = bindJsonRpc(webConn);
-        await expect(rpc.request("turn/cancel", { turnId: webTurnId })).resolves.toEqual({ ok: true });
+        await using rpc = await Client.rpc(kernel);
+        await expect(rpc.runtime.turns.cancel({ sessionId: webSessionId, turnId: webTurnId })).resolves.toEqual({
+          ok: true,
+        });
         await when(() => webDoc.root.head?.cancelled === true && webDoc.root.head.reducerExited, { timeout: 5_000 });
       } finally {
         destroyRoomConnection(webConn);
@@ -177,7 +178,7 @@ describe("continue rehydrate", () => {
 
       // 2. SDK/TUI restore pattern: `Client.restore` opens `/session?sessionId=<id>` before `/kernel` seat.
       await using restored = await Client.restore(kernel, restoreSessionId);
-      await expect(restored.request("turn/cancel", { turnId: restoreTurnId })).resolves.toEqual({ ok: true });
+      await expect(restored.cancelTurn(restoreTurnId)).resolves.toEqual({ ok: true });
       await when(() => restored.sessionRoot.head?.cancelled === true && restored.sessionRoot.head.reducerExited, {
         timeout: 5_000,
       });

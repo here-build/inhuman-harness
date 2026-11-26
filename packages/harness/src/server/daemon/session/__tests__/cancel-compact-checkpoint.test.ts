@@ -32,8 +32,7 @@ test("cancel during a compact resource checkpoint stays visible before the inter
     project[Symbol.dispose]();
     kernel[Symbol.dispose]();
   });
-  await session.handleRequest("kv/set", { key: "connection", value: scriptedConnectionId() });
-  await session.handleRequest("kv/set", { key: "model", value: "grok-4.6" });
+  await session.patchSettings({ connectionId: scriptedConnectionId(), model: "grok-4.6" });
 
   const seen: CompletionExpectation[] = [];
   const tail = new SessionTurn({
@@ -78,7 +77,7 @@ test("cancel during a compact resource checkpoint stays visible before the inter
     session.root.promptQueue.push(new SessionAdmission({ text: prompt.user`queued successor`, composedAtMs: 1 }));
   });
   await enteredFirst.promise;
-  const cancelled = session.handleRequest("turn/cancel", { turnId: turn.uuid });
+  const cancelled = session.cancelTurn(turn.uuid);
   try {
     await new Promise<void>((resolve) => setImmediate(resolve));
     releaseFirst.resolve();

@@ -10,9 +10,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 
+import { invariant } from "@inhuman.tools/error-with-invariant";
 import { trace } from "@inhuman.tools/harness-diagnostics";
 import { documentRoot, SessionRoot, ToolCallJob } from "@inhuman.tools/harness-model";
-import invariant from "tiny-invariant";
 
 import {
   callDeclaredTool,
@@ -27,10 +27,10 @@ import {
   type PluginPackage,
   type Val,
   type BehaviorKernel,
-} from "@/extensions";
-import { ExamProgramError } from "@/extensions/surface-error";
-import type { CatalogEntry } from "@/tool-catalog";
-import { ToolCallHandler } from "@/tool-runtime";
+} from "#harness/extensions/index.js";
+import { ExamProgramError } from "#harness/extensions/surface-error.js";
+import type { CatalogEntry } from "#harness/tool-catalog/index.js";
+import { ToolCallHandler } from "#harness/tool-runtime/index.js";
 
 import { reportProblem, type PluginProblems } from "./plugin-bots.js";
 import { taskExamDoor } from "./task-exam-door.js";

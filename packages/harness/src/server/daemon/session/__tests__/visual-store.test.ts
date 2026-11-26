@@ -2,19 +2,21 @@ import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { PNG } from "pngjs";
+import sharp from "sharp";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { MemoryBlobBucket } from "../../../blobs/memory-bucket.js";
+import { BlobStore } from "../../../blobs/store.js";
+import type { ImageProcessorPort } from "../image-processor.js";
 import {
-  bindVisualStore,
+  BlobBackedVisualStore,
   decodeVisualBytes,
   fitVisual,
+  FsVisualStore,
   modelSeesImages,
-  readVisual,
   VISUAL_TOO_LARGE,
   VISUAL_TYPE,
   VISUAL_UNREADABLE,
-  writeVisual,
 } from "../visual-store.js";
 
 const roots: string[] = [];
@@ -26,39 +28,53 @@ afterEach(() => {
 function tempRoot(): string {
   const root = mkdtempSync(join(tmpdir(), "visual-store-"));
   roots.push(root);
-  bindVisualStore(root);
   return root;
 }
 
-function solidPng(width: number, height: number): Buffer {
-  return PNG.sync.write(new PNG({ width, height }));
+async function solidPng(width: number, height: number): Promise<Buffer> {
+  return await sharp({
+    create: { width, height, channels: 4, background: { r: 24, g: 48, b: 96, alpha: 1 } },
+  })
+    .png()
+    .toBuffer();
 }
 
-function jpeg(width: number, height: number): Uint8Array {
-  return Uint8Array.from([
-    0xff,
-    0xd8,
-    0xff,
-    0xc0,
-    0x00,
-    0x0b,
-    0x08,
-    height >> 8,
-    height & 0xff,
-    width >> 8,
-    width & 0xff,
-    0x01,
-    0x01,
-    0x11,
-    0x00,
-    0xff,
-    0xd9,
-  ]);
+async function solidJpeg(width: number, height: number, orientation?: number): Promise<Buffer> {
+  let pipeline = sharp({
+    create: { width, height, channels: 3, background: { r: 200, g: 80, b: 40 } },
+  });
+  if (orientation !== undefined) {
+    pipeline = pipeline.withMetadata({ orientation });
+  }
+  return await pipeline.jpeg({ quality: 85 }).toBuffer();
+}
+
+async function solidWebp(width: number, height: number): Promise<Buffer> {
+  return await sharp({
+    create: { width, height, channels: 4, background: { r: 10, g: 140, b: 90, alpha: 1 } },
+  })
+    .webp({ quality: 85 })
+    .toBuffer();
+}
+
+async function animatedGif(width: number, height: number, pages = 2): Promise<Buffer> {
+  const frames = await Promise.all(
+    Array.from({ length: pages }, (_, i) =>
+      sharp({
+        create: { width, height, channels: 4, background: { r: (i * 80) % 256, g: 120, b: 200, alpha: 1 } },
+      })
+        .png()
+        .toBuffer(),
+    ),
+  );
+  return await sharp(frames, { join: { animated: true } })
+    .gif()
+    .toBuffer();
 }
 
 describe("visual store", () => {
-  it("downscales a wide png and names the original size", () => {
-    const fit = fitVisual({ mime: "image/png", bytes: solidPng(3000, 10), sourcePath: " shot.png " });
+  it("downscales a wide png and names the original size", async () => {
+    const fit = await fitVisual({ mime: "image/png", bytes: await solidPng(3000, 10), sourcePath: " shot.png " });
     expect(fit.ok).toBe(true);
     if (!fit.ok) return;
     expect(fit.width).toBe(2048);
@@ -66,31 +82,95 @@ describe("visual store", () => {
     expect(fit.resizedFrom).toEqual({ width: 3000, height: 10 });
     expect(fit.mime).toBe("image/png");
     expect(fit.sourcePath).toBe("shot.png");
-    expect(PNG.sync.read(Buffer.from(fit.bytes)).width).toBe(2048);
+    expect((await sharp(fit.bytes).metadata()).width).toBe(2048);
   });
 
-  it("keeps a small png and refuses an oversized jpeg", () => {
-    const small = fitVisual({ mime: "image/png", bytes: solidPng(8, 8) });
+  it("downscales oversized jpeg & webp, handles EXIF orientation & animated gif frames, and rejects corrupt/spoofed input", async () => {
+    const small = await fitVisual({ mime: "image/png", bytes: await solidPng(8, 8) });
     expect(small.ok).toBe(true);
     if (!small.ok) return;
     expect(small.resizedFrom).toBeNull();
-    expect(fitVisual({ mime: "image/jpeg", bytes: jpeg(3000, 8) })).toEqual({
-      ok: false,
-      reason: VISUAL_TOO_LARGE,
-    });
-    expect(fitVisual({ mime: "image/tiff", bytes: solidPng(8, 8) })).toEqual({
+
+    const fittedJpeg = await fitVisual({ mime: "image/jpeg", bytes: await solidJpeg(3000, 8) });
+    expect(fittedJpeg.ok).toBe(true);
+    if (fittedJpeg.ok) {
+      expect(fittedJpeg.width).toBe(2048);
+      expect(fittedJpeg.height).toBe(5);
+      expect(fittedJpeg.resizedFrom).toEqual({ width: 3000, height: 8 });
+      expect(fittedJpeg.mime).toBe("image/jpeg");
+    }
+
+    const fittedWebp = await fitVisual({ mime: "image/webp", bytes: await solidWebp(3000, 8) });
+    expect(fittedWebp.ok).toBe(true);
+    if (fittedWebp.ok) {
+      expect(fittedWebp.width).toBe(2048);
+      expect(fittedWebp.resizedFrom).toEqual({ width: 3000, height: 8 });
+    }
+
+    // EXIF orientation=6 on 30x10 physical pixels becomes 10x30 oriented pixels without reporting resizedFrom.
+    const rotated = await fitVisual({ mime: "image/jpeg", bytes: await solidJpeg(30, 10, 6) });
+    expect(rotated.ok).toBe(true);
+    if (rotated.ok) {
+      expect({ width: rotated.width, height: rotated.height, resizedFrom: rotated.resizedFrom }).toEqual({
+        width: 10,
+        height: 30,
+        resizedFrom: null,
+      });
+    }
+
+    // Multi-frame animated GIF preserves single-frame height (not pages * pageHeight!).
+    const gifFit = await fitVisual({ mime: "image/gif", bytes: await animatedGif(16, 12, 3) });
+    expect(gifFit.ok).toBe(true);
+    if (gifFit.ok) {
+      expect({ width: gifFit.width, height: gifFit.height }).toEqual({ width: 16, height: 12 });
+    }
+
+    // Oversized animated GIF downscales per frame while preserving frame height aspect ratio.
+    const bigGifFit = await fitVisual({ mime: "image/gif", bytes: await animatedGif(3000, 10, 2) });
+    expect(bigGifFit.ok).toBe(true);
+    if (bigGifFit.ok) {
+      expect(bigGifFit.width).toBe(2048);
+      expect(bigGifFit.height).toBe(7);
+      expect(bigGifFit.resizedFrom).toEqual({ width: 3000, height: 10 });
+    }
+
+    expect(await fitVisual({ mime: "image/tiff", bytes: await solidPng(8, 8) })).toEqual({
       ok: false,
       reason: VISUAL_TYPE,
     });
-    expect(fitVisual({ mime: "image/jpeg", bytes: Uint8Array.from([1, 2, 3]) })).toEqual({
+    expect(await fitVisual({ mime: "image/jpeg", bytes: Uint8Array.from([1, 2, 3]) })).toEqual({
       ok: false,
       reason: VISUAL_UNREADABLE,
     });
-    const gif = fitVisual({
-      mime: "image/gif",
-      bytes: Uint8Array.from([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 8, 0, 8, 0]),
+    // Format spoofing (PNG bytes claiming image/jpeg) is rejected as unreadable.
+    expect(await fitVisual({ mime: "image/jpeg", bytes: await solidPng(8, 8) })).toEqual({
+      ok: false,
+      reason: VISUAL_UNREADABLE,
     });
-    expect(gif.ok && gif.width).toBe(8);
+
+    // Injecting a custom ImageProcessorPort overrides sharp cleanly.
+    const customProcessor: ImageProcessorPort = {
+      async fit(req) {
+        expect(req.mime).toBe("image/png");
+        return { ok: false, reason: VISUAL_TOO_LARGE };
+      },
+    };
+    expect(await fitVisual({ mime: "image/png", bytes: await solidPng(4, 4) }, customProcessor)).toEqual({
+      ok: false,
+      reason: VISUAL_TOO_LARGE,
+    });
+  });
+
+  it("preserves real image MIME in BlobBackedVisualStore.write", async () => {
+    const bucket = new MemoryBlobBucket();
+    const blobs = new BlobStore(bucket);
+    const visuals = new BlobBackedVisualStore({ blobs });
+    const pngBytes = await solidPng(4, 4);
+    visuals.write("sess-mime", "pic-png", pngBytes, "image/png");
+    const listed = bucket.listSync().keys;
+    expect(listed).toHaveLength(1);
+    const body = blobs.readSync(listed[0]!.slice("sha256/".length));
+    expect(body?.mime).toBe("image/png");
   });
 
   it("uses exact model metadata rather than model names", () => {
@@ -124,13 +204,14 @@ describe("visual store", () => {
 
   it("stores bytes beside the session and rejects a path id", () => {
     const root = tempRoot();
+    const visuals = new FsVisualStore(root);
     const payload = Uint8Array.from([9, 8, 7]);
-    writeVisual("sess-1", "pic-1", payload);
-    expect([...(readVisual("sess-1", "pic-1") ?? [])]).toEqual([9, 8, 7]);
+    visuals.write("sess-1", "pic-1", payload);
+    expect([...(visuals.read("sess-1", "pic-1") ?? [])]).toEqual([9, 8, 7]);
     expect(statSync(join(root, "visuals", "sess-1", "pic-1")).mode & 0o777).toBe(0o600);
-    expect(() => writeVisual("../etc", "passwd", payload)).toThrow(/rejected/);
-    expect(readVisual("../etc", "passwd")).toBeNull();
-    expect(readVisual("sess-1", "missing")).toBeNull();
+    expect(() => visuals.write("../etc", "passwd", payload)).toThrow(/rejected/);
+    expect(visuals.read("../etc", "passwd")).toBeNull();
+    expect(visuals.read("sess-1", "missing")).toBeNull();
     expect([...(decodeVisualBytes(Buffer.from("hi").toString("base64")) ?? [])]).toEqual([104, 105]);
     expect(decodeVisualBytes("not base64!!!!")).toBeNull();
     expect(decodeVisualBytes("data:image/png;base64,aaaa")).toBeNull();

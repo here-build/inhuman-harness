@@ -14,8 +14,8 @@ import {
 } from "@inhuman.tools/harness-model";
 import { observable, runInAction } from "mobx";
 
-import { type AgentBehavior, type Opened, Refusal, type ToolOutcome } from "@/extensions";
-import { bounded, DEFAULT_PLUGIN_HOOK_TIMEOUT_MS } from "@/extensions/hook-deadline";
+import { bounded, DEFAULT_PLUGIN_HOOK_TIMEOUT_MS } from "#harness/extensions/hook-deadline.js";
+import { type AgentBehavior, type Opened, Refusal, type ToolOutcome } from "#harness/extensions/index.js";
 
 import { unenteredOutcome, type GuardedCall } from "./tool-behavior.js";
 

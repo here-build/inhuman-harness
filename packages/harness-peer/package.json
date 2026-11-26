@@ -1,7 +1,7 @@
 {
   "name": "@inhuman.tools/harness-peer",
   "version": "0.4.1",
-  "description": "Browser- and React-Native-safe dial onto the harness daemon: SQLite reactive shape lanes, structured presence, and the JSON-RPC port. No node:, no ws.",
+  "description": "Browser- and React-Native-safe dial onto the harness daemon: Electric LiveShape lanes, structured presence, and HTTP blob asset loading. No node:, no ws.",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

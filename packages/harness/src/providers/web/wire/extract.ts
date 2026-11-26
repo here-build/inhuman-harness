@@ -14,7 +14,7 @@ import {
 } from "./adapters.js";
 import { isRetryableFailure, isRateLimitish, getJson, mcpToolCall, postJson, SearchHttpError } from "./http.js";
 import { asRecord, parseJsonUnknown } from "./json.js";
-import { publicHttpUrl } from "./ssrf.js";
+import { currentEgressPolicy, publicHttpUrl } from "./ssrf.js";
 import type { KeylessVendor } from "./types.js";
 
 const KEENABLE_TITLE = "harness";
@@ -36,6 +36,7 @@ export type ExtractErr = {
   readonly error: string;
   readonly throttled: boolean;
   readonly retryable?: boolean;
+  readonly status?: number;
   readonly vendor: KeylessVendor | "keyless";
 };
 
@@ -58,6 +59,7 @@ function fail(vendor: KeylessVendor, error: unknown): ExtractErr {
     error: message,
     throttled,
     retryable: isRetryableFailure(error),
+    ...(error instanceof SearchHttpError && error.status !== undefined ? { status: error.status } : {}),
     vendor,
   };
 }
@@ -91,7 +93,7 @@ function pageOf(
   const cut = bound(trimmed, limit);
   if (sourceUrl !== "") {
     try {
-      publicHttpUrl(sourceUrl);
+      publicHttpUrl(sourceUrl, { allowlist: currentEgressPolicy()?.allowlist });
     } catch {
       return {
         ok: false,
@@ -181,7 +183,7 @@ function parseMcpPage(text: string): {
 }
 
 export async function extractExa(req: ExtractRequest): Promise<ExtractOutcome> {
-  const href = publicHttpUrl(req.url).href;
+  const href = publicHttpUrl(req.url, { allowlist: currentEgressPolicy()?.allowlist }).href;
   try {
     if (req.apiKey !== undefined && req.apiKey !== "") {
       const { text } = await postJson({
@@ -208,7 +210,7 @@ export async function extractExa(req: ExtractRequest): Promise<ExtractOutcome> {
 }
 
 export async function extractParallel(req: ExtractRequest): Promise<ExtractOutcome> {
-  const href = publicHttpUrl(req.url).href;
+  const href = publicHttpUrl(req.url, { allowlist: currentEgressPolicy()?.allowlist }).href;
   try {
     if (req.apiKey !== undefined && req.apiKey !== "") {
       const { text } = await postJson({
@@ -239,8 +241,12 @@ export async function extractParallel(req: ExtractRequest): Promise<ExtractOutco
 }
 
 export async function extractFirecrawl(req: ExtractRequest): Promise<ExtractOutcome> {
-  const href = publicHttpUrl(req.url).href;
+  const allowlist = currentEgressPolicy()?.allowlist;
+  const href = publicHttpUrl(req.url, { allowlist }).href;
   const base = (req.apiUrl ?? FIRECRAWL_CLOUD_URL).replace(/\/$/, "");
+  if (currentEgressPolicy()?.blockPrivateNetwork === true) {
+    publicHttpUrl(base, { allowlist });
+  }
   try {
     const { text } = await postJson({
       url: `${base}/v2/scrape`,
@@ -257,7 +263,7 @@ export async function extractFirecrawl(req: ExtractRequest): Promise<ExtractOutc
 }
 
 export async function extractKeenable(req: ExtractRequest): Promise<ExtractOutcome> {
-  const href = publicHttpUrl(req.url).href;
+  const href = publicHttpUrl(req.url, { allowlist: currentEgressPolicy()?.allowlist }).href;
   const keyed = req.apiKey !== undefined && req.apiKey !== "";
   const path = keyed ? "/v1/fetch" : "/v1/fetch/public";
   try {
@@ -278,7 +284,7 @@ export async function extractKeenable(req: ExtractRequest): Promise<ExtractOutco
 }
 
 export async function extractTavily(req: ExtractRequest): Promise<ExtractOutcome> {
-  const href = publicHttpUrl(req.url).href;
+  const href = publicHttpUrl(req.url, { allowlist: currentEgressPolicy()?.allowlist }).href;
   try {
     const { text } = await postJson({
       url: `${TAVILY_API_URL}/extract`,

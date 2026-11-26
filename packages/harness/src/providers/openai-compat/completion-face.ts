@@ -6,7 +6,7 @@
  * tools stay as snapshotted. Session and Scheme runtimes stay out of this
  * package.
  */
-import { catalogOf, type KernelToolCatalog } from "@/tool-catalog";
+import { catalogOf, type KernelToolCatalog } from "#harness/tool-catalog/index.js";
 
 export type LiveToolDescription = (toolName: string, catalog: KernelToolCatalog) => string | undefined;
 

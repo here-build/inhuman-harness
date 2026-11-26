@@ -24,7 +24,7 @@ import { mkdtemp } from "fs-extra";
 import { when } from "mobx";
 import { describe, expect, it, onTestFinished } from "vitest";
 
-import { historyBehind } from "@/context";
+import { historyBehind } from "#harness/context/index.js";
 
 import {
   useKeepFirstCompact,
@@ -68,8 +68,7 @@ async function openSession(): Promise<SessionDaemon> {
     project[Symbol.dispose]();
     kernel[Symbol.dispose]();
   });
-  await session.handleRequest("kv/set", { key: "connection", value: scriptedConnectionId() });
-  await session.handleRequest("kv/set", { key: "model", value: "grok-4.6" });
+  await session.patchSettings({ connectionId: scriptedConnectionId(), model: "grok-4.6" });
   return session;
 }
 
@@ -263,7 +262,7 @@ describe("context_need loop", () => {
       reducerExited: true,
     });
     session.root.head = tail;
-    const minted = await session.handleRequest("compact", { focus: "user-focus" });
+    const minted = await session.compact({ focus: "user-focus" });
     const head = session.root.head;
     if (!(head instanceof SessionTurn)) throw new TypeError("expected minted turn");
     const inheritLive = head.contextNeed;
@@ -300,7 +299,7 @@ describe("context_need loop", () => {
         liveDial: undefined,
       },
       slash: {
-        minted: { ok: true, compacted: false },
+        minted: { accepted: true },
         same: false,
         reason: "user",
         reload: true,

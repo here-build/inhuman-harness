@@ -23,11 +23,11 @@ describe("web search/extract connections", () => {
           results: [{ title: "E", url: "https://e.test", highlights: ["keyed", key] }],
         });
       }
-      // Independent of process ringCursor: every free-tier host but Firecrawl
-      // 429s, so the walk always lands on Firecrawl.
-      if (url.includes("api.firecrawl.dev")) {
+      // Independent of process ringCursor: every free-tier host but Keenable
+      // 429s, so the walk always lands on Keenable.
+      if (url.includes("api.keenable.ai")) {
         return Response.json({
-          data: [{ title: "F", url: "https://f.test", description: "ok" }],
+          results: [{ title: "K", url: "https://k.test", snippet: "ok" }],
         });
       }
       return new Response("rate limit", { status: 429 });
@@ -44,8 +44,8 @@ describe("web search/extract connections", () => {
     expect(keylessHit).toEqual({
       ok: true,
       value: {
-        results: [{ title: "F", url: "https://f.test", snippet: "ok" }],
-        provider: "firecrawl",
+        results: [{ title: "K", url: "https://k.test", snippet: "ok" }],
+        provider: "keenable",
       },
     });
     expect(keyed).toEqual({
@@ -55,7 +55,7 @@ describe("web search/extract connections", () => {
         provider: "exa",
       },
     });
-    expect(seen.some((url) => url.includes("api.firecrawl.dev"))).toBe(true);
+    expect(seen.some((url) => url.includes("api.keenable.ai"))).toBe(true);
     expect(seen.some((url) => url.includes("api.exa.ai/search"))).toBe(true);
   });
 
@@ -73,17 +73,17 @@ describe("web search/extract connections", () => {
   });
 
   it("Firecrawl adopt keeps key-or-url and existing labels", async () => {
-    const adopted = await FirecrawlWebSearchConnection.adopt({}, async (_kind, body) => {
-      if (body.includes("API key")) return { input: "" };
-      if (body.includes("API URL")) return { input: "https://fc.example" };
-      return {};
+    const adopted = await FirecrawlWebSearchConnection.adopt({}, async (step) => {
+      if (step.kind === "input" && step.title.includes("API key")) return { kind: "text", input: "" };
+      if (step.kind === "input" && step.title.includes("API URL")) return { kind: "text", input: "https://fc.example" };
+      return { kind: "text", input: "" };
     });
     expect(adopted).toEqual({
       name: "firecrawl",
       settings: { apiUrl: "https://fc.example" },
       secrets: {},
     });
-    await expect(FirecrawlWebSearchConnection.adopt({}, async () => ({ input: "" }))).rejects.toThrow(
+    await expect(FirecrawlWebSearchConnection.adopt({}, async () => ({ kind: "text", input: "" }))).rejects.toThrow(
       /API key or API URL is required/,
     );
   });

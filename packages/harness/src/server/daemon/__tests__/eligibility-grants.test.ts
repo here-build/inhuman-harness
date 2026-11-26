@@ -17,7 +17,7 @@ import {
 import { when } from "mobx";
 import { describe, expect, it, onTestFinished } from "vitest";
 
-import { collectDelegatedGrants } from "@/runtime";
+import { collectDelegatedGrants } from "#harness/runtime/index.js";
 
 import { KernelDaemon } from "../kernel/KernelDaemon.js";
 import { ProjectDaemon } from "../project/ProjectDaemon.js";

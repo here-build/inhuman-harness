@@ -135,7 +135,7 @@ describe("matching and stored acks", () => {
       call,
     );
     expect([activeAcks([plain!, scoped!], "yolo").length, activeAcks([plain!, scoped!], "manual").length]).toEqual([
-      1, 2,
+      0, 2,
     ]);
   });
 

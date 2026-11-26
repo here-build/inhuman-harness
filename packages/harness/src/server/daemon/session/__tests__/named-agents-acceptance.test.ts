@@ -30,9 +30,9 @@ import { forceStopLoop, namedWorkerIds } from "@inhuman.tools/turn/agent-calls";
 import { when } from "mobx";
 import { describe, expect, it, onTestFinished } from "vitest";
 
-import { recoverSessionJobs } from "@/runtime";
-import { catalogRecipe } from "@/tool-catalog";
-import { ToolCallHandler } from "@/tool-runtime";
+import { recoverSessionJobs } from "#harness/runtime/index.js";
+import { catalogRecipe } from "#harness/tool-catalog/index.js";
+import { ToolCallHandler } from "#harness/tool-runtime/index.js";
 
 import { KernelDaemon } from "../../kernel/KernelDaemon.js";
 import { ProjectDaemon } from "../../project/ProjectDaemon.js";
@@ -463,7 +463,7 @@ describe("named-agents §12 fixture", { timeout: 40_000 }, () => {
       { timeout: TIMEOUT },
     );
     const askWorker = project.sessions[ask.workerSessionId]!;
-    await session.handleRequest("turn/cancel", { turnId: askTurn.uuid });
+    await session.cancelTurn(askTurn.uuid);
     await when(() => ask.completed && askWorker.root.agentCallbacks[ask.uuid] == null, {
       timeout: TIMEOUT,
     });

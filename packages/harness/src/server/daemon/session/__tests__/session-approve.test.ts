@@ -18,10 +18,11 @@ import { mkdir, mkdtemp, readFile, remove, writeFile, writeJson } from "fs-extra
 import { runInAction, when } from "mobx";
 import { describe, expect, it, onTestFinished } from "vitest";
 
-import { license } from "@/policy-processor/license";
-import { scopes } from "@/policy-processor/scope";
-import { distPolicySource, loadPolicySource } from "@/tool-runtime";
+import { license } from "#harness/policy-processor/license.js";
+import { scopes } from "#harness/policy-processor/scope.js";
+import { distPolicySource, loadPolicySource } from "#harness/tool-runtime/index.js";
 
+import { localRuntimePlugins } from "../../../__tests__/helpers/local-plugins.js";
 import { KernelDaemon } from "../../kernel/KernelDaemon.js";
 import { ProjectDaemon } from "../../project/ProjectDaemon.js";
 import type { SessionDaemon } from "../SessionDaemon.js";
@@ -81,7 +82,7 @@ async function openLive(): Promise<{ kernel: KernelDaemon; session: SessionDaemo
   const system = await mkdtemp(join(tmpdir(), "harness-approve-k-"));
   const workspace = await mkdtemp(join(tmpdir(), "harness-approve-p-"));
   await writeJson(join(system, "config.json"), { connections: {} });
-  const kernel = new KernelDaemon(system);
+  const kernel = new KernelDaemon({ root: system, runtimePlugins: localRuntimePlugins() });
   await kernel.ready;
   const project = new ProjectDaemon(kernel, workspace);
   await project.ready;

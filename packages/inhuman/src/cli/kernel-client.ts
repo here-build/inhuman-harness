@@ -1,12 +1,19 @@
 /**
  * Transport lives in the sdk; spawning the daemon stays here.
  */
-import { ensure } from "@inhuman.tools/harness";
 import { step } from "@inhuman.tools/harness-diagnostics";
-import { Client, type KernelRpc } from "@inhuman.tools/harness-sdk";
+import { Client, type KernelHandle, type KernelRpc } from "@inhuman.tools/harness-sdk";
+
+import { ensureClient } from "./ensure-client.js";
 
 export async function openKernelRpc(kernelPath: string): Promise<KernelRpc> {
-  await ensure(kernelPath);
+  await ensureClient(kernelPath);
   step(`kernel rpc ${kernelPath}`);
+  return Client.rpc(kernelPath);
+}
+
+export async function openKernelHandle(kernelPath: string): Promise<KernelHandle> {
+  await ensureClient(kernelPath);
+  step(`kernel handle ${kernelPath}`);
   return Client.kernel(kernelPath);
 }

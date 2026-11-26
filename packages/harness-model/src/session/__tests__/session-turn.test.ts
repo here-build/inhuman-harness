@@ -344,3 +344,52 @@ describe("tail walks", () => {
     }).toEqual({ mode: "manual", need: null, metadata: null, tools: "turnTail cycle" });
   });
 });
+
+describe("ReACTChunk safe JSON decoding (#17)", () => {
+  it("falls back cleanly when persisted decisionJson, intentJson, or notesJson are corrupt", () => {
+    const doc = SessionDocument.create("react-corrupt", "/tmp/react-corrupt");
+    try {
+      const chunk = new ReACTChunk();
+      chunk.contextNotes = [{ id: "n1", text: "note", mode: "ambient" }];
+      chunk.intentAssessment = { verdict: "continue", status: "judged", detail: "keep going" };
+      chunk.decision = {
+        kind: "advance",
+        reason: "triggered",
+        causes: [{ kind: "input", sources: ["user"] }],
+        assessments: [{ cause: { kind: "input", sources: ["user"] }, disposition: "eligible" }],
+        detail: "",
+        intent: { verdict: "continue", status: "judged", detail: "keep going" },
+        nextRoundId: null,
+      };
+      doc.root.head = new SessionTurn({
+        turnTail: new SessionSystemPrompt(),
+        doneWork: [chunk],
+        queue: [],
+      });
+      const rows = doc.toNodeRows().map((row) => {
+        if (row.uuid !== chunk.uuid) return row;
+        return {
+          ...row,
+          state: {
+            ...row.state,
+            decisionJson: "{corrupt",
+            intentJson: JSON.stringify({ verdict: 123, status: "bad" }),
+            notesJson: JSON.stringify([{ wrong: true }]),
+          },
+        };
+      });
+      const restored = SessionDocument.fromNodeRows(rows, { rootId: doc.root.uuid, sessionId: "react-corrupt" });
+      try {
+        const loaded = restored.root.head?.doneWork.find((cell) => cell instanceof ReACTChunk);
+        expect(loaded).toBeInstanceOf(ReACTChunk);
+        expect(loaded?.decision).toBeNull();
+        expect(loaded?.intentAssessment).toBeNull();
+        expect(loaded?.contextNotes).toEqual([]);
+      } finally {
+        restored.destroy();
+      }
+    } finally {
+      doc.destroy();
+    }
+  });
+});

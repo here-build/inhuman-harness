@@ -5,7 +5,7 @@
  */
 import { asUserPrompt, type UserPrompt } from "@inhuman.tools/harness-commons";
 
-export { AGENT_COMMS_ENTRIES, NAMED_AGENTS_PLUGIN_NAME } from "@/builtin-tools";
+export { AGENT_COMMS_ENTRIES, NAMED_AGENTS_PLUGIN_NAME } from "#harness/builtin-tools/index.js";
 
 export function renderBotCallWorkerPrompt(capability: string, prepared: unknown, requestId: string): UserPrompt {
   const body = typeof prepared === "string" ? prepared : prepared === undefined ? "" : JSON.stringify(prepared);

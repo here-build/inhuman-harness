@@ -1,6 +1,6 @@
 /**
  * Session plane is a lens for clients: the daemon is the one writer, and a
- * client changes session state through RPC (`door-writes.test.ts`).
+ * client changes session state through HTTP oRPC v2 (`door-writes.test.ts`).
  */
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -44,12 +44,18 @@ describe("session plane writes", () => {
       await when(() => client.sessionRoot.head?.approvalHead != null, { timeout: SYNC_MS });
       const replica = client.sessionRoot.head!.approvalHead!;
       replica.humanApprove = true;
-      // Same socket, so a refused request is a barrier behind the replica UPDATE.
-      const barrier = await client.request("ask/answer", { sessionId: "nobody", jobId: leaf.uuid, allow: true });
+
+      // Client replica edits do not replicate back to the daemon; RPC on an unrelated id is a no-op barrier.
+      const barrier = await client.decideApproval({ approvalId: "nonexistent-approval", decision: "allow" });
       expect({ barrier, approve: leaf.humanApprove }).toEqual({
-        barrier: { ok: false, reason: "not-pending" },
+        barrier: { settled: false, reason: "not-pending" },
         approve: null,
       });
+
+      await expect(
+        client.decideApproval({ sessionId: "nobody", approvalId: leaf.uuid, decision: "allow" }),
+      ).rejects.toMatchObject({ code: "NOT_FOUND" });
+      expect(leaf.humanApprove).toBeNull();
     } finally {
       rmSync(kernel, { recursive: true, force: true });
       rmSync(workspace, { recursive: true, force: true });

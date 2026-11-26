@@ -1,16 +1,20 @@
 /**
- * needsAcknowledgement over the daemon: ack/pending, ack/answer, ack/list|add|revoke. Acks travel over
- * RPC; the job carries only the daemon-stamped `ackState`.
+ * needsAcknowledgement over HTTP oRPC v2 + Electric lanes: pending_approvals,
+ * runtime.approvals.decide, control.grants.{create,revoke}, runtime.policy.explain,
+ * and Electric grants lane.
  */
 import { mkdtemp, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { prompt } from "@inhuman.tools/harness-commons";
+import type { PendingApprovalRow, StoredGrantRow } from "@inhuman.tools/harness-contract/schema";
 import { SessionSystemPrompt, SessionTurn, SystemToolJob } from "@inhuman.tools/harness-model";
-import { when } from "mobx";
+import { createLocalShapeTransport, LiveShape } from "@inhuman.tools/scope-plane";
+import { runInAction, when } from "mobx";
 import { describe, expect, it, onTestFinished } from "vitest";
 
+import { createKernelTestClients, isRpcContractError } from "./rpc-test-helper.js";
 import { KernelDaemon } from "../daemon/kernel/KernelDaemon.js";
 import { ProjectDaemon } from "../daemon/project/ProjectDaemon.js";
 import type { SessionDaemon } from "../daemon/session/SessionDaemon.js";
@@ -27,36 +31,62 @@ async function open(flags: unknown[]) {
   const project = new ProjectDaemon(kernel, path);
   await project.ready;
   const session = await project.session("s1");
+  const clients = createKernelTestClients(kernel);
+  const transport = createLocalShapeTransport(kernel.laneHub);
+  const keepAlive = { onDelta: () => undefined };
+  const pendingShape = new LiveShape<string, PendingApprovalRow>(
+    "pending_approvals",
+    { sessionId: "s1" },
+    "approvalId",
+    undefined,
+    transport,
+    keepAlive,
+  );
+  const grantsShape = new LiveShape<string, StoredGrantRow>(
+    "grants",
+    { kind: "grant" },
+    "id",
+    undefined,
+    transport,
+    keepAlive,
+  );
+  const acksShape = new LiveShape<string, StoredGrantRow>(
+    "grants",
+    { kind: "ack" },
+    "id",
+    undefined,
+    transport,
+    keepAlive,
+  );
+  await Promise.all([pendingShape.ready(), grantsShape.ready(), acksShape.ready()]);
   onTestFinished(() => {
+    pendingShape.dispose();
+    grantsShape.dispose();
+    acksShape.dispose();
+    clients.dispose();
     session[Symbol.dispose]();
     project[Symbol.dispose]();
     kernel[Symbol.dispose]();
   });
   await when(() => session.root.authorizationUserJson !== "", { timeout: TIMEOUT });
-  return { session, kernel };
+  return { session, project, kernel, clients, pendingShape, grantsShape, acksShape };
 }
 
 let n = 0;
 function call(session: SessionDaemon, command: string): SystemToolJob {
   n += 1;
   const job = new SystemToolJob({ toolCallId: `c${n}`, name: "shell", argsJson: JSON.stringify({ command }) });
-  session.root.head = new SessionTurn({ turnTail: new SessionSystemPrompt(), prompt: prompt.user`go`, queue: [job] });
+  runInAction(() => {
+    session.root.head = new SessionTurn({ turnTail: new SessionSystemPrompt(), prompt: prompt.user`go`, queue: [job] });
+  });
   return job;
 }
 
 const STATUS = { match: { command: ["git", "status"] }, why: "status is audited" };
-const answer = (session: SessionDaemon, job: SystemToolJob, extra: Record<string, unknown> = {}) =>
-  session.handleRequest("ack/answer", {
-    sessionId: "s1",
-    jobId: job.uuid,
-    ackId: job.uuid,
-    accept: true,
-    ...extra,
-  });
 
 describe("ack over RPC", () => {
-  it("an allowed call waits; ack/pending describes it; ack/answer lets it run", async () => {
-    const { session } = await open([STATUS]);
+  it("an allowed call waits; pending_approvals lane describes it; approvals.decide lets it run", async () => {
+    const { session, kernel, clients, pendingShape } = await open([STATUS]);
     const job = call(session, "git status");
     await when(() => job.policyResult !== null, { timeout: TIMEOUT });
     expect([job.policyResult, job.ackState, job.licenseDecision, job.needsHuman]).toEqual([
@@ -65,87 +95,104 @@ describe("ack over RPC", () => {
       null,
       true,
     ]);
-    const pending = (await session.handleRequest("ack/pending", {})) as {
-      acks: Array<{
-        ackId: string;
-        jobId: string;
-        summary: string;
-        detail: string;
-        flags: unknown[];
-        verdict: unknown;
-        storeOptions: Array<{ scope: string; defaultTtlMs: number | null }>;
-      }>;
-    };
-    expect(pending.acks).toHaveLength(1);
-    const [request] = pending.acks;
-    expect(request).toMatchObject({
-      ackId: job.uuid,
-      jobId: job.uuid,
-      summary: 'shell · "git status"',
-      flags: [{ label: "`git status`", why: "status is audited", layer: "user" }],
-      verdict: { tier: "allow", licensedBy: "floor" },
-    });
-    expect(request!.detail).toBe('{"command":"git status"}');
-    expect(request!.storeOptions.map((option) => [option.scope, option.defaultTtlMs])).toEqual(
-      expect.arrayContaining([
-        ["session", null],
-        ["project", 7 * 86_400_000],
-        ["global", 7 * 86_400_000],
-      ]),
-    );
-    expect(request!.storeOptions.some((option) => option.scope === "bot")).toBe(false);
 
-    await expect(answer(session, job)).resolves.toEqual({ ok: true });
+    await kernel.flushSession(session.doc);
+    await when(() => pendingShape.rows.size === 1, { timeout: TIMEOUT });
+    const [request] = pendingShape.list;
+    expect(request).toMatchObject({
+      approvalId: job.uuid,
+      sessionId: "s1",
+      kind: "ack",
+      tool: "shell",
+      object: "confirm shell command?",
+      summary: "confirm shell command?",
+      detail: '{"command":"git status"}',
+    });
+    expect(JSON.parse(request!.flagsJson)).toEqual([
+      { label: "`git status`", why: "status is audited", layer: "user" },
+    ]);
+    expect(JSON.parse(request!.verdictJson)).toMatchObject({ tier: "allow", licensedBy: "floor" });
+    expect(JSON.parse(request!.ackOptionsJson)).toEqual([
+      {
+        subject: { kind: "command", argv0: "git", spine: ["status"], args: [] },
+        label: expect.any(String),
+      },
+    ]);
+
+    await expect(
+      clients.runtime.approvals.decide({ sessionId: "s1", approvalId: job.uuid, decision: "allow" }),
+    ).resolves.toEqual({ settled: true });
     expect([job.ackState, job.humanApprove, job.licenseDecision]).toEqual(["satisfied", null, true]);
-    await expect(session.handleRequest("ack/pending", {})).resolves.toEqual({ acks: [] });
+    await when(() => pendingShape.rows.size === 0, { timeout: TIMEOUT });
   });
 
-  it("remembering at project scope stores a seven-day ack that covers the next call; ack/revoke asks again", async () => {
-    const { session, kernel } = await open([STATUS]);
+  it("remembering at project scope stores a seven-day ack that covers the next call; grants.revoke asks again", async () => {
+    const { session, kernel, clients, grantsShape, acksShape } = await open([STATUS]);
     const first = call(session, "git status");
     await when(() => first.ackState === "pending", { timeout: TIMEOUT });
     const subject = first.ackOptions[0]!.subject;
     const before = Date.now();
-    const result = (await answer(session, first, { store: { scope: "project", subject } })) as {
-      ok: true;
-      ack: { id: string; kind: string; scope: string; scopeKey: string; expiresAtMs: number };
-    };
-    expect(result.ack).toMatchObject({ kind: "ack", scope: "project", scopeKey: session.root.path });
-    expect(result.ack.expiresAtMs).toBeGreaterThanOrEqual(before + 7 * 86_400_000);
-    // grant/list shows grants, ack/list shows acks: the same store, told apart by kind
+    const result = await clients.runtime.approvals.decide({
+      sessionId: "s1",
+      approvalId: first.uuid,
+      decision: "allow",
+      ackGrant: { scope: "project", subject },
+    });
+    expect(result).toMatchObject({
+      settled: true,
+      ackId: expect.any(String),
+      ack: { kind: "ack", scope: "project", scopeKey: session.root.path },
+    });
+    expect(result.ack!.expiresAtMs).toBeGreaterThanOrEqual(before + 7 * 86_400_000);
+    // grants lane filtered by kind="grant" shows grants, kind="ack" shows acks
     expect(kernel.persistentGrants()).toHaveLength(1);
-    await expect(session.handleRequest("grant/list", {})).resolves.toEqual({ rows: [] });
-    const listed = (await session.handleRequest("ack/list", {})) as { rows: Array<{ id: string }> };
-    expect(listed.rows.map((row) => row.id)).toEqual([result.ack.id]);
+    await when(() => acksShape.rows.size === 1, { timeout: TIMEOUT });
+    expect(grantsShape.rows.size).toBe(0);
+    expect(acksShape.list.map((row) => row.id)).toEqual([result.ack!.id]);
 
     const second = call(session, "git status");
     await when(() => second.policyResult !== null, { timeout: TIMEOUT });
-    expect([second.ackState, second.ackedBy, second.licenseDecision]).toEqual(["satisfied", result.ack.id, true]);
+    expect([second.ackState, second.ackedBy, second.licenseDecision]).toEqual(["satisfied", result.ack!.id, true]);
 
-    await expect(session.handleRequest("ack/revoke", { id: result.ack.id })).resolves.toEqual({ ok: true });
+    await expect(clients.control.grants.revoke({ grantId: result.ack!.id })).resolves.toEqual({ revoked: true });
+    await when(() => acksShape.rows.size === 0, { timeout: TIMEOUT });
+
     const third = call(session, "git status");
     await when(() => third.policyResult !== null, { timeout: TIMEOUT });
     expect([third.ackState, third.licenseDecision]).toEqual(["pending", null]);
   });
 
   it("a session-scope ack ends with the session and is not shared", async () => {
-    const { session } = await open([STATUS]);
+    const { session, clients, acksShape } = await open([STATUS]);
     const first = call(session, "git status");
     await when(() => first.ackState === "pending", { timeout: TIMEOUT });
-    const result = (await answer(session, first, {
-      store: { scope: "session", subject: first.ackOptions[0]!.subject },
-    })) as { ack: { expiresAtMs: number | null; scopeKey: string } };
+    const result = await clients.runtime.approvals.decide({
+      sessionId: "s1",
+      approvalId: first.uuid,
+      decision: "allow",
+      ackGrant: { scope: "session", subject: first.ackOptions[0]!.subject },
+    });
     expect(result.ack).toMatchObject({ expiresAtMs: null, scopeKey: "s1" });
+    await when(() => acksShape.has(result.ack!.id), { timeout: TIMEOUT });
+    expect(acksShape.get(result.ack!.id)).toMatchObject({ scope: "session", sessionId: "s1", kind: "ack" });
+
     const next = call(session, "git status");
     await when(() => next.policyResult !== null, { timeout: TIMEOUT });
     expect(next.ackState).toBe("satisfied");
   });
 
   it("a refusal is a human denial: the call is denied with no policy code, the comment is kept", async () => {
-    const { session } = await open([STATUS]);
+    const { session, clients } = await open([STATUS]);
     const job = call(session, "git status");
     await when(() => job.ackState === "pending", { timeout: TIMEOUT });
-    await expect(answer(session, job, { accept: false, comment: "not now" })).resolves.toEqual({ ok: true });
+    await expect(
+      clients.runtime.approvals.decide({
+        sessionId: "s1",
+        approvalId: job.uuid,
+        decision: "deny",
+        comment: "not now",
+      }),
+    ).resolves.toEqual({ settled: true });
     expect([job.ackState, job.humanApprove, job.licenseDetail, job.approvalComment]).toEqual([
       "refused",
       false,
@@ -155,103 +202,138 @@ describe("ack over RPC", () => {
   });
 
   it("refuses what it should: unknown job, already answered, a subject it did not offer, an unavailable scope", async () => {
-    const { session } = await open([STATUS]);
+    const { session, project, clients } = await open([STATUS]);
+    const other = await project.session("other");
+    onTestFinished(() => other[Symbol.dispose]());
     const job = call(session, "git status");
     await when(() => job.ackState === "pending", { timeout: TIMEOUT });
     await expect(
-      session.handleRequest("ack/answer", { sessionId: "s1", jobId: "nope", ackId: "nope", accept: true }),
-    ).resolves.toEqual({ ok: false, reason: "not-pending" });
+      clients.runtime.approvals.decide({ sessionId: "s1", approvalId: "nope", decision: "allow" }),
+    ).resolves.toEqual({ settled: false, reason: "not-pending" });
     await expect(
-      session.handleRequest("ack/answer", { sessionId: "other", jobId: job.uuid, ackId: job.uuid, accept: true }),
-    ).resolves.toEqual({ ok: false, reason: "not-pending" });
+      clients.runtime.approvals.decide({ sessionId: "other", approvalId: job.uuid, decision: "allow" }),
+    ).resolves.toEqual({ settled: false, reason: "not-pending" });
+    const missingSessionErr = await clients.runtime.approvals
+      .decide({ sessionId: "does-not-exist", approvalId: job.uuid, decision: "allow" })
+      .catch((error: unknown) => error);
+    expect(isRpcContractError(missingSessionErr)).toBe(true);
+    expect(missingSessionErr).toMatchObject({ code: "NOT_FOUND" });
+
     await expect(
-      answer(session, job, {
-        store: { scope: "global", subject: { kind: "command", argv0: "git", spine: [], args: [] } },
+      clients.runtime.approvals.decide({
+        sessionId: "s1",
+        approvalId: job.uuid,
+        decision: "allow",
+        ackGrant: { scope: "global", subject: { kind: "command", argv0: "git", spine: [], args: [] } },
       }),
-    ).resolves.toEqual({ ok: false, reason: "subject-not-offered" });
+    ).resolves.toEqual({ settled: false, reason: "subject-not-offered" });
     // a class ack is not on offer for a command flag
     await expect(
-      answer(session, job, { store: { scope: "global", subject: { kind: "class", class: "publish" } } }),
-    ).resolves.toEqual({ ok: false, reason: "subject-not-offered" });
+      clients.runtime.approvals.decide({
+        sessionId: "s1",
+        approvalId: job.uuid,
+        decision: "allow",
+        ackGrant: { scope: "global", subject: { kind: "class", class: "publish" } },
+      }),
+    ).resolves.toEqual({ settled: false, reason: "subject-not-offered" });
     // this session is not a bot
     await expect(
-      answer(session, job, { store: { scope: "bot", subject: job.ackOptions[0]!.subject } }),
-    ).resolves.toEqual({ ok: false, reason: "scope-unavailable" });
+      clients.runtime.approvals.decide({
+        sessionId: "s1",
+        approvalId: job.uuid,
+        decision: "allow",
+        ackGrant: { scope: "bot", subject: job.ackOptions[0]!.subject },
+      }),
+    ).resolves.toEqual({ settled: false, reason: "scope-unavailable" });
     expect(job.ackState).toBe("pending");
-    await expect(answer(session, job)).resolves.toEqual({ ok: true });
-    await expect(answer(session, job)).resolves.toEqual({ ok: false, reason: "not-pending" });
+    await expect(
+      clients.runtime.approvals.decide({ sessionId: "s1", approvalId: job.uuid, decision: "allow" }),
+    ).resolves.toEqual({ settled: true });
+    await expect(
+      clients.runtime.approvals.decide({ sessionId: "s1", approvalId: job.uuid, decision: "allow" }),
+    ).resolves.toEqual({ settled: false, reason: "not-pending" });
   });
 
-  it("a combined ask + ack is one prompt: ask/answer allow settles both, and ackStore remembers the ack", async () => {
-    const { session, kernel } = await open([{ match: { command: ["make", "deploy"] }, why: "deploys are audited" }]);
+  it("a combined ask + ack is one prompt: approvals.decide allow settles both, and ackGrant remembers the ack", async () => {
+    const { session, kernel, clients, pendingShape } = await open([
+      { match: { command: ["make", "deploy"] }, why: "deploys are audited" },
+    ]);
     const job = call(session, "make deploy");
     await when(() => job.policyResult === "ask", { timeout: TIMEOUT });
     expect([job.ackState, job.needsHuman, job.baseLicenseDetail.decision]).toEqual(["pending", true, null]);
-    const pending = (await session.handleRequest("ack/pending", {})) as {
-      acks: Array<{ verdict: { tier: string; licensedBy: string } }>;
-    };
-    expect(pending.acks[0]!.verdict).toMatchObject({ tier: "ask", licensedBy: "pending" });
+    await kernel.flushSession(session.doc);
+    await when(() => pendingShape.rows.size === 1, { timeout: TIMEOUT });
+    const [pending] = pendingShape.list;
+    expect(pending!.kind).toBe("combined");
+    expect(JSON.parse(pending!.verdictJson)).toMatchObject({ tier: "ask", licensedBy: "pending" });
     await expect(
-      session.handleRequest("ask/answer", {
+      clients.runtime.approvals.decide({
         sessionId: "s1",
-        jobId: job.uuid,
-        allow: true,
-        ackStore: { scope: "global", subject: job.ackOptions[0]!.subject },
+        approvalId: job.uuid,
+        decision: "allow",
+        ackGrant: { scope: "global", subject: job.ackOptions[0]!.subject },
       }),
-    ).resolves.toMatchObject({ ok: true });
+    ).resolves.toMatchObject({ settled: true, ackId: expect.any(String) });
     expect([job.humanApprove, job.ackState]).toEqual([true, "satisfied"]);
     expect(kernel.persistentGrants().map((row) => row.kind)).toEqual(["ack"]);
   });
 
-  it("answering the ack of an ask through ack/answer also settles the ask", async () => {
-    const { session } = await open([{ match: { command: ["make", "deploy"] } }]);
+  it("answering a combined prompt without ackGrant settles both the ask and the ack", async () => {
+    const { session, clients } = await open([{ match: { command: ["make", "deploy"] } }]);
     const job = call(session, "make deploy");
     await when(() => job.policyResult === "ask", { timeout: TIMEOUT });
-    await expect(answer(session, job)).resolves.toEqual({ ok: true });
+    await expect(
+      clients.runtime.approvals.decide({ sessionId: "s1", approvalId: job.uuid, decision: "allow" }),
+    ).resolves.toEqual({ settled: true });
     expect([job.humanApprove, job.ackState, job.licenseDecision]).toEqual([true, "satisfied", true]);
   });
 
   it("a block is never listed or answerable, flagged or not", async () => {
-    const { session } = await open([{ match: { command: ["cat"] } }]);
+    const { session, kernel, clients, pendingShape } = await open([{ match: { command: ["cat"] } }]);
     const job = call(session, "cat .env");
     await when(() => job.policyResult === "block", { timeout: TIMEOUT });
     expect([job.ackState, job.licenseDecision]).toEqual(["none", false]);
-    await expect(session.handleRequest("ack/pending", {})).resolves.toEqual({ acks: [] });
-    await expect(answer(session, job)).resolves.toEqual({ ok: false, reason: "not-pending" });
+    await kernel.flushSession(session.doc);
+    expect(pendingShape.rows.size).toBe(0);
+    await expect(
+      clients.runtime.approvals.decide({ sessionId: "s1", approvalId: job.uuid, decision: "allow" }),
+    ).resolves.toEqual({ settled: false, reason: "not-pending" });
   });
 
   it("settings can store an ack (class subjects are for acks only)", async () => {
-    const { session } = await open([]);
+    const { clients, acksShape } = await open([]);
     const subject = { kind: "class", class: "publish" } as const;
-    await expect(session.handleRequest("grant/add", { scope: "global", subject })).resolves.toEqual({
+    await expect(clients.control.grants.create({ scope: "global", subject })).resolves.toEqual({
       ok: false,
       reason: "subject-not-allowed",
     });
-    const added = (await session.handleRequest("ack/add", { scope: "global", subject })) as {
-      ok: true;
-      row: { kind: string; expiresAtMs: number | null; source: string };
-    };
-    expect(added.row).toMatchObject({ kind: "ack", expiresAtMs: null, source: "settings" });
-    await expect(session.handleRequest("ack/list", {})).resolves.toMatchObject({ rows: [{ kind: "ack" }] });
+    const added = await clients.control.grants.create({ kind: "ack", scope: "global", subject });
+    expect(added).toMatchObject({
+      ok: true,
+      row: { kind: "ack", expiresAtMs: null, source: "settings" },
+    });
+    await when(() => acksShape.rows.size === 1, { timeout: TIMEOUT });
+    expect(acksShape.list[0]).toMatchObject({ kind: "ack", scope: "global" });
   });
 
-  it("policy/explain reports the flag and, once acknowledged, the stored ack", async () => {
-    const { session } = await open([STATUS]);
-    const probe = { probe: { kind: "shell", command: "git status" } } as const;
-    await expect(session.handleRequest("policy/explain", probe)).resolves.toMatchObject({
+  it("policy.explain reports the flag and, once acknowledged, the stored ack", async () => {
+    const { clients } = await open([STATUS]);
+    const probe = { kind: "shell", command: "git status" } as const;
+    await expect(clients.runtime.policy.explain({ sessionId: "s1", probe })).resolves.toMatchObject({
       tier: "allow",
       outcome: "prompts-you",
       ack: { flags: [{ label: "`git status`" }], satisfiedBy: null },
     });
-    await expect(session.handleRequest("policy/explain", { ...probe, unattended: true })).resolves.toMatchObject({
+    await expect(clients.runtime.policy.explain({ sessionId: "s1", probe, unattended: true })).resolves.toMatchObject({
       outcome: "denied",
     });
-    await session.handleRequest("ack/add", {
+    await clients.control.grants.create({
+      kind: "ack",
       scope: "session",
       scopeKey: "s1",
       subject: { kind: "command", argv0: "git", spine: ["status"], args: [] },
     });
-    await expect(session.handleRequest("policy/explain", probe)).resolves.toMatchObject({
+    await expect(clients.runtime.policy.explain({ sessionId: "s1", probe })).resolves.toMatchObject({
       outcome: "runs",
       ack: { satisfiedBy: { kind: "ack" } },
     });

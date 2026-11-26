@@ -7,6 +7,7 @@ import { prompt } from "@inhuman.tools/harness-commons";
 import { when } from "mobx";
 import { describe, expect, it, onTestFinished } from "vitest";
 
+import { localRuntimePlugins } from "../../../__tests__/helpers/local-plugins.js";
 import { KernelDaemon } from "../../kernel/KernelDaemon.js";
 import { formatBotMarkdown } from "../parse-bot-markdown.js";
 import { defaultBotsHome } from "../paths.js";
@@ -26,7 +27,7 @@ describe("kernel home bots", () => {
         tools: [],
       }),
     );
-    const kernel = new KernelDaemon(system);
+    const kernel = new KernelDaemon({ root: system, runtimePlugins: localRuntimePlugins() });
     await kernel.ready;
     onTestFinished(() => kernel[Symbol.dispose]());
     expect({

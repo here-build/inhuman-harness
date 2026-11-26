@@ -4,9 +4,10 @@ import { join } from "node:path";
 import { SessionTurn } from "@inhuman.tools/harness-model";
 import { mkdtemp, writeJson } from "fs-extra";
 import { when } from "mobx";
-import { PNG } from "pngjs";
+import sharp from "sharp";
 import { describe, expect, it, onTestFinished } from "vitest";
 
+import { createKernelTestClients } from "../../../__tests__/rpc-test-helper.js";
 import {
   attachScriptedModel,
   installScriptedModel,
@@ -36,9 +37,12 @@ async function openSession(): Promise<{ session: SessionDaemon; kernel: KernelDa
   return { session, kernel };
 }
 
-const visuals = [
-  { mime: "image/png", bytesBase64: PNG.sync.write(new PNG({ width: 1, height: 1 })).toString("base64") },
-];
+const png1x1 = await sharp({
+  create: { width: 1, height: 1, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 1 } },
+})
+  .png()
+  .toBuffer();
+const visuals = [{ mime: "image/png", bytesBase64: png1x1.toString("base64") }];
 
 describe("turn.send image capabilities", () => {
   it.each([
@@ -49,20 +53,32 @@ describe("turn.send image capabilities", () => {
     { model: "GPT-4o", capabilities: { "gpt-4o": { supportsVision: false } } },
   ])("allows $model using only the selected connection and exact model", async ({ model, capabilities }) => {
     const { session, kernel } = await openSession();
-    await session.handleRequest("kv/set", { key: "connection", value: scriptedConnectionId() });
-    await session.handleRequest("kv/set", { key: "model", value: model });
+    const clients = createKernelTestClients(kernel);
+    onTestFinished(() => clients.dispose());
+    await clients.runtime.sessions.patchSettings({
+      sessionId: session.sessionId,
+      connectionId: scriptedConnectionId(),
+      model,
+    });
     kernel.connections[scriptedConnectionId()]!.live = { modelCapabilities: capabilities };
     kernel.connections[scriptedConnectionId("other")]!.live = {
       modelCapabilities: { [model]: { inputModalities: ["text"] } },
     };
     modelOf(session).reply({ text: "seen" });
-    await expect(session.handleRequest("turn", { prompt: "describe", visuals })).resolves.toEqual({ ok: true });
+    await expect(
+      clients.runtime.turns.start({ sessionId: session.sessionId, prompt: "describe", visuals }),
+    ).resolves.toEqual({ turnId: expect.any(String) });
     const turn = session.root.head;
     if (!(turn instanceof SessionTurn)) throw new TypeError("expected a turn");
     await when(() => turn.reducerExited, { timeout: 4_000 });
     expect(turn.visuals.map(({ mime, width, height }) => ({ mime, width, height }))).toEqual([
       { mime: "image/png", width: 1, height: 1 },
     ]);
+    const visualId = turn.visuals[0]!.id;
+    const asset = await clients.fetchAsset(`/assets/sessions/${session.sessionId}/visuals/${visualId}`);
+    expect(asset.status).toBe(200);
+    expect(asset.headers.get("content-type")).toBe("image/png");
+    expect((await asset.arrayBuffer()).byteLength).toBeGreaterThan(0);
   });
 
   it.each([
@@ -78,26 +94,20 @@ describe("turn.send image capabilities", () => {
   ])("rejects explicit text-only or empty model: $model", async (row) => {
     const { model, capabilities } = row;
     const { session, kernel } = await openSession();
-    await session.handleRequest("kv/set", {
-      key: "connection",
-      value: "connection" in row ? row.connection : scriptedConnectionId(),
+    await session.patchSettings({
+      connectionId: "connection" in row ? row.connection : scriptedConnectionId(),
+      model,
     });
-    await session.handleRequest("kv/set", { key: "model", value: model });
     kernel.connections[scriptedConnectionId()]!.live = { modelCapabilities: capabilities };
     kernel.connections[scriptedConnectionId("other")]!.live = {
       modelCapabilities: { [model]: { inputModalities: ["text", "image"] } },
     };
-    await expect(session.handleRequest("turn", { prompt: "describe", visuals })).rejects.toThrow(
-      "this model can't see images",
-    );
+    await expect(session.startTurn({ prompt: "describe", visuals })).rejects.toThrow("this model can't see images");
   });
 
   it("requires a connection before checking model metadata", async () => {
     const { session } = await openSession();
-    await session.handleRequest("kv/set", { key: "connection", value: "" });
-    await session.handleRequest("kv/set", { key: "model", value: "" });
-    await expect(session.handleRequest("turn", { prompt: "describe", visuals })).rejects.toThrow(
-      "connection is required",
-    );
+    await session.patchSettings({ connectionId: "", model: "" });
+    await expect(session.startTurn({ prompt: "describe", visuals })).rejects.toThrow("connection is required");
   });
 });

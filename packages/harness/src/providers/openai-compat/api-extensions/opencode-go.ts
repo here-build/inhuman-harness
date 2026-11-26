@@ -1,4 +1,4 @@
-import invariant from "tiny-invariant";
+import { invariant } from "@inhuman.tools/error-with-invariant";
 import { z } from "zod";
 
 import { getJson, joinUrl, parseWire } from "./http.js";

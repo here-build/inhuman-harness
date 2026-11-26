@@ -1,14 +1,12 @@
 /**
- * Install → use → restart → disable → re-enable, on the behavior surface.
+ * Install -> use -> restart -> disable -> re-enable across the plugin surface.
  *
- * A plugin reaches the kernel as a dependency carrying `plugin.json`. Its
- * non-foreground bots compile into surface recipes (`pluginBotRecipes`).
- * Disabling drops the plugin from `behavior.packages()`, so the recipe leaves
- * the catalog; re-enabling brings it back. The same kernel dirs survive a
- * restart.
- *
- * `plugins[].importPath` is not part of this: the pack loader does not import
- * it, and the exemplar packs do not declare one.
+ * A plugin reaches the kernel as a dependency carrying `plugin.json`. On the
+ * `"local"` contour, `PackPluginCatalogHost` loads declared `plugins[].importPath`
+ * modules into compiled recipes and pack tools, and `.prompt` bots compile into
+ * surface recipes (`pluginBotRecipes`). Disabling drops the plugin from the
+ * catalog and `pluginInstall`; re-enabling brings it back. The same kernel
+ * dirs survive a restart.
  */
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -21,8 +19,12 @@ import { mkdtemp } from "fs-extra";
 import { when } from "mobx";
 import { describe, expect, it, onTestFinished } from "vitest";
 
+import { pluginContributionRevision } from "#harness/extensions/index.js";
+
+import { localRuntimePlugins } from "./helpers/local-plugins.js";
 import { reflectKernel } from "../daemon/kernel/fs-reflection/reflectKernel.js";
 import { KernelDaemon } from "../daemon/kernel/KernelDaemon.js";
+import { MACHINE_RUNTIME_PLUGIN_NAME } from "../system-plugins/index.js";
 
 const PLUGIN_ROOT = fileURLToPath(new URL("../../../../../plugins/inhuman-plugin-offload-tingle", import.meta.url));
 const PLUGIN_NPM = "@inhuman.tools/plugin-offload-tingle";
@@ -70,26 +72,44 @@ function packWires(kernel: KernelDaemon, pluginName: string): string[] {
 describe("plugin lifecycle", () => {
   it("install_restart_disable_reenable", async () => {
     const system = await mkdtemp(join(tmpdir(), "harness-life-k-"));
-    let kernel = new KernelDaemon(system);
+    let kernel = new KernelDaemon({ root: system, runtimePlugins: localRuntimePlugins() });
     await kernel.ready;
     installPlugin(system, kernel, PLUGIN_NPM, PLUGIN_ROOT);
-    await when(() => kernel.catalog.recipe(BOT) != null, { timeout: TIMEOUT });
-    const installed = kernel.catalog.recipe(BOT)?.spec.behavior;
+    await when(() => kernel.catalog.recipe(BOT) != null && kernel.catalog.pluginInstall.plugins.has(PLUGIN_NAME), {
+      timeout: TIMEOUT,
+    });
+    const installed = {
+      category: kernel.catalog.recipe(BOT)?.category,
+      behavior: kernel.catalog.recipe(BOT)?.spec.behavior,
+      tools: kernel.catalog.recipe(BOT)?.spec.tools,
+      wires: packWires(kernel, PLUGIN_NAME).sort(),
+    };
 
     kernel[Symbol.dispose]();
-    kernel = new KernelDaemon(system);
+    kernel = new KernelDaemon({ root: system, runtimePlugins: localRuntimePlugins() });
     await kernel.ready;
-    await when(() => kernel.catalog.recipe(BOT) != null, { timeout: TIMEOUT });
-    const restarted = kernel.catalog.recipe(BOT)?.spec.behavior;
+    await when(() => kernel.catalog.recipe(BOT) != null && kernel.catalog.pluginInstall.plugins.has(PLUGIN_NAME), {
+      timeout: TIMEOUT,
+    });
+    const restarted = {
+      category: kernel.catalog.recipe(BOT)?.category,
+      behavior: kernel.catalog.recipe(BOT)?.spec.behavior,
+      tools: kernel.catalog.recipe(BOT)?.spec.tools,
+      wires: packWires(kernel, PLUGIN_NAME).sort(),
+    };
 
     setEnabled(system, kernel, PLUGIN_NAME, false);
-    await when(() => kernel.catalog.recipe(BOT) == null, { timeout: TIMEOUT });
+    await when(() => kernel.catalog.recipe(BOT) == null && !kernel.catalog.pluginInstall.plugins.has(PLUGIN_NAME), {
+      timeout: TIMEOUT,
+    });
 
     setEnabled(system, kernel, PLUGIN_NAME, true);
-    await when(() => kernel.catalog.recipe(BOT) != null, { timeout: TIMEOUT });
+    await when(() => kernel.catalog.recipe(BOT) != null && kernel.catalog.pluginInstall.plugins.has(PLUGIN_NAME), {
+      timeout: TIMEOUT,
+    });
 
-    await when(() => (kernel.catalog.botRevisions.get(BOT) ?? "") !== "", { timeout: TIMEOUT });
-    const revision = kernel.catalog.botRevisions.get(BOT) ?? "";
+    const installedRecord = kernel.catalog.pluginInstall.plugins.get(PLUGIN_NAME);
+    const revision = installedRecord ? pluginContributionRevision(installedRecord) : "";
     const accepted = new BotCallJob({
       name: "agent__send",
       contributionPluginName: PLUGIN_NAME,
@@ -108,14 +128,34 @@ describe("plugin lifecycle", () => {
     expect({
       installed,
       restarted,
-      reenabled: kernel.catalog.recipe(BOT)?.spec.behavior,
+      reenabled: {
+        category: kernel.catalog.recipe(BOT)?.category,
+        behavior: kernel.catalog.recipe(BOT)?.spec.behavior,
+        tools: kernel.catalog.recipe(BOT)?.spec.tools,
+        wires: packWires(kernel, PLUGIN_NAME).sort(),
+      },
       revisionRecorded: revision !== "",
       paused,
       resumed: isCallPaused(accepted, kernel.catalog),
     }).toEqual({
-      installed: { plugin: PLUGIN_NAME, bot: BOT },
-      restarted: { plugin: PLUGIN_NAME, bot: BOT },
-      reenabled: { plugin: PLUGIN_NAME, bot: BOT },
+      installed: {
+        category: "plugin",
+        behavior: null,
+        tools: [],
+        wires: ["offload", "tingle"],
+      },
+      restarted: {
+        category: "plugin",
+        behavior: null,
+        tools: [],
+        wires: ["offload", "tingle"],
+      },
+      reenabled: {
+        category: "plugin",
+        behavior: null,
+        tools: [],
+        wires: ["offload", "tingle"],
+      },
       revisionRecorded: true,
       paused: true,
       resumed: false,
@@ -123,14 +163,14 @@ describe("plugin lifecycle", () => {
 
     installPlugin(system, kernel, TASKS_NPM, TASKS_ROOT);
     await when(() => packWires(kernel, TASKS_NAME).includes("task__create"), { timeout: TIMEOUT });
-    const shell = packWires(kernel, "shell");
+    const machine = packWires(kernel, MACHINE_RUNTIME_PLUGIN_NAME);
     const namedAgents = packWires(kernel, "named-agents");
     const taskQuestion = kernel.doc.root.pluginTool("task__create")?.question ?? "";
     setEnabled(system, kernel, TASKS_NAME, false);
     await when(() => packWires(kernel, TASKS_NAME).length === 0, { timeout: TIMEOUT });
     const disabled = {
       tasks: packWires(kernel, TASKS_NAME),
-      shell: packWires(kernel, "shell"),
+      machine: packWires(kernel, MACHINE_RUNTIME_PLUGIN_NAME),
       namedAgents: packWires(kernel, "named-agents"),
       taskFace: kernel.doc.root.pluginTool("task__create")?.question ?? null,
       shellFace: kernel.doc.root.pluginTool("shell") != null,
@@ -140,7 +180,7 @@ describe("plugin lifecycle", () => {
 
     expect({
       taskQuestionLoaded: taskQuestion !== "",
-      hostShellPresent: shell.length > 0,
+      hostShellPresent: machine.includes("shell"),
       hostAgentsPresent: namedAgents.length > 0,
       disabled,
       restored: kernel.doc.root.pluginTool("task__create")?.question ?? "",
@@ -150,7 +190,7 @@ describe("plugin lifecycle", () => {
       hostAgentsPresent: true,
       disabled: {
         tasks: [],
-        shell,
+        machine,
         namedAgents,
         taskFace: null,
         shellFace: true,

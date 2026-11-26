@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { HarnessDaemon } from "@inhuman.tools/harness/testkit";
 import { onTestFinished } from "vitest";
 
+import { clientExtraRpcPlanes, clientRuntimePlugins } from "../../cli/daemon-boot.js";
+
 export async function openWorld(): Promise<{
   readonly kernel: string;
   readonly workspace: string;
@@ -17,7 +19,10 @@ export async function openWorld(): Promise<{
     await rm(workspace, { recursive: true, force: true, maxRetries: 10 });
   });
   await writeFile(join(kernel, "config.json"), JSON.stringify({ connections: {} }));
-  const daemon = new HarnessDaemon(kernel);
+  const daemon = new HarnessDaemon(kernel, {
+    runtimePlugins: clientRuntimePlugins(),
+    extraRpcPlanes: clientExtraRpcPlanes(),
+  });
   await daemon.listen();
   onTestFinished(async () => {
     await daemon[Symbol.asyncDispose]();

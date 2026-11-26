@@ -38,9 +38,12 @@
     "test": "tsc -p tsconfig.json --noEmit && vitest run"
   },
   "dependencies": {
+    "@inhuman.tools/chunked-websocket": "workspace:^",
     "@inhuman.tools/harness-contract": "workspace:^",
-    "@orpc/client": "1.16.1",
-    "@orpc/contract": "1.16.1"
+    "@inhuman.tools/rpc-control": "workspace:^",
+    "@inhuman.tools/rpc-core": "workspace:^",
+    "@inhuman.tools/rpc-runtime": "workspace:^",
+    "@orpc/client": "1.16.1"
   },
   "peerDependencies": {
     "ws": "^8.22.0"

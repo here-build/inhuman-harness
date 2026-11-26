@@ -1,7 +1,8 @@
+import { DisposableClass } from "@inhuman.tools/harness-commons";
 import type { KernelRoot } from "@inhuman.tools/harness-model";
 import { reaction, type IReactionDisposer } from "mobx";
 
-import { openDriverRegistry, type DriverRegistry } from "@/connections";
+import { openDriverRegistry, type DriverRegistry } from "#harness/connections/index.js";
 
 import { reflectKernel } from "./reflectKernel.js";
 import { watchPaths } from "./WatchPaths.js";
@@ -18,11 +19,10 @@ import { FileSetWatcher } from "../../fs/watchFiles.js";
  * re-reads it, the reaction sees the new strategy paths, and the watcher set
  * follows. No `watcher.add()` on every event, no stale paths.
  */
-export class KernelReflector implements Disposable {
+export class KernelReflector extends DisposableClass {
   readonly ready: Promise<void>;
   readonly #watcher: FileSetWatcher;
   readonly #disposeReaction: IReactionDisposer;
-  #closed = false;
 
   constructor(
     readonly path: string,
@@ -30,9 +30,10 @@ export class KernelReflector implements Disposable {
     readonly registry: DriverRegistry = openDriverRegistry(PRODUCT_PROVIDERS),
     private readonly onReflect?: () => void,
   ) {
+    super();
     reflectKernel(path, root, registry);
     this.#watcher = new FileSetWatcher([], () => {
-      if (this.#closed) return;
+      if (this.disposed) return;
       reflectKernel(path, root, registry);
       this.onReflect?.();
     });
@@ -44,9 +45,7 @@ export class KernelReflector implements Disposable {
     );
   }
 
-  [Symbol.dispose](): void {
-    if (this.#closed) return;
-    this.#closed = true;
+  protected override dispose(): void {
     this.#disposeReaction();
     this.#watcher[Symbol.dispose]();
   }

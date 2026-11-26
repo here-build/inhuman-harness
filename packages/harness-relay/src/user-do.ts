@@ -1,5 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 
+export type SqlParam = string | number | null;
+
 export interface MachineRow {
   machineId: string;
   name: string;
@@ -7,8 +9,74 @@ export interface MachineRow {
   online: boolean;
 }
 
-/** Per-user registry: allowlist verdict and known machines. Tiny, so SQLite storage is fine. */
+const AUTH_SCHEMA_SQL = `
+  CREATE TABLE IF NOT EXISTS "user" (
+    "id" TEXT PRIMARY KEY,
+    "name" TEXT NOT NULL,
+    "email" TEXT NOT NULL,
+    "emailVerified" INTEGER NOT NULL DEFAULT 0,
+    "image" TEXT,
+    "workosId" TEXT,
+    "createdAt" TEXT NOT NULL,
+    "updatedAt" TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS "idx_user_email" ON "user" ("email");
+  CREATE INDEX IF NOT EXISTS "idx_user_workosId" ON "user" ("workosId");
+  CREATE TABLE IF NOT EXISTS "session" (
+    "id" TEXT PRIMARY KEY,
+    "expiresAt" TEXT NOT NULL,
+    "token" TEXT NOT NULL UNIQUE,
+    "createdAt" TEXT NOT NULL,
+    "updatedAt" TEXT NOT NULL,
+    "ipAddress" TEXT,
+    "userAgent" TEXT,
+    "userId" TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS "idx_session_userId" ON "session" ("userId");
+  CREATE TABLE IF NOT EXISTS "account" (
+    "id" TEXT PRIMARY KEY,
+    "accountId" TEXT NOT NULL,
+    "providerId" TEXT NOT NULL,
+    "userId" TEXT NOT NULL,
+    "accessToken" TEXT,
+    "refreshToken" TEXT,
+    "idToken" TEXT,
+    "accessTokenExpiresAt" TEXT,
+    "refreshTokenExpiresAt" TEXT,
+    "scope" TEXT,
+    "password" TEXT,
+    "createdAt" TEXT NOT NULL,
+    "updatedAt" TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS "idx_account_userId" ON "account" ("userId");
+  CREATE INDEX IF NOT EXISTS "idx_account_provider_account" ON "account" ("providerId", "accountId");
+  CREATE TABLE IF NOT EXISTS "verification" (
+    "id" TEXT PRIMARY KEY,
+    "identifier" TEXT NOT NULL,
+    "value" TEXT NOT NULL,
+    "expiresAt" TEXT NOT NULL,
+    "createdAt" TEXT,
+    "updatedAt" TEXT
+  );
+  CREATE INDEX IF NOT EXISTS "idx_verification_identifier" ON "verification" ("identifier");
+  CREATE TABLE IF NOT EXISTS "deviceCode" (
+    "id" TEXT PRIMARY KEY,
+    "deviceCode" TEXT NOT NULL UNIQUE,
+    "userCode" TEXT NOT NULL UNIQUE,
+    "userId" TEXT,
+    "expiresAt" TEXT NOT NULL,
+    "status" TEXT NOT NULL,
+    "lastPolledAt" TEXT,
+    "pollingInterval" INTEGER,
+    "clientId" TEXT,
+    "scope" TEXT
+  );
+`;
+
+/** Per-user registry and shared auth singleton (`__better_auth__`) backed by DO SQLite. */
 export class UserDO extends DurableObject<Env> {
+  #authTablesReady = false;
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.storage.sql.exec(`
@@ -17,6 +85,23 @@ export class UserDO extends DurableObject<Env> {
         machine_id TEXT PRIMARY KEY, name TEXT NOT NULL, last_seen INTEGER NOT NULL, online INTEGER NOT NULL DEFAULT 0
       );
     `);
+  }
+
+  #ensureAuthTables(): void {
+    if (this.#authTablesReady) return;
+    this.ctx.storage.sql.exec(AUTH_SCHEMA_SQL);
+    this.#authTablesReady = true;
+  }
+
+  authQuery(sql: string, params: readonly SqlParam[] = []): Record<string, SqlParam>[] {
+    this.#ensureAuthTables();
+    return this.ctx.storage.sql.exec(sql, ...params).toArray() as Record<string, SqlParam>[];
+  }
+
+  authRun(sql: string, params: readonly SqlParam[] = []): { rowsWritten: number } {
+    this.#ensureAuthTables();
+    const cursor = this.ctx.storage.sql.exec(sql, ...params);
+    return { rowsWritten: cursor.rowsWritten };
   }
 
   getProfile(): { email: string; allowed: boolean } | null {

@@ -1,4 +1,4 @@
-import invariant from "tiny-invariant";
+import { invariant } from "@inhuman.tools/error-with-invariant";
 
 /**
  * Normalized account snapshot: identity + optional remaining funds.

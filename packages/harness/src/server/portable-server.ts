@@ -1,43 +1,28 @@
 import { randomUUID } from "node:crypto";
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { type IncomingMessage, Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
 
-import { CommitDiffShapeSource, type ShapeSource } from "@inhuman.tools/scope-plane";
+import { createAdaptorServer, type HttpBindings } from "@hono/node-server";
+import { DEFAULT_MAX_BATCH_BYTES } from "@inhuman.tools/chunked-websocket";
+import { Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import { WebSocketServer } from "ws";
-import { z } from "zod";
 
-import { JSON_RPC_INTERNAL_ERROR } from "@/protocol/rpc";
+import { runWithEgressPolicy, type EgressPolicy } from "#harness/providers/ssrf.js";
 
-import type { RequestHost } from "./contract.js";
 import { KernelDaemon } from "./daemon/kernel/KernelDaemon.js";
 import { originAllowed } from "./listen.js";
-import { MultiKernelRegistry } from "./multi-kernel-registry.js";
+import { type KernelLease, MultiKernelRegistry } from "./multi-kernel-registry.js";
+import type { PlaneHost } from "./transport/plane-host.js";
 import { classifyPublicUpgrade, UPGRADE_NOT_FOUND, UPGRADE_ROUTE_FAILED } from "./transport/routes.js";
-import { readField } from "./util/read-field.js";
 
-const MAX_RPC_BODY_BYTES = 4 * 1024 * 1024;
-const DEFAULT_SESSIONS_LIMIT = 50;
-const MAX_SESSIONS_LIMIT = 500;
-
-async function evaluateLaneFrame(
-  kernel: KernelDaemon,
-  frame: Parameters<NonNullable<ShapeSource["evaluateLane"]>>[0],
-): Promise<Record<string, unknown>[]> {
-  if (kernel.laneHub.evaluateLane !== undefined) {
-    return kernel.laneHub.evaluateLane(frame);
-  }
-  const hub = new CommitDiffShapeSource(kernel.db, { defaultKernelId: kernel.kernelId });
-  try {
-    return await hub.evaluateLane(frame);
-  } finally {
-    hub.dispose();
-  }
-}
+const MAX_RPC_BODY_BYTES = 24 * 1024 * 1024;
 
 export interface PortablePrincipal {
   readonly tenantId: string;
   readonly kernelId: string;
+  readonly role: "operator" | "client";
   readonly subjectId?: string;
 }
 
@@ -48,28 +33,6 @@ export type PortableRequestContext = {
   readonly kernel: KernelDaemon;
 };
 
-export type PortableRpcScope =
-  | { readonly kind: "kernel" }
-  | { readonly kind: "project"; readonly path: string }
-  | { readonly kind: "session"; readonly sessionId: string; readonly path?: string };
-
-export type PortableRpcContext = {
-  readonly body: {
-    readonly id?: string | number | null;
-    readonly method: string;
-    readonly params?: unknown;
-    readonly scope?: PortableRpcScope;
-  };
-  readonly principal: PortablePrincipal;
-  readonly kernel: KernelDaemon;
-};
-
-export type PortableRpcAdjustment = {
-  readonly method?: string;
-  readonly params?: unknown;
-  readonly scope?: PortableRpcScope;
-};
-
 export interface PortableHarnessServerOptions {
   readonly registry: MultiKernelRegistry;
   /** Whether `[Symbol.asyncDispose]` also disposes `registry`. Default: `true`. */
@@ -78,8 +41,8 @@ export interface PortableHarnessServerOptions {
   readonly allowedOrigins?: readonly string[];
   /** Optional host hook run after authentication and kernel acquisition before route dispatch. */
   readonly prepareRequest?: (context: PortableRequestContext) => Promise<void> | void;
-  /** Optional host hook to normalize or auto-provision scope before `POST /rpc` executes. */
-  readonly prepareRpc?: (context: PortableRpcContext) => Promise<PortableRpcAdjustment | void> | PortableRpcAdjustment | void;
+  /** Operator-only allowed internal hostnames, wildcards, or CIDRs for server egress (#06). */
+  readonly egressAllowlist?: readonly string[];
 }
 
 export interface PortableListenAddress {
@@ -96,85 +59,15 @@ export interface PortableHarnessServer extends AsyncDisposable {
   [Symbol.asyncDispose](): Promise<void>;
 }
 
-const rpcScopeSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("kernel") }),
-  z.object({ kind: z.literal("project"), path: z.string().min(1) }),
-  z.object({ kind: z.literal("session"), sessionId: z.string().min(1), path: z.string().optional() }),
-]);
-
-const rpcBodySchema = z.object({
-  id: z.union([z.string(), z.number(), z.null()]).optional(),
-  method: z.string().min(1),
-  params: z.unknown().optional(),
-  scope: rpcScopeSchema.optional(),
-});
-
-class PayloadTooLargeError extends Error {
-  constructor() {
-    super("request body exceeds limit");
-  }
-}
-
-function writeJson(res: ServerResponse, status: number, body: unknown): void {
-  if (res.headersSent || res.writableEnded) return;
-  const payload = JSON.stringify(body);
-  res.writeHead(status, {
-    "content-type": "application/json; charset=utf-8",
-    "content-length": String(Buffer.byteLength(payload)),
-  });
-  res.end(payload);
-}
-
-async function readRequestJson(req: IncomingMessage): Promise<{ readonly raw: string; readonly parsed: unknown }> {
-  const chunks: Buffer[] = [];
-  let total = 0;
-  for await (const chunk of req) {
-    const buf = typeof chunk === "string" ? Buffer.from(chunk) : (chunk as Buffer);
-    total += buf.byteLength;
-    if (total > MAX_RPC_BODY_BYTES) {
-      throw new PayloadTooLargeError();
-    }
-    chunks.push(buf);
-  }
-  const raw = Buffer.concat(chunks).toString("utf8");
-  const parsed: unknown = JSON.parse(raw);
-  return { raw, parsed };
-}
+type PortableAuthedBindings = HttpBindings & {
+  readonly principal: PortablePrincipal;
+  readonly lease: KernelLease;
+};
 
 function refuseUpgrade(socket: Duplex, goneRef: { gone: boolean }, status: number, reason: string): void {
   if (goneRef.gone || socket.destroyed) return;
   socket.write(`HTTP/1.1 ${status} ${reason}\r\n\r\n`);
   socket.destroy();
-}
-
-async function findSessionOwnerKernel(kernel: KernelDaemon, sessionId: string): Promise<string | null> {
-  const row = await kernel.db.get("sessions", sessionId);
-  if (row !== undefined) return row.kernelId;
-  const nodeRows = await kernel.db.scan("session_nodes", { where: { sessionId }, limit: 1 });
-  return nodeRows[0]?.kernelId ?? null;
-}
-
-async function resolveSessionHost(kernel: KernelDaemon, sessionId: string): Promise<RequestHost | null> {
-  if (!kernel.hasStoredSession(sessionId)) {
-    const owner = await findSessionOwnerKernel(kernel, sessionId);
-    if (owner !== kernel.kernelId) return null;
-  }
-  const doc = kernel.sessionDoc(sessionId) ?? (await kernel.acquireSession(sessionId));
-  if (doc == null) return null;
-  if (doc.root.agent.spec.recipeScope === "global") {
-    return await kernel.globalSession(sessionId);
-  }
-  const project = kernel.project(doc.root.path);
-  await project.ready;
-  return await project.session(sessionId);
-}
-
-function parseSessionsLimit(url: URL): number {
-  const rawLimit = url.searchParams.get("limit");
-  if (rawLimit === null) return DEFAULT_SESSIONS_LIMIT;
-  const parsed = Number(rawLimit);
-  if (!Number.isFinite(parsed) || parsed < 1) return DEFAULT_SESSIONS_LIMIT;
-  return Math.min(MAX_SESSIONS_LIMIT, Math.floor(parsed));
 }
 
 function formatHttpHost(address: AddressInfo, requestedHost: string): string {
@@ -193,12 +86,15 @@ function formatHttpHost(address: AddressInfo, requestedHost: string): string {
 export function createPortableHarnessServer(options: PortableHarnessServerOptions): PortableHarnessServer {
   const { registry, authenticate } = options;
   const ownsRegistry = options.ownsRegistry ?? true;
+  const serverEgressPolicy: EgressPolicy = {
+    blockPrivateNetwork: true,
+    ...(options.egressAllowlist === undefined ? {} : { allowlist: options.egressAllowlist }),
+  };
   const allowedOriginSet =
     options.allowedOrigins === undefined
       ? null
       : new Set(options.allowedOrigins.map((origin) => origin.trim().toLowerCase()).filter((origin) => origin !== ""));
-  const boundTenantByKernel = new Map<string, string>();
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: DEFAULT_MAX_BATCH_BYTES });
   let disposed = false;
   let disposePromise: Promise<void> | null = null;
   let listenPromise: Promise<PortableListenAddress> | null = null;
@@ -225,213 +121,112 @@ export function createPortableHarnessServer(options: PortableHarnessServerOption
       typeof principal.tenantId !== "string" ||
       principal.tenantId === "" ||
       typeof principal.kernelId !== "string" ||
-      principal.kernelId === ""
+      principal.kernelId === "" ||
+      (principal.role !== "operator" && principal.role !== "client")
     ) {
       return { ok: false, status: 401 };
     }
-    const existingTenant = boundTenantByKernel.get(principal.kernelId);
-    if (existingTenant !== undefined && existingTenant !== principal.tenantId) {
+    if (!registry.bindTenant(principal.kernelId, principal.tenantId)) {
       return { ok: false, status: 403 };
     }
-    boundTenantByKernel.set(principal.kernelId, principal.tenantId);
     return { ok: true, principal };
   };
 
-  const handleHttp = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+  const authedApp = new Hono<{ Bindings: PortableAuthedBindings }>();
+
+  authedApp.all(
+    "/rpc/*",
+    bodyLimit({
+      maxSize: MAX_RPC_BODY_BYTES,
+      onError: (c) => c.json({ error: "request body exceeds limit" }, 413),
+    }),
+    async (c) => {
+      const { principal, lease } = c.env;
+      const response = await lease.kernel.handleRpcRequest(c.req.raw, {
+        requestId: randomUUID(),
+        contour: "server",
+        remote: true,
+        principal: {
+          tenantId: principal.tenantId,
+          kernelId: principal.kernelId,
+          role: principal.role,
+          ...(principal.subjectId === undefined ? {} : { subjectId: principal.subjectId }),
+        },
+      });
+      return response ?? c.json({ error: "not found" }, 404);
+    },
+  );
+
+  authedApp.on(["GET", "HEAD"], "/assets/*", async (c) => {
+    return await c.env.lease.kernel.handleAssetRequest(c.req.raw);
+  });
+
+  authedApp.notFound((c) => c.json({ error: "not found" }, 404));
+  authedApp.onError((err, c) => c.json({ error: err instanceof Error ? err.message : "internal error" }, 500));
+
+  const outerApp = new Hono<{ Bindings: HttpBindings }>();
+
+  outerApp.use("*", async (c, next) => {
     if (disposed) {
-      writeJson(res, 503, { error: "server shutting down" });
-      return;
+      return c.json({ error: "server shutting down" }, 503);
     }
-    if (!isOriginAllowed(req)) {
-      writeJson(res, 403, { error: "forbidden origin" });
-      return;
+    if (!isOriginAllowed(c.env.incoming)) {
+      return c.json({ error: "forbidden origin" }, 403);
     }
+    await next();
+    return;
+  });
 
-    let parsedUrl: URL;
-    try {
-      parsedUrl = new URL(req.url ?? "/", "http://portable.invalid");
-    } catch {
-      writeJson(res, 400, { error: "invalid url" });
-      return;
-    }
+  outerApp.get("/healthz", (c) => c.json({ ok: true }, 200));
 
-    const { pathname } = parsedUrl;
-    const method = req.method ?? "GET";
-
-    if (method === "GET" && pathname === "/healthz") {
-      writeJson(res, 200, { ok: true });
-      return;
-    }
-
+  outerApp.all("*", async (c) => {
+    const req = c.env.incoming;
     const auth = await authenticateChecked(req);
     if (!auth.ok) {
-      writeJson(res, auth.status, { error: auth.status === 401 ? "unauthorized" : "forbidden kernel tenant" });
-      return;
+      return c.json({ error: auth.status === 401 ? "unauthorized" : "forbidden kernel tenant" }, auth.status);
     }
 
     const lease = await registry.acquire(auth.principal.kernelId);
     try {
+      let dispatchRequest = c.req.raw;
       if (options.prepareRequest !== undefined) {
+        const originalUrl = req.url ?? "/";
         await options.prepareRequest({
           kind: "http",
           req,
           principal: auth.principal,
           kernel: lease.kernel,
         });
-        parsedUrl = new URL(req.url ?? "/", "http://portable.invalid");
-      }
-      const routePathname = parsedUrl.pathname;
-
-      if (method === "GET" && routePathname === "/sessions") {
-        const limit = parseSessionsLimit(parsedUrl);
-        const projectId = parsedUrl.searchParams.get("projectId") ?? undefined;
-        const workspacePath = parsedUrl.searchParams.get("workspacePath") ?? undefined;
-        const sessions = await evaluateLaneFrame(lease.kernel, {
-          kind: "shape/subscribe",
-          subscriptionId: "http",
-          lane: "recent_sessions",
-          params: {
-            kernelId: lease.kernelId,
-            limit,
-            ...(projectId !== undefined && projectId !== "" ? { projectId } : {}),
-            ...(workspacePath !== undefined && workspacePath !== "" ? { workspacePath } : {}),
-          },
-        });
-        writeJson(res, 200, { kernelId: lease.kernelId, sessions });
-        return;
-      }
-
-      if (method === "GET" && routePathname.startsWith("/sessions/")) {
-        let sessionId: string;
-        try {
-          sessionId = decodeURIComponent(routePathname.slice("/sessions/".length));
-        } catch {
-          writeJson(res, 400, { error: "invalid session id encoding" });
-          return;
-        }
-        if (sessionId === "" || sessionId.includes("/")) {
-          writeJson(res, 404, { error: "not found" });
-          return;
-        }
-        let sessionRow = await lease.kernel.db.get("sessions", sessionId);
-        if (sessionRow !== undefined && sessionRow.kernelId !== lease.kernelId) {
-          sessionRow = undefined;
-        }
-        if (sessionRow === undefined && !lease.kernel.hasStoredSession(sessionId)) {
-          writeJson(res, 404, { error: "session not found" });
-          return;
-        }
-        const nodes = await evaluateLaneFrame(lease.kernel, {
-          kind: "shape/subscribe",
-          subscriptionId: "http",
-          lane: "session_nodes",
-          params: { kernelId: lease.kernelId, sessionId },
-        });
-        writeJson(res, 200, { kernelId: lease.kernelId, sessionId, session: sessionRow ?? null, nodes });
-        return;
-      }
-
-      if (method === "POST" && routePathname === "/rpc") {
-        let parsedBody: unknown;
-        try {
-          parsedBody = (await readRequestJson(req)).parsed;
-        } catch (error) {
-          if (error instanceof PayloadTooLargeError) {
-            writeJson(res, 413, { error: error.message });
-            return;
+        const preparedUrl = req.url ?? "/";
+        if (preparedUrl !== originalUrl) {
+          const nextUrl = new URL(preparedUrl, new URL(c.req.url).origin).href;
+          const init: RequestInit & { duplex?: "half" } = {
+            method: c.req.raw.method,
+            headers: c.req.raw.headers,
+            signal: c.req.raw.signal,
+          };
+          if (c.req.raw.method !== "GET" && c.req.raw.method !== "HEAD" && c.req.raw.body !== null) {
+            init.body = c.req.raw.body;
+            init.duplex = "half";
           }
-          writeJson(res, 400, { error: "invalid json body" });
-          return;
+          dispatchRequest = new Request(nextUrl, init);
         }
-        const bodyResult = rpcBodySchema.safeParse(parsedBody);
-        if (!bodyResult.success) {
-          writeJson(res, 400, { error: "invalid rpc request body" });
-          return;
-        }
-        const body = bodyResult.data;
-        let rpcMethod = body.method;
-        let rpcParams: unknown = body.params ?? {};
-        let rpcScope: PortableRpcScope = body.scope ?? { kind: "kernel" as const };
-        if (options.prepareRpc !== undefined) {
-          const adjusted = await options.prepareRpc({
-            body: { id: body.id, method: rpcMethod, params: rpcParams, scope: rpcScope },
-            principal: auth.principal,
-            kernel: lease.kernel,
-          });
-          if (adjusted !== undefined) {
-            if (adjusted.method !== undefined) rpcMethod = adjusted.method;
-            if (adjusted.params !== undefined) rpcParams = adjusted.params;
-            if (adjusted.scope !== undefined) rpcScope = adjusted.scope;
-          }
-        }
-        let host: RequestHost | null = null;
-        switch (rpcScope.kind) {
-          case "kernel":
-            host = lease.kernel;
-            break;
-          case "project": {
-            if (!lease.kernel.hasProject(rpcScope.path)) {
-              writeJson(res, 404, { error: "project not found" });
-              return;
-            }
-            const project = lease.kernel.project(rpcScope.path);
-            await project.ready;
-            host = project;
-            break;
-          }
-          case "session": {
-            const owner = await findSessionOwnerKernel(lease.kernel, rpcScope.sessionId);
-            if (owner !== null && owner !== lease.kernelId) {
-              writeJson(res, 404, { error: "session not found" });
-              return;
-            }
-            if (rpcScope.path !== undefined && rpcScope.path !== "") {
-              if (!lease.kernel.hasProject(rpcScope.path)) {
-                writeJson(res, 404, { error: "project not found" });
-                return;
-              }
-              const project = lease.kernel.project(rpcScope.path);
-              await project.ready;
-              host = await project.session(rpcScope.sessionId);
-            } else {
-              host = await resolveSessionHost(lease.kernel, rpcScope.sessionId);
-            }
-            break;
-          }
-        }
-        if (host === null) {
-          writeJson(res, 404, { error: "target host not found" });
-          return;
-        }
-        try {
-          const result = await host.handleRequest(rpcMethod, rpcParams, {
-            requestId: body.id ?? randomUUID(),
-            connectionId: `http-${randomUUID()}`,
-            remote: true,
-          });
-          writeJson(res, 200, { jsonrpc: "2.0", id: body.id ?? null, result });
-        } catch (error) {
-          const rawCode =
-            typeof error === "object" && error !== null ? Number(readField(error, "code")) : JSON_RPC_INTERNAL_ERROR;
-          const code = Number.isInteger(rawCode) ? rawCode : JSON_RPC_INTERNAL_ERROR;
-          const message = error instanceof Error ? error.message : "Internal error";
-          writeJson(res, 200, { jsonrpc: "2.0", id: body.id ?? null, error: { code, message } });
-        }
-        return;
       }
-
-      writeJson(res, 404, { error: "not found" });
+      return await authedApp.fetch(dispatchRequest, { ...c.env, principal: auth.principal, lease });
     } finally {
       lease[Symbol.dispose]();
     }
-  };
-
-  const server = createServer((req, res) => {
-    void handleHttp(req, res).catch((error) => {
-      const message = error instanceof Error ? error.message : "internal error";
-      writeJson(res, 500, { error: message });
-    });
   });
+
+  outerApp.onError((err, c) => c.json({ error: err instanceof Error ? err.message : "internal error" }, 500));
+
+  const server = createAdaptorServer({
+    fetch: (incomingReq, env) => runWithEgressPolicy(serverEgressPolicy, () => outerApp.fetch(incomingReq, env)),
+    hostname: "portable.invalid",
+  });
+  if (!(server instanceof Server)) {
+    throw new TypeError("Expected HTTP/1.1 Server from createAdaptorServer");
+  }
 
   server.on("upgrade", (req, socket, head) => {
     const goneRef = { gone: false };
@@ -483,38 +278,26 @@ export function createPortableHarnessServer(options: PortableHarnessServerOption
           return;
         }
 
-        let host: RequestHost | null = null;
-        if (classified.action === "open") {
-          const { key } = classified;
-          if (key.kind === "kernel") {
-            host = lease.kernel;
-          } else if (key.kind === "projects") {
-            if (!lease.kernel.hasProject(key.id)) {
-              refuseUpgrade(socket, goneRef, UPGRADE_NOT_FOUND, "not found");
-              return;
-            }
-            const project = lease.kernel.project(key.id);
-            await project.ready;
-            host = project;
-          } else {
-            host = await resolveSessionHost(lease.kernel, key.id);
-          }
-        } else {
-          const path = classified.path;
-          if (path === undefined || path === "" || !lease.kernel.hasProject(path)) {
+        const isSessionUpgrade = classified.key.kind === "sessions";
+        if (auth.principal.role === "client" && !isSessionUpgrade) {
+          refuseUpgrade(socket, goneRef, 403, "Forbidden");
+          return;
+        }
+
+        let host: PlaneHost | null = null;
+        const { key } = classified;
+        if (key.kind === "kernel") {
+          host = lease.kernel;
+        } else if (key.kind === "projects") {
+          if (!lease.kernel.hasProject(key.id)) {
             refuseUpgrade(socket, goneRef, UPGRADE_NOT_FOUND, "not found");
             return;
           }
-          if (classified.sessionId !== undefined && classified.sessionId !== "") {
-            const owner = await findSessionOwnerKernel(lease.kernel, classified.sessionId);
-            if (owner !== null && owner !== lease.kernelId) {
-              refuseUpgrade(socket, goneRef, UPGRADE_NOT_FOUND, "not found");
-              return;
-            }
-          }
-          const project = lease.kernel.project(path);
+          const project = lease.kernel.project(key.id);
           await project.ready;
-          host = await project.session(classified.sessionId);
+          host = project;
+        } else {
+          host = (await lease.kernel.resolveSession(key.id)) ?? null;
         }
 
         if (host === null) {
@@ -523,12 +306,11 @@ export function createPortableHarnessServer(options: PortableHarnessServerOption
         }
         if (goneRef.gone || socket.destroyed) return;
 
-        req.headers["x-harness-remote"] = "1";
         transferred = true;
         socket.once("close", () => {
           lease[Symbol.dispose]();
         });
-        host.accept(socket, req, head, wss);
+        host.accept(socket, req, head, wss, { remote: true, client: auth.principal.role === "client" });
       } finally {
         if (!transferred) {
           lease[Symbol.dispose]();
@@ -536,10 +318,12 @@ export function createPortableHarnessServer(options: PortableHarnessServerOption
       }
     };
 
-    void runUpgrade().catch((error) => {
-      const reason = error instanceof Error ? error.message : "route failed";
-      refuseUpgrade(socket, goneRef, UPGRADE_ROUTE_FAILED, reason);
-    });
+    void runWithEgressPolicy(serverEgressPolicy, () =>
+      runUpgrade().catch((error) => {
+        const reason = error instanceof Error ? error.message : "route failed";
+        refuseUpgrade(socket, goneRef, UPGRADE_ROUTE_FAILED, reason);
+      }),
+    );
   });
 
   const portable: PortableHarnessServer = {
@@ -611,7 +395,30 @@ export {
   type AsyncCachedBlobBucketOptions,
   MemoryAsyncBlobBucket,
 } from "./blobs/async-cached-bucket.js";
-export { type KernelContour, type KernelDaemonOptions, KernelDaemon } from "./daemon/kernel/KernelDaemon.js";
+export { S3BlobBucket, type S3BlobBucketOptions } from "./blobs/s3-bucket.js";
+export {
+  type CanonicalVisualMime,
+  type FitImageInput,
+  type FitImageOutput,
+  type ImageProcessorPort,
+} from "./daemon/session/image-processor.js";
+export { defaultSharpImageProcessor, SharpImageProcessor } from "./daemon/session/sharp-image-processor.js";
+export {
+  type KernelClientPolicy,
+  type KernelContour,
+  type KernelDaemonOptions,
+  KernelDaemon,
+  type ManagedAuthorizationOptions,
+} from "./daemon/kernel/KernelDaemon.js";
+export { DEFAULT_CLIENT_KV_KEYS } from "./daemon/session/SessionDaemon.js";
+export { createKernelHttpRpc, type ExtraRpcPlanesFactory, type KernelHttpRpc } from "./rpc/handler.js";
+export { handleAssetRequest } from "./rpc/assets.js";
+export {
+  type DescribeToolCallHook,
+  type ToolCallEnrichment,
+  type ToolCallEnrichmentInput,
+} from "#harness/policy-processor/scope.js";
+export { type CompletionPurpose, isPolicyJudgePurpose } from "@inhuman.tools/harness-model";
 
 export {
   HostRuntimePluginCatalog,
@@ -649,7 +456,7 @@ export {
   type BlobStat,
 } from "./blobs/bucket.js";
 export { DriverRegistry, isDriverRegistry, openDriverRegistry } from "../connections/registry.js";
-export { PRODUCT_PROVIDERS } from "./composition.js";
+export { PRODUCT_PROVIDERS, providersForContour, SERVER_PROVIDERS } from "./composition.js";
 export { MemorySecretsVault, type SecretsVaultPort } from "./secrets.js";
 export { type OpenAiTool } from "../providers/openai-compat/arg-aliases.js";
 export {

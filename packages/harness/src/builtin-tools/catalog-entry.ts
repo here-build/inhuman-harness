@@ -5,7 +5,7 @@
 import { InhumanTool } from "@inhuman.tools/plugin-sdk";
 import { z } from "zod";
 
-import type { CatalogEntry, CatalogSource } from "@/tool-catalog";
+import type { CatalogEntry, CatalogSource } from "#harness/tool-catalog/index.js";
 
 export function parametersFromZod(input: z.ZodType): Record<string, unknown> {
   try {

@@ -1,5 +1,6 @@
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
 
+const WORKOS_USERS_API = "https://api.workos.com/user_management/users";
 const jwksByClient = new Map<string, JWTVerifyGetKey>();
 
 function jwksFor(clientId: string): JWTVerifyGetKey {
@@ -28,4 +29,18 @@ export async function verifyAccessToken(
   } catch (error) {
     return { ok: false, expired: (error as { code?: string }).code === "ERR_JWT_EXPIRED" };
   }
+}
+
+export async function fetchWorkosUserEmail(
+  env: { WORKOS_API_KEY: string },
+  id: string,
+  fetcher: typeof fetch = fetch,
+): Promise<string | undefined> {
+  if (!env.WORKOS_API_KEY) return undefined;
+  const res = await fetcher(`${WORKOS_USERS_API}/${encodeURIComponent(id)}`, {
+    headers: { authorization: `Bearer ${env.WORKOS_API_KEY}` },
+  });
+  if (!res.ok) return undefined;
+  const json = (await res.json()) as { id?: string; email?: string };
+  return typeof json.email === "string" && json.email.trim() !== "" ? json.email : undefined;
 }

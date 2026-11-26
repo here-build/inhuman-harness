@@ -17,3 +17,5 @@ export * from "./limits.js";
 export * from "./file-path.js";
 
 export * from "./agent-communication.js";
+
+export { workspaceModuleLoader } from "@inhuman.tools/scheme-program";

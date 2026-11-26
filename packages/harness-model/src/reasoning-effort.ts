@@ -3,7 +3,7 @@
  * here so the document model depends on neither plugin-sdk nor the dotprompt
  * capability.
  */
-import { type ReasoningEffort } from "@inhuman.tools/harness-contract";
+import { REASONING_EFFORTS, type ReasoningEffort } from "@inhuman.tools/harness-contract";
 
 /** Type guard for valid reasoning effort values. */
 export function isReasoningEffort(value: unknown): value is ReasoningEffort {
@@ -12,15 +12,10 @@ export function isReasoningEffort(value: unknown): value is ReasoningEffort {
 
 /** Unknown, empty, and non-strings become null (omit on the wire). */
 export function reasoningEffortOf(value: unknown): ReasoningEffort | null {
-  return value === "none" ||
-    value === "minimal" ||
-    value === "low" ||
-    value === "medium" ||
-    value === "high" ||
-    value === "xhigh" ||
-    value === "max"
-    ? value
-    : null;
+  for (const effort of REASONING_EFFORTS) {
+    if (effort === value) return effort;
+  }
+  return null;
 }
 
 /** Parse and normalize an arbitrary value into a ReasoningEffort or null. */

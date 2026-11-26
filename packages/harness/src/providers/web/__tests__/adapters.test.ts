@@ -3,12 +3,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   extractTavily,
   FIRECRAWL_NOUS_GATEWAY_URL,
+  mcpToolCall,
   parseExaSearchText,
-  parseMcpToolText,
   SearchHttpError,
   searchExa,
   searchFirecrawl,
   searchKeenable,
+  searchParallel,
   searchTavily,
 } from "../wire/index.js";
 
@@ -18,8 +19,45 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+function mcpRpcResponse(
+  init: RequestInit | undefined,
+  onToolCall: (params: { name?: string; arguments?: Record<string, unknown> }) => Response | Promise<Response>,
+  opts?: { readonly sessionId?: string },
+): Response | Promise<Response> {
+  if ((init?.method ?? "POST").toUpperCase() === "GET") {
+    return new Response(null, { status: 405 });
+  }
+  const msg = JSON.parse(String(init?.body)) as {
+    id?: string | number;
+    method?: string;
+    params?: { protocolVersion?: string; name?: string; arguments?: Record<string, unknown> };
+  };
+  const headers = opts?.sessionId ? { "mcp-session-id": opts.sessionId } : undefined;
+  if (msg.method === "initialize") {
+    return Response.json(
+      {
+        jsonrpc: "2.0",
+        id: msg.id,
+        result: {
+          protocolVersion: msg.params?.protocolVersion ?? "2025-11-25",
+          capabilities: {},
+          serverInfo: { name: "test-mcp", version: "1.0.0" },
+        },
+      },
+      { status: 200, headers },
+    );
+  }
+  if (msg.method === "notifications/initialized") {
+    return new Response(null, { status: 202, headers });
+  }
+  if (msg.method === "tools/call") {
+    return onToolCall(msg.params ?? {});
+  }
+  return Response.json({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "Method not found" } });
+}
+
 describe("web-search adapters", () => {
-  it("parses Exa Title/URL/Highlights and MCP JSON-RPC text", () => {
+  it("parses Exa Title/URL/Highlights and MCP Streamable HTTP tool results/errors", async () => {
     const text = [
       "Title: Tea",
       "URL: https://tea.test/a",
@@ -31,29 +69,39 @@ describe("web-search adapters", () => {
       "Highlights:",
       "bean",
     ].join("\n");
-    let mcpError = false;
-    try {
-      parseMcpToolText(
-        JSON.stringify({
+
+    let mode: "ok" | "isError" = "isError";
+    vi.stubGlobal("fetch", async (_input: string | URL | Request, init?: RequestInit) =>
+      mcpRpcResponse(init, () => {
+        const id = (JSON.parse(String(init?.body)) as { id: number }).id;
+        return Response.json({
           jsonrpc: "2.0",
-          result: {
-            isError: true,
-            content: [{ type: "text", text: "429 quota" }],
-          },
-        }),
-      );
+          id,
+          result:
+            mode === "isError"
+              ? { isError: true, content: [{ type: "text", text: "429 quota" }] }
+              : { content: [{ type: "text", text: "ok body" }] },
+        });
+      }),
+    );
+
+    let mcpError = false;
+    let mcpThrottled = false;
+    try {
+      await mcpToolCall({ url: "https://mcp.example.test/mcp", tool: "t", arguments: {}, signal });
     } catch (error) {
       mcpError = error instanceof SearchHttpError;
+      mcpThrottled = error instanceof SearchHttpError && error.throttled;
     }
+
+    mode = "ok";
+    const mcp = await mcpToolCall({ url: "https://mcp.example.test/mcp", tool: "t", arguments: {}, signal });
+
     expect({
       exa: parseExaSearchText(text, 5),
-      mcp: parseMcpToolText(
-        JSON.stringify({
-          jsonrpc: "2.0",
-          result: { content: [{ type: "text", text: "ok body" }] },
-        }),
-      ),
+      mcp,
       mcpError,
+      mcpThrottled,
     }).toEqual({
       exa: [
         { title: "Tea", url: "https://tea.test/a", snippet: "leaf water" },
@@ -61,6 +109,7 @@ describe("web-search adapters", () => {
       ],
       mcp: "ok body",
       mcpError: true,
+      mcpThrottled: true,
     });
   });
 
@@ -109,19 +158,24 @@ describe("web-search adapters", () => {
           const url = String(input);
           fetches.push({ url, headers: new Headers(init?.headers) });
           if (url.includes("mcp.exa.ai")) {
-            return Response.json(
-              {
-                result: {
-                  content: [
-                    {
-                      type: "text",
-                      text: "Title: A\nURL: https://a.test\nHighlights:\nhi",
-                    },
-                  ],
+            return mcpRpcResponse(init, () => {
+              const id = (JSON.parse(String(init?.body)) as { id: number }).id;
+              return Response.json(
+                {
+                  jsonrpc: "2.0",
+                  id,
+                  result: {
+                    content: [
+                      {
+                        type: "text",
+                        text: "Title: A\nURL: https://a.test\nHighlights:\nhi",
+                      },
+                    ],
+                  },
                 },
-              },
-              { status: 200 },
-            );
+                { status: 200 },
+              );
+            });
           }
           return Response.json(
             {
@@ -145,11 +199,13 @@ describe("web-search adapters", () => {
           sessionId: "s",
           apiKey: "exa-key",
         });
+        const mcpFetch = fetches.find((f) => f.url.includes("mcp.exa.ai"));
+        const restFetch = fetches.find((f) => f.url.includes("api.exa.ai"));
         return {
           keyless,
           keyed,
-          mcpAuth: fetches[0]?.headers.get("authorization"),
-          restKey: fetches[1]?.headers.get("x-api-key"),
+          mcpAuth: mcpFetch?.headers.get("authorization") ?? null,
+          restKey: restFetch?.headers.get("x-api-key") ?? null,
         };
       },
       want: {
@@ -319,20 +375,25 @@ describe("web-search adapters", () => {
     {
       name: "Exa MCP search supplies the objective required by the live schema",
       run: async () => {
-        let params: unknown;
-        vi.stubGlobal("fetch", async (_input: string | URL | Request, init?: RequestInit) => {
-          params = JSON.parse(String(init?.body)).params;
-          return Response.json({
-            result: {
-              content: [
-                {
-                  type: "text",
-                  text: "Title: Tea\nURL: https://tea.test\nHighlights:\nleaf",
-                },
-              ],
-            },
-          });
-        });
+        let toolCallParams: unknown;
+        vi.stubGlobal("fetch", async (_input: string | URL | Request, init?: RequestInit) =>
+          mcpRpcResponse(init, (params) => {
+            toolCallParams = params;
+            const id = (JSON.parse(String(init?.body)) as { id: number }).id;
+            return Response.json({
+              jsonrpc: "2.0",
+              id,
+              result: {
+                content: [
+                  {
+                    type: "text",
+                    text: "Title: Tea\nURL: https://tea.test\nHighlights:\nleaf",
+                  },
+                ],
+              },
+            });
+          }),
+        );
         const result = await searchExa({
           query: "tea",
           limit: 3,
@@ -342,7 +403,7 @@ describe("web-search adapters", () => {
         return {
           ok: result.ok,
           vendor: result.ok ? result.vendor : undefined,
-          params,
+          params: toolCallParams,
         };
       },
       want: {
@@ -352,6 +413,44 @@ describe("web-search adapters", () => {
           name: "web_search_exa",
           arguments: { query: "tea", objective: "tea", numResults: 3 },
         },
+      },
+    },
+    {
+      name: "Parallel MCP search parses SSE structuredContent or JSON text response",
+      run: async () => {
+        vi.stubGlobal("fetch", async (_input: string | URL | Request, init?: RequestInit) =>
+          mcpRpcResponse(
+            init,
+            () => {
+              const id = (JSON.parse(String(init?.body)) as { id: number }).id;
+              const sse = `data: ${JSON.stringify({
+                jsonrpc: "2.0",
+                id,
+                result: {
+                  structuredContent: {
+                    results: [{ title: "P", url: "https://p.test", excerpts: ["hello"] }],
+                  },
+                },
+              })}\n\n`;
+              return new Response(sse, {
+                status: 200,
+                headers: { "content-type": "text/event-stream" },
+              });
+            },
+            { sessionId: "sess-1" },
+          ),
+        );
+        return searchParallel({
+          query: "parallel",
+          limit: 3,
+          signal,
+          sessionId: "s",
+        });
+      },
+      want: {
+        ok: true,
+        vendor: "parallel",
+        hits: [{ title: "P", url: "https://p.test", snippet: "hello" }],
       },
     },
   ])("$name", async ({ run, want }) => {

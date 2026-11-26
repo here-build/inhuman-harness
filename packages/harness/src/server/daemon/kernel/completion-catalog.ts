@@ -5,22 +5,22 @@
  * last-choice onto project and kernel while walking candidates.
  */
 import { revalidationDemandOf, type ConnectionSpec } from "@inhuman.tools/expectations";
-import type { ConnectModelsRow } from "@inhuman.tools/harness-contract";
 import { fail } from "@inhuman.tools/harness-diagnostics";
 import { liveModelsOf } from "@inhuman.tools/harness-scheme";
 import type { ReactiveAwareness } from "@inhuman.tools/model";
 import { action, comparer, reaction, type IReactionDisposer } from "mobx";
 
-import { completionConnectionIds, type CredentialsStore } from "@/connections";
-import type { ProductionRuntime } from "@/runtime";
+import { completionConnectionIds, type CredentialsStore } from "#harness/connections/index.js";
+import type { ProductionRuntime } from "#harness/runtime/index.js";
 
-import { RpcInvalidParams } from "../../contract.js";
+import { rpcBadRequest, rpcInvariant } from "../../rpc/errors.js";
 import { readConnectionSecrets, writeConnectionSecrets, type SecretsVaultPort } from "../../secrets.js";
 
 export type CompletionCatalogHost = {
   readonly root: string;
   readonly secrets?: SecretsVaultPort;
   readonly runtime: ProductionRuntime;
+  readonly runInContext?: <T>(fn: () => T) => T;
   readonly doc: {
     readonly awareness: ReactiveAwareness;
     readonly root: {
@@ -43,39 +43,47 @@ function kernelSecrets(host: CompletionCatalogHost): CredentialsStore {
   };
 }
 
+export interface CompletionCatalogProbeRow {
+  readonly id: string;
+  readonly models: ReturnType<typeof liveModelsOf>;
+  readonly error: string;
+}
+
 export async function probeCompletionCatalog(
   host: CompletionCatalogHost,
   internOwner: object,
   id?: string,
-): Promise<ConnectModelsRow[]> {
+): Promise<CompletionCatalogProbeRow[]> {
   const connections = host.doc.root.connections;
   let catalog: string[];
   try {
     catalog = completionConnectionIds(connections, id);
   } catch (error) {
-    throw new RpcInvalidParams(error instanceof Error ? error.message : String(error));
+    throw rpcBadRequest(error instanceof Error ? error.message : String(error));
   }
   const secrets = kernelSecrets(host);
-  return Promise.all(
-    catalog.map(async (key) => {
-      const spec = connections[key];
-      RpcInvalidParams.invariant(spec !== undefined, `unknown connection ${key}`);
-      try {
-        await host.runtime.internDiscovery(host.doc.root, internOwner, key, {
-          secrets,
-          awareness: host.doc.awareness,
-        });
-      } catch (error) {
-        fail(`connect/models ${key}`, error);
-        if (spec.error.trim() === "") {
-          action(() => {
-            spec.error = error instanceof Error ? error.message : String(error);
-          })();
+  const runProbe = () =>
+    Promise.all(
+      catalog.map(async (key) => {
+        const spec = connections[key];
+        rpcInvariant(spec !== undefined, `unknown connection ${key}`, "NOT_FOUND");
+        try {
+          await host.runtime.internDiscovery(host.doc.root, internOwner, key, {
+            secrets,
+            awareness: host.doc.awareness,
+          });
+        } catch (error) {
+          fail(`connect/models ${key}`, error);
+          if (spec.error.trim() === "") {
+            action(() => {
+              spec.error = error instanceof Error ? error.message : String(error);
+            })();
+          }
         }
-      }
-      return { id: key, models: liveModelsOf(spec), error: spec.error };
-    }),
-  );
+        return { id: key, models: liveModelsOf(spec), error: spec.error };
+      }),
+    );
+  return host.runInContext !== undefined ? host.runInContext(runProbe) : runProbe();
 }
 
 /**

@@ -1,21 +1,43 @@
+import {
+  createMachineRuntimePlugin,
+  MACHINE_RUNTIME_BOTS,
+  MACHINE_RUNTIME_PLUGIN_NAME,
+} from "@inhuman.tools/plugin-machine-runtime";
+import {
+  catalogIndex,
+  fileFromServer,
+  uncoveredFrom,
+  validateCatalogFile,
+  type Calibration,
+} from "@inhuman.tools/pretty-mcp";
 import { describe, expect, it } from "vitest";
 
-import { KernelToolCatalog } from "@/tool-catalog";
+import { KernelToolCatalog } from "#harness/tool-catalog/index.js";
 
-import { NAMED_AGENT_BOTS, SYSTEM_ENTRIES, peelAgentCallArgs } from "../index.js";
+import { catalogEntryFromTool } from "../catalog-entry.js";
+import { SYSTEM_ENTRIES, peelAgentCallArgs } from "../index.js";
+import { buildHarnessToolkitCalibratedServer } from "../pretty-mcp-toolkit.js";
+
+function machineRuntimeEntries() {
+  return createMachineRuntimePlugin().tools.map((tool) =>
+    catalogEntryFromTool(tool, { kind: "pack", pluginName: MACHINE_RUNTIME_PLUGIN_NAME }),
+  );
+}
 
 describe("builtin registrations", () => {
-  it("catalog starts empty; composition supplies the roster", () => {
+  it("catalog starts empty; composition supplies the core and plugin roster", () => {
     const catalog = new KernelToolCatalog();
     expect({
       before: catalog.catalogWireNames(),
       execute: catalog.catalogEntry("read_file")?.execute,
     }).toEqual({ before: [], execute: undefined });
 
-    catalog.replacePack(SYSTEM_ENTRIES);
+    expect(SYSTEM_ENTRIES.some((entry) => entry.wireName === "read_file" || entry.wireName === "shell")).toBe(false);
+
+    catalog.replacePack([...SYSTEM_ENTRIES, ...machineRuntimeEntries()]);
 
     const classes = Object.fromEntries(catalog.catalogEntries().map((entry) => [entry.wireName, entry.class]));
-    const explore = NAMED_AGENT_BOTS.find((bot) => bot.name === "explore");
+    const explore = MACHINE_RUNTIME_BOTS.find((bot) => bot.name === "explore");
     expect(classes).toEqual({
       read_file: "read",
       list_dir: "read",
@@ -77,7 +99,7 @@ describe("builtin registrations", () => {
 
   it("effect bodies attach; orchestration rows stay projection-only", () => {
     const catalog = new KernelToolCatalog();
-    catalog.replacePack(SYSTEM_ENTRIES);
+    catalog.replacePack([...SYSTEM_ENTRIES, ...machineRuntimeEntries()]);
     expect({
       read: typeof catalog.catalogEntry("read_file")?.execute,
       write: typeof catalog.catalogEntry("write_file")?.execute,
@@ -121,5 +143,36 @@ describe("builtin registrations", () => {
       dump: { spec: "echo", message: "hi" },
       defaultOneShot: false,
     });
+  });
+
+  it("keeps @inhuman.tools/pretty-mcp harness-toolkit catalog in full parity with KernelToolCatalog and tasks", async () => {
+    const server = await buildHarnessToolkitCalibratedServer(undefined, machineRuntimeEntries());
+    const shipped = catalogIndex().byId.get("harness-toolkit");
+    expect(shipped).toBeDefined();
+    if (shipped === undefined) return;
+
+    const refreshed = fileFromServer(server, shipped);
+    expect(validateCatalogFile(shipped)).toEqual([]);
+    expect(Object.entries(refreshed.tools).filter(([, row]) => row.stale === true)).toEqual([]);
+    expect(Object.keys(shipped.tools).toSorted()).toEqual(server.tools.map((tool) => tool.name).toSorted());
+
+    for (const tool of server.tools) {
+      expect(shipped.tools[tool.name]?.description).toBe(tool.description);
+      expect(shipped.tools[tool.name]?.opts).toEqual(refreshed.tools[tool.name]?.opts);
+      expect(shipped.tools[tool.name]?.paintOpts).toEqual(refreshed.tools[tool.name]?.paintOpts);
+    }
+
+    const uncovered = uncoveredFrom(
+      {
+        asOf: "",
+        purpose: "",
+        cut: { toolkit: "", official: "", smithery: "" },
+        counts: { servers: 1, tools: server.tools.length, smitheryAdmitted: 0, megaSkipped: 0 },
+        argNames: {},
+        servers: [server],
+      } satisfies Calibration,
+      new Map([[shipped.id, shipped]]),
+    );
+    expect(uncovered).toEqual([]);
   });
 });

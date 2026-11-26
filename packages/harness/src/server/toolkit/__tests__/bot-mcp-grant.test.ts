@@ -2,9 +2,9 @@ import { ConnectionSpec, DriverSpec } from "@inhuman.tools/expectations";
 import { SessionRoot } from "@inhuman.tools/harness-model";
 import { describe, expect, it } from "vitest";
 
-import { mcpJsonOf, mcpWireName, McpConnectionToolCatalogHost } from "@/runtime";
-import { catalogRecipe, type CatalogRecipe } from "@/tool-catalog";
-import { workerToolAllowed as turnWorkerToolAllowed } from "@/tool-runtime";
+import { mcpJsonOf, mcpWireName, McpConnectionToolCatalogHost } from "#harness/runtime/index.js";
+import { catalogRecipe, type CatalogRecipe } from "#harness/tool-catalog/index.js";
+import { workerToolAllowed as turnWorkerToolAllowed } from "#harness/tool-runtime/index.js";
 
 import { KernelToolCatalog, workerToolAllowed } from "../tool-table.js";
 

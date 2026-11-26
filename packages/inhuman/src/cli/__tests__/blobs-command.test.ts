@@ -1,14 +1,12 @@
 /**
- * `inhuman blobs vacuum --session <id> [--kernel <path>] [--dry-run]`: routing, usage failures, and the printout.
- * The daemon is a fake that answers `blob/vacuum`; the real round trip is the vacuum RPC test in the core.
+ * `inhuman blobs vacuum | get`: routing, usage failures, HTTP asset fetch, and the printout.
  */
 import { Readable, Writable } from "node:stream";
 
-import { RestoreNotFound } from "@inhuman.tools/harness-sdk";
 import { expect, it } from "vitest";
 
 import { run } from "../../bin.js";
-import { runBlobsVacuum, type SessionRpc } from "../blobs-command.js";
+import { runBlobsGet, runBlobsVacuum, type BlobsGetRpc, type BlobsVacuumRpc } from "../blobs-command.js";
 import { ShellContext, type Streams } from "../context.js";
 import { isEvalArgv, makeCli } from "../register.js";
 
@@ -41,14 +39,17 @@ function capture() {
   };
 }
 
-/** A restored session that answers `blob/vacuum` with a canned reply and remembers what was asked. */
-function fakeSession(reply: unknown) {
-  const asked: Array<{ method: string; params: unknown }> = [];
+function fakeVacuumClient(reply: unknown) {
+  const calls: Array<{ method: string; input: unknown }> = [];
   let disposed = 0;
-  const rpc: SessionRpc = {
-    request: (method, params) => {
-      asked.push({ method, params });
-      return Promise.resolve(reply);
+  const rpc: BlobsVacuumRpc = {
+    control: {
+      sessions: {
+        vacuumBlobs: (input) => {
+          calls.push({ method: "control.sessions.vacuumBlobs", input });
+          return Promise.resolve(reply as never);
+        },
+      },
     },
     [Symbol.asyncDispose]: () => {
       disposed += 1;
@@ -56,13 +57,13 @@ function fakeSession(reply: unknown) {
     },
   };
   return {
-    asked,
+    calls,
     get disposed() {
       return disposed;
     },
-    open: async (kernel: string, session: string, phase: (label: string) => void) => {
-      phase("syncing the session...");
-      asked.push({ method: "open", params: { kernel, session } });
+    open: async (kernel: string, phase: (label: string) => void) => {
+      phase("connecting to daemon...");
+      calls.push({ method: "open", input: { kernel } });
       return rpc;
     },
   };
@@ -78,7 +79,9 @@ const MOVED = {
   imageBytesAfter: 412_660,
 };
 
-it("routes blobs vacuum with its flags", () => {
+const SHA = "a".repeat(64);
+
+it("routes blobs vacuum and blobs get with their flags", () => {
   const cli = makeCli();
   const ctx = new ShellContext(capture().streams);
   const routes = [
@@ -89,6 +92,12 @@ it("routes blobs vacuum with its flags", () => {
       session: "s1",
       dryRun: true,
       kernel: "other",
+    },
+    {
+      argv: ["blobs", "get", "--session", "s1", SHA],
+      className: "BlobsGetCommand",
+      session: "s1",
+      sha256: SHA,
     },
     { argv: ["blobs"], className: "BlobsCommand" },
   ];
@@ -103,8 +112,11 @@ it("routes blobs vacuum with its flags", () => {
       );
     }),
   ).toEqual(routes);
-  // A bare `blobs` or a session flag value is never mistaken for an eval program.
-  expect([isEvalArgv(["blobs", "vacuum", "--session", "s1"]), isEvalArgv(["blobs"])]).toEqual([false, false]);
+  expect([
+    isEvalArgv(["blobs", "vacuum", "--session", "s1"]),
+    isEvalArgv(["blobs", "get", "--session", "s1", SHA]),
+    isEvalArgv(["blobs"]),
+  ]).toEqual([false, false, false]);
 });
 
 it("usage failures exit 2 on stderr", async () => {
@@ -112,6 +124,7 @@ it("usage failures exit 2 on stderr", async () => {
     { argv: ["blobs"], match: /Specify a blobs command/ },
     { argv: ["blobs", "vacuum"], match: /--session|Missing|required/i },
     { argv: ["blobs", "vacuum", "--session", "s1", "--model", "grok-4"], match: /does not select a model/ },
+    { argv: ["blobs", "get", "--session", "s1"], match: /sha256|Not enough/i },
     { argv: ["blobs", "gc"], match: /gc|Command not found/i },
   ];
   const observed = [];
@@ -123,20 +136,20 @@ it("usage failures exit 2 on stderr", async () => {
   expect(observed).toEqual(rows.map((row) => ({ argv: row.argv, code: 2, stderr: expect.stringMatching(row.match) })));
 });
 
-it("asks the daemon to vacuum the session and prints the counts and the image either side", async () => {
+it("asks control.sessions.vacuumBlobs to vacuum the session and prints counts", async () => {
   const cap = capture();
-  const daemon = fakeSession(MOVED);
+  const daemon = fakeVacuumClient(MOVED);
   const result = await runBlobsVacuum({ kernel: "/k", session: "s1", dryRun: false }, new ShellContext(cap.streams), {
     open: daemon.open,
   });
-  expect({ result, asked: daemon.asked, disposed: daemon.disposed, stderr: cap.stderr, stdout: cap.stdout }).toEqual({
+  expect({ result, calls: daemon.calls, disposed: daemon.disposed, stderr: cap.stderr, stdout: cap.stdout }).toEqual({
     result: { code: 0 },
-    asked: [
-      { method: "open", params: { kernel: "/k", session: "s1" } },
-      { method: "blob/vacuum", params: { dryRun: false } },
+    calls: [
+      { method: "open", input: { kernel: "/k" } },
+      { method: "control.sessions.vacuumBlobs", input: { sessionId: "s1", dryRun: false } },
     ],
     disposed: 1,
-    stderr: "syncing the session...\n",
+    stderr: "connecting to daemon...\n",
     stdout: [
       "vacuum s1",
       "  file prior texts  12",
@@ -149,15 +162,15 @@ it("asks the daemon to vacuum the session and prints the counts and the image ei
   });
 });
 
-it("a dry run asks for one and prints that nothing was written", async () => {
+it("a dry run passes dryRun: true and prints unchanged image size", async () => {
   const cap = capture();
-  const daemon = fakeSession({ ...MOVED, dryRun: true, imageBytesAfter: MOVED.imageBytesBefore });
+  const daemon = fakeVacuumClient({ ...MOVED, dryRun: true, imageBytesAfter: MOVED.imageBytesBefore });
   const result = await runBlobsVacuum({ kernel: "/k", session: "s1", dryRun: true }, new ShellContext(cap.streams), {
     open: daemon.open,
   });
-  expect({ result, asked: daemon.asked.at(-1), stdout: cap.stdout }).toEqual({
+  expect({ result, call: daemon.calls.at(-1), stdout: cap.stdout }).toEqual({
     result: { code: 0 },
-    asked: { method: "blob/vacuum", params: { dryRun: true } },
+    call: { method: "control.sessions.vacuumBlobs", input: { sessionId: "s1", dryRun: true } },
     stdout: [
       "dry run: vacuum s1",
       "  file prior texts  12",
@@ -170,13 +183,22 @@ it("a dry run asks for one and prints that nothing was written", async () => {
   });
 });
 
-it("names a session the daemon does not have", async () => {
+it("names a session when vacuumBlobs returns NOT_FOUND", async () => {
   const cap = capture();
   const result = await runBlobsVacuum(
     { kernel: "/k", session: "ghost", dryRun: false },
     new ShellContext(cap.streams),
     {
-      open: () => Promise.reject(new RestoreNotFound("ghost")),
+      open: () =>
+        Promise.resolve({
+          control: {
+            sessions: {
+              vacuumBlobs: () =>
+                Promise.reject(Object.assign(new Error("unknown session ghost"), { code: "NOT_FOUND" })),
+            },
+          },
+          [Symbol.asyncDispose]: () => Promise.resolve(),
+        }),
     },
   );
   expect({ result, stdout: cap.stdout, stderr: cap.stderr }).toEqual({
@@ -186,13 +208,17 @@ it("names a session the daemon does not have", async () => {
   });
 });
 
-it("reports a daemon error and still lets go of the session", async () => {
+it("reports a daemon error and still disposes the client", async () => {
   const cap = capture();
   let disposed = 0;
   const result = await runBlobsVacuum({ kernel: "/k", session: "s1", dryRun: false }, new ShellContext(cap.streams), {
     open: () =>
       Promise.resolve({
-        request: () => Promise.reject(new Error("ENOSPC: the bucket refused a put")),
+        control: {
+          sessions: {
+            vacuumBlobs: () => Promise.reject(new Error("ENOSPC: the bucket refused a put")),
+          },
+        },
         [Symbol.asyncDispose]: () => {
           disposed += 1;
           return Promise.resolve();
@@ -206,14 +232,59 @@ it("reports a daemon error and still lets go of the session", async () => {
   });
 });
 
-it("refuses a reply it cannot read instead of printing zeros", async () => {
+it("refuses a malformed vacuumBlobs reply", async () => {
   const cap = capture();
   const result = await runBlobsVacuum({ kernel: "/k", session: "s1", dryRun: false }, new ShellContext(cap.streams), {
-    open: fakeSession({ dryRun: false, fileMutates: 1 }).open,
+    open: fakeVacuumClient({ dryRun: false, fileMutates: 1 }).open,
   });
   expect({ result, stdout: cap.stdout, stderr: cap.stderr }).toEqual({
     result: { code: 1 },
     stdout: "",
-    stderr: "syncing the session...\nblob/vacuum: promptMessages is missing\n",
+    stderr: "connecting to daemon...\nsessions.vacuumBlobs: promptMessages is missing\n",
+  });
+});
+
+it("fetches session blobs over HTTP fetchAsset", async () => {
+  const cap = capture();
+  const fetched: Array<{ sessionId: string; kind: string; id: string }> = [];
+  let disposed = 0;
+  const client: BlobsGetRpc = {
+    fetchAsset: (sessionId, kind, id) => {
+      fetched.push({ sessionId, kind, id });
+      return Promise.resolve(new Response("hello blob\n", { status: 200 }));
+    },
+    [Symbol.asyncDispose]: () => {
+      disposed += 1;
+      return Promise.resolve();
+    },
+  };
+  const result = await runBlobsGet(
+    { kernel: "/k", session: "s1", sha256: SHA.toUpperCase() },
+    new ShellContext(cap.streams),
+    { open: () => Promise.resolve(client) },
+  );
+  expect({ result, fetched, disposed, stdout: cap.stdout, stderr: cap.stderr }).toEqual({
+    result: { code: 0 },
+    fetched: [{ sessionId: "s1", kind: "blobs", id: SHA }],
+    disposed: 1,
+    stdout: "hello blob\n",
+    stderr: "",
+  });
+
+  const missingCap = capture();
+  const missingResult = await runBlobsGet(
+    { kernel: "/k", session: "s1", sha256: SHA },
+    new ShellContext(missingCap.streams),
+    {
+      open: () =>
+        Promise.resolve({
+          fetchAsset: () => Promise.resolve(Response.json({ error: "unknown blob" }, { status: 404 })),
+          [Symbol.asyncDispose]: () => Promise.resolve(),
+        }),
+    },
+  );
+  expect({ code: missingResult.code, stderr: missingCap.stderr }).toEqual({
+    code: 1,
+    stderr: `unknown blob: ${SHA}\n`,
   });
 });

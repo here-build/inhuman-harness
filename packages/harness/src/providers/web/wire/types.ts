@@ -3,8 +3,9 @@
 export const WEB_SEARCH_CAN = "web-search";
 export const WEB_EXTRACT_CAN = "web-extract";
 
-export const KEYLESS_RING = ["exa", "parallel", "firecrawl", "keenable", "tavily"] as const;
-export type KeylessVendor = (typeof KEYLESS_RING)[number];
+export const WEB_VENDORS = ["exa", "parallel", "firecrawl", "keenable", "tavily"] as const;
+export const KEYLESS_RING = ["exa", "parallel", "keenable", "tavily"] as const;
+export type KeylessVendor = (typeof WEB_VENDORS)[number];
 
 export type SearchHit = {
   readonly title: string;
@@ -23,6 +24,7 @@ export type SearchErr = {
   readonly error: string;
   readonly throttled: boolean;
   readonly retryable?: boolean;
+  readonly status?: number;
   readonly vendor: KeylessVendor | "grok" | "keyless";
 };
 

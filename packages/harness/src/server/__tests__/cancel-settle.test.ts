@@ -21,7 +21,7 @@ import {
 import { settleCancelledTurn } from "@inhuman.tools/turn/agent-calls";
 import { describe, expect, it } from "vitest";
 
-import { recoverSessionJobs } from "@/runtime";
+import { recoverSessionJobs } from "#harness/runtime/index.js";
 
 describe("cancel settlement", () => {
   /** Head closed with the cancel requested and a round that never landed. */

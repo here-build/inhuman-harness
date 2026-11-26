@@ -1,7 +1,7 @@
 {
   "name": "@inhuman.tools/harness-contract",
   "version": "0.4.0",
-  "description": "The daemon's RPC contract: zod schemas and the oRPC contract router, the single source of truth for the wire.",
+  "description": "The daemon's storage schema, Electric/LiveShape lanes, Presence frames, and composed OpenAPI spec over @inhuman.tools/rpc-* planes.",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -15,11 +15,19 @@
       "types": "./dist/schema/index.d.ts",
       "import": "./dist/schema/index.js",
       "default": "./dist/schema/index.js"
+    },
+    "./migrations": {
+      "types": "./dist/schema/migrations.d.ts",
+      "import": "./dist/schema/migrations.js",
+      "default": "./dist/schema/migrations.js"
     }
   },
   "files": [
     "dist",
+    "!dist/spec",
     "src",
+    "!src/spec",
+    "drizzle",
     "!**/__tests__"
   ],
   "sideEffects": false,
@@ -33,15 +41,20 @@
     "test": "tsc -p tsconfig.json --noEmit && vitest run"
   },
   "dependencies": {
+    "@inhuman.tools/rpc-control": "workspace:^",
+    "@inhuman.tools/rpc-core": "workspace:^",
+    "@inhuman.tools/rpc-runtime": "workspace:^",
     "@orpc/contract": "1.16.1",
     "drizzle-orm": "0.44.5",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@-internal-/eslint-configs": "workspace:*",
+    "@inhuman.tools/rpc-local": "workspace:*",
     "@orpc/openapi": "1.16.1",
     "@orpc/zod": "1.16.1",
     "@types/node": "^24.19.2",
+    "drizzle-kit": "0.31.11",
     "eslint": "10.13.0",
     "typescript": "6.0.3",
     "vitest": "5.0.5"

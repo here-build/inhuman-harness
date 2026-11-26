@@ -2,8 +2,8 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { GrokDriverConnection } from "@/providers/grok";
-import { OpenAiCompatDriverConnection } from "@/providers/openai-compat";
+import { GrokDriverConnection } from "#harness/providers/grok/index.js";
+import { OpenAiCompatDriverConnection } from "#harness/providers/openai-compat/index.js";
 
 const originalFetch = globalThis.fetch;
 

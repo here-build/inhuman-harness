@@ -219,9 +219,6 @@ export class InhumanTool<TIn = unknown, TOut = unknown> {
       throw new TypeError(`InhumanTool(${this.name}): exam tools do not execute through run`);
     }
     const parsedCtx = inhumanShape.toolContext.parse(ctx);
-    if ((this.class === "read" || this.class === "write") && (parsedCtx.root == null || parsedCtx.root === "")) {
-      throw new TypeError(`InhumanTool(${this.name}): ctx.root string required for class ${this.class}`);
-    }
     const input = this.input.parse(raw);
     const out = await this._run!(input, parsedCtx as ToolContext);
     return this.output.parse(out);

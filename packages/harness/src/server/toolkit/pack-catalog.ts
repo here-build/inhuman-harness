@@ -4,7 +4,7 @@
  */
 import type { ExamAdmit, ToolDefinition, ToolContinuation } from "@inhuman.tools/plugin-sdk";
 
-import type { CatalogEntry, PackToolMeta } from "@/tool-catalog";
+import type { CatalogEntry, PackToolMeta } from "#harness/tool-catalog/index.js";
 
 import { type KernelToolCatalog } from "./tool-table.js";
 

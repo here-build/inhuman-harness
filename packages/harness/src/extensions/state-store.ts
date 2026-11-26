@@ -7,9 +7,11 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { fail } from "@inhuman.tools/harness-diagnostics";
 import type { SessionRoot } from "@inhuman.tools/harness-model";
 import type { HarnessKvStore } from "@inhuman.tools/scope-plane";
 import { runInAction } from "mobx";
+import { z } from "zod";
 
 import { jsonToVal } from "./eval.js";
 import type { OwnerParts, StateStore } from "./state.js";
@@ -31,6 +33,10 @@ export function decodeLog(json: string): Val[] {
   return raw.map((action) => jsonToVal(action));
 }
 
+const persistedStateFileSchema = z.object({
+  log: z.array(z.unknown()).optional(),
+});
+
 export class KernelStateStore implements StateStore {
   constructor(
     private readonly kernelRoot: () => string,
@@ -49,8 +55,15 @@ export class KernelStateStore implements StateStore {
     } catch {
       return undefined;
     }
-    const record = JSON.parse(text) as { log?: unknown };
-    return decodeLog(JSON.stringify(record.log ?? []));
+    let raw: unknown;
+    try {
+      raw = JSON.parse(text);
+    } catch {
+      return undefined;
+    }
+    const parsed = persistedStateFileSchema.safeParse(raw);
+    if (!parsed.success) return undefined;
+    return (parsed.data.log ?? []).map((action) => jsonToVal(action));
   }
 
   save(owner: OwnerParts, log: readonly Val[]): void {
@@ -65,7 +78,7 @@ export class KernelStateStore implements StateStore {
     }
     const file = this.#file(owner);
     mkdirSync(join(this.kernelRoot(), "plugin-state"), { recursive: true });
-    const record = { ...owner, log: JSON.parse(encodeLog(log)) as unknown };
+    const record = { ...owner, log: log.map((action) => toJS(action)) };
     const temp = `${file}.${process.pid}.tmp`;
     writeFileSync(temp, `${JSON.stringify(record, null, 2)}\n`);
     renameSync(temp, file);
@@ -92,6 +105,7 @@ export class DbStateStore implements StateStore {
   readonly #cache = new Map<string, readonly Val[]>();
   #writeQueue: Promise<void> = Promise.resolve();
   #pendingWrites = 0;
+  #lastWriteError: unknown = undefined;
 
   constructor(options: {
     readonly db: HarnessKvStore;
@@ -115,6 +129,11 @@ export class DbStateStore implements StateStore {
 
   async flush(): Promise<void> {
     await this.#writeQueue;
+    if (this.#lastWriteError !== undefined) {
+      const error = this.#lastWriteError;
+      this.#lastWriteError = undefined;
+      throw error;
+    }
   }
 
   #enqueueWrite(fn: () => Promise<unknown>): void {
@@ -122,7 +141,10 @@ export class DbStateStore implements StateStore {
     this.#pendingWrites += 1;
     const settled = next.then(
       () => undefined,
-      () => undefined,
+      (error: unknown) => {
+        fail("db state store write", error);
+        this.#lastWriteError ??= error;
+      },
     );
     const cleanup = settled.finally(() => {
       this.#pendingWrites -= 1;

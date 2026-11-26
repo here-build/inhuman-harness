@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 
+import { DisposableClass } from "@inhuman.tools/harness-commons";
 import { SHA256_HEX, type BlobRef } from "@inhuman.tools/harness-model";
 
 import {
@@ -24,7 +25,7 @@ function sha256Hex(bytes: Uint8Array): string {
 }
 
 /** In-memory content-addressed blob bucket for ephemeral / server kernels without host disk I/O. */
-export class MemoryBlobBucket implements BlobBucket, BlobBucketSync, Disposable {
+export class MemoryBlobBucket extends DisposableClass implements BlobBucket, BlobBucketSync {
   readonly #objects = new Map<string, StoredMemoryBlob>();
 
   get size(): number {
@@ -107,7 +108,7 @@ export class MemoryBlobBucket implements BlobBucket, BlobBucketSync, Disposable 
     return this.listSync(options);
   }
 
-  [Symbol.dispose](): void {
+  protected override dispose(): void {
     this.#objects.clear();
   }
 }

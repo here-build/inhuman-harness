@@ -1,8 +1,9 @@
-import { daemonRunning, ensure } from "@inhuman.tools/harness";
+import { daemonRunning } from "@inhuman.tools/harness";
+import { openExternalUrl } from "@inhuman.tools/harness-sdk";
 import { Command, Option } from "clipanion";
 
-import { openBrowser } from "./browser.js";
 import { KernelCommand, type ShellContext } from "./context.js";
+import { ensureClient } from "./ensure-client.js";
 import { importShell } from "./shell-import.js";
 import { liveDoor, startDoor, type DoorRecord } from "./web-door.js";
 
@@ -61,10 +62,10 @@ export async function runWeb(deps: ServeDeps, options: WebOptions, output: Serve
 
 export const realServeDeps: ServeDeps = {
   daemonRunning: (kernel) => daemonRunning(kernel),
-  ensure: (kernel) => ensure(kernel),
+  ensure: (kernel) => ensureClient(kernel),
   findDoor: (kernel) => liveDoor(kernel),
   startDoor,
-  openBrowser,
+  openBrowser: openExternalUrl,
 };
 
 export function serveOutput(context: ShellContext): ServeOutput {

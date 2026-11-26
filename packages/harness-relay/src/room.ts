@@ -1,4 +1,4 @@
-/** Room keys and the browser-facing JSON-RPC id envelope. */
+/** Room keys and per-browser client tags. */
 
 /** The daemon's upgrade paths (`classifyPublicUpgrade`). Anything else would only be refused by it. */
 const ROOM_PATHS = new Set(["/kernel", "/project", "/session"]);

@@ -5,7 +5,7 @@
  * Frames applied with {@link REMOTE_AWARENESS_ORIGIN} do not echo back onto
  * the wire.
  */
-import { ReactiveAwareness, type PresenceEntry } from "@inhuman.tools/model";
+import { ReactiveAwareness } from "@inhuman.tools/model";
 
 import { decodePlaneFrame, encodePresenceUpdate, type PlaneWireFrame } from "./frames.js";
 
@@ -42,7 +42,7 @@ export function ingestAwareness(hub: ReactiveAwareness, frame: string | PlaneWir
   if (parsed === null) return;
   if (parsed.kind !== "presence/update" && parsed.kind !== "presence/state") return;
   try {
-    hub.applyPresenceEntries(parsed.entries as readonly PresenceEntry[], REMOTE_AWARENESS_ORIGIN);
+    hub.applyPresenceEntries(parsed.entries, REMOTE_AWARENESS_ORIGIN);
   } catch {
     /* malformed peer frame */
   }

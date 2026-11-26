@@ -20,7 +20,7 @@ import {
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const GOAL: PluginPackage = {
-  name: "inhuman-plugin-goal",
+  name: "goal",
   root: join(HERE, "../../../../../plugins/inhuman-plugin-goal"),
 };
 
@@ -38,7 +38,7 @@ async function goalAgent(kernel: BehaviorKernel, agentId: string) {
 }
 
 async function setGoal(kernel: BehaviorKernel, agentId: string, loops: number): Promise<void> {
-  const ownerId = kernel.directory.ownerId("inhuman-plugin-goal", "session", agentId, "state");
+  const ownerId = kernel.directory.ownerId("goal", "session", agentId, "state");
   await callMethod({
     directory: kernel.directory,
     caller: new CallerLedger(),
@@ -79,7 +79,7 @@ describe("behavior host", () => {
       errors: [],
       pinned: [
         {
-          plugin: "inhuman-plugin-goal",
+          plugin: "goal",
           bot: "foreground",
           program: "behavior/foreground.scm",
           modules: ["behavior/foreground.scm"],
@@ -97,7 +97,7 @@ describe("behavior host", () => {
     const round = agent.openBoundary("round", new Dict({ index: 1 }), "turn-1");
     const started = await round.started;
     const outcome = await round.finish({ ok: true, value: new Dict({}) });
-    const ownerId = kernel.directory.ownerId("inhuman-plugin-goal", "session", "s1", "state");
+    const ownerId = kernel.directory.ownerId("goal", "session", "s1", "state");
     expect({
       entered: started.entered,
       hookFailures: outcome.hookFailures,
@@ -121,7 +121,7 @@ describe("behavior host", () => {
     const round = agent.openBoundary("round", new Dict({}), "turn-1");
     await round.started;
     const outcome = await round.finish({ ok: false, error: "model crashed" });
-    const ownerId = kernel.directory.ownerId("inhuman-plugin-goal", "session", "s2", "state");
+    const ownerId = kernel.directory.ownerId("goal", "session", "s2", "state");
     expect({
       failure: outcome.failure,
       last: toJS(kernel.directory.get(ownerId).log.at(-1) ?? false),

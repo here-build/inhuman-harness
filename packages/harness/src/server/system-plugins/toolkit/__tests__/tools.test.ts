@@ -23,13 +23,21 @@ import {
   SystemToolJob,
   shellTailOf,
 } from "@inhuman.tools/harness-model";
+import {
+  DIST_TOOLS,
+  MACHINE_RUNTIME_PLUGIN_NAME,
+  MAX_FILE_WRITE_BYTES,
+  createMachineRuntimePlugin,
+  createMachineWorkspaceEnv,
+  shellTool,
+} from "@inhuman.tools/plugin-machine-runtime";
 import type { ToolCall } from "@inhuman.tools/tool-call-normalize";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 
-import { DIST_TOOLS, MAX_FILE_WRITE_BYTES, shellTool } from "@/builtin-tools";
-import { McpConnectionToolCatalogHost } from "@/runtime";
-import { bindSessionCatalog } from "@/tool-catalog";
-import { ToolCallHandler, executeSystemTool } from "@/tool-runtime";
+import { catalogEntryFromTool } from "#harness/builtin-tools/catalog-entry.js";
+import { McpConnectionToolCatalogHost } from "#harness/runtime/index.js";
+import { bindSessionCatalog } from "#harness/tool-catalog/index.js";
+import { bindWorkspaceEnv, ToolCallHandler, executeSystemTool } from "#harness/tool-runtime/index.js";
 
 import { runTool } from "../../../toolkit/executor.js";
 import { KernelToolCatalog } from "../../../toolkit/tool-table.js";
@@ -54,6 +62,11 @@ function pwdOf(job: SystemToolJob): string | undefined {
 }
 
 const catalog = new KernelToolCatalog();
+catalog.replacePack(
+  createMachineRuntimePlugin().tools.map((tool) =>
+    catalogEntryFromTool(tool, { kind: "pack", pluginName: MACHINE_RUNTIME_PLUGIN_NAME }),
+  ),
+);
 
 describe("toolkit tools", () => {
   let root = "";
@@ -77,6 +90,7 @@ describe("toolkit tools", () => {
     const doc = SessionDocument.create(sessionId, root);
     onTestFinished(() => doc.destroy());
     bindSessionCatalog(doc.root, catalog);
+    bindWorkspaceEnv(doc.root, createMachineWorkspaceEnv(root));
     const turn = new SessionTurn({
       turnTail: new SessionSystemPrompt(),
       prompt: prompt.user`p`,
@@ -490,6 +504,7 @@ describe("toolkit tools", () => {
 
   it("write/edit FS: spawn, overwrite only with flag, inode, Diff prior, regex inserts, parallel unique both land", async () => {
     const session = new SessionRoot({ sessionId: "ht-write-admit", path: root });
+    bindWorkspaceEnv(session, createMachineWorkspaceEnv(root));
     const handler = new ToolCallHandler({ catalog });
     const hit = handler.admit(invocation("write_file", { path: "note.txt", content: "n" }), catalog, { session });
     const flaggedAdmit = handler.admit(

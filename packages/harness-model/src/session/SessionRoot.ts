@@ -25,6 +25,7 @@ import { EMPTY_STORAGE, storageAfterTurn, type PluginStorageMap } from "./trajec
 import { type SessionUnfinished } from "./unfinished.js";
 import { ActionSpec } from "../shared/ActionSpec.js";
 import { applyKv } from "../shared/KeyValueStorage.js";
+import { clampPermissionMode, parseAllowedPermissionModes } from "../shared/permission-mode.js";
 import type { KvProposal } from "../shared/residual.js";
 import {
   reactChunks,
@@ -38,6 +39,13 @@ import {
 import { sessionDisplayTitle } from "./update-metadata.js";
 
 export { type SessionUnfinished } from "./unfinished.js";
+
+export type SessionMode = "assistant" | "agentic";
+
+/** Normalize legacy persisted `"act"` mode values to `"agentic"`. */
+export function normalizeSessionMode(mode: string): SessionMode {
+  return mode === "act" || mode === "agentic" ? "agentic" : "assistant";
+}
 
 /**
  * Desk permissions copied onto a delegated worker: the mode, the session read roots, the MCP persist
@@ -184,7 +192,7 @@ export class SessionRoot extends WorkContainer {
   @state accessor sessionId!: string;
   @state accessor projectId: string = "";
   @state accessor path!: string;
-  @state accessor mode: string = "act";
+  @state accessor mode: string = "agentic";
   /**
    * Standing tri-state, not a program id. Pre-head and first-turn attribute.
    * Live overlay is `head.permissionMode`. New sessions copy
@@ -265,6 +273,12 @@ export class SessionRoot extends WorkContainer {
   @state accessor authorizationProjectJson: string = "";
   /** The human's session overlay. Loosens only via human RPC, capped by the project layer. */
   @state accessor authorizationOverlayJson: string = "";
+  /** Host-enforced managed `set` layer (beats user/session). Daemon-stamped; a client does not write it. */
+  @state accessor authorizationManagedSetJson: string = "";
+  /** Host-enforced managed `require` layer (tighten only). Daemon-stamped; a client does not write it. */
+  @state accessor authorizationManagedRequireJson: string = "";
+  /** JSON `PermissionMode[]` operator ceiling (`""` = all modes allowed). Daemon-stamped. */
+  @state accessor allowedPermissionModesJson: string = "";
   /**
    * Operator-set session name. Empty means derive from tape
    * (`update_metadata`) or the first prompt. Survives rewind.
@@ -319,6 +333,9 @@ export class SessionRoot extends WorkContainer {
           readonly authorizationUserJson?: string;
           readonly authorizationProjectJson?: string;
           readonly authorizationOverlayJson?: string;
+          readonly authorizationManagedSetJson?: string;
+          readonly authorizationManagedRequireJson?: string;
+          readonly allowedPermissionModesJson?: string;
           readonly manualTitle?: string;
         }
       | symbol,
@@ -339,7 +356,10 @@ export class SessionRoot extends WorkContainer {
       (turn.permissionMode == null || (turn.permissionMode as string) === "") &&
       !(turn.turnTail instanceof SessionTurn)
     ) {
-      turn.permissionMode = this.standingPermissionMode;
+      turn.permissionMode = clampPermissionMode(
+        this.standingPermissionMode,
+        parseAllowedPermissionModes(this.allowedPermissionModesJson),
+      );
     }
     this.agent.head = turn;
   }
@@ -358,7 +378,8 @@ export class SessionRoot extends WorkContainer {
    */
   @computed
   get permissionMode(): PermissionMode {
-    return this.head?.effectivePermissionMode ?? this.standingPermissionMode;
+    const raw = this.head?.effectivePermissionMode ?? this.standingPermissionMode;
+    return clampPermissionMode(raw, parseAllowedPermissionModes(this.allowedPermissionModesJson));
   }
   set permissionMode(id: PermissionMode) {
     this.#assignCurrentPolicy(id);
@@ -366,8 +387,9 @@ export class SessionRoot extends WorkContainer {
 
   @state.action
   #assignCurrentPolicy(id: PermissionMode): void {
-    this.standingPermissionMode = id;
-    if (this.head) this.head.permissionMode = id;
+    const effective = clampPermissionMode(id, parseAllowedPermissionModes(this.allowedPermissionModesJson));
+    this.standingPermissionMode = effective;
+    if (this.head) this.head.permissionMode = effective;
   }
 
   /** Assign this session's choice. Remembering it in another scope belongs to the host. */
@@ -765,6 +787,7 @@ function replaceStringRecord<V extends string>(into: Record<string, V>, from: Re
 
 /** Leftover session images omit later `@state` fields. Constructor hydrate does not survive `connect` bind. */
 export function hydrateSessionRoot(root: SessionRoot): void {
+  if (root.mode === "act") root.mode = "agentic";
   root.agent.reownHead();
   const seen = new Set<SessionTurn>();
   const visit = (unit: SessionUnit | null): void => {

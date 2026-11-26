@@ -76,17 +76,6 @@ function sameStyle(a: VtStyle, b: VtStyle): boolean {
   );
 }
 
-function styled(style: VtStyle): boolean {
-  return (
-    style.fg !== undefined ||
-    style.bg !== undefined ||
-    style.bold === true ||
-    style.italic === true ||
-    style.underline === true ||
-    style.strike === true
-  );
-}
-
 function runsOf(line: readonly Cell[]): VtRun[] {
   if (line.length === 0) return [{ text: "", style: EMPTY }];
   const runs: VtRun[] = [];
@@ -353,10 +342,6 @@ export function stripVt(text: string): string {
   return parseVtLines(text)
     .map((line) => line.map((run) => run.text).join(""))
     .join("\n");
-}
-
-export function vtRunStyled(run: VtRun): boolean {
-  return styled(run.style);
 }
 
 /** Shell observation: keep the dict, strip VT from stdout/stderr (and door text). */

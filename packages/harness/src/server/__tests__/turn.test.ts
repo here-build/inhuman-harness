@@ -7,7 +7,7 @@ import { Client } from "@inhuman.tools/harness-sdk";
 import { when } from "mobx";
 import { describe, expect, it } from "vitest";
 
-import { OpenAiCompatActor } from "@/providers/openai-compat";
+import { OpenAiCompatActor } from "#harness/providers/openai-compat/index.js";
 
 import { HarnessDaemon } from "../daemon/server/HarnessDaemon.js";
 import { listenCompat } from "../testkit/compat-server.js";
@@ -17,7 +17,7 @@ import { sequenceReply } from "../testkit/sequence-provider.js";
 const REPLICA_MS = 5_000;
 
 describe("turn", () => {
-  it("turn door TABLE: no connection, empty prompt, busy admit, compact while running, continue on closed head is a no-op", async () => {
+  it("turn door TABLE: no connection, empty prompt, busy conflict/steer/queue/compact, continue on closed head rejects", async () => {
     const kernel = realpathSync(mkdtempSync(join(tmpdir(), "harness-turn-door-k-")));
     const workspace = realpathSync(mkdtempSync(join(tmpdir(), "harness-turn-door-p-")));
     try {
@@ -25,10 +25,10 @@ describe("turn", () => {
       await daemon.listen();
       await using client = await Client.start(kernel, workspace);
 
-      const noConnection = await rejected(client.request("turn", { prompt: "hello" }));
-      const emptyPrompt = await client.request("turn", { prompt: "   " });
-      const emptyContinue = await client.request("turn", { prompt: "", kind: "continue" });
-      const retryIdle = await client.request("turn/retry", {});
+      const noConnection = await rejected(client.startTurn("hello"));
+      const emptyPrompt = await rejected(client.startTurn("   "));
+      const emptyContinue = await rejected(client.continueTurn("missing-turn"));
+      const retryIdle = await rejected(client.retryTurn("missing-turn"));
       const idle = {
         noConnection,
         emptyPrompt,
@@ -38,25 +38,30 @@ describe("turn", () => {
       };
 
       const model = installScriptedModel(await daemon.kernel());
-      await client.request("kv/set", { key: "connection", value: scriptedConnectionId() });
-      await client.request("kv/set", { key: "model", value: "m1" });
-      await expect(client.request("turn", { prompt: "hello" })).resolves.toEqual({ ok: true });
+      await client.patchSettings({ connectionId: scriptedConnectionId(), model: "m1" });
+      const started = await client.startTurn("hello");
+      expect(started).toEqual({ turnId: expect.any(String) });
       await when(() => client.sessionRoot.head instanceof SessionTurn && client.sessionRoot.head.prompt === "hello", {
         timeout: REPLICA_MS,
       });
       const runningUuid = client.sessionRoot.head instanceof SessionTurn ? client.sessionRoot.head.uuid : "";
+      expect(started.turnId).toBe(runningUuid);
 
-      const secondMint = await client.request("turn", { prompt: "again" });
-      const queued = await client.request("turn", { prompt: "later", kind: "queue" });
-      const continueWhileRunning = await client.request("turn", { prompt: "", kind: "continue" });
-      const compactWhileRunning = await rejected(client.request("compact", { focus: "keep" }));
+      const startWhileRunning = await rejected(client.startTurn("again"));
+      const steered = await client.steerTurn(runningUuid, "again");
+      const queued = await client.enqueuePrompt("later");
+      const continueWhileRunning = await rejected(client.continueTurn(runningUuid));
+      const compactWhileRunning = await rejected(
+        client.runtime.sessions.compact({ sessionId: client.sessionId, focus: "keep" }),
+      );
       await when(() => client.sessionRoot.steerQueue.length === 1 && client.sessionRoot.promptQueue.length === 1, {
         timeout: REPLICA_MS,
       });
       const head = client.sessionRoot.head;
       const busy = {
-        secondMint,
-        queued,
+        startWhileRunning,
+        steered,
+        queued: queued.itemId !== "",
         continueWhileRunning,
         compactWhileRunning,
         prompt: head instanceof SessionTurn ? head.prompt : "",
@@ -76,9 +81,11 @@ describe("turn", () => {
           client.sessionRoot.promptQueue.length === 0,
       );
       const closedUuid = client.sessionRoot.head instanceof SessionTurn ? client.sessionRoot.head.uuid : "";
-      const continued = await client.request("turn", { prompt: "", kind: "continue" });
+      const continued = await rejected(client.continueTurn(closedUuid));
+      const missingContinue = await rejected(client.continueTurn("missing-turn"));
       const closedContinue = {
         continued,
+        missingContinue,
         uuid: client.sessionRoot.head instanceof SessionTurn ? client.sessionRoot.head.uuid : "",
         closedUuid,
       };
@@ -86,15 +93,16 @@ describe("turn", () => {
       expect({ idle, busy, closedContinue }).toEqual({
         idle: {
           noConnection: { ok: false, message: expect.stringMatching(/connection is required/) },
-          emptyPrompt: { ok: true },
-          emptyContinue: { ok: true },
-          retryIdle: { ok: true },
+          emptyPrompt: { ok: false, message: expect.stringMatching(/prompt or visuals required/) },
+          emptyContinue: { ok: false, message: expect.stringMatching(/connection is required/) },
+          retryIdle: { ok: false, message: expect.stringMatching(/unknown-id/) },
           head: null,
         },
         busy: {
-          secondMint: { ok: true },
-          queued: { ok: true },
-          continueWhileRunning: { ok: true },
+          startWhileRunning: { ok: false, message: expect.stringMatching(/already-running/) },
+          steered: { ok: true },
+          queued: true,
+          continueWhileRunning: { ok: false, message: expect.stringMatching(/already-running/) },
           compactWhileRunning: { ok: false, message: expect.stringMatching(/already running/) },
           prompt: "hello",
           uuid: runningUuid,
@@ -102,7 +110,8 @@ describe("turn", () => {
           queue: ["later"],
         },
         closedContinue: {
-          continued: { ok: true },
+          continued: { ok: false, message: expect.stringMatching(/turn-complete/) },
+          missingContinue: { ok: false, message: expect.stringMatching(/unknown-id/) },
           uuid: closedUuid,
           closedUuid,
         },
@@ -113,7 +122,7 @@ describe("turn", () => {
     }
   }, 30_000);
 
-  it("turn/retry skips openai-compat backoff after a 500", async () => {
+  it("turns.retry skips openai-compat backoff after a 500", async () => {
     const kernel = realpathSync(mkdtempSync(join(tmpdir(), "harness-turn-retry-k-")));
     const workspace = realpathSync(mkdtempSync(join(tmpdir(), "harness-turn-retry-p-")));
     let release!: () => void;
@@ -133,13 +142,15 @@ describe("turn", () => {
       await using daemon = new HarnessDaemon(kernel);
       await daemon.listen();
       await using client = await Client.start(kernel, workspace);
-      await client.request("connect/adopt", {
-        driver: "openai-compat",
+      const adopted = await client.control.connections.create({
+        source: { kind: "driver", driver: "openai-compat" },
         name: "Work",
         settings: { baseUrl: compat.baseUrl },
       });
-      await client.request("kv/set", { key: "model", value: "m1" });
-      await expect(client.request("turn", { prompt: "hello" })).resolves.toEqual({ ok: true });
+      if (adopted.status !== "done") throw new Error("expected connection adopt to finish immediately");
+      await client.patchSettings({ connectionId: adopted.result.connectionId, model: "m1" });
+      const started = await client.startTurn("hello");
+      expect(started).toEqual({ turnId: expect.any(String) });
 
       const project = await daemon.project(workspace);
       const session = project.sessions[client.sessionId];
@@ -179,7 +190,7 @@ describe("turn", () => {
           { timeout: REPLICA_MS },
         )
         .toBe(true);
-      await expect(client.request("turn/retry", {})).resolves.toEqual({ ok: true });
+      await expect(client.retryTurn(started.turnId)).resolves.toEqual({ turnId: started.turnId });
       await expect.poll(() => compat.posts.length, { timeout: REPLICA_MS }).toBe(2);
     } finally {
       release();

@@ -1,6 +1,6 @@
 /** Product driver IDs and pin keys. Wire types live in provider-web/wire. */
 
-import { WEB_EXTRACT_CAN, WEB_SEARCH_CAN } from "@/providers/web/wire";
+import { WEB_EXTRACT_CAN, WEB_SEARCH_CAN } from "#harness/providers/web/wire/index.js";
 
 export const KEYLESS_DRIVER_NAME = "web-keyless";
 export const KEYLESS_CONNECTION_ID = "web-keyless";

@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 
 import { describe, expect, it } from "vitest";
 
-import { getOpenRouterAccount } from "@/providers/openai-compat";
+import { getOpenRouterAccount } from "#harness/providers/openai-compat/index.js";
 
 type KeyBody = {
   label: string;

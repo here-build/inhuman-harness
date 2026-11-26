@@ -1,1 +1,9 @@
-export { floorVerdict, LicenseScope, scopes, withRealRoots } from "@inhuman.tools/turn/scope";
+export {
+  floorVerdict,
+  LicenseScope,
+  scopes,
+  withRealRoots,
+  type DescribeToolCallHook,
+  type ToolCallEnrichment,
+  type ToolCallEnrichmentInput,
+} from "@inhuman.tools/turn/scope";

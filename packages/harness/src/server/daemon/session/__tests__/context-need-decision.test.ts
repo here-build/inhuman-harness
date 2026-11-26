@@ -24,7 +24,7 @@ import {
   tailCompactCandidate,
   historyBehind,
   Transcript,
-} from "@/context";
+} from "#harness/context/index.js";
 
 const HARD = parseCompactTrigger("90%");
 

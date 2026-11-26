@@ -2,6 +2,7 @@
  * Admit stamps regenerateable from catalog class. Denied reads do not dump.
  */
 
+import { invariant } from "@inhuman.tools/error-with-invariant";
 import { prompt } from "@inhuman.tools/harness-commons";
 import {
   AgentCallJob,
@@ -26,13 +27,13 @@ import {
 } from "@inhuman.tools/harness-model";
 import { DocumentContainer } from "@inhuman.tools/model";
 import type { ToolCall } from "@inhuman.tools/tool-call-normalize";
-import invariant from "tiny-invariant";
 import { describe, expect, it, onTestFinished } from "vitest";
 
-import { SQUEEZE_COMPACT_CHARS, squeezeToolCall } from "@/context";
-import { catalogRecipe } from "@/tool-catalog";
-import { ToolCallHandler } from "@/tool-runtime";
+import { SQUEEZE_COMPACT_CHARS, squeezeToolCall } from "#harness/context/index.js";
+import { catalogRecipe } from "#harness/tool-catalog/index.js";
+import { ToolCallHandler } from "#harness/tool-runtime/index.js";
 
+import { localToolCatalog } from "../../../__tests__/helpers/local-plugins.js";
 import { KernelToolCatalog } from "../../../toolkit/tool-table.js";
 
 function invocation(name: string, args = "{}", id = "call_1"): ToolCall {
@@ -70,7 +71,7 @@ describe("ToolCallHandler.admit", () => {
     {
       name: "read regenerateable from class",
       act: () => {
-        const job = new ToolCallHandler({ catalog: new KernelToolCatalog() }).admit(
+        const job = new ToolCallHandler({ catalog: localToolCatalog() }).admit(
           invocation("read_file", '{"path":"a.txt"}'),
         );
         return {
@@ -83,7 +84,7 @@ describe("ToolCallHandler.admit", () => {
     {
       name: "write persistable",
       act: () => {
-        const job = new ToolCallHandler({ catalog: new KernelToolCatalog() }).admit(
+        const job = new ToolCallHandler({ catalog: localToolCatalog() }).admit(
           invocation("edit_file", '{"path":"a.ts"}', "call_2"),
         );
         return {
@@ -97,7 +98,7 @@ describe("ToolCallHandler.admit", () => {
     {
       name: "effect persistable",
       act: () => {
-        const job = new ToolCallHandler({ catalog: new KernelToolCatalog() }).admit(
+        const job = new ToolCallHandler({ catalog: localToolCatalog() }).admit(
           invocation("shell", '{"command":"echo hi"}', "call_3"),
         );
         return { regenerateable: job instanceof ToolCallJob && job.regenerateable };
@@ -107,7 +108,7 @@ describe("ToolCallHandler.admit", () => {
     {
       name: "web_search WebSearchToolJob",
       act: () => {
-        const job = new ToolCallHandler({ catalog: new KernelToolCatalog() }).admit(
+        const job = new ToolCallHandler({ catalog: localToolCatalog() }).admit(
           invocation("web_search", '{"query":"tea"}'),
         );
         return {
@@ -121,7 +122,7 @@ describe("ToolCallHandler.admit", () => {
     {
       name: "web_extract WebExtractToolJob",
       act: () => {
-        const job = new ToolCallHandler({ catalog: new KernelToolCatalog() }).admit(
+        const job = new ToolCallHandler({ catalog: localToolCatalog() }).admit(
           invocation("web_extract", '{"url":"https://tea.test"}'),
         );
         return {
@@ -135,7 +136,7 @@ describe("ToolCallHandler.admit", () => {
     {
       name: "standing agent__send BotCallJob",
       act: () => {
-        const catalog = new KernelToolCatalog();
+        const catalog = localToolCatalog();
         recipes(catalog);
         const job = new ToolCallHandler({ catalog }).admit(
           invocation("agent__send", JSON.stringify({ spec: "echo", message: "hi" })),
@@ -147,7 +148,7 @@ describe("ToolCallHandler.admit", () => {
     {
       name: "agent__ask AgentCallJob",
       act: () => {
-        const catalog = new KernelToolCatalog();
+        const catalog = localToolCatalog();
         recipes(catalog);
         const handler = new ToolCallHandler({ catalog });
         const ask = handler.admit(
@@ -171,7 +172,7 @@ describe("ToolCallHandler.admit", () => {
     {
       name: "leftover call__ unknown",
       act: () => {
-        const catalog = new KernelToolCatalog();
+        const catalog = localToolCatalog();
         recipes(catalog);
         const leftover = new ToolCallHandler({ catalog }).admit(
           invocation("call__echo__ping", '{"message":"hi"}', "call_2"),
@@ -196,7 +197,7 @@ describe("ToolCallHandler.admit", () => {
     {
       name: "context_need ordinary SystemToolJob",
       act: () => {
-        const job = new ToolCallHandler({ catalog: new KernelToolCatalog() }).admit(
+        const job = new ToolCallHandler({ catalog: localToolCatalog() }).admit(
           invocation(CONTEXT_NEED_TOOL_NAME, JSON.stringify({ min_remaining_tokens: 8000 })),
         );
         return {
@@ -210,7 +211,7 @@ describe("ToolCallHandler.admit", () => {
     {
       name: "MCP identity",
       act: () => {
-        const catalog = new KernelToolCatalog();
+        const catalog = localToolCatalog();
         mcpHost(catalog);
         const handler = new ToolCallHandler({ catalog });
         const job = handler.admit(invocation("mcp__mail__search", '{"q":"hi"}'));
@@ -274,7 +275,7 @@ describe("ToolCallHandler.admit", () => {
       { operation: "omitted-spec child ask", name: "agent__ask", args: {}, ownership: "child" },
     ].flatMap((row) => [false, true].map((background) => ({ ...row, background }))),
   )("$operation preserves ownership with background=$background", ({ name, args, ownership, background }) => {
-    const catalog = new KernelToolCatalog();
+    const catalog = localToolCatalog();
     recipes(catalog);
     const job = new ToolCallHandler({ catalog }).admit(
       invocation(name, JSON.stringify({ ...args, message: "hi", background })),
@@ -307,7 +308,7 @@ describe("ToolCallHandler.admit", () => {
   )(
     "plugin bot tool stays BotCallJob with pack background=$packBackground and request background=$requestBackground",
     ({ packBackground, requestBackground }) => {
-      const catalog = new KernelToolCatalog();
+      const catalog = localToolCatalog();
       recipes(catalog);
       catalog.replacePack([
         {
@@ -355,7 +356,7 @@ describe("ToolCallHandler.admit", () => {
 
   it("a denied read carries no recall pointer: re-invoking is the address", () => {
     const sessionId = "admit-denied-read";
-    const handler = new ToolCallHandler({ catalog: new KernelToolCatalog() });
+    const handler = new ToolCallHandler({ catalog: localToolCatalog() });
     const job = handler.admit(invocation("read_file", '{"path":"/tmp/x"}'));
     const over = "x".repeat(SQUEEZE_COMPACT_CHARS + 50);
     if (job instanceof ToolCallJob) job.receiptJson = JSON.stringify({ ok: false, text: over });
@@ -375,7 +376,7 @@ describe("ToolCallHandler.admit", () => {
   });
 
   it("callback/notify mint only with open row + supportsNotify", () => {
-    const catalog = new KernelToolCatalog();
+    const catalog = localToolCatalog();
     recipes(catalog);
     const handler = new ToolCallHandler({ catalog });
     const open = new BotCallJob({ name: "agent__send", argsJson: JSON.stringify({ spec: "echo", message: "hi" }) });

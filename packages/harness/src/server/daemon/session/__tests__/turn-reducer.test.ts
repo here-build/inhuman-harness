@@ -22,13 +22,13 @@ import {
   TurnNotificationChunk,
 } from "@inhuman.tools/harness-model";
 import { Client } from "@inhuman.tools/harness-sdk";
+import { isRpcContractError } from "@inhuman.tools/rpc-core";
 import { mkdtemp } from "fs-extra";
 import { when } from "mobx";
 import { expect, onTestFinished, test } from "vitest";
 
-import { bindSessionCatalog } from "@/tool-catalog";
+import { bindSessionCatalog } from "#harness/tool-catalog/index.js";
 
-import { RpcInvalidParams } from "../../../contract.js";
 import { HarnessDaemon } from "../../../daemon/server/HarnessDaemon.js";
 import {
   attachScriptedModel,
@@ -261,7 +261,7 @@ test("rename RPC and queued /rename set and clear the manual title", async () =>
   root.head = turn;
   await when(() => completionsOf(turn).length === 1, { timeout: TIMEOUT });
   const auto = root.title;
-  await session.handleRequest("rename", { title: "  Auth refactor  " });
+  await session.rename("  Auth refactor  ");
   const renamed = { manual: root.manualTitle, title: root.title };
   admitQueue(root, prompt.user`/rename --auto`, turn.uuid);
   modelOf(session).reply({ text: "hi" });
@@ -337,14 +337,14 @@ async function runDoor(session: SessionDaemon, door: Door): Promise<{ got: unkno
   switch (door) {
     case "retry-idle":
       return {
-        got: { result: await session.handleRequest("turn/retry", {}), head: root.head },
-        want: { result: { ok: true }, head: null },
+        got: { result: await rejected(session.retryTurn("missing")), head: root.head },
+        want: { result: { ok: false, invalid: true }, head: null },
       };
     case "continue-running": {
       const okTurn = new SessionTurn({ turnTail: new SessionSystemPrompt(), prompt: prompt.user`hello` });
       root.head = okTurn;
       await when(() => completionsOf(okTurn).length === 1, { timeout: TIMEOUT });
-      const result = await session.handleRequest("turn", { prompt: "", kind: "continue" });
+      const result = await rejected(session.continueTurn(okTurn.uuid));
       return {
         got: {
           result,
@@ -352,7 +352,7 @@ async function runDoor(session: SessionDaemon, door: Door): Promise<{ got: unkno
           steer: root.steerQueue.map((row) => row.text),
           queue: root.promptQueue.map((row) => row.text),
         },
-        want: { result: { ok: true }, uuid: okTurn.uuid, steer: [], queue: [] },
+        want: { result: { ok: false, invalid: true }, uuid: okTurn.uuid, steer: [], queue: [] },
       };
     }
     case "continue-success": {
@@ -361,10 +361,10 @@ async function runDoor(session: SessionDaemon, door: Door): Promise<{ got: unkno
       await when(() => completionsOf(okTurn).length === 1, { timeout: TIMEOUT });
       modelOf(session).reply({ text: "hi" });
       await when(() => okTurn.reducerExited, { timeout: TIMEOUT });
-      const result = await session.handleRequest("turn", { prompt: "", kind: "continue" });
+      const result = await rejected(session.continueTurn(okTurn.uuid));
       return {
         got: { result, uuid: root.head?.uuid },
-        want: { result: { ok: true }, uuid: okTurn.uuid },
+        want: { result: { ok: false, invalid: true }, uuid: okTurn.uuid },
       };
     }
     case "continue-fail-no-wire": {
@@ -373,9 +373,9 @@ async function runDoor(session: SessionDaemon, door: Door): Promise<{ got: unkno
       await when(() => completionsOf(failTurn).length === 1, { timeout: TIMEOUT });
       modelOf(session).reply({ fail: "boom" });
       await when(() => failTurn.reducerExited, { timeout: TIMEOUT });
-      await session.handleRequest("kv/clear", { key: "connection" });
+      await session.patchSettings({ connectionId: null });
       return {
-        got: await rejected(session.handleRequest("turn", { prompt: "", kind: "continue" })),
+        got: await rejected(session.continueTurn(failTurn.uuid)),
         want: { ok: false, invalid: true },
       };
     }
@@ -386,7 +386,7 @@ async function runDoor(session: SessionDaemon, door: Door): Promise<{ got: unkno
       const failed = completionsOf(failTurn)[0]!;
       modelOf(session).reply({ fail: "boom" });
       await when(() => failTurn.reducerExited, { timeout: TIMEOUT });
-      const result = await session.handleRequest("turn", { prompt: "", kind: "continue" });
+      const result = await session.continueTurn(failTurn.uuid);
       const continued = root.head;
       await when(() => continued != null && completionsOf(continued).length === 1, { timeout: TIMEOUT });
       const next = completionsOf(continued!)[0]!;
@@ -415,9 +415,9 @@ async function runDoor(session: SessionDaemon, door: Door): Promise<{ got: unkno
       root.head = run;
       await when(() => completionsOf(run).length === 1, { timeout: TIMEOUT });
       const live = completionsOf(run)[0]!;
-      await session.handleRequest("turn/cancel", { turnId: run.uuid });
+      await session.cancelTurn(run.uuid);
       await when(() => run.reducerExited, { timeout: TIMEOUT });
-      const result = await session.handleRequest("turn", { prompt: "", kind: "continue" });
+      const result = await session.continueTurn(run.uuid);
       const afterCancel = root.head;
       await when(() => afterCancel != null && completionsOf(afterCancel).length === 1, {
         timeout: TIMEOUT,
@@ -489,7 +489,7 @@ async function rejected(
   try {
     return { ok: true, value: await promise };
   } catch (error) {
-    return { ok: false, invalid: error instanceof RpcInvalidParams };
+    return { ok: false, invalid: isRpcContractError(error) };
   }
 }
 
@@ -501,10 +501,9 @@ async function phaseMintReplicaSees(): Promise<unknown> {
     await daemon.listen();
     await using client = await Client.start(kernel, workspace);
     installScriptedModel(await daemon.kernel());
-    await client.request("kv/set", { key: "connection", value: scriptedConnectionId() });
-    await client.request("kv/set", { key: "model", value: "m1" });
+    await client.patchSettings({ connectionId: scriptedConnectionId(), model: "m1" });
     await when(() => client.sessionRoot.kvs.connection === scriptedConnectionId(), { timeout: REPLICA_MS });
-    await expect(client.request("turn", { prompt: "hello" })).resolves.toEqual({ ok: true });
+    await expect(client.startTurn("hello")).resolves.toEqual({ turnId: expect.any(String) });
     await when(() => client.sessionRoot.head instanceof SessionTurn && client.sessionRoot.head.prompt === "hello", {
       timeout: REPLICA_MS,
     });
@@ -554,7 +553,6 @@ async function openSession(): Promise<SessionDaemon> {
     project[Symbol.dispose]();
     kernel[Symbol.dispose]();
   });
-  await session.handleRequest("kv/set", { key: "connection", value: scriptedConnectionId() });
-  await session.handleRequest("kv/set", { key: "model", value: "grok-4.6" });
+  await session.patchSettings({ connectionId: scriptedConnectionId(), model: "grok-4.6" });
   return session;
 }

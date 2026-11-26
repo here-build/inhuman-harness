@@ -22,8 +22,8 @@ import { when } from "mobx";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { z } from "zod";
 
-import { agentCallSupportsNotify } from "@/tool-catalog";
-import { ToolCallHandler, pluginCallContextOf } from "@/tool-runtime";
+import { agentCallSupportsNotify } from "#harness/tool-catalog/index.js";
+import { ToolCallHandler, pluginCallContextOf } from "#harness/tool-runtime/index.js";
 
 import { KernelDaemon } from "../../daemon/kernel/KernelDaemon.js";
 import { ProjectDaemon } from "../../daemon/project/ProjectDaemon.js";

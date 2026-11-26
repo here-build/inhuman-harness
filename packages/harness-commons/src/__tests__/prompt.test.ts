@@ -1,14 +1,6 @@
 import { expect, expectTypeOf, test } from "vitest";
 
-import {
-  asPrompt,
-  asSystemPrompt,
-  asUserPrompt,
-  prompt,
-  type Prompt,
-  type SystemPrompt,
-  type UserPrompt,
-} from "../prompt.js";
+import { asSystemPrompt, asUserPrompt, prompt, type Prompt, type SystemPrompt, type UserPrompt } from "../prompt.js";
 
 test("prompt interpolates like a template string", () => {
   const who = "harness";
@@ -17,8 +9,7 @@ test("prompt interpolates like a template string", () => {
   expect(prompt.user`user ${who}`).toBe("user harness");
 });
 
-test("asPrompt doors wrap a raw string", () => {
-  expect(asPrompt("wide")).toBe("wide");
+test("as* prompt doors wrap a raw string", () => {
   expect(asSystemPrompt("sys")).toBe("sys");
   expect(asUserPrompt("usr")).toBe("usr");
   expect(asSystemPrompt("  keep indent")).toBe("  keep indent");

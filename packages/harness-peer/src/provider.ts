@@ -2,16 +2,18 @@ import {
   KERNEL_SCOPE_ID,
   projectScopeId,
   shapeSubscribeFrameSchema,
+  type PlaneWireFrame,
   type ShapeDeltaFrame,
   type ShapeSubscribeFrame,
-  type StreamDeltaFrame,
+  type UpdateLaneName,
+  type UpdateLaneParamsMap,
 } from "@inhuman.tools/harness-contract/schema";
-import { DocumentContainer, type PresenceEntry, type ReactiveAwareness } from "@inhuman.tools/model";
+import { DocumentContainer, type ReactiveAwareness } from "@inhuman.tools/model";
 
 import { encodeLocalAwarenessFrame, REMOTE_AWARENESS_ORIGIN } from "./awareness.js";
 import {
   applyNodeShapeDelta,
-  decodePlaneFrame,
+  decodePlaneRecord,
   encodePlaneFrame,
   encodePresenceQuery,
   encodePresenceUpdate,
@@ -28,28 +30,51 @@ export type RoomConnectionOptions = {
   readonly maxBackoffTime?: number;
 };
 
+export type OptionalParamsLane =
+  "kernel_meta" | "projects" | "connections" | "active_sessions" | "pending_approvals" | "grants" | "scm_resources";
+
+export type LaneSubscribeRequest<L extends UpdateLaneName = UpdateLaneName> = L extends UpdateLaneName
+  ? {
+      readonly kind?: "shape/subscribe";
+      readonly subscriptionId: string;
+      readonly lane: L;
+      readonly offset?: number;
+    } & (L extends OptionalParamsLane
+      ? { readonly params?: UpdateLaneParamsMap[L] }
+      : { readonly params: UpdateLaneParamsMap[L] })
+  : never;
+
 const WS_OPEN = 1;
 const ROOM_NODES_SUBSCRIPTION_ID = "room:nodes";
 const textDecoder = new TextDecoder();
 
 type ActiveClientLaneSub = {
   frame: ShapeSubscribeFrame;
+  serializedFrame: string;
   offset: number;
-  listeners: Set<(delta: ShapeDeltaFrame) => void>;
+  readonly handles: Map<symbol, ((delta: ShapeDeltaFrame) => void) | undefined>;
 };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
 
 function defaultNodeLaneFrame(
   roomname: string,
   params: Record<string, string>,
   offset?: number,
 ): ShapeSubscribeFrame | null {
+  const kernelId = typeof params.kernelId === "string" && params.kernelId.length > 0 ? params.kernelId : undefined;
+  const optOffset = offset !== undefined && offset > 0 ? { offset } : {};
+  const optKernel = kernelId !== undefined ? { kernelId } : {};
+
   if (roomname === "kernel") {
     return {
       kind: "shape/subscribe",
       subscriptionId: ROOM_NODES_SUBSCRIPTION_ID,
       lane: "scope_nodes",
-      params: { scopeId: KERNEL_SCOPE_ID },
-      ...(offset !== undefined && offset > 0 ? { offset } : {}),
+      params: { ...optKernel, scopeId: KERNEL_SCOPE_ID },
+      ...optOffset,
     };
   }
   if (roomname === "project" && typeof params.path === "string" && params.path.length > 0) {
@@ -57,8 +82,8 @@ function defaultNodeLaneFrame(
       kind: "shape/subscribe",
       subscriptionId: ROOM_NODES_SUBSCRIPTION_ID,
       lane: "scope_nodes",
-      params: { scopeId: projectScopeId(params.path) },
-      ...(offset !== undefined && offset > 0 ? { offset } : {}),
+      params: { ...optKernel, scopeId: projectScopeId(params.path) },
+      ...optOffset,
     };
   }
   if (roomname === "session" && typeof params.sessionId === "string" && params.sessionId.length > 0) {
@@ -66,8 +91,8 @@ function defaultNodeLaneFrame(
       kind: "shape/subscribe",
       subscriptionId: ROOM_NODES_SUBSCRIPTION_ID,
       lane: "session_nodes",
-      params: { sessionId: params.sessionId },
-      ...(offset !== undefined && offset > 0 ? { offset } : {}),
+      params: { ...optKernel, sessionId: params.sessionId },
+      ...optOffset,
     };
   }
   return null;
@@ -159,41 +184,56 @@ export class RoomConnection {
 
   sendText(text: string): boolean {
     const ws = this.ws;
-    if (ws != null && ws.readyState === WS_OPEN) {
+    if (ws?.readyState === WS_OPEN) {
       ws.send(text);
       return true;
     }
     return false;
   }
 
-  subscribeLane(
-    rawFrame: Omit<ShapeSubscribeFrame, "kind"> & { readonly kind?: "shape/subscribe" },
+  sendFrame(frame: PlaneWireFrame): boolean {
+    return this.sendText(encodePlaneFrame(frame));
+  }
+
+  subscribeLane<L extends UpdateLaneName>(
+    rawFrame: LaneSubscribeRequest<L>,
     onDelta?: (delta: ShapeDeltaFrame) => void,
   ): () => void {
     const frame = shapeSubscribeFrameSchema.parse({
       ...rawFrame,
+      params: rawFrame.params ?? {},
       kind: "shape/subscribe",
     });
+    if (frame.subscriptionId === ROOM_NODES_SUBSCRIPTION_ID) {
+      throw new Error(`subscriptionId "${ROOM_NODES_SUBSCRIPTION_ID}" is reserved for the room node lane`);
+    }
+
+    const token = Symbol("lane-subscription");
+    const serializedFrame = encodeShapeSubscribe(frame);
     let sub = this.#laneSubscriptions.get(frame.subscriptionId);
-    if (!sub) {
+    if (sub === undefined) {
       sub = {
         frame,
+        serializedFrame,
         offset: frame.offset ?? 0,
-        listeners: new Set(),
+        handles: new Map([[token, onDelta]]),
       };
       this.#laneSubscriptions.set(frame.subscriptionId, sub);
-      this.sendText(encodeShapeSubscribe(frame));
+      this.sendText(serializedFrame);
+    } else {
+      sub.handles.set(token, onDelta);
+      if (sub.serializedFrame !== serializedFrame) {
+        sub.frame = frame;
+        sub.serializedFrame = serializedFrame;
+        sub.offset = frame.offset ?? 0;
+        this.sendText(serializedFrame);
+      }
     }
-    if (onDelta) {
-      sub.listeners.add(onDelta);
-    }
+
     return () => {
       const current = this.#laneSubscriptions.get(frame.subscriptionId);
-      if (!current) return;
-      if (onDelta) {
-        current.listeners.delete(onDelta);
-      }
-      if (current.listeners.size === 0) {
+      if (!current?.handles.delete(token)) return;
+      if (current.handles.size === 0) {
         this.#laneSubscriptions.delete(frame.subscriptionId);
         this.sendText(encodeShapeUnsubscribe(frame.subscriptionId));
       }
@@ -201,6 +241,7 @@ export class RoomConnection {
   }
 
   connect(): void {
+    if (this.#destroyed) return;
     this.shouldConnect = true;
     if (this.ws != null) return;
 
@@ -215,6 +256,13 @@ export class RoomConnection {
     }
 
     const ws = new WebSocketConstructor(fullUrl);
+    if ("binaryType" in ws) {
+      try {
+        ws.binaryType = "arraybuffer";
+      } catch {
+        // Ignore read-only binaryType shims.
+      }
+    }
     this.ws = ws;
 
     this.emit("status", { status: "connecting" });
@@ -224,9 +272,10 @@ export class RoomConnection {
       this.#unsuccessfulReconnects = 0;
       this.wsconnected = true;
       this.emit("status", { status: "connected" });
+      if (this.ws !== ws || ws.readyState !== WS_OPEN) return;
 
       const nodeFrame = defaultNodeLaneFrame(this.roomname, this.params, this.#nodeLaneOffset);
-      if (nodeFrame != null) {
+      if (nodeFrame !== null) {
         ws.send(encodeShapeSubscribe(nodeFrame));
       }
       for (const sub of this.#laneSubscriptions.values()) {
@@ -236,7 +285,7 @@ export class RoomConnection {
 
       ws.send(encodePresenceQuery());
       const localPresence = encodeLocalAwarenessFrame(this.awareness);
-      if (localPresence != null) {
+      if (localPresence !== null) {
         ws.send(localPresence);
       }
     });
@@ -245,12 +294,34 @@ export class RoomConnection {
       if (this.ws !== ws) return;
       this.wsLastMessageReceived = Date.now();
       const text = decodeIncomingText(event.data);
-      if (text === null) return;
-      if (text === " pong") return;
+      if (text === null || text === " pong") return;
+      if (text === " ping") {
+        if (ws.readyState === WS_OPEN) ws.send(" pong");
+        return;
+      }
 
-      this.emit("text", text);
+      const trimmed = text.trim();
+      if (trimmed.length === 0 || trimmed === "ping" || trimmed === "pong") return;
 
-      const frame = decodePlaneFrame(text);
+      let parsed: unknown;
+      if (trimmed[0] === "{") {
+        try {
+          parsed = JSON.parse(text);
+        } catch {
+          this.emit("text", text);
+          return;
+        }
+      } else {
+        this.emit("text", text);
+        return;
+      }
+
+      if (!isRecord(parsed) || typeof parsed.kind !== "string") {
+        this.emit("text", text);
+        return;
+      }
+
+      const frame = decodePlaneRecord(parsed);
       if (frame === null) return;
 
       switch (frame.kind) {
@@ -267,7 +338,7 @@ export class RoomConnection {
               if (!frame.reset) {
                 this.#nodeLaneOffset = 0;
                 const resetFrame = defaultNodeLaneFrame(this.roomname, this.params, undefined);
-                if (resetFrame != null && ws.readyState === WS_OPEN) {
+                if (resetFrame !== null && ws.readyState === WS_OPEN) {
                   ws.send(encodeShapeSubscribe(resetFrame));
                 }
               }
@@ -275,10 +346,10 @@ export class RoomConnection {
             }
           } else {
             const sub = this.#laneSubscriptions.get(frame.subscriptionId);
-            if (sub) {
+            if (sub !== undefined) {
               sub.offset = frame.offset;
-              for (const listener of sub.listeners) {
-                listener(frame);
+              for (const listener of sub.handles.values()) {
+                listener?.(frame);
               }
             }
           }
@@ -287,20 +358,16 @@ export class RoomConnection {
         }
         case "presence/state":
         case "presence/update": {
-          this.awareness.applyPresenceEntries(frame.entries as readonly PresenceEntry[], REMOTE_AWARENESS_ORIGIN);
+          this.awareness.applyPresenceEntries(frame.entries, REMOTE_AWARENESS_ORIGIN);
           this.emit("presence", frame);
           break;
         }
         case "presence/query": {
           const localPresence = encodeLocalAwarenessFrame(this.awareness);
-          if (localPresence != null && ws.readyState === WS_OPEN) {
+          if (localPresence !== null && ws.readyState === WS_OPEN) {
             ws.send(localPresence);
           }
           this.emit("presence", frame);
-          break;
-        }
-        case "stream/delta": {
-          this.emit("stream", frame satisfies StreamDeltaFrame);
           break;
         }
         case "ping": {
@@ -318,10 +385,10 @@ export class RoomConnection {
       this.emit("message", frame);
     });
 
-    ws.onerror = (error: Event): void => {
+    ws.addEventListener("error", (error: Event): void => {
       if (this.ws !== ws) return;
       this.emit("connection-error", error);
-    };
+    });
 
     ws.addEventListener("close", (event: CloseEvent): void => {
       if (this.ws !== ws) return;
@@ -337,7 +404,7 @@ export class RoomConnection {
         return;
       }
 
-      const reconnectAllowed = this.options.shouldReconnect ? this.options.shouldReconnect(event) : true;
+      const reconnectAllowed = this.options.shouldReconnect?.(event) ?? true;
       if (this.shouldConnect && reconnectAllowed) {
         const maxBackoff = this.options.maxBackoffTime ?? 2500;
         const delay = Math.min(Math.pow(2, this.#unsuccessfulReconnects) * 100, maxBackoff);
@@ -359,11 +426,12 @@ export class RoomConnection {
       clearTimeout(this.#reconnectTimer);
       this.#reconnectTimer = undefined;
     }
-    if (this.ws != null) {
-      this.ws.close();
+    const ws = this.ws;
+    if (ws !== null) {
       this.ws = null;
       this.wsconnected = false;
       this.synced = false;
+      ws.close();
       this.emit("status", { status: "disconnected" });
     }
   }

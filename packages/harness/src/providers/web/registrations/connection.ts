@@ -3,7 +3,6 @@
  * Bootstrap is a no-op — HTTP is per interned method.
  */
 import { ConnectionMiss, type ExpectationActor, ExpectationDriver } from "@inhuman.tools/expectations/driver";
-import { encodeUiDefinition } from "@inhuman.tools/harness-contract";
 import {
   WebExtractExpectation,
   type WebExtractResult,
@@ -13,9 +12,10 @@ import {
 import { computed, when } from "mobx";
 
 import { WebSearchActor } from "./actor.js";
-import { asAdoptString, type AdoptCallback, type DriverAdoptArgs, type DriverAdoptBags } from "./adopt.js";
+import { type AdoptCallback, type DriverAdoptArgs, type DriverAdoptBags } from "./adopt.js";
 import { WebExtractActor } from "./extract-actor.js";
 import { extractWithFailover, searchWithFailover } from "./ring.js";
+import { currentEgressPolicy, runWithEgressPolicy, type EgressPolicy } from "../../ssrf.js";
 import { extractVendor, KEYLESS_SESSION_ID, publicHttpUrl, searchVendor, type KeylessVendor } from "../wire/index.js";
 
 export abstract class WebSearchDriverConnection extends ExpectationDriver<
@@ -23,6 +23,7 @@ export abstract class WebSearchDriverConnection extends ExpectationDriver<
   Readonly<Record<string, unknown>>
 > {
   abstract readonly vendor: KeylessVendor | "keyless";
+  readonly #egressPolicy: EgressPolicy | undefined = currentEgressPolicy();
 
   override async bootstrap(): Promise<void> {}
 
@@ -68,17 +69,19 @@ export abstract class WebSearchDriverConnection extends ExpectationDriver<
     const limit = req.limit ?? 5;
     const signal = req.signal ?? AbortSignal.timeout(120_000);
     const sessionId = KEYLESS_SESSION_ID;
-    const outcome =
+    const policy = currentEgressPolicy() ?? this.#egressPolicy;
+    const outcome = await runWithEgressPolicy(policy, () =>
       this.vendor === "keyless"
-        ? await searchWithFailover({ query, limit, signal, sessionId })
-        : await searchVendor(this.vendor, {
+        ? searchWithFailover({ query, limit, signal, sessionId })
+        : searchVendor(this.vendor, {
             query,
             limit,
             signal,
             sessionId,
             apiKey: this.apiKey(),
             apiUrl: this.apiUrl(),
-          });
+          }),
+    );
     if (outcome.ok) {
       return {
         ok: true,
@@ -97,8 +100,9 @@ export abstract class WebSearchDriverConnection extends ExpectationDriver<
     const raw = req.url.trim();
     if (raw === "")
       return { ok: false, text: "web_extract: url is required — call web_extract again with the page url" };
+    const policy = currentEgressPolicy() ?? this.#egressPolicy;
     try {
-      publicHttpUrl(raw);
+      publicHttpUrl(raw, { allowlist: policy?.allowlist });
     } catch (error) {
       return {
         ok: false,
@@ -108,22 +112,23 @@ export abstract class WebSearchDriverConnection extends ExpectationDriver<
     const charLimit = req.charLimit ?? 15_000;
     const signal = req.signal ?? AbortSignal.timeout(120_000);
     const sessionId = KEYLESS_SESSION_ID;
-    const outcome =
+    const outcome = await runWithEgressPolicy(policy, () =>
       this.vendor === "keyless"
-        ? await extractWithFailover({
+        ? extractWithFailover({
             url: raw,
             charLimit,
             signal,
             sessionId,
           })
-        : await extractVendor(this.vendor, {
+        : extractVendor(this.vendor, {
             url: raw,
             charLimit,
             signal,
             sessionId,
             apiKey: this.apiKey(),
             apiUrl: this.apiUrl(),
-          });
+          }),
+    );
     if (outcome.ok) {
       return {
         ok: true,
@@ -165,11 +170,13 @@ export async function adoptApiKey(
   args: DriverAdoptArgs,
   callback: AdoptCallback,
 ): Promise<DriverAdoptBags> {
-  const { input } = await callback(
-    "UI",
-    encodeUiDefinition({ kind: "input", name: `${label} API key`, description: "Required.", secret: true }),
-  );
-  const key = asAdoptString(input);
+  const answer = await callback({
+    kind: "input",
+    title: `${label} API key`,
+    description: "Required.",
+    secret: true,
+  });
+  const key = answer.kind === "text" ? answer.input.trim() : "";
   if (key === "") throw new Error(`${label} API key is required`);
   const name = (args.name ?? "").trim() || label.toLowerCase();
   return {

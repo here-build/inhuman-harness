@@ -29,8 +29,9 @@ import {
   StateDirectory,
   toJS,
   type Val,
-} from "@/extensions";
+} from "#harness/extensions/index.js";
 
+import { localRuntimePlugins } from "../../../__tests__/helpers/local-plugins.js";
 import { attachScriptedModel, modelOf, scriptedConnectionId } from "../../../testkit/scripted-model.js";
 import { sessionCatalog } from "../../../toolkit/tool-table.js";
 import { reflectKernel } from "../../kernel/fs-reflection/reflectKernel.js";
@@ -55,7 +56,7 @@ async function withPlugins(
 ): Promise<Installed> {
   const system = await mkdtemp(join(tmpdir(), "harness-behavior-k-"));
   const workspace = await mkdtemp(join(tmpdir(), "harness-behavior-p-"));
-  const kernel = new KernelDaemon(system);
+  const kernel = new KernelDaemon({ root: system, runtimePlugins: localRuntimePlugins() });
   await kernel.ready;
   const pkgPath = join(system, "package.json");
   const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as {
@@ -77,6 +78,7 @@ async function withPlugins(
     writeFileSync(join(workspace, path), text);
   }
   reflectKernel(system, kernel.doc.root);
+  await kernel.flushPackPlugins();
   const project = new ProjectDaemon(kernel, workspace);
   await project.ready;
   const session = await project.session("s1");
@@ -85,8 +87,7 @@ async function withPlugins(
     project[Symbol.dispose]();
     kernel[Symbol.dispose]();
   });
-  await session.handleRequest("kv/set", { key: "connection", value: scriptedConnectionId() });
-  await session.handleRequest("kv/set", { key: "model", value: "grok-4.6" });
+  await session.patchSettings({ connectionId: scriptedConnectionId(), model: "grok-4.6" });
   attachScriptedModel(kernel, session);
   return { kernel, session };
 }
@@ -101,7 +102,7 @@ function completionsOf(turn: SessionTurn) {
 }
 
 function goalOwner(kernel: KernelDaemon, sessionId: string): string {
-  return kernel.behavior.directory.ownerId("inhuman-plugin-goal", "session", sessionId, "state");
+  return kernel.behavior.directory.ownerId("goal", "session", sessionId, "state");
 }
 
 async function goal(kernel: KernelDaemon, sessionId: string, method: string, args: Record<string, Val>) {
@@ -157,7 +158,7 @@ test("the goal plugin's round hook continues a text-only turn until its loops ar
     completions: completionsOf(turn).length,
     log: kernel.behavior.directory.get(goalOwner(kernel, "s1")).log.map((action) => toJS(action)),
   }).toEqual({
-    pinned: ["tasks/foreground", "fusion/foreground", "inhuman-plugin-goal/foreground"],
+    pinned: ["tasks/foreground", "fusion/foreground", "goal/foreground"],
     firstNote: "",
     secondNote: expect.stringContaining("ship it"),
     completions: 2,
@@ -177,7 +178,7 @@ test("a failed round runs the goal's post-fail hook, which blocks it", async () 
 
   await when(() => completionsOf(turn).length === 1, { timeout: TIMEOUT });
   await goal(kernel, "s1", "set", { text: "ship it", loops: 3 });
-  await session.handleRequest("turn/cancel", { turnId: turn.uuid });
+  await session.cancelTurn(turn.uuid);
   await when(() => turn.reducerExited, { timeout: TIMEOUT });
 
   expect(toJS(await goal(kernel, "s1", "get", {}))).toEqual({
@@ -191,34 +192,33 @@ test("a plugin command calls its plugin's own state; the kernel lists /goal with
   const { kernel, session } = await withPlugins({
     "@inhuman.tools/plugin-goal": join(PLUGINS, "inhuman-plugin-goal"),
   });
-  const call = (params: object) =>
-    session.handleRequest("plugin/method", {
-      plugin: "inhuman-plugin-goal",
-      ...params,
+  const call = (action: string, input: Record<string, unknown> = {}) =>
+    session.invokePluginAction({
+      plugin: "goal",
+      action,
+      input,
     });
-  const set = { method: "set", args: '{"loops": 32}', field: "text" };
 
   expect({
     body: kernel.doc.root.commands.goal?.body,
-    empty: await call({ ...set, input: "  " }),
-    set: await call({ ...set, input: "ship it" }),
-    get: await call({ method: "get" }),
-    badArgs: await call({ method: "set", args: "[1]" }),
-    unknown: await call({ method: "explode" }),
-    missing: await session.handleRequest("plugin/method", {
+    badInput: await call("set", { loops: 32 }),
+    set: await call("set", { text: "ship it", loops: 32 }),
+    get: await call("get"),
+    unknown: await call("explode"),
+    missing: await session.invokePluginAction({
       plugin: "gone",
-      method: "get",
+      action: "get",
+      input: {},
     }),
     log: kernel.behavior.directory.get(goalOwner(kernel, "s1")).log.map((action) => toJS(action)),
   }).toEqual({
     body: readFileSync(join(PLUGINS, "inhuman-plugin-goal/tools/inhuman/commands/goal.scm"), "utf8"),
-    empty: { ok: false, error: "text is required" },
+    badInput: { ok: false, error: expect.stringMatching(/text/) },
     set: { ok: true, value: "ship it" },
     get: { ok: true, value: { text: "ship it", status: "active", loops: 32 } },
-    badArgs: { ok: false, error: "args must be a JSON object" },
     unknown: {
       ok: false,
-      error: "inhuman-plugin-goal session state has no method explode",
+      error: "goal session state has no method explode",
     },
     missing: { ok: false, error: "plugin gone is not enabled" },
     log: [{ type: "set", text: "ship it", loops: 32 }],
@@ -229,11 +229,11 @@ test("session plugin state lives on the session document and a rewind restores t
   const { kernel, session } = await withPlugins({
     "@inhuman.tools/plugin-goal": join(PLUGINS, "inhuman-plugin-goal"),
   });
-  const call = (method: string, extra: object = {}) =>
-    session.handleRequest("plugin/method", {
-      plugin: "inhuman-plugin-goal",
-      method,
-      ...extra,
+  const call = (action: string, input: Record<string, unknown> = {}) =>
+    session.invokePluginAction({
+      plugin: "goal",
+      action,
+      input,
     });
   const turn = new SessionTurn({
     turnTail: new SessionSystemPrompt(),
@@ -247,14 +247,10 @@ test("session plugin state lives on the session document and a rewind restores t
   modelOf(session).reply({ text: "done" });
   await when(() => turn.reducerExited, { timeout: TIMEOUT });
   const ended = await call("get");
-  await call("set", {
-    args: '{"loops": 5}',
-    field: "text",
-    input: "second",
-  });
+  await call("set", { text: "second", loops: 5 });
   const moved = await call("get");
-  const liveLog = session.root.pluginState["inhuman-plugin-goal:state"];
-  await session.handleRequest("turn/rewind", { turnId: turn.uuid });
+  const liveLog = session.root.pluginState["goal:state"];
+  await session.rewindTurn(turn.uuid);
   const rewound = await call("get");
   const reopened = new StateDirectory(
     new KernelStateStore(
@@ -286,7 +282,7 @@ test("session plugin state lives on the session document and a rewind restores t
       value: { text: "first", status: "exhausted", loops: 0 },
     },
     snapshot: {
-      "inhuman-plugin-goal:state": JSON.stringify([{ type: "set", text: "first", loops: 1 }, { type: "tick" }]),
+      "goal:state": JSON.stringify([{ type: "set", text: "first", loops: 1 }, { type: "tick" }]),
     },
     restarted: [{ type: "set", text: "first", loops: 1 }, { type: "tick" }],
   });
@@ -434,7 +430,7 @@ test("a plugin bot is a named agent whose worker runs its pinned behavior", asyn
       (chunk): chunk is ToolCallJob => chunk instanceof ToolCallJob && chunk.name === "note",
     );
   await when(() => note()?.completed === true, { timeout: TIMEOUT });
-  const ownerId = kernel.behavior.directory.ownerId("memo", "project", session.project.path, "state");
+  const ownerId = kernel.behavior.directory.ownerId("memo", "project", session.project.projectId, "state");
 
   expect({
     recipe: { tools: recipe?.spec.tools, behavior: recipe?.spec.behavior },
@@ -553,7 +549,7 @@ test.each(["pre", "post"] as const)(
   "a suspended round %s hook times out and cannot write state or notes after the turn exits",
   async (phase) => {
     const { kernel, session } = await withPlugins({ "@test/stalled": stalledPlugin(phase) });
-    await session.handleRequest("kv/set", { key: "plugin.hook-timeout-ms", value: "40" });
+    session.root.applyKvs([{ form: "kv-set", key: "plugin.hook-timeout-ms", value: "40" }]);
     const callback = suspendPluginMutation(kernel);
     const turn = new SessionTurn({ turnTail: new SessionSystemPrompt(), prompt: prompt.user`start` });
     session.root.head = turn;
@@ -596,7 +592,7 @@ test.each(["cancel", "park"] as const)(
     session.root.head = turn;
     await callback.entered;
     if (stop === "cancel") {
-      await session.handleRequest("turn/cancel", { turnId: turn.uuid });
+      await session.cancelTurn(turn.uuid);
       await when(() => turn.reducerExited, { timeout: TIMEOUT });
     } else await session.park();
     callback.release();
@@ -658,7 +654,7 @@ test("rewinding while a post hook awaits its state method prevents the old turn 
   await when(() => completionsOf(second).length === 1, { timeout: TIMEOUT });
   modelOf(session).reply({ text: "done" });
   await callback.entered;
-  await session.handleRequest("turn/rewind", { turnId: first.uuid });
+  await session.rewindTurn(first.uuid);
   await when(() => second.reducerExited, { timeout: TIMEOUT });
   const before = latePluginNotes(kernel);
   callback.release();
@@ -679,7 +675,7 @@ test("a suspended tool post hook preserves the effect receipt at its deadline an
     { "@test/stalled": stalledPlugin("post") },
     { files: { "note.txt": "kept effect receipt" } },
   );
-  await session.handleRequest("kv/set", { key: "plugin.hook-timeout-ms", value: "40" });
+  session.root.applyKvs([{ form: "kv-set", key: "plugin.hook-timeout-ms", value: "40" }]);
   const callback = suspendPluginMutation(kernel, "read");
   const turn = new SessionTurn({ turnTail: new SessionSystemPrompt(), prompt: prompt.user`read note` });
   session.root.head = turn;
@@ -722,7 +718,9 @@ test.each(["finish", "timeout", "nested owner"] as const)(
       { "@test/stalled": stalledPlugin("post"), "@test/memo": memo },
       { config: { plugins: { "offload-tingle": { enabled: false }, fusion: { enabled: false } } } },
     );
-    if (ending === "timeout") await session.handleRequest("kv/set", { key: "plugin.hook-timeout-ms", value: "40" });
+    if (ending === "timeout") {
+      session.root.applyKvs([{ form: "kv-set", key: "plugin.hook-timeout-ms", value: "40" }]);
+    }
     const callback = suspendPluginMutation(kernel, "agent");
     const turn = new SessionTurn({ turnTail: new SessionSystemPrompt(), prompt: prompt.user`delegate` });
     if (variant === "nested owner") {
@@ -828,7 +826,7 @@ test.each(["settle", "rewind"] as const)(
       parentClosed: turn.reducerExited,
     }).toEqual({ scheduled: true, completed: false, parentClosed: true });
     if (ending === "rewind") {
-      await session.handleRequest("turn/rewind", { turnId: earlier.uuid });
+      await session.rewindTurn(earlier.uuid);
       await when(() => job.completed, { timeout: TIMEOUT });
     }
     callback.release();
@@ -862,7 +860,7 @@ test("disabling and re-enabling offload-tingle updates fusion's cross-plugin sta
   await when(() => t1.reducerExited, { timeout: TIMEOUT });
   const problemTurn1 = session.root.pluginProblem;
 
-  await kernel.handleRequest("plugin/set", { name: "offload-tingle", enabled: false });
+  await kernel.patchPlugin({ plugin: "offload-tingle", enabled: false });
   const t2 = new SessionTurn({ turnTail: t1, prompt: prompt.user`second` });
   session.root.head = t2;
   await when(() => completionsOf(t2).length === 1, { timeout: TIMEOUT });
@@ -870,7 +868,7 @@ test("disabling and re-enabling offload-tingle updates fusion's cross-plugin sta
   await when(() => t2.reducerExited, { timeout: TIMEOUT });
   const problemTurn2 = session.root.pluginProblem;
 
-  await kernel.handleRequest("plugin/set", { name: "offload-tingle", enabled: true });
+  await kernel.patchPlugin({ plugin: "offload-tingle", enabled: true });
   const t3 = new SessionTurn({ turnTail: t2, prompt: prompt.user`third` });
   session.root.head = t3;
   await when(() => completionsOf(t3).length === 1, { timeout: TIMEOUT });

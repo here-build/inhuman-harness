@@ -6,7 +6,7 @@ import { prompt } from "@inhuman.tools/harness-commons";
 import * as step from "@inhuman.tools/harness-diagnostics";
 import { describe, expect, it, vi } from "vitest";
 
-import { parseBotMcp } from "@/runtime";
+import { parseBotMcp } from "#harness/runtime/index.js";
 
 import { overlayBotDir } from "../merge.js";
 import { formatBotMarkdown } from "../parse-bot-markdown.js";

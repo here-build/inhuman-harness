@@ -10,11 +10,12 @@ import { walkWork } from "@inhuman.tools/expectations";
 import { HarnessDaemon } from "@inhuman.tools/harness/testkit";
 import { ApprovableJob, evalProgramOf } from "@inhuman.tools/harness-model";
 import { Client } from "@inhuman.tools/harness-sdk";
-import { termSessionKey, type Streams } from "@inhuman.tools/harness-sdk/launch";
+import { readTermContinue, termSessionKey, type Streams } from "@inhuman.tools/harness-sdk/launch";
 import { describe, expect, it, onTestFinished } from "vitest";
 
 import { openWorld } from "./world.js";
 import { run } from "../../bin.js";
+import { clientExtraRpcPlanes, clientRuntimePlugins } from "../../cli/daemon-boot.js";
 
 const TIMEOUT = 20_000;
 
@@ -113,7 +114,10 @@ describe("eval CLI", () => {
       const result = await run(["-e", "(+ 1 2)", "--kernel", kernel], cap.streams);
       const sessionId = /connect later with --resume (\S+)/.exec(cap.stderr)?.[1];
       await daemon[Symbol.asyncDispose]();
-      const again = new HarnessDaemon(kernel);
+      const again = new HarnessDaemon(kernel, {
+        runtimePlugins: clientRuntimePlugins(),
+        extraRpcPlanes: clientExtraRpcPlanes(),
+      });
       await again.listen();
       onTestFinished(async () => {
         await again[Symbol.asyncDispose]();
@@ -145,10 +149,10 @@ describe("eval CLI", () => {
         const result = await run(["-e", "(+ 1 2)", "--kernel", kernel], cap.streams);
         const sessionId = /connect later with --resume (\S+)/.exec(cap.stderr)?.[1];
         const key = termSessionKey(process.env);
-        await using handle = await Client.kernel(kernel);
+        const termContinue = await readTermContinue(kernel);
         expect({
           run: { code: result.code, sessionId, key },
-          stamped: handle.doc.root.termContinue[key!],
+          stamped: termContinue[key!],
           exists: await Client.sessionExists(kernel, sessionId!),
         }).toEqual({
           run: {

@@ -79,9 +79,17 @@ export function ackStoreScopes(bot: string | undefined): GrantScope[] {
 export function ackRequestOf(
   root: SessionRoot,
   job: ApprovableJob,
-  env: { readonly bot?: string; readonly promptTtl?: Partial<Record<GrantScope, string | null>>; readonly now: number },
+  env: {
+    readonly bot?: string;
+    readonly promptTtl?: Partial<Record<GrantScope, string | null>>;
+    readonly now: number;
+    readonly allowedScopes?: readonly GrantScope[];
+  },
 ): AckRequest {
   const tier = job.policyResult === "ask" ? "ask" : job.policyResult === "deny" ? "soft-deny" : ("allow" as const);
+  const scopes = ackStoreScopes(env.bot).filter(
+    (scope) => env.allowedScopes === undefined || env.allowedScopes.includes(scope),
+  );
   return {
     ackId: job.uuid,
     sessionId: root.sessionId,
@@ -96,7 +104,7 @@ export function ackRequestOf(
     })),
     verdict: { tier, classes: [...job.policyClasses], licensedBy: licensedBy(job) },
     storeOptions: job.ackOptions.flatMap((option) =>
-      ackStoreScopes(env.bot).map((scope) => ({
+      scopes.map((scope) => ({
         scope,
         subject: option.subject,
         label: option.label,

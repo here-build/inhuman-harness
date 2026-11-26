@@ -10,6 +10,7 @@ import type {
   ExpectationDriver,
 } from "@inhuman.tools/expectations/driver";
 import { acquireConnection } from "@inhuman.tools/expectations/executor";
+import { DisposableClass } from "@inhuman.tools/harness-commons";
 import type { SessionRoot } from "@inhuman.tools/harness-model";
 import { action } from "mobx";
 
@@ -27,8 +28,9 @@ import {
   type InternKernel,
   type ResolveOptions,
   type ResolvePurpose,
-} from "@/connections";
-import { KernelToolCatalog as CatalogTable, type KernelToolCatalog } from "@/tool-catalog";
+} from "#harness/connections/index.js";
+import { currentEgressPolicy, runWithEgressPolicy, type EgressPolicy } from "#harness/providers/ssrf.js";
+import { KernelToolCatalog as CatalogTable, type KernelToolCatalog } from "#harness/tool-catalog/index.js";
 
 import { McpConnectionToolCatalogHost } from "./connection-tools.js";
 import { isConversationSession } from "./eligibility.js";
@@ -44,7 +46,24 @@ type RuntimeOpts = {
   readonly registry: DriverRegistry;
   readonly catalog?: KernelToolCatalog;
   readonly moduleRoot?: string;
+  readonly nativeMcpToolConnection?: string;
+  readonly nativeMcpToolConnections?: readonly string[];
+  readonly egressPolicy?: EgressPolicy;
 };
+
+function nativeMcpSet(
+  single: string | undefined,
+  many: readonly string[] | undefined,
+): ReadonlySet<string> | undefined {
+  const out = new Set<string>();
+  if (single !== undefined && single.trim() !== "") out.add(single);
+  if (many !== undefined) {
+    for (const id of many) {
+      if (id.trim() !== "") out.add(id);
+    }
+  }
+  return out.size > 0 ? out : undefined;
+}
 
 function secretsOf(secrets: CredentialsStore | ConnectionSecretsView, connectionId: string): ConnectionSecretsView {
   if (typeof (secrets as CredentialsStore).read === "function") {
@@ -62,19 +81,24 @@ function bindAwareness(instance: ExpectationDriver, awareness: ExpectationDriver
 
 export class ProductionRuntime<
   T extends { readonly root: SessionRoot } = { readonly root: SessionRoot },
-> implements Disposable {
+> extends DisposableClass {
   readonly catalog: KernelToolCatalog;
   readonly registry: DriverRegistry;
   readonly #replicas = new Map<string, T>();
   #moduleRoot: string | undefined;
+  readonly #nativeMcpConnections: ReadonlySet<string> | undefined;
+  readonly #egressPolicy: EgressPolicy | undefined;
   #tables: KernelTables | null = null;
   #connectionHost: McpConnectionToolCatalogHost | null = null;
   #activated = false;
 
   constructor(opts: RuntimeOpts) {
+    super();
     this.registry = opts.registry;
     this.catalog = opts.catalog ?? new CatalogTable();
     this.#moduleRoot = opts.moduleRoot;
+    this.#nativeMcpConnections = nativeMcpSet(opts.nativeMcpToolConnection, opts.nativeMcpToolConnections);
+    this.#egressPolicy = opts.egressPolicy;
   }
 
   get activated(): boolean {
@@ -99,7 +123,11 @@ export class ProductionRuntime<
       throw new Error("runtime: bind kernel tables before activate");
     }
     this.#activated = true;
-    this.#connectionHost = new McpConnectionToolCatalogHost(this.catalog, tables.connections);
+    this.#connectionHost = new McpConnectionToolCatalogHost(
+      this.catalog,
+      tables.connections,
+      this.#nativeMcpConnections,
+    );
   }
 
   intern(sessionId: string, replica: T): T {
@@ -178,7 +206,9 @@ export class ProductionRuntime<
     callback: AdoptCallback,
     options: ResolveOptions = {},
   ) {
-    return adoptRegisteredDriver(this.registry, driverName, inventory, args, callback, this.#resolveOptions(options));
+    return runWithEgressPolicy(currentEgressPolicy() ?? this.#egressPolicy, () =>
+      adoptRegisteredDriver(this.registry, driverName, inventory, args, callback, this.#resolveOptions(options)),
+    );
   }
 
   /**
@@ -213,17 +243,20 @@ export class ProductionRuntime<
     }
     const connectionClass = await this.loadDriver(spec.driver, "discovery");
     const secrets = secretsOf(options.secrets, connectionId);
-    const instance = await acquireConnection(kernel, owner, connectionId, async () => {
-      const minted = new connectionClass(connectionId, spec.configuration, secrets);
-      bindAwareness(minted, options.awareness);
-      return minted;
+    const policy = currentEgressPolicy() ?? this.#egressPolicy;
+    return runWithEgressPolicy(policy, async () => {
+      const instance = await acquireConnection(kernel, owner, connectionId, async () => {
+        const minted = new connectionClass(connectionId, spec.configuration, secrets);
+        bindAwareness(minted, options.awareness);
+        return minted;
+      });
+      bindAwareness(instance, options.awareness);
+      await instance.ensureBootstrapStarted();
+      return instance;
     });
-    bindAwareness(instance, options.awareness);
-    await instance.ensureBootstrapStarted();
-    return instance;
   }
 
-  [Symbol.dispose](): void {
+  protected override dispose(): void {
     this.#connectionHost?.[Symbol.dispose]();
     this.#connectionHost = null;
     this.#activated = false;

@@ -18,8 +18,8 @@ import {
 import { reaction } from "mobx";
 import { expect, test } from "vitest";
 
-import { MessageChunk, textOfCell, Transcript } from "@/context";
-import { applyCompact } from "@/session";
+import { MessageChunk, textOfCell, Transcript } from "#harness/context/index.js";
+import { applyCompact } from "#harness/session/index.js";
 
 import { loadCompactProgram } from "../compact.js";
 

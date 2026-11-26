@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { mkdtemp, readJsonSync } from "fs-extra";
 import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 
-import { GROK_CLIENT_VERSION } from "@/providers/grok";
+import { GROK_CLIENT_VERSION } from "#harness/providers/grok/index.js";
 
 import { parseConfigJson } from "../../../schemas/well-known.js";
 import { writeConnectionSecrets } from "../../../secrets.js";

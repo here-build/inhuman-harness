@@ -1,12 +1,12 @@
 import { CompletionExpectation, CompletionJob, SessionTurn, responseCall } from "@inhuman.tools/harness-model";
-import { expect, test } from "vitest";
-
 import {
   internJudgeWire,
   RE_ACT_LOOP_INTENT_DETECTED_TRIGGER_NOTE,
   THOUGHT_CONTINUE_NOTE,
   thoughtWithoutAnswer,
-} from "../re-act-loop-intent-detected-trigger.js";
+} from "@inhuman.tools/turn/runtime";
+import { expect, test } from "vitest";
+
 import {
   boundaries,
   configureJudge,
