@@ -6,6 +6,8 @@ import {
   CONTEXT_NEED_TOOL_NAME,
   CompletionJob,
   FailureOutcome,
+  FileMutateToolJob,
+  MCPToolJob,
   SuccessfulOutcome,
   ProgrammaticJob,
   SESSION_DESCRIPTION_MAX_CHARS,
@@ -21,7 +23,7 @@ import {
 
 import type { ToolCallDescriptor } from "./context.js";
 import { displayPath } from "./read-line.js";
-import { schemeProgramUnwrap } from "./scheme-unwrap.js";
+import { schemeProgramUnwrap, schemeSideChannelOnly } from "./scheme-unwrap.js";
 import { reduceSession, type FileFact, type SessionEvent } from "./session-reducer.js";
 import {
   fileFact,
@@ -33,6 +35,8 @@ import {
   type ToolOutcome,
 } from "./tool-receipt.js";
 
+export type SystemToolCellKind = "turn-stopped" | "unreadable-step" | "model-interrupted" | "model-failed";
+
 export type ToolCell = {
   readonly kind: "tool";
   readonly id: string;
@@ -42,6 +46,10 @@ export type ToolCell = {
   readonly body: ToolBody;
   readonly file?: FileFact;
   readonly call?: ToolCallDescriptor;
+  readonly running?: boolean;
+  readonly turnStop?: string;
+  readonly systemKind?: SystemToolCellKind;
+  readonly defaultBodyFallback?: boolean;
   /** A call of the read family. Presence, not a successful fact, is what folds the row. */
   readonly look?: Look;
   readonly edits?: { readonly mutationIds: readonly string[]; readonly roundIds: readonly string[] };
@@ -83,6 +91,7 @@ export type ReadLineCell = {
   readonly kind: "reads";
   readonly id: string;
   readonly items: readonly LookItem[];
+  readonly receipts?: readonly ToolCell[];
 };
 
 export type TapeBodyCell = Exclude<TapeCell, { kind: "progress" | "round" | "settle" }>;
@@ -100,6 +109,7 @@ export type AgentCell = {
   readonly message: string;
   /** A background call returns at once; its result comes back later as a notification. */
   readonly background: boolean;
+  readonly call?: ToolCallDescriptor;
   readonly outcome: AgentOutcome;
   /** Exact terminal result or failure reason, separate from the delegated brief. */
   readonly detail?: string;
@@ -148,10 +158,16 @@ export function turnsOldestFirst(root: SessionRoot): SessionTurn[] {
 export { NEW_CONVERSATION, rowTitle } from "./row-title.js";
 
 /** `Image N · mime · width×height`, plus a resize and a source path when the turn stored them. */
-export function userPictureLine(index: number, visual: UserVisualIdentity): string {
-  const parts = [`Image ${index + 1}`, visual.mime, `${visual.width}×${visual.height}`];
+export function userPictureLine(
+  index: number,
+  visual: UserVisualIdentity,
+  copy?: { readonly imageNumberPrefix?: string; readonly imageResizedFromPrefix?: string },
+): string {
+  const imagePrefix = copy?.imageNumberPrefix ?? "Image";
+  const resizedPrefix = copy?.imageResizedFromPrefix ?? "resized from";
+  const parts = [`${imagePrefix} ${index + 1}`, visual.mime, `${visual.width}×${visual.height}`];
   if (visual.resizedFrom != null) {
-    parts.push(`resized from ${visual.resizedFrom.width}×${visual.resizedFrom.height}`);
+    parts.push(`${resizedPrefix} ${visual.resizedFrom.width}×${visual.resizedFrom.height}`);
   }
   if (visual.sourcePath != null && visual.sourcePath !== "") parts.push(visual.sourcePath);
   return parts.join(" · ");
@@ -193,6 +209,7 @@ export function projectUserTurn(turn: SessionTurn, projectPath: string, blobs?: 
         kind: "tool",
         id: chunk.uuid,
         summary: "unreadable step",
+        systemKind: "unreadable-step",
         outcome: "failed",
         body: { kind: "text", text: error instanceof Error ? error.message : String(error) },
       });
@@ -204,6 +221,8 @@ export function projectUserTurn(turn: SessionTurn, projectPath: string, blobs?: 
       kind: "tool",
       id: `${turn.uuid}:broke`,
       summary: "turn stopped",
+      turnStop: turn.broke,
+      systemKind: "turn-stopped",
       outcome: "failed",
       body: { kind: "text", text: turn.broke },
     });
@@ -225,10 +244,14 @@ export function projectUserTurn(turn: SessionTurn, projectPath: string, blobs?: 
         roundCells.push({ kind: "speech", id: chunk.uuid, text, thought });
       }
       if (expectation.outcome === "failed") {
+        const interrupted = expectation.endCause === "crash";
+        const defaultBodyFallback = !expectation.endDetail && !expectation.failReason;
         roundCells.push({
           kind: "tool",
           id: `${chunk.uuid}:failure`,
-          summary: expectation.endCause === "crash" ? "Model request interrupted" : "Model request failed",
+          summary: interrupted ? "Model request interrupted" : "Model request failed",
+          systemKind: interrupted ? "model-interrupted" : "model-failed",
+          ...(defaultBodyFallback ? { defaultBodyFallback: true } : {}),
           outcome: "failed",
           body: {
             kind: "text",
@@ -243,8 +266,16 @@ export function projectUserTurn(turn: SessionTurn, projectPath: string, blobs?: 
       pushTool(roundCells, chunk, tools, projectPath, blobs);
     } else if (chunk instanceof ProgrammaticJob) {
       const nested = schemeProgramCells(chunk, projectPath, tools, blobs);
-      // A program that only signals context_need has no tape row.
+      // A program that only signals context_need or runs completed schema/model queries has no tape row.
       if (chunk.toolCalls.length > 0 && chunk.toolCalls.every((tool) => tool.name === CONTEXT_NEED_TOOL_NAME)) {
+        return;
+      }
+      if (
+        chunk.completed &&
+        chunk.outcomeSnap?.ok === true &&
+        chunk.toolCalls.length === 0 &&
+        schemeSideChannelOnly(chunk.expr)
+      ) {
         return;
       }
       if (schemeProgramUnwrap(chunk, nested.length)) {
@@ -253,6 +284,7 @@ export function projectUserTurn(turn: SessionTurn, projectPath: string, blobs?: 
       }
       const nestedMark = mergeProgress(nested.filter((cell) => cell.kind === "progress"));
       if (nestedMark != null) roundCells.push(nestedMark);
+      const outcome = outcomeOf(chunk.completed, chunk.outcomeSnap);
       // Agents the program spawned follow its row on the tape, not inside its receipt:
       // the list of sent workers reads directly under the call that sent them.
       roundCells.push(
@@ -260,7 +292,16 @@ export function projectUserTurn(turn: SessionTurn, projectPath: string, blobs?: 
           kind: "tool",
           id: chunk.uuid,
           summary: schemeSummary(chunk),
-          outcome: outcomeOf(chunk.completed, chunk.outcomeSnap),
+          outcome,
+          running: !chunk.completed,
+          call: {
+            name: chunk.toolName.trim() || "scheme_repl",
+            args: chunk.args,
+            completed: chunk.completed,
+            outcome,
+            outcomeSnap: chunk.outcomeSnap,
+            genericBody: false,
+          },
           body: schemeReceipt(chunk),
           nested: nested.filter((cell) => cell.kind !== "agent"),
           ...(chunk.toolCalls.length > 0 ? { program: chunk } : {}),
@@ -334,16 +375,19 @@ export function mergeProgress(
 function foldReads(cells: readonly TapeCell[], projectPath: string): TapeCell[] {
   const folded: TapeCell[] = [];
   let run: LookItem[] = [];
+  let receipts: ToolCell[] = [];
   const seen = new Set<string>();
   const flush = (): void => {
     const head = run.at(0);
-    if (head !== undefined) folded.push({ kind: "reads", id: head.id, items: run });
+    if (head !== undefined) folded.push({ kind: "reads", id: head.id, items: run, receipts });
     run = [];
+    receipts = [];
     seen.clear();
   };
   for (const cell of cells) {
     if (cell.kind === "tool" && cell.look != null) {
       const item = lookItem(cell, cell.look, projectPath);
+      receipts.push(cell);
       const key = `${item.verb}\0${item.label}\0${item.scope ?? ""}`;
       if (!seen.has(key)) run.push(item);
       seen.add(key);
@@ -443,6 +487,15 @@ function pushTool(
   const look = lookOf(job);
   const outcome = outcomeOf(job.completed, job.outcomeSnap);
   const receipt = toolReceiptWithKind(job, tools, projectPath, blobs);
+  const mcpFields =
+    job instanceof MCPToolJob
+      ? {
+          ...(job.connectionKey.trim() !== "" ? { connectionKey: job.connectionKey } : {}),
+          ...(job.serverToolName.trim() !== "" ? { serverToolName: job.serverToolName } : {}),
+        }
+      : {};
+  const existedField =
+    job instanceof FileMutateToolJob && typeof job.existed === "boolean" ? { existed: job.existed } : {};
   cells.push({
     kind: "tool",
     id: job.uuid,
@@ -457,13 +510,15 @@ function pushTool(
       outcome,
       outcomeSnap: job.outcomeSnap,
       genericBody: receipt.genericBody,
+      ...mcpFields,
+      ...existedField,
     },
     ...(look === undefined ? {} : { look }),
   });
   tools.push(job);
 }
 
-/** The verb and its object, shared by the tape row and the ask cover. */
+/** The verb and its object, shared by the tape row and the approval cover. */
 export function toolSummary(job: ToolCallJob): string {
   const args = job.args;
   const object = firstString(args, ["command", "path", "file_path", "pattern", "query", "url"]);
@@ -504,6 +559,14 @@ export function agentCell(job: CallJob): AgentCell {
         .find((line) => line.trim() !== "")
         ?.trim() ?? "",
     background: job.background,
+    call: {
+      name: job.name,
+      args: job.args,
+      completed: job.completed,
+      outcome: outcomeOf(job.completed, job.outcomeSnap),
+      outcomeSnap: job.outcomeSnap,
+      genericBody: false,
+    },
     ...(detail === "" ? {} : { detail }),
     outcome: !job.completed
       ? "live"
@@ -527,6 +590,7 @@ export type AgentFace = {
 
 /** Optional localized fallback status strings for {@link agentFace}. */
 export interface AgentFaceCopy {
+  readonly defaultName?: string;
   readonly workingStatus?: string;
   readonly cancelledStatus?: string;
   readonly failedStatus?: string;
@@ -556,7 +620,7 @@ export function agentFace(cell: AgentCell, glance: SessionOverview | null, copy:
             ? copy.failedStatus || "Failed"
             : copy.completedStatus || "Completed";
   return {
-    name: cell.spec || glance?.specName.trim() || "agent",
+    name: cell.spec || glance?.specName.trim() || copy.defaultName || "agent",
     model: glance?.model.trim() ?? "",
     task: glance?.title.trim() || cell.message,
     status,

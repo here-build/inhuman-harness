@@ -14,7 +14,7 @@ export const NativeSelect = forwardRef<HTMLSelectElement, SelectHTMLAttributes<H
       <select
         {...mergeProps(props, focusProps)}
         ref={ref}
-        className={cn(fieldControlClassName, "h-9 cursor-pointer", className)}
+        className={cn(fieldControlClassName, "gp-native-select", className)}
         data-focus-visible={isFocusVisible || undefined}
         data-disabled={props.disabled ? true : undefined}
         data-invalid={props["aria-invalid"] === true || props["aria-invalid"] === "true" || undefined}

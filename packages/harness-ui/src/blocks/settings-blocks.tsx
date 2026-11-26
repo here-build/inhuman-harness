@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import type { McpRegistryHit } from "@inhuman.tools/rpc-core/schemas";
 
-import { connectError, type ConnectRpcRequest } from "./connect-step-block.js";
+import { connectError } from "./connect-step-block.js";
 import type { AccountSource } from "./providers.js";
 import { Button, Input, Slider, SliderThumb, SliderTrack, Tooltip } from "../primitives/index.js";
 import { useVoice } from "../voice/index.js";
@@ -30,7 +31,7 @@ export function SettingsNav({
         <Button
           key={item.id}
           variant="ghost"
-          className="justify-start"
+          className="settings-nav-item"
           aria-current={activeId === item.id ? "true" : undefined}
           onClick={() => onSelect(item.id)}
         >
@@ -57,7 +58,7 @@ export function SettingsSectionHeader({
   const label = closeLabel ?? voice.common.close;
   return (
     <header className="settings-head">
-      <h2 id={titleId} className="text-xl leading-[26px]">
+      <h2 id={titleId} className="settings-title">
         {title}
       </h2>
       {onClose == null ? (
@@ -92,13 +93,15 @@ export function SettingsFactList({
   readonly summaryLabel?: string;
 }) {
   return (
-    <details className="text-sm">
-      <summary className="cursor-pointer text-muted">{summaryLabel}</summary>
-      <dl className="mt-2 grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1">
+    <details className="settings-facts">
+      <summary className="settings-facts-summary">{summaryLabel}</summary>
+      <dl className="settings-facts-list">
         {facts.map((fact) => (
           <Fragment key={fact.key ?? fact.label}>
-            <dt className="text-muted">{fact.label}</dt>
-            <dd className={fact.mono === true ? "mono break-all" : "break-words"}>{fact.value}</dd>
+            <dt className="settings-facts-term">{fact.label}</dt>
+            <dd className={fact.mono === true ? "mono settings-facts-value-mono" : "settings-facts-value"}>
+              {fact.value}
+            </dd>
           </Fragment>
         ))}
       </dl>
@@ -123,11 +126,7 @@ export function ReconnectDoorBlock({
     ? `${name} signed out or its key stopped working. Sign in again to keep using it; settings stay as they are.`
     : `${name} can’t be reached${account.description === "" ? "" : ` (${account.description})`}. Try reconnecting; if it keeps failing, check the details or remove it.`;
   return (
-    <div
-      className="flex flex-col gap-2 rounded-sm border border-danger p-3 text-sm"
-      role="group"
-      aria-label={`${name} needs attention`}
-    >
+    <div className="settings-attention" role="group" aria-label={`${name} needs attention`}>
       <p>{why}</p>
       <div className="settings-actions">
         <Button
@@ -149,11 +148,7 @@ export function ReconnectDoorBlock({
 export function Hint({ label, children }: { readonly label: string; readonly children: ReactNode }) {
   return (
     <Tooltip content={children} delay={150}>
-      <button
-        type="button"
-        aria-label={`About ${label}`}
-        className="inline-grid h-4 w-4 shrink-0 cursor-help place-items-center border border-line text-[10px] leading-none text-muted hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus)]"
-      >
+      <button type="button" aria-label={`About ${label}`} className="settings-hint">
         ?
       </button>
     </Tooltip>
@@ -177,16 +172,16 @@ export function Setting({
 }) {
   if (inline) {
     return (
-      <div className="flex items-center gap-2">
+      <div className="settings-inline-hint">
         {children}
         <Hint label={label}>{hint}</Hint>
       </div>
     );
   }
   return (
-    <div className="relative">
+    <div className="settings-setting settings-setting-anchored">
       {children}
-      <span className="absolute right-0 top-0">
+      <span className="settings-setting-hint">
         <Hint label={label}>{hint}</Hint>
       </span>
     </div>
@@ -204,10 +199,10 @@ export function SettingsGroupBlock({
   readonly children: ReactNode;
 }) {
   return (
-    <section className="flex flex-col gap-3 border-t border-line pt-4 first:border-t-0 first:pt-0">
+    <section className="settings-group">
       <div>
-        <h3 className="text-sm font-strong">{title}</h3>
-        <p className="text-xs text-muted">{intro}</p>
+        <h3 className="settings-group-title">{title}</h3>
+        <p className="settings-group-intro">{intro}</p>
       </div>
       {children}
     </section>
@@ -231,10 +226,10 @@ function SliderHeader({
   readonly readout: string;
 }) {
   return (
-    <div className="flex items-center gap-2 text-sm">
+    <div className="settings-slider-head">
       <span id={id}>{label}</span>
       <Hint label={label}>{hint}</Hint>
-      <span className="ms-auto tabular-nums text-muted">{readout}</span>
+      <span className="settings-slider-readout">{readout}</span>
     </div>
   );
 }
@@ -257,10 +252,16 @@ export function TriggerRangeBlock({
   readonly note?: string;
   readonly onChange: (soft: number, hard: number) => void;
 }) {
+  const voice = useVoice();
   const id = useId();
   return (
-    <div className="flex flex-col gap-1">
-      <SliderHeader id={id} label="Compaction thresholds" hint={hint} readout={`Soft ${soft}% · Hard ${hard}%`} />
+    <div className="settings-slider-field">
+      <SliderHeader
+        id={id}
+        label={voice.settings.compactionThresholdsLabel}
+        hint={hint}
+        readout={`Soft ${soft}% · Hard ${hard}%`}
+      />
       <Slider
         aria-labelledby={id}
         minValue={10}
@@ -280,12 +281,13 @@ export function TriggerRangeBlock({
               <>
                 <div
                   aria-hidden="true"
-                  className="pointer-events-none absolute top-1/2 h-1 -translate-y-1/2 bg-ink"
+                  className="settings-slider-fill"
                   style={{ left: `${from}%`, width: `${to - from}%` }}
                 />
                 <div
                   aria-hidden="true"
-                  className="pointer-events-none absolute top-1/2 h-1 -translate-y-1/2 bg-danger"
+                  className="settings-slider-fill"
+                  data-tone="danger"
                   style={{ left: `${to}%`, right: 0 }}
                 />
                 <SliderThumb index={0} aria-label="Soft trigger" />
@@ -295,10 +297,10 @@ export function TriggerRangeBlock({
           }}
         </SliderTrack>
       </Slider>
-      <p className="text-xs text-muted">
+      <p className="settings-slider-caption">
         {`Up to ${soft}% the context rail stays calm · ${soft}–${hard}% it warns · from ${hard}% the harness compacts on its own.`}
       </p>
-      {note == null ? null : <p className="text-xs text-danger">{note}</p>}
+      {note == null ? null : <p className="settings-slider-note">{note}</p>}
     </div>
   );
 }
@@ -326,7 +328,7 @@ export function PercentSliderBlock({
 }) {
   const id = useId();
   return (
-    <div className="flex flex-col gap-1">
+    <div className="settings-slider-field">
       <SliderHeader id={id} label={label} hint={hint} readout={`${value}%`} />
       <Slider
         aria-labelledby={id}
@@ -344,7 +346,7 @@ export function PercentSliderBlock({
             <>
               <div
                 aria-hidden="true"
-                className="pointer-events-none absolute top-1/2 h-1 -translate-y-1/2 bg-ink"
+                className="settings-slider-fill"
                 style={{ left: 0, width: `${state.getThumbPercent(0) * 100}%` }}
               />
               <SliderThumb index={0} />
@@ -352,7 +354,7 @@ export function PercentSliderBlock({
           )}
         </SliderTrack>
       </Slider>
-      <p className="text-xs text-muted">{caption}</p>
+      <p className="settings-slider-caption">{caption}</p>
     </div>
   );
 }
@@ -360,13 +362,8 @@ export function PercentSliderBlock({
 /** Compatibility alias for `PercentSliderBlock`. */
 export const PercentSlider = PercentSliderBlock;
 
-/** Search result item returned from `mcp-server/search`. */
-export interface RegistryHit {
-  readonly name: string;
-  readonly title: string;
-  readonly description: string;
-  readonly install: string;
-}
+/** Search result item returned from `control.registries.searchMcp`. */
+export type RegistryHit = McpRegistryHit;
 
 /** Connected MCP connection shape inspected for login and install matching. */
 export type McpFace = AccountSource & {
@@ -382,7 +379,7 @@ export interface McpCopy {
   readonly login: string;
 }
 
-/** Rows from `mcp-server/search`. A row without a name or title is skipped. */
+/** Rows from `control.registries.searchMcp`. A row without a name or title is skipped. */
 export function registryHits(result: unknown): RegistryHit[] {
   const servers = readField(result, "servers");
   if (!Array.isArray(servers)) return [];
@@ -471,19 +468,24 @@ export function registryAddLabel(title: string, install: string, copies: number)
 
 const SEARCH_WAIT_MS = 300;
 
+/** Typed callback matching `control.registries.searchMcp` for searching the official MCP registry. */
+export type McpRegistrySearchFn = (input: {
+  readonly query: string;
+}) => Promise<{ readonly servers: readonly RegistryHit[] }>;
+
 /**
  * Official-registry search. Add adopts the install string again, so a server
  * that is already connected can be added as another copy with its own login.
  */
 export function RegistrySearchBlock({
-  request,
+  searchMcp,
   rows,
   disabled,
   onNotice,
   onAdopt,
   noticeId,
 }: {
-  readonly request: ConnectRpcRequest | null;
+  readonly searchMcp: McpRegistrySearchFn | null;
   readonly rows: readonly (readonly [string, McpFace])[];
   readonly disabled: boolean;
   readonly onNotice: (message: string) => void;
@@ -495,9 +497,9 @@ export function RegistrySearchBlock({
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<RegistryHit[]>([]);
   const [pending, setPending] = useState(false);
-  const requestRef = useRef(request);
+  const searchRef = useRef(searchMcp);
   const noticeRef = useRef(onNotice);
-  requestRef.current = request;
+  searchRef.current = searchMcp;
   noticeRef.current = onNotice;
   useEffect(() => {
     const q = query.trim();
@@ -510,14 +512,14 @@ export function RegistrySearchBlock({
     setHits([]);
     setPending(true);
     const timer = setTimeout(() => {
-      const current = requestRef.current;
+      const current = searchRef.current;
       if (!live) return;
       if (current == null) {
         setPending(false);
         noticeRef.current("The daemon is not connected.");
         return;
       }
-      void current("mcp-server/search", { query: q }).then(
+      void current({ query: q }).then(
         (result) => {
           if (!live) return undefined;
           setPending(false);
@@ -541,11 +543,11 @@ export function RegistrySearchBlock({
   }, [query]);
   const status = registryStatus(query, pending, hits.length);
   return (
-    <div className="text-sm">
-      <label className="block">
+    <div className="settings-registry">
+      <label className="settings-registry-label">
         Search servers
         <Input
-          className="mt-1"
+          className="settings-registry-input"
           aria-describedby={[helpId, status === "" ? null : statusId, noticeId].filter(Boolean).join(" ")}
           value={query}
           placeholder="Name"
@@ -554,33 +556,33 @@ export function RegistrySearchBlock({
           onChange={(event) => setQuery(event.target.value)}
         />
       </label>
-      <p id={helpId} className="mt-1 text-sm text-muted">
+      <p id={helpId} className="settings-registry-note">
         Searches server names in the official registry. Each server you add signs in on its own.
       </p>
       {status === "" ? null : (
-        <p id={statusId} className="mt-2 text-sm text-muted" role="status">
+        <p id={statusId} className="settings-registry-status" role="status">
           {status}
         </p>
       )}
       {hits.length === 0 ? null : (
-        <div className="settings-list mt-2">
+        <div className="settings-list settings-registry-list">
           {hits.map((hit) => {
             const copies = mcpCopies(rows, hit.install);
             return (
               <div key={hit.name} className="settings-row">
-                <p className="text-sm font-strong">{hit.title}</p>
-                {hit.description === "" ? null : <p className="settings-clamp text-sm text-muted">{hit.description}</p>}
+                <p className="settings-row-title">{hit.title}</p>
+                {hit.description === "" ? null : <p className="settings-clamp settings-row-copy">{hit.description}</p>}
                 {copies.length === 0 ? (
-                  <p className="text-sm text-muted">Not connected</p>
+                  <p className="settings-row-copy">Not connected</p>
                 ) : (
                   copies.map((copy) => (
-                    <p key={copy.id} className="text-sm text-muted">
+                    <p key={copy.id} className="settings-row-copy">
                       {copy.name} · {copy.login}
                     </p>
                   ))
                 )}
                 <Button
-                  className="self-start"
+                  className="settings-registry-add"
                   variant="secondary"
                   aria-label={registryAddLabel(hit.title, hit.install, copies.length)}
                   disabled={disabled || hit.install.trim() === ""}

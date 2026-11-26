@@ -2,28 +2,30 @@ import {
   Component,
   createContext,
   type CSSProperties,
+  type FocusEvent as ReactFocusEvent,
   Fragment,
+  lazy,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
-  type RefObject,
+  type Ref,
+  Suspense,
   useContext,
   useEffect,
   useId,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
 } from "react";
 import {
-  CallJob,
   type ProgrammaticJob,
   type SessionOverview,
   type SessionDocument,
   type SessionRoot,
   type SessionTurn,
 } from "@inhuman.tools/harness-model";
-import { isWorkflowLeafMeta } from "@inhuman.tools/harness-model/session";
 import { parseVtLines } from "@inhuman.tools/harness-model/vt-text";
 import {
+  autoUpdate,
   Button,
   CodeView,
   Disclosure,
@@ -31,8 +33,11 @@ import {
   fileFace,
   glyph,
   LinkNoticeBlock,
+  loadStoredVisual,
   Markdown,
+  ModalDialog,
   type OpenFile,
+  PicturePreviewModal,
   readListParts,
   searchLabels,
   SessionStatusBlock,
@@ -42,6 +47,8 @@ import {
   useFloatingPosition,
   useLaneLayout,
   useVoice,
+  type VisualAssetPort,
+  type VoiceCatalog,
 } from "@inhuman.tools/harness-ui";
 import { IconBinaryTree2, IconInfoCircle, IconX } from "@tabler/icons-react";
 import { observer } from "mobx-react-lite";
@@ -49,27 +56,28 @@ import { createPortal } from "react-dom";
 
 import { type TranscriptHost, useTranscriptHost } from "./context.js";
 import { DiffView } from "./diff-view.js";
-import { naturalName, projectNames, projectSessionStatus, readStoredVisual, wireName } from "./names.js";
+import { naturalName, projectNames, projectSessionStatus, wireName } from "./names.js";
 import { Outcome } from "./outcome.js";
-import { glanceOf, LOOK_VERB, lookSentences, sessionBeats } from "./session-beats.js";
+import { glanceOf, lookVerbs, lookSentences, sessionBeats } from "./session-beats.js";
 import { type AgentSpan, agentSpans, type ModelSpan, modelSpans, stickyBeats, type TapeBeat } from "./tape-beats.js";
-import { turnBeats } from "./tape-live.js";
+import { type BeatBodyShape, beatBodyShape, turnBeats } from "./tape-live.js";
 import {
   type AgentCell,
-  agentCell,
   agentFace,
   type AgentFaceCopy,
   type AgentState,
   type LookItem,
+  type SystemToolCellKind,
   type TapeBodyCell,
   type ToolBody,
   userPictureLine,
 } from "./tape-read.js";
 import { toolLabel } from "./tool-label.js";
 import { outcomeOf, schemeHead, schemeSummary, type ToolOutcome } from "./tool-receipt.js";
-import { jobCells } from "./workflow/cell.js";
-import { useWorkflowGraph } from "./workflow/use-workflow-graph.js";
-import { WorkflowGraph } from "./workflow/workflow-graph.js";
+
+const LazyWorkflowGraphBody = lazy(() =>
+  import("./workflow/workflow-peek.js").then((mod) => ({ default: mod.WorkflowGraphBody })),
+);
 
 export { Outcome } from "./outcome.js";
 
@@ -79,8 +87,15 @@ const SessionIdContext = createContext("");
 /** Measure before paint on the client; a no-op useEffect on the server (no warning). */
 const useIsomorphicLayoutEffect = typeof document !== "undefined" ? useLayoutEffect : useEffect;
 
+function voiceLocales(voice: VoiceCatalog): readonly string[] | undefined {
+  if (typeof voice.locale === "string") return [voice.locale];
+  if (voice.locale !== undefined) return voice.locale;
+  return typeof navigator === "undefined" ? undefined : navigator.languages;
+}
+
 function agentStatusCopy(transcript: ReturnType<typeof useVoice>["transcript"]): AgentFaceCopy {
   return {
+    defaultName: transcript.agentDefaultName,
     workingStatus: transcript.agentWorkingStatus,
     cancelledStatus: transcript.agentCancelledStatus,
     failedStatus: transcript.agentFailedStatus,
@@ -110,14 +125,42 @@ class CellFence extends Component<
   }
 }
 
+function systemSummaryText(
+  systemKind: SystemToolCellKind | undefined,
+  summary: string,
+  transcript: VoiceCatalog["transcript"],
+): string {
+  switch (systemKind) {
+    case "turn-stopped":
+      return transcript.turnStoppedSummary;
+    case "unreadable-step":
+      return transcript.unreadableStepSummary;
+    case "model-interrupted":
+      return transcript.modelRequestInterruptedSummary;
+    case "model-failed":
+      return transcript.modelRequestFailedSummary;
+    default:
+      return summary;
+  }
+}
+
 /** The verb in words, the object in mono, the wire name on the title. */
-function ToolSummary({ summary }: { readonly summary: string }) {
+function ToolSummary({ summary, systemKind }: { readonly summary: string; readonly systemKind?: SystemToolCellKind }) {
+  const voice = useVoice();
+  if (systemKind !== undefined) {
+    return (
+      <span className="tool-summary" title={summary}>
+        {systemSummaryText(systemKind, summary, voice.transcript)}
+      </span>
+    );
+  }
   const gap = summary.indexOf(" ");
   const name = gap === -1 ? summary : summary.slice(0, gap);
   const object = gap === -1 ? "" : summary.slice(gap + 1);
+  const label = name.toLowerCase() === "scheme_repl" ? voice.transcript.schemeToolLabel : toolLabel(name);
   return (
     <span className="tool-summary" title={name}>
-      {toolLabel(name)}
+      {label}
       {object === "" ? null : (
         <>
           {" "}
@@ -128,10 +171,133 @@ function ToolSummary({ summary }: { readonly summary: string }) {
   );
 }
 
+/**
+ * A sent user message. With `onCommitEdit` the Edit button opens a field in the
+ * block itself: the text is edited where it was written, and confirming cuts
+ * the tape and resends. Without it, Edit falls back to the host's draft prefill
+ * (the native embed, whose composer lives outside the page).
+ */
+function UserMessage({
+  cell,
+  onEdit,
+  onCommitEdit,
+}: {
+  readonly cell: Extract<TapeBodyCell, { kind: "user" }>;
+  readonly onEdit?: () => void;
+  readonly onCommitEdit?: (prompt: string) => Promise<string | null>;
+}) {
+  const voice = useVoice();
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState(cell.text);
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState("");
+  const fieldRef = useRef<HTMLTextAreaElement>(null);
+  const visuals = cell.visuals ?? [];
+
+  // A turn that started running elsewhere takes editing away; the field closes.
+  useEffect(() => {
+    if (onCommitEdit == null) setEditing(false);
+  }, [onCommitEdit]);
+
+  useEffect(() => {
+    if (!editing) return;
+    const field = fieldRef.current;
+    if (field == null) return;
+    field.focus();
+    field.setSelectionRange(field.value.length, field.value.length);
+  }, [editing]);
+
+  // The field grows with the text instead of scrolling inside a fixed box.
+  useIsomorphicLayoutEffect(() => {
+    const field = fieldRef.current;
+    if (!editing || field == null) return;
+    field.style.height = "auto";
+    field.style.height = `${field.scrollHeight}px`;
+  }, [editing, text]);
+
+  const start = () => {
+    setText(cell.text);
+    setStatus("");
+    setEditing(true);
+  };
+  const cancel = () => {
+    if (!busy) setEditing(false);
+  };
+  const commit = async () => {
+    if (busy || onCommitEdit == null) return;
+    if (text.trim() === "" && visuals.length === 0) return;
+    setBusy(true);
+    setStatus("");
+    const notice = await onCommitEdit(text);
+    setBusy(false);
+    if (notice == null) setEditing(false);
+    else setStatus(notice);
+  };
+
+  if (editing) {
+    return (
+      <section
+        className="tape-message tape-user tape-user-editing"
+        aria-label={voice.transcript.editMessageRegionLabel}
+      >
+        <textarea
+          ref={fieldRef}
+          className="message-edit-field"
+          aria-label={voice.transcript.editMessageInputLabel}
+          value={text}
+          disabled={busy}
+          rows={1}
+          onChange={(event) => setText(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.preventDefault();
+              cancel();
+            } else if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              void commit();
+            }
+          }}
+        />
+        {visuals.length === 0 ? null : <UserPictures visuals={visuals} />}
+        {status === "" ? null : (
+          <p className="message-edit-status" role="status">
+            {status}
+          </p>
+        )}
+        <div className="message-edit-actions">
+          <Button variant="ghost" type="button" onClick={cancel} disabled={busy}>
+            {voice.common.cancel}
+          </Button>
+          <Button
+            type="button"
+            className="message-edit-send"
+            onClick={() => void commit()}
+            disabled={busy || (text.trim() === "" && visuals.length === 0)}
+          >
+            {voice.composer.sendLabel}
+          </Button>
+        </div>
+      </section>
+    );
+  }
+  return (
+    <section className="tape-message tape-user" aria-label={voice.transcript.userMessageLabel} data-copy={cell.text}>
+      {cell.text === "" ? null : <p className="user-text">{cell.text}</p>}
+      {visuals.length === 0 ? null : <UserPictures visuals={visuals} />}
+      {onCommitEdit == null && onEdit == null ? null : (
+        <Button variant="ghost" type="button" className="message-edit" onClick={onCommitEdit == null ? onEdit : start}>
+          {voice.transcript.editMessageAction}
+        </Button>
+      )}
+    </section>
+  );
+}
+
 function CellView({
   cell,
   onOpen,
   onEdit,
+  onCommitEdit,
   delegatedBrief = false,
   delegatedBriefText,
 }: {
@@ -140,43 +306,108 @@ function CellView({
   readonly cell: TapeBodyCell;
   readonly onOpen: (file: OpenFile) => void;
   readonly onEdit?: () => void;
+  readonly onCommitEdit?: (prompt: string) => Promise<string | null>;
 }) {
   const host = useTranscriptHost();
   const voice = useVoice();
   if (cell.kind === "user") {
     if (delegatedBrief) return <DelegatedBrief cell={{ ...cell, text: delegatedBriefText ?? cell.text }} />;
-    const visuals = cell.visuals ?? [];
-    return (
-      <section className="tape-message tape-user" aria-label="Your message" data-copy={cell.text}>
-        {cell.text === "" ? null : <p className="user-text">{cell.text}</p>}
-        {visuals.length === 0 ? null : <UserPictures visuals={visuals} />}
-        {onEdit == null ? null : (
-          <Button variant="ghost" type="button" className="message-edit" onClick={onEdit}>
-            Edit
-          </Button>
-        )}
-      </section>
-    );
+    return <UserMessage cell={cell} onEdit={onEdit} onCommitEdit={onCommitEdit} />;
   }
   if (cell.kind === "speech") {
     return (
-      <section className="tape-message tape-assistant" aria-label="Assistant message" data-copy={cell.text}>
+      <section
+        className="tape-message tape-assistant"
+        aria-label={voice.transcript.assistantMessageLabel}
+        data-copy={cell.text}
+      >
         <div className="assistant-body">{cell.text === "" ? null : <Markdown text={cell.text} />}</div>
       </section>
     );
   }
   if (cell.kind === "reads") return <ReadLine cell={cell} onOpen={onOpen} />;
   if (cell.kind === "agent") return <AgentList cells={[cell]} />;
-  if (cell.body.kind === "diff" || cell.body.kind === "shell" || cell.body.kind === "fail-line") {
+  const custom =
+    cell.turnStop !== undefined
+      ? (host.formatTurnStop?.(cell.turnStop) ?? null)
+      : cell.call != null && host.formatToolCall
+        ? host.formatToolCall(cell.call)
+        : null;
+  const body: ToolBody =
+    custom?.body ??
+    (cell.defaultBodyFallback ? { kind: "text", text: voice.transcript.modelRequestFailedFallback } : cell.body);
+  if (host.renderToolDetails !== undefined) {
+    const title =
+      custom?.title === undefined ? (
+        <ToolSummary summary={cell.summary} systemKind={cell.systemKind} />
+      ) : (
+        <span className="tool-summary">
+          {custom.title}
+          {custom.subtitle === undefined ? null : <span className="tool-subtitle">{custom.subtitle}</span>}
+        </span>
+      );
+    const hasCustomBody = custom?.body !== undefined;
+    const showBody = hasCustomBody || cell.call?.genericBody !== true;
+    const resultInBody = hasCustomBody || (cell.call?.genericBody !== true && body.kind !== "empty");
+    const children = (close: () => void) => (
+      <>
+        {cell.program == null ? null : <GraphButton program={cell.program} />}
+        {showBody ? (
+          <ToolBodyView
+            body={body}
+            outcome={cell.outcome}
+            staticReceipt
+            onOpen={(file) => {
+              close();
+              onOpen(file);
+            }}
+          />
+        ) : null}
+        {cell.nested == null || cell.nested.length === 0
+          ? null
+          : cell.nested
+              .filter(
+                (inner): inner is TapeBodyCell =>
+                  inner.kind !== "round" && inner.kind !== "progress" && inner.kind !== "settle",
+              )
+              .map((inner) => (
+                <CellFence key={inner.id} fallbackText={voice.transcript.cellErrorNotice}>
+                  <CellView
+                    cell={inner}
+                    onOpen={(file) => {
+                      close();
+                      onOpen(file);
+                    }}
+                  />
+                </CellFence>
+              ))}
+      </>
+    );
+    return (
+      <div className="tape-tool tool-interaction">
+        {title}
+        {host.renderToolDetails({
+          kind: "tool",
+          ...(cell.call === undefined ? {} : { call: cell.call }),
+          outcome: cell.outcome,
+          running: cell.running ?? (cell.call !== undefined ? !cell.call.completed : cell.outcome === "live"),
+          ...(custom?.reason === undefined ? {} : { reason: custom.reason }),
+          ...(custom?.detailsLabel === undefined ? {} : { label: custom.detailsLabel }),
+          resultInBody,
+          children,
+        })}
+      </div>
+    );
+  }
+  // Decked agents are drawn by the flight deck, not here; BeatSection filters them.
+  if (custom == null && (cell.body.kind === "diff" || cell.body.kind === "shell" || cell.body.kind === "fail-line")) {
     return <ToolBodyView body={cell.body} onOpen={onOpen} outcome={cell.outcome} />;
   }
-  const custom = cell.call && host.formatToolCall ? host.formatToolCall(cell.call) : null;
-  const body = custom?.body ?? cell.body;
   return (
     <Disclosure className="tape-tool">
       <FieldButton slot="trigger" className="tool-disclosure-trigger">
         {custom?.title === undefined ? (
-          <ToolSummary summary={cell.summary} />
+          <ToolSummary summary={cell.summary} systemKind={cell.systemKind} />
         ) : (
           <span className="tool-summary">
             {custom.title}
@@ -187,11 +418,14 @@ function CellView({
       </FieldButton>
       <TranscriptDisclosurePanel className="tool-disclosure" data-hidden="until-found">
         {cell.program == null ? null : <GraphButton program={cell.program} />}
-        <ToolBodyView body={body} />
+        <ToolBodyView body={body} outcome={cell.outcome} onOpen={onOpen} />
         {cell.nested == null || cell.nested.length === 0
           ? null
           : cell.nested
-              .filter((inner): inner is TapeBodyCell => inner.kind !== "round" && inner.kind !== "progress")
+              .filter(
+                (inner): inner is TapeBodyCell =>
+                  inner.kind !== "round" && inner.kind !== "progress" && inner.kind !== "settle",
+              )
               .map((inner) => (
                 <CellFence key={inner.id} fallbackText={voice.transcript.cellErrorNotice}>
                   <CellView cell={inner} onOpen={onOpen} />
@@ -253,7 +487,23 @@ function UserPictures({ visuals }: { readonly visuals: readonly UserVisual[] }) 
   );
 }
 
-/** Bytes come from `turn/visual`. The identity line never becomes a remote fetch. */
+function nonEmptyText(value: string | null | undefined): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed === "" ? null : trimmed;
+}
+
+function resolveVisualSessionId(port: VisualAssetPort | null | undefined): string | null {
+  if (port == null) return null;
+  try {
+    const raw = typeof port.sessionId === "function" ? port.sessionId() : port.sessionId;
+    return nonEmptyText(raw);
+  } catch {
+    return null;
+  }
+}
+
+/** Bytes load over HTTP `GET /assets/sessions/:sessionId/visuals/:id`. The identity line never becomes a remote fetch. */
 const UserPicture = observer(function UserPictureView({
   visual,
   index,
@@ -262,41 +512,85 @@ const UserPicture = observer(function UserPictureView({
   readonly index: number;
 }) {
   const host = useTranscriptHost();
+  const contextSessionId = useContext(SessionIdContext);
   const voice = useVoice();
+  const portRef = useRef(host.visuals);
+  portRef.current = host.visuals;
+  const portEnabled = host.visuals !== null;
+  const portBaseUrl = host.visuals?.baseUrl ?? "";
+  const portFetch = host.visuals?.fetch;
+  const portLoader = host.visuals?.loadVisual;
+  const activeSessionId =
+    nonEmptyText(contextSessionId) ??
+    resolveVisualSessionId(host.visuals) ??
+    nonEmptyText(host.session?.root.sessionId);
+
   const [bytes, setBytes] = useState<string | null>(null);
   const [mime, setMime] = useState(visual.mime);
   const [failed, setFailed] = useState(false);
   const [open, setOpen] = useState(false);
+
+  const resizedWidth = visual.resizedFrom?.width ?? null;
+  const resizedHeight = visual.resizedFrom?.height ?? null;
+
   useEffect(() => {
-    const rpc = host.sessionRpc;
-    if (rpc == null) {
+    if (!portEnabled || activeSessionId == null) {
       setFailed(true);
       setBytes(null);
       return;
     }
-    let cancelled = false;
+    const controller = new AbortController();
     setFailed(false);
     setBytes(null);
+    const snapshot: UserVisual = {
+      id: visual.id,
+      mime: visual.mime,
+      width: visual.width,
+      height: visual.height,
+      resizedFrom:
+        resizedWidth != null && resizedHeight != null ? { width: resizedWidth, height: resizedHeight } : null,
+      sourcePath: visual.sourcePath,
+    };
     const load = async (): Promise<void> => {
       try {
-        const read = readStoredVisual(await rpc.request("turn/visual", { id: visual.id }));
-        if (cancelled) return;
-        if (read?.id !== visual.id) {
+        const read = await loadStoredVisual(
+          snapshot,
+          { ...(portRef.current ?? {}), sessionId: activeSessionId },
+          controller.signal,
+        );
+        if (controller.signal.aborted) return;
+        if (read?.id !== snapshot.id) {
           setFailed(true);
           return;
         }
         setMime(read.mime);
         setBytes(read.bytesBase64);
       } catch {
-        if (!cancelled) setFailed(true);
+        if (!controller.signal.aborted) setFailed(true);
       }
     };
     void load();
     return () => {
-      cancelled = true;
+      controller.abort();
     };
-  }, [host.sessionRpc, visual.id]);
-  const label = userPictureLine(index, visual);
+  }, [
+    portEnabled,
+    portBaseUrl,
+    portFetch,
+    portLoader,
+    activeSessionId,
+    visual.id,
+    visual.mime,
+    visual.width,
+    visual.height,
+    resizedWidth,
+    resizedHeight,
+    visual.sourcePath,
+  ]);
+  const label = userPictureLine(index, visual, {
+    imageNumberPrefix: voice.transcript.imageNumberPrefix,
+    imageResizedFromPrefix: voice.transcript.imageResizedFromPrefix,
+  });
   const src = bytes == null ? null : `data:${mime};base64,${bytes}`;
   return (
     <figure className="user-picture" title={label}>
@@ -312,42 +606,12 @@ const UserPicture = observer(function UserPictureView({
           >
             <img alt="" src={src} />
           </Button>
-          {open ? <PicturePreview url={src} label={label} onClose={() => setOpen(false)} /> : null}
+          {open ? <PicturePreviewModal url={src} label={label} onClose={() => setOpen(false)} /> : null}
         </>
       )}
     </figure>
   );
 });
-
-function PicturePreview({
-  url,
-  label,
-  onClose,
-}: {
-  readonly url: string;
-  readonly label: string;
-  readonly onClose: () => void;
-}) {
-  const [node, setNode] = useState<HTMLDialogElement | null>(null);
-  useEffect(() => {
-    if (node == null || node.open) return;
-    if (typeof node.showModal === "function") node.showModal();
-    else node.setAttribute("open", "");
-  }, [node]);
-  return (
-    <dialog
-      ref={setNode}
-      className="picture-preview"
-      aria-label={label}
-      onClose={onClose}
-      onClick={(event) => {
-        if (event.target === event.currentTarget) event.currentTarget.close();
-      }}
-    >
-      <img src={url} alt={label} />
-    </dialog>
-  );
-}
 
 /** A run of read-family calls: one sentence per verb, in call order. Each item opens what it saw. */
 function ReadLine({
@@ -357,7 +621,71 @@ function ReadLine({
   readonly cell: Extract<TapeBodyCell, { kind: "reads" }>;
   readonly onOpen: (file: OpenFile) => void;
 }) {
+  const host = useTranscriptHost();
+  const voice = useVoice();
+  const verbs = lookVerbs(voice.transcript);
   const sentences = lookSentences(cell.items);
+  if (host.renderToolDetails !== undefined) {
+    const receipts = cell.receipts ?? [];
+    const running = receipts.some((receipt) =>
+      receipt.call !== undefined ? !receipt.call.completed : receipt.outcome === "live",
+    );
+    const failed = receipts.some((receipt) => receipt.outcome === "failed");
+    const outcome: ToolOutcome = failed ? "failed" : running ? "live" : "ok";
+    const summary = sentences
+      .map((items) => `${verbs[items[0]!.verb]} ${items.map((item) => item.label).join(", ")}`)
+      .join("; ");
+    const failedReceipt = receipts.find((receipt) => receipt.outcome === "failed");
+    const formattedFailure =
+      failedReceipt?.call != null && host.formatToolCall ? host.formatToolCall(failedReceipt.call) : null;
+    const reason =
+      formattedFailure?.reason ?? (failedReceipt?.body.kind === "text" ? failedReceipt.body.text : undefined);
+    const children = (close: () => void) => (
+      <>
+        <div className="read-lines">
+          {sentences.map((items) => (
+            <LookSentence
+              key={items[0]!.id}
+              items={items}
+              onOpen={(file) => {
+                close();
+                onOpen(file);
+              }}
+            />
+          ))}
+        </div>
+        {receipts.map((receipt) => {
+          const custom = receipt.call != null && host.formatToolCall ? host.formatToolCall(receipt.call) : null;
+          const body = custom?.body ?? receipt.body;
+          if (body.kind === "empty") return null;
+          return (
+            <ToolBodyView
+              key={receipt.id}
+              body={body}
+              outcome={receipt.outcome}
+              staticReceipt
+              onOpen={(file) => {
+                close();
+                onOpen(file);
+              }}
+            />
+          );
+        })}
+      </>
+    );
+    return (
+      <div className="tape-tool tool-interaction">
+        <span className="tool-summary">{summary}</span>
+        {host.renderToolDetails({
+          kind: "reads",
+          outcome,
+          running,
+          ...(reason === undefined ? {} : { reason }),
+          children,
+        })}
+      </div>
+    );
+  }
   return (
     <div className="read-lines">
       {sentences.map((items) => (
@@ -374,7 +702,9 @@ function LookSentence({
   readonly items: readonly LookItem[];
   readonly onOpen: (file: OpenFile) => void;
 }) {
-  const locales = typeof navigator === "undefined" ? undefined : navigator.languages;
+  const voice = useVoice();
+  const verbs = lookVerbs(voice.transcript);
+  const locales = voiceLocales(voice);
   const parts = readListParts(
     items.map((item) => item.label),
     locales,
@@ -382,7 +712,7 @@ function LookSentence({
   let at = -1;
   return (
     <p className="read-line">
-      {LOOK_VERB[items[0]!.verb]}{" "}
+      {verbs[items[0]!.verb]}{" "}
       {parts.map((part, index) => {
         if (part.kind === "text") return <span key={index}>{part.text}</span>;
         at += 1;
@@ -394,14 +724,16 @@ function LookSentence({
 }
 
 function LookTarget({ item, onOpen }: { readonly item: LookItem; readonly onOpen: (file: OpenFile) => void }) {
+  const voice = useVoice();
+  const verbs = lookVerbs(voice.transcript);
   const scope =
     item.scope === undefined ? null : (
       <>
-        {" in "}
+        {` ${voice.transcript.lookInScope} `}
         <span className="mono">{item.scope}</span>
       </>
     );
-  const locales = typeof navigator === "undefined" ? undefined : navigator.languages;
+  const locales = voiceLocales(voice);
   const labels = item.verb === "search" ? searchLabels(item.label) : [item.label];
   const parts = readListParts(labels, locales, "disjunction");
   const binary = item.verb === "read" && fileFace(item.path) === "binary";
@@ -432,11 +764,17 @@ function LookTarget({ item, onOpen }: { readonly item: LookItem; readonly onOpen
             className="read-path"
             disabled={binary || missing}
             type="button"
-            title={binary ? `${item.path} (binary)` : item.verb === "read" ? item.path : undefined}
+            title={
+              binary
+                ? `${item.path} ${voice.transcript.lookBinarySuffix}`
+                : item.verb === "read"
+                  ? item.path
+                  : undefined
+            }
             onPress={() =>
               onOpen({
                 path: item.path,
-                label: item.verb === "read" ? item.label : `${LOOK_VERB[item.verb]} ${item.label}`,
+                label: item.verb === "read" ? item.label : `${verbs[item.verb]} ${item.label}`,
                 ...(item.text == null ? {} : { text: item.text }),
               })
             }
@@ -447,9 +785,12 @@ function LookTarget({ item, onOpen }: { readonly item: LookItem; readonly onOpen
       })}
       {scope}
       {item.outcome === "failed" ? (
-        <FailInfo label={`Why this failed: ${item.label}`} detail={item.text ?? "The call failed."} />
+        <FailInfo
+          label={`${voice.transcript.failWhyPrefix} ${item.label}`}
+          detail={item.text ?? voice.transcript.callFailedFallback}
+        />
       ) : noMatches ? (
-        <span className="text-subtle"> (no matches)</span>
+        <span className="look-no-matches"> {voice.transcript.lookNoMatchesSuffix}</span>
       ) : item.outcome === "live" ? (
         <Outcome outcome="live" />
       ) : null}
@@ -463,7 +804,8 @@ const TranscriptSessionStatus = observer(function TranscriptSessionStatusView({
   readonly session: SessionRoot | null;
 }) {
   const host = useTranscriptHost();
-  const status = projectSessionStatus(session, host.kernel?.root);
+  const voice = useVoice();
+  const status = projectSessionStatus(session, host.kernel?.root, voice.transcript);
   return status == null ? null : <SessionStatusBlock {...status} />;
 });
 
@@ -474,6 +816,15 @@ function FailLine({
   readonly body: Extract<ToolBody, { kind: "fail-line" }>;
   readonly onOpen?: (file: OpenFile) => void;
 }) {
+  const voice = useVoice();
+  const verbLabel =
+    body.verb === "edit"
+      ? voice.transcript.failVerbEdit
+      : body.verb === "overwrite"
+        ? voice.transcript.failVerbOverwrite
+        : voice.transcript.failVerbWrite;
+  const detail =
+    body.detail === "The file could not be updated." ? voice.transcript.fileUpdateFailedFallback : body.detail;
   const path =
     body.label === "" ? null : onOpen == null ? (
       <span className="read-path">{body.label}</span>
@@ -490,25 +841,22 @@ function FailLine({
     );
   return (
     <p className="fail-line">
-      Failed to {body.verb}
+      {voice.transcript.failLinePrefix} {verbLabel}
       {path == null ? null : <> {path}</>}{" "}
       <FailInfo
-        label={`Why this failed: ${body.verb}${body.label === "" ? "" : ` ${body.label}`}`}
-        detail={body.detail}
+        label={`${voice.transcript.failWhyPrefix} ${verbLabel}${body.label === "" ? "" : ` ${body.label}`}`}
+        detail={detail}
       />
     </p>
   );
 }
 
-/** Long enough to cross the gap onto the tip. The tip is in the top layer, so the button's box does not contain it. */
-const TIP_HIDE_MS = 120;
-
-/** Why a call failed, one hover or focus away. A popover, so the tape's scrollport cannot clip it. */
+/** Why a call failed, one hover, focus, or tap away. A popover, so the tape's scrollport cannot clip it. */
 function FailInfo({ label, detail }: { readonly label: string; readonly detail: string }) {
   const tipId = useId();
   const tip = useRef<HTMLSpanElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
-  const hideTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const pinnedRef = useRef(false);
   const [open, setOpen] = useState(false);
 
   useFloatingPosition({
@@ -519,47 +867,56 @@ function FailInfo({ label, detail }: { readonly label: string; readonly detail: 
     offset: 6,
   });
 
-  useEffect(() => {
-    // Manual popovers do not get the browser's Escape dismissal. Leave native
-    // positioning and pointer/focus ownership intact, including the crossing delay.
-    const escape = (event: KeyboardEvent): void => {
-      if (event.key !== "Escape" || !tip.current?.matches(":popover-open")) return;
-      clearTimeout(hideTimer.current);
-      tip.current.hidePopover();
-      setOpen(false);
-      event.preventDefault();
-    };
-    document.addEventListener("keydown", escape);
-    return () => {
-      clearTimeout(hideTimer.current);
-      document.removeEventListener("keydown", escape);
-    };
-  }, []);
   const show = (): void => {
-    clearTimeout(hideTimer.current);
     const node = tip.current;
     if (node?.matches(":popover-open") === false) node.showPopover();
     setOpen(true);
   };
-  const hide = (): void => {
-    clearTimeout(hideTimer.current);
-    hideTimer.current = setTimeout(() => {
-      const node = tip.current;
-      const button = trigger.current;
-      const focused = document.activeElement;
-      if (
-        node == null ||
-        node.matches(":hover") ||
-        node.contains(focused) ||
-        button?.matches(":hover") === true ||
-        focused === button
-      ) {
-        return;
-      }
-      if (node.matches(":popover-open")) node.hidePopover();
-      setOpen(false);
-    }, TIP_HIDE_MS);
+
+  const close = (): void => {
+    pinnedRef.current = false;
+    const node = tip.current;
+    if (node?.matches(":popover-open") === true) node.hidePopover();
+    setOpen(false);
   };
+
+  useEffect(() => {
+    // Manual popovers do not get the browser's Escape or light-dismissal.
+    const escape = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape" || !tip.current?.matches(":popover-open")) return;
+      const focusedInsideTip = tip.current.contains(document.activeElement);
+      close();
+      if (focusedInsideTip) trigger.current?.focus();
+      event.preventDefault();
+    };
+    const pointerDown = (event: PointerEvent): void => {
+      if (!open) return;
+      const target = event.target;
+      if (target instanceof Node && (trigger.current?.contains(target) || tip.current?.contains(target))) return;
+      close();
+    };
+    document.addEventListener("keydown", escape);
+    document.addEventListener("pointerdown", pointerDown, true);
+    return () => {
+      document.removeEventListener("keydown", escape);
+      document.removeEventListener("pointerdown", pointerDown, true);
+    };
+  }, [open]);
+
+  const handleLeave = (event: ReactPointerEvent<HTMLElement>): void => {
+    if (pinnedRef.current) return;
+    const next = event.relatedTarget;
+    if (next instanceof Node && (trigger.current?.contains(next) || tip.current?.contains(next))) return;
+    close();
+  };
+
+  const handleBlur = (event: ReactFocusEvent<HTMLElement>): void => {
+    if (pinnedRef.current) return;
+    const next = event.relatedTarget;
+    if (next instanceof Node && (trigger.current?.contains(next) || tip.current?.contains(next))) return;
+    close();
+  };
+
   return (
     <span className="fail-info">
       <Button
@@ -570,10 +927,17 @@ function FailInfo({ label, detail }: { readonly label: string; readonly detail: 
         aria-label={label}
         aria-describedby={tipId}
         onPointerEnter={show}
-        onPointerLeave={hide}
+        onPointerLeave={handleLeave}
         onFocus={show}
-        onBlur={hide}
-        onPress={show}
+        onBlur={handleBlur}
+        onPress={() => {
+          if (pinnedRef.current) {
+            close();
+          } else {
+            pinnedRef.current = true;
+            show();
+          }
+        }}
       >
         <IconInfoCircle {...glyph} aria-hidden />
       </Button>
@@ -584,10 +948,14 @@ function FailInfo({ label, detail }: { readonly label: string; readonly detail: 
         role="tooltip"
         ref={tip}
         onPointerEnter={show}
-        onPointerLeave={hide}
+        onPointerLeave={handleLeave}
         onFocus={show}
-        onBlur={hide}
-        onToggle={(event) => setOpen(event.newState === "open")}
+        onBlur={handleBlur}
+        onToggle={(event) => {
+          const isNowOpen = event.newState === "open";
+          if (!isNowOpen) pinnedRef.current = false;
+          setOpen(isNowOpen);
+        }}
       >
         {detail}
       </span>
@@ -595,17 +963,19 @@ function FailInfo({ label, detail }: { readonly label: string; readonly detail: 
   );
 }
 
-/** One receipt renderer for the tape and the ask cover. */
+/** One receipt renderer for the tape and the approval cover. */
 export function ToolBodyView({
   body,
   outcome = "ok",
   onOpen,
   expanded = false,
+  staticReceipt = false,
 }: {
   readonly body: ToolBody;
   readonly outcome?: ToolOutcome;
   readonly onOpen?: (file: OpenFile) => void;
   readonly expanded?: boolean;
+  readonly staticReceipt?: boolean;
 }) {
   const voice = useVoice();
   if (body.kind === "fail-line") return <FailLine body={body} onOpen={onOpen} />;
@@ -647,6 +1017,7 @@ export function ToolBodyView({
         output={body.output}
         {...(body.exitCode === undefined ? {} : { exitCode: body.exitCode })}
         expanded={expanded}
+        staticReceipt={staticReceipt}
         outcome={outcome}
         parseOutput={parseVtLines}
       />
@@ -669,13 +1040,35 @@ export function ToolBodyView({
   );
 }
 
-/** Leave the compact note untouched and render a separate anchored hover preview. */
-function AuxiliaryPreview({ children }: { readonly children: ReactNode }) {
+/** Leave the compact note untouched and render a separate anchored hover preview.
+ * With `tail`, the clamp keeps the end of the content, not its start: the note
+ * bottom-anchors inside the clamped box and a leading ellipsis marks the cut. */
+function AuxiliaryPreview({ children, tail = false }: { readonly children: ReactNode; readonly tail?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   const popupRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [openPreview, setOpenPreview] = useState(false);
+  const [clipped, setClipped] = useState(false);
   const native = typeof HTMLElement !== "undefined" && typeof HTMLElement.prototype.showPopover === "function";
+
+  // A reverse flex clamp hides its overflow past the top edge, where scrollHeight
+  // cannot see it; measure the tail body against the box instead.
+  useIsomorphicLayoutEffect(() => {
+    if (!tail) return;
+    const content = contentRef.current;
+    const body = content?.firstElementChild;
+    if (!(content instanceof HTMLElement) || !(body instanceof HTMLElement)) return;
+    const measure = (): void => {
+      setClipped(content.clientHeight > 0 && body.getBoundingClientRect().height > content.clientHeight + 1);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const contentObserver = new ResizeObserver(measure);
+    contentObserver.observe(content);
+    contentObserver.observe(body);
+    return () => contentObserver.disconnect();
+  }, [tail]);
 
   useIsomorphicLayoutEffect(() => {
     if (!openPreview || typeof window === "undefined") return;
@@ -693,38 +1086,41 @@ function AuxiliaryPreview({ children }: { readonly children: ReactNode }) {
       const hostRect = host.getBoundingClientRect();
       const mainRect = main?.getBoundingClientRect();
       const slotRect = slot?.getBoundingClientRect();
-      // Narrow layouts flatten .timeline-main via display: contents; fall back to .annotation-slot on grid-column 3.
+      // Narrow layouts flatten .timeline-main via display: contents; fall back to .annotation-slot on grid-column 2.
       const columnRect =
         mainRect && mainRect.width > 0 ? mainRect : slotRect && slotRect.width > 0 ? slotRect : undefined;
-      const vw = window.innerWidth > 0 ? window.innerWidth : 1024;
-      const vh = window.innerHeight > 0 ? window.innerHeight : 768;
+      const vv = window.visualViewport;
+      const vw = vv != null && vv.width > 0 ? vv.width : window.innerWidth > 0 ? window.innerWidth : 1024;
+      const vh = vv != null && vv.height > 0 ? vv.height : window.innerHeight > 0 ? window.innerHeight : 768;
+      const vx = vv?.offsetLeft ?? 0;
+      const vy = vv?.offsetTop ?? 0;
       const margin = 16;
       if (columnRect) {
         popup.style.setProperty("--rt-aux-left", `${Math.round(columnRect.left)}px`);
         popup.style.setProperty("--rt-aux-width", `${Math.round(columnRect.width)}px`);
       } else {
-        popup.style.setProperty("--rt-aux-left", `${margin}px`);
-        popup.style.setProperty("--rt-aux-width", `${Math.max(240, vw - margin * 2)}px`);
+        popup.style.setProperty("--rt-aux-left", `${Math.round(vx + margin)}px`);
+        popup.style.setProperty("--rt-aux-width", `${Math.max(240, Math.round(vw - margin * 2))}px`);
       }
       const popupHeight = popup.getBoundingClientRect().height || popup.offsetHeight;
-      const clampedTop = Math.max(margin, Math.min(hostRect.top, Math.max(margin, vh - margin - popupHeight)));
+      const minTop = vy + margin;
+      const maxTop = Math.max(minTop, vy + vh - margin - popupHeight);
+      const clampedTop = Math.max(minTop, Math.min(hostRect.top, maxTop));
       popup.style.setProperty("--rt-aux-top", `${Math.round(clampedTop)}px`);
       popup.style.setProperty("--rt-y", `${Math.round(clampedTop)}px`);
     };
-    updateBounds();
-    const rafId = window.requestAnimationFrame(updateBounds);
+    const cleanupAutoUpdate = autoUpdate(host, popup, updateBounds);
     const resizeObserver = typeof ResizeObserver === "function" ? new ResizeObserver(updateBounds) : null;
-    resizeObserver?.observe(popup);
-    resizeObserver?.observe(host);
     if (main != null) resizeObserver?.observe(main);
     if (slot != null) resizeObserver?.observe(slot);
-    window.addEventListener("resize", updateBounds);
-    window.addEventListener("scroll", updateBounds, { capture: true, passive: true });
+    const vv = window.visualViewport;
+    vv?.addEventListener("resize", updateBounds);
+    vv?.addEventListener("scroll", updateBounds);
     return () => {
-      window.cancelAnimationFrame(rafId);
+      cleanupAutoUpdate();
       resizeObserver?.disconnect();
-      window.removeEventListener("resize", updateBounds);
-      window.removeEventListener("scroll", updateBounds, { capture: true });
+      vv?.removeEventListener("resize", updateBounds);
+      vv?.removeEventListener("scroll", updateBounds);
       if (native && popup.matches(":popover-open")) popup.hidePopover();
     };
   }, [openPreview, native, children]);
@@ -748,15 +1144,26 @@ function AuxiliaryPreview({ children }: { readonly children: ReactNode }) {
     cancelClose();
     document.dispatchEvent(new CustomEvent("auxiliary-preview-enter", { detail: ref.current }));
     const content = ref.current?.querySelector<HTMLElement>(".auxiliary-content");
-    // Check nested ellipsis regions too (for example, agent task/status labels).
+    // Check nested block/label regions too (without scanning every inline span in large trees).
     // Measure on entry so streamed text and responsive sizing are up to date.
-    const regions = content ? [content, ...content.querySelectorAll<HTMLElement>("*")] : [];
+    const regions = content
+      ? [
+          content,
+          ...content.querySelectorAll<HTMLElement>(
+            "p, li, h1, h2, h3, h4, h5, h6, pre, table, .code-scroll, .shiki-host, .diff-view, .tape-thought, .agent-note, .agent-task, .agent-status, .truncate",
+          ),
+        ]
+      : [];
+    const tailBody = content?.querySelector<HTMLElement>(".auxiliary-tail");
+    const tailClipped =
+      tailBody != null && content != null && tailBody.getBoundingClientRect().height > content.clientHeight + 1;
     setOpenPreview(
-      regions.some(
-        (region) =>
-          (region.clientHeight > 0 && region.scrollHeight > region.clientHeight + 1) ||
-          (region.clientWidth > 0 && region.scrollWidth > region.clientWidth + 1),
-      ),
+      tailClipped ||
+        regions.some(
+          (region) =>
+            (region.clientHeight > 0 && region.scrollHeight > region.clientHeight + 1) ||
+            (region.clientWidth > 0 && region.scrollWidth > region.clientWidth + 1),
+        ),
     );
   };
   const close = () => {
@@ -792,6 +1199,7 @@ function AuxiliaryPreview({ children }: { readonly children: ReactNode }) {
       ref={ref}
       className="auxiliary-preview"
       tabIndex={0}
+      data-tail={tail ? "" : undefined}
       data-preview-open={openPreview ? "" : undefined}
       onMouseEnter={open}
       onMouseLeave={close}
@@ -811,7 +1219,14 @@ function AuxiliaryPreview({ children }: { readonly children: ReactNode }) {
         }
       }}
     >
-      <div className="auxiliary-content">{children}</div>
+      {tail && clipped ? (
+        <div className="auxiliary-lead" aria-hidden>
+          …
+        </div>
+      ) : null}
+      <div className="auxiliary-content" ref={contentRef}>
+        {tail ? <div className="auxiliary-tail">{children}</div> : children}
+      </div>
       {openPreview ? (
         <div ref={popupRef} popover="manual" data-native-fallback={!native || undefined} className="auxiliary-popup">
           {children}
@@ -851,20 +1266,25 @@ function TitleNote({ beat }: { readonly beat: Pick<TapeBeat, "id" | "mark"> }) {
   );
 }
 
-function ThoughtNotes({ beat }: { readonly beat: TapeBeat }) {
+/** The tape's content width at which the right lane folds; the stylesheet's container query uses the same 69rem. */
+const LANE_FOLD_REM = 69;
+
+function ThoughtNotes({ thoughts }: { readonly thoughts: readonly { readonly id: string; readonly text: string }[] }) {
   const voice = useVoice();
   const ref = useRef<HTMLDivElement>(null);
   const [wide, setWide] = useState(true);
-  const [expanded, setExpanded] = useState(false);
   useIsomorphicLayoutEffect(() => {
     const container = ref.current?.closest(".tape");
-    if (container == null) return;
+    if (!(container instanceof HTMLElement)) return;
     const measure = (width: number): void => {
       const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-      setWide(width > 52 * rem);
+      setWide(width >= LANE_FOLD_REM * rem);
     };
-    // Measure before the first paint so a narrow page never flashes the fold open.
-    const initialWidth = container.getBoundingClientRect().width;
+    // The container query sees the tape's content box; measure the same box,
+    // before the first paint, so a narrow page never flashes the lane layout.
+    const style = getComputedStyle(container);
+    const initialWidth =
+      container.clientWidth - Number.parseFloat(style.paddingLeft) - Number.parseFloat(style.paddingRight);
     if (initialWidth > 0) measure(initialWidth);
     if (typeof ResizeObserver === "undefined") return;
     const resizeObserver = new ResizeObserver(([entry]) => {
@@ -874,27 +1294,132 @@ function ThoughtNotes({ beat }: { readonly beat: TapeBeat }) {
     resizeObserver.observe(container);
     return () => resizeObserver.disconnect();
   }, []);
+  const text = thoughts.map((thought) => thought.text).join("\n\n");
+  if (!wide) return <ThoughtStrip ref={ref} text={text} />;
+  // Beside the lane the reasoning is always laid out; the disclosure never closes here.
   return (
-    // The fold only shows on a narrow page; beside a wide one the reasoning is always laid out.
-    <Disclosure
-      ref={ref}
-      className="beat-thoughts side-note"
-      isExpanded={wide || expanded}
-      onExpandedChange={setExpanded}
-    >
+    <Disclosure ref={ref} className="beat-thoughts side-note" isExpanded>
       <FieldButton slot="trigger" className="thoughts-disclosure-trigger">
         {voice.transcript.reasoningLabel}
       </FieldButton>
       <TranscriptDisclosurePanel className="thoughts-disclosure-panel">
-        <AuxiliaryPreview>
-          {beat.thoughts.map((thought) => (
-            <aside className="tape-thought" key={thought.id}>
-              <Markdown text={thought.text} />
-            </aside>
-          ))}
+        {/* One block for the whole run: reasoning is a single stream in the margin,
+            and its newest lines are what the clamp keeps. */}
+        <AuxiliaryPreview tail>
+          <aside className="tape-thought">
+            <Markdown text={text} />
+          </aside>
         </AuxiliaryPreview>
       </TranscriptDisclosurePanel>
     </Disclosure>
+  );
+}
+
+/**
+ * Folded reasoning: the note's bar with the text taken away, in the right
+ * gutter beside the rounds it ran through. Hover or focus previews it beside
+ * the bar; a press opens it whole in a dialog.
+ */
+function ThoughtStrip({ ref, text }: { readonly ref: Ref<HTMLDivElement>; readonly text: string }) {
+  const voice = useVoice();
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [preview, setPreview] = useState<number | null>(null);
+  const [reading, setReading] = useState(false);
+  const titleId = useId();
+  const setRoot = (node: HTMLDivElement | null): void => {
+    rootRef.current = node;
+    if (typeof ref === "function") ref(node);
+    else if (ref != null) (ref as { current: HTMLDivElement | null }).current = node;
+  };
+  const cancelClose = (): void => {
+    if (closeTimer.current != null) clearTimeout(closeTimer.current);
+    closeTimer.current = null;
+  };
+  const open = (): void => {
+    cancelClose();
+    const root = rootRef.current;
+    const tape = root?.closest(".tape");
+    if (root == null || tape == null) return;
+    // Start at the bar's visible top: the preview sits level with what you are looking at.
+    const visibleTop = tape.getBoundingClientRect().top + 16 - root.getBoundingClientRect().top;
+    setPreview(Math.max(0, Math.round(visibleTop)));
+  };
+  const close = (): void => {
+    cancelClose();
+    // Let the pointer cross the gap from the bar to the preview.
+    closeTimer.current = setTimeout(() => setPreview(null), 180);
+  };
+  useEffect(() => cancelClose, []);
+  // As long as the clamped lane note would be: about 48 characters a line, six lines at most.
+  const lines = Math.min(6, Math.max(1, Math.ceil(text.length / 48)));
+  const style = { "--strip-lines": lines } as Record<string, string | number>;
+  if (preview != null) style["--strip-pop-top"] = `${preview}px`;
+  return (
+    <div
+      ref={setRoot}
+      className="thoughts-strip"
+      data-open={preview == null ? undefined : ""}
+      style={style as CSSProperties}
+      onMouseEnter={open}
+      onMouseLeave={close}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && preview != null) {
+          event.stopPropagation();
+          cancelClose();
+          setPreview(null);
+        }
+      }}
+    >
+      <button
+        type="button"
+        className="thoughts-strip-hit"
+        aria-label={voice.transcript.reasoningLabel}
+        aria-haspopup="dialog"
+        onFocus={open}
+        onBlur={close}
+        onClick={() => {
+          cancelClose();
+          setPreview(null);
+          setReading(true);
+        }}
+      />
+      {preview == null ? null : (
+        <div className="thoughts-strip-pop" aria-hidden onMouseEnter={cancelClose}>
+          <Markdown text={text} />
+        </div>
+      )}
+      {reading ? (
+        <ModalDialog
+          isOpen
+          onOpenChange={(next) => {
+            if (!next) setReading(false);
+          }}
+          className="agent-peek reasoning-peek"
+          overlayClassName="agent-peek-overlay"
+          data-state="ok"
+          aria-labelledby={titleId}
+        >
+          <header className="agent-peek-header">
+            <div className="agent-peek-title">
+              <h2 id={titleId}>{voice.transcript.reasoningLabel}</h2>
+            </div>
+            <Button
+              variant="ghost"
+              type="button"
+              className="agent-peek-close"
+              aria-label={voice.common.close}
+              onClick={() => setReading(false)}
+            >
+              <IconX {...glyph} aria-hidden />
+            </Button>
+          </header>
+          <div className="reasoning-peek-body">
+            <Markdown text={text} />
+          </div>
+        </ModalDialog>
+      ) : null}
+    </div>
   );
 }
 
@@ -903,9 +1428,77 @@ function ThoughtNotes({ beat }: { readonly beat: TapeBeat }) {
  * is going. The worker's transcript is behind it, not in it.
  */
 function AgentNote({ cell, glance }: { readonly cell: AgentCell; readonly glance: SessionOverview | null }) {
+  const host = useTranscriptHost();
   const voice = useVoice();
   const face = agentFace(cell, glance, agentStatusCopy(voice.transcript));
   const [peeking, setPeeking] = useState(false);
+  if (host.renderToolDetails !== undefined) {
+    const outcome: ToolOutcome = cell.outcome === "failed" ? "failed" : cell.outcome === "live" ? "live" : "ok";
+    const summaryContent = (
+      <>
+        <span className="agent-name">{face.name}</span>
+        {face.model === "" ? null : (
+          <>
+            {" "}
+            <span className="agent-meta">{naturalName(face.model)}</span>
+          </>
+        )}
+        {face.task === "" ? null : ` — ${face.task}`}
+        {face.state === "asking" && face.status !== "" ? (
+          <>
+            {" · "}
+            <span className="agent-meta">{face.status}</span>
+          </>
+        ) : null}
+      </>
+    );
+    return (
+      <div className="tape-tool tool-interaction">
+        {cell.sessionId === "" ? (
+          <span className="tool-summary">{summaryContent}</span>
+        ) : (
+          <Button
+            variant="content"
+            type="button"
+            className="tool-summary"
+            aria-haspopup="dialog"
+            onPress={() => setPeeking(true)}
+          >
+            {summaryContent}
+          </Button>
+        )}
+        {host.renderToolDetails({
+          kind: "agent",
+          ...(cell.call === undefined ? {} : { call: cell.call }),
+          outcome,
+          running: cell.outcome === "live",
+          ...(cell.outcome === "failed" || cell.outcome === "cancelled"
+            ? cell.detail === undefined
+              ? {}
+              : { reason: cell.detail }
+            : {}),
+          children: (close) => (
+            <>
+              {face.status === "" ? null : <p>{face.status}</p>}
+              {cell.sessionId === "" ? null : (
+                <Button
+                  variant="ghost"
+                  type="button"
+                  onPress={() => {
+                    close();
+                    setPeeking(true);
+                  }}
+                >
+                  {voice.transcript.openAgentSessionLabel}
+                </Button>
+              )}
+            </>
+          ),
+        })}
+        {peeking ? <AgentPeek cell={cell} onClose={() => setPeeking(false)} /> : null}
+      </div>
+    );
+  }
   return (
     <>
       {/* No hover preview: the note is compact by design, and a click already opens the peek. */}
@@ -921,7 +1514,7 @@ function AgentNote({ cell, glance }: { readonly cell: AgentCell; readonly glance
       >
         <span className="agent-who">
           <span className="agent-name">{face.name}</span>
-          {face.model === "" ? null : <span className="text-muted">{naturalName(face.model)}</span>}
+          {face.model === "" ? null : <span className="agent-meta">{naturalName(face.model)}</span>}
         </span>
         <span className="agent-task">{face.task}</span>
         {face.status === "" ? null : (
@@ -931,7 +1524,7 @@ function AgentNote({ cell, glance }: { readonly cell: AgentCell; readonly glance
         )}
       </Button>
       {/* Out of the lane: a note's slot is a positioned, click-through box, and its anchors are the page's. */}
-      {peeking ? createPortal(<AgentPeek cell={cell} onClose={() => setPeeking(false)} />, document.body) : null}
+      {peeking ? <AgentPeek cell={cell} onClose={() => setPeeking(false)} /> : null}
     </>
   );
 }
@@ -943,7 +1536,6 @@ type Peeked = { readonly doc: SessionDocument; readonly controls?: ReactNode } |
  * transition before the owner lets go of whatever it held open.
  */
 function PeekDialog({
-  dialogRef,
   className,
   state,
   who,
@@ -952,7 +1544,6 @@ function PeekDialog({
   onClose,
   children,
 }: {
-  readonly dialogRef: RefObject<HTMLDialogElement | null>;
   readonly className?: string;
   readonly state: AgentState;
   readonly who: ReactNode;
@@ -964,36 +1555,43 @@ function PeekDialog({
   const voice = useVoice();
   const whoId = useId();
   const titleId = useId();
-  useEffect(() => {
-    dialogRef.current?.showModal();
-  }, [dialogRef]);
+  const dialogRef = useRef<HTMLElement>(null);
+  const [open, setOpen] = useState(true);
+  const closingRef = useRef(false);
+
+  const requestClose = (): void => {
+    if (closingRef.current) return;
+    closingRef.current = true;
+    const animations = typeof dialogRef.current?.getAnimations === "function" ? dialogRef.current.getAnimations() : [];
+    if (animations.length === 0) {
+      setOpen(false);
+      onClose();
+      return;
+    }
+    void (async () => {
+      for (const animation of animations) {
+        try {
+          await animation.finished;
+        } catch {
+          // A cancelled animation still lets the peek finish closing.
+        }
+      }
+      setOpen(false);
+      onClose();
+    })();
+  };
+
   return (
-    <dialog
+    <ModalDialog
       ref={dialogRef}
+      isOpen={open}
+      onOpenChange={(next) => {
+        if (!next) requestClose();
+      }}
       className={className === undefined ? "agent-peek" : `agent-peek ${className}`}
+      overlayClassName="agent-peek-overlay"
       data-state={state}
       aria-labelledby={`${whoId} ${titleId}`}
-      // React carries a nested peek's close up the component tree, through the portal.
-      // The room is released once the exit transition has played, not as it starts.
-      onClose={(event) => {
-        if (event.target !== event.currentTarget) return;
-        const closing = event.currentTarget;
-        const settling = closing.getAnimations().map(async (animation) => {
-          try {
-            await animation.finished;
-          } catch {
-            // A cancelled animation still lets the peek finish closing.
-          }
-        });
-        void (async () => {
-          for (const animation of settling) await animation;
-          onClose();
-        })();
-      }}
-      // Only the backdrop is the dialog itself; every visible part is a child.
-      onClick={(event) => {
-        if (event.target === event.currentTarget) event.currentTarget.close();
-      }}
     >
       <header className="agent-peek-header">
         <div className="agent-peek-title">
@@ -1003,14 +1601,18 @@ function PeekDialog({
           <h2 id={titleId}>{title}</h2>
           {status === "" ? null : <p className="agent-peek-status">{status}</p>}
         </div>
-        <form method="dialog">
-          <Button variant="ghost" type="submit" className="agent-peek-close" aria-label={voice.common.close}>
-            <IconX {...glyph} aria-hidden />
-          </Button>
-        </form>
+        <Button
+          variant="ghost"
+          type="button"
+          className="agent-peek-close"
+          aria-label={voice.common.close}
+          onClick={requestClose}
+        >
+          <IconX {...glyph} aria-hidden />
+        </Button>
       </header>
       {children}
-    </dialog>
+    </ModalDialog>
   );
 }
 
@@ -1025,7 +1627,6 @@ const AgentPeek = observer(function AgentPeekView({
   const host = useTranscriptHost();
   const preview = useFilePreview();
   const voice = useVoice();
-  const dialog = useRef<HTMLDialogElement>(null);
   const tape = useRef<HTMLDivElement>(null);
   const [peeked, setPeeked] = useState<Peeked>(null);
   useEffect(() => {
@@ -1055,11 +1656,10 @@ const AgentPeek = observer(function AgentPeekView({
   }, [host, cell.sessionId]);
   const face = agentFace(cell, glanceOf(host, cell.sessionId), agentStatusCopy(voice.transcript));
   const root = peeked == null || peeked === "failed" ? null : peeked.doc.root;
-  const beats = root == null ? [] : sessionBeats(root);
+  const beats = root == null ? [] : sessionBeats(root, voice.transcript);
   const resultHeading = face.state === "ok" ? voice.transcript.agentResultHeading : voice.transcript.agentReasonHeading;
   return (
     <PeekDialog
-      dialogRef={dialog}
       state={face.state}
       who={
         <>
@@ -1099,9 +1699,9 @@ const AgentPeek = observer(function AgentPeekView({
               beats={beats}
               root={root}
               delegatedBriefId={beats[0] == null ? undefined : `${beats[0].turn.uuid}:user`}
-              // The file pane sits behind the modal; open the file there.
+              // The file pane sits behind the modal; close the peek and open the file there.
               onOpen={(file) => {
-                dialog.current?.close();
+                onClose();
                 preview.open(file);
               }}
             />
@@ -1117,29 +1717,23 @@ const AgentPeek = observer(function AgentPeekView({
 /** A program's graph is one click inside its disclosure. Not in the summary: that is already a button. */
 function GraphButton({ program }: { readonly program: ProgrammaticJob }) {
   const host = useTranscriptHost();
+  const voice = useVoice();
   const sessionId = useContext(SessionIdContext);
   const [open, setOpen] = useState(false);
-  if (sessionId === "" || host.workflow === undefined) return null;
+  if (sessionId === "" || (!program.trackMatch && host.workflow === undefined)) return null;
   return (
     <>
       <Button variant="ghost" className="tool-graph" aria-haspopup="dialog" onClick={() => setOpen(true)}>
         <IconBinaryTree2 {...glyph} aria-hidden />
-        Graph
+        {voice.transcript.graphButtonLabel}
       </Button>
-      {open
-        ? createPortal(
-            <WorkflowPeek program={program} sessionId={sessionId} onClose={() => setOpen(false)} />,
-            document.body,
-          )
-        : null}
+      {open ? <WorkflowPeek program={program} sessionId={sessionId} onClose={() => setOpen(false)} /> : null}
     </>
   );
 }
 
-const PROGRAM_STATUS: Readonly<Record<ToolOutcome, string>> = { live: "running", ok: "done", failed: "failed" };
-
 /** A program's dataflow in a modal: the daemon's graph, each card as the session's own job says it is. An agent card opens that agent. */
-const WorkflowPeek = observer(function WorkflowPeekView({
+function WorkflowPeek({
   program,
   sessionId,
   onClose,
@@ -1148,53 +1742,37 @@ const WorkflowPeek = observer(function WorkflowPeekView({
   readonly sessionId: string;
   readonly onClose: () => void;
 }) {
-  const host = useTranscriptHost();
-  const dialog = useRef<HTMLDialogElement>(null);
-  const { graph, done } = useWorkflowGraph(sessionId, program);
+  const voice = useVoice();
   const [picked, setPicked] = useState<AgentCell | null>(null);
-  const cells = useMemo(
-    () =>
-      graph === null
-        ? undefined
-        : jobCells(
-            graph,
-            () => program.toolCalls,
-            (id) => glanceOf(host, id),
-          ),
-    [graph, program, host],
-  );
   const outcome = outcomeOf(program.completed, program.outcomeSnap);
+  const statusText =
+    outcome === "live"
+      ? voice.transcript.workflowStatusRunning
+      : outcome === "failed"
+        ? voice.transcript.workflowStatusFailed
+        : voice.transcript.workflowStatusDone;
   return (
     <PeekDialog
-      dialogRef={dialog}
       className="workflow-peek"
       state={outcome}
-      who={<span className="label">workflow</span>}
+      who={<span className="label">{voice.transcript.workflowHeading}</span>}
       title={schemeHead(program) || schemeSummary(program)}
-      status={PROGRAM_STATUS[outcome]}
+      status={statusText}
       onClose={onClose}
     >
-      {graph === null ? (
-        <p className="transcript-empty transcript-column" role="status">
-          {done ? "No graph was kept for this run." : "Opening the graph…"}
-        </p>
-      ) : (
-        <WorkflowGraph
-          graph={graph}
-          {...(cells === undefined ? {} : { cells })}
-          onPick={(leaf) => {
-            const jobId = isWorkflowLeafMeta(leaf.meta) ? leaf.meta.jobId : undefined;
-            const job = program.toolCalls.find((inner) => inner.uuid === jobId);
-            if (job instanceof CallJob && job.workerSessionId.trim() !== "") setPicked(agentCell(job));
-          }}
-        />
-      )}
-      {picked === null
-        ? null
-        : createPortal(<AgentPeek cell={picked} onClose={() => setPicked(null)} />, document.body)}
+      <Suspense
+        fallback={
+          <p className="transcript-empty transcript-column" role="status">
+            {voice.transcript.workflowOpeningNotice}
+          </p>
+        }
+      >
+        <LazyWorkflowGraphBody program={program} sessionId={sessionId} onPickAgent={setPicked} />
+      </Suspense>
+      {picked === null ? null : <AgentPeek cell={picked} onClose={() => setPicked(null)} />}
     </PeekDialog>
   );
-});
+}
 
 type BeatPart = "body" | "title" | "thoughts";
 
@@ -1206,6 +1784,10 @@ type TimelineItem = {
   readonly mark: TapeBeat["mark"];
   readonly modelSpan: ModelSpan | null;
   readonly thoughts: readonly unknown[];
+  /** A user ask: the strongest context boundary, it breaks any open reasoning run. */
+  readonly ask: boolean;
+  readonly bodyShape: BeatBodyShape;
+  readonly agents: readonly AgentCell[];
   readonly agentSpans: readonly AgentSpan[];
 };
 
@@ -1214,20 +1796,25 @@ function ModelNote({ span, wire }: { readonly span: ModelSpan; readonly wire: st
   return (
     <aside className="model-note side-note">
       <span>{naturalName(span.model)}</span>
-      <span className="text-muted">{wire}</span>
+      <span className="model-note-wire">{wire}</span>
     </aside>
   );
 }
 
 /**
- * The workers a call sent, listed directly under it. The list holds to the top
- * of the tape while its round scrolls past, then leaves with the round. Each
- * note reads its worker live; a settled agent stays as part of the record.
+ * The workers a call sent, one list per call. While they are out the flight
+ * deck holds this list pinned at the top of the tape; once they answer it rests
+ * in the record directly under the call. Each note reads its worker live.
  */
 const AgentList = observer(function AgentListView({ cells }: { readonly cells: readonly AgentCell[] }) {
   const host = useTranscriptHost();
+  const voice = useVoice();
   return (
-    <ol className="agent-list" role="list" aria-label="Spawned agents">
+    <ol
+      className={host.renderToolDetails === undefined ? "agent-list" : "agent-list tool-agent-list"}
+      role="list"
+      aria-label={voice.transcript.spawnedAgentsLabel}
+    >
       {cells.map((cell) => (
         <li key={cell.id}>
           <AgentNote cell={cell} glance={glanceOf(host, cell.sessionId)} />
@@ -1238,9 +1825,11 @@ const AgentList = observer(function AgentListView({ cells }: { readonly cells: r
 });
 
 /**
- * The panes own annotation order; only the center column sizes the timeline.
- * The left lane holds two kinds at once: progress holds to the top of its
- * span, the model to the bottom of its own.
+ * The pane owns annotation order; only the center column sizes the timeline.
+ * All auxiliary tracks (progress marks, reasoning thoughts, and settled model
+ * spans) live chronologically in the single right track. Reasoning notes that
+ * sit directly one after another glue into one block: many thinking rounds
+ * beside short answers must not stack a slot each and inflate the scroll.
  */
 function TimelineLayout<T extends TimelineItem>({
   beats,
@@ -1249,12 +1838,13 @@ function TimelineLayout<T extends TimelineItem>({
   live,
 }: {
   readonly beats: readonly T[];
-  readonly renderBeat: (beat: T, part: BeatPart) => ReactNode;
+  readonly renderBeat: (beat: T, part: BeatPart, thoughtRun?: readonly T[]) => ReactNode;
   readonly nameWire: (connection: string) => string;
   /** The composer's selector stands for this span; its note shows only once the choice moves on. */
   readonly live?: { readonly model: string; readonly connection: string };
 }) {
   const host = useTranscriptHost();
+  const voice = useVoice();
   const timelineRef = useRef<HTMLDivElement>(null);
   const hasVisibleMark = (mark: TapeBeat["mark"]): boolean =>
     mark != null && (mark.title !== "" || mark.description !== "" || mark.items.length > 0);
@@ -1262,82 +1852,216 @@ function TimelineLayout<T extends TimelineItem>({
   const last = spans.at(-1)?.modelSpan;
   const shown =
     live != null && last?.model === live.model && last.connection === live.connection ? spans.slice(0, -1) : spans;
-  const models = shown.map((beat) => {
-    const span = beat.modelSpan;
-    if (span == null) return null;
-    return (
+  const modelByEndRow = new Map<number, T[]>();
+  for (const beat of shown) {
+    const endRow = beat.modelSpan!.lastRow;
+    const bucket = modelByEndRow.get(endRow);
+    if (bucket != null) bucket.push(beat);
+    else modelByEndRow.set(endRow, [beat]);
+  }
+
+  let prevProgressRow: number | undefined;
+  let prevThoughtsRow: number | undefined;
+  const slots: ReactNode[] = [];
+  // A run of directly adjacent reasoning notes becomes one slot, anchored at its
+  // first round and spanning to the last. Only another annotation or a new ask
+  // breaks it; the placeholder keeps the slot at the run's chronological place.
+  let thoughtRun: { first: T; beats: T[]; slotIndex: number; prevRow: number | undefined } | null = null;
+  const flushThoughts = (): void => {
+    if (thoughtRun == null) return;
+    const { first, beats: run, slotIndex, prevRow } = thoughtRun;
+    const lastBeat = run[run.length - 1]!;
+    const content = renderBeat(first, "thoughts", run);
+    const rendered = content != null && host.renderAnnotation ? host.renderAnnotation("thoughts", content) : content;
+    const endRow = lastBeat.thoughtsEnd <= beats.length ? lastBeat.thoughtsEnd : undefined;
+    slots[slotIndex] = (
       <li
-        className="annotation-slot side-left model-slot"
-        key={`${beat.id}:model`}
-        data-beat-row={beat.row}
-        data-model-last-row={span.lastRow}
+        className="annotation-slot side-right"
+        key={`${first.id}:thoughts`}
+        data-kind="thoughts"
+        data-beat-row={first.row}
+        data-end-row={endRow}
+        data-prev-row={prevRow}
+        // The folded strip spans its rounds in the grid: from its first round to the end row, or the tape's end.
         style={
-          {
-            "--beat-row": beat.row,
-            "--model-last-row": span.lastRow,
-          } as CSSProperties
+          { "--beat-row": first.row, "--end-row": Math.max(first.row + 1, endRow ?? beats.length) } as CSSProperties
         }
       >
-        <ModelNote span={span} wire={nameWire(span.connection)} />
+        {rendered}
       </li>
     );
-  });
-  const annotationCount =
-    shown.length +
-    beats.filter((beat) => hasVisibleMark(beat.mark)).length +
-    beats.filter((beat) => beat.thoughts.length > 0).length;
-  useLaneLayout({ timelineRef, version: `${beats.length}:${annotationCount}` });
-  const pane = (side: "left" | "right") => {
-    const notes = beats.filter((beat) => (side === "left" ? hasVisibleMark(beat.mark) : beat.thoughts.length > 0));
-    const kind = side === "left" ? "progress" : "thoughts";
-    const part = side === "left" ? "title" : "thoughts";
-    return (
-      <aside
-        className={`side-pane side-${side}`}
-        aria-label={side === "left" ? "Progress annotations" : "Reasoning annotations"}
-      >
-        <ol className="side-notes" role="list">
-          {notes.map((beat, index) => {
-            const previous = index === 0 ? null : notes[index - 1];
-            const end = side === "left" ? beat.titleEnd : beat.thoughtsEnd;
-            const content = renderBeat(beat, part);
-            const rendered = content != null && host.renderAnnotation ? host.renderAnnotation(kind, content) : content;
-            return (
-              <li
-                className={`annotation-slot side-${side}`}
-                key={beat.id}
-                data-beat-row={beat.row}
-                data-end-row={end <= beats.length ? end : undefined}
-                data-prev-row={previous?.row}
-                style={
-                  {
-                    "--beat-row": beat.row,
-                  } as CSSProperties
-                }
-              >
-                {rendered}
-              </li>
-            );
-          })}
-          {side === "left" ? models : null}
-        </ol>
-      </aside>
-    );
+    thoughtRun = null;
   };
-  return (
-    <div className="timeline" ref={timelineRef}>
-      <div className="timeline-main">
-        {beats.map((beat) => (
-          <Fragment key={beat.id}>{renderBeat(beat, "body")}</Fragment>
+  for (const beat of beats) {
+    if (hasVisibleMark(beat.mark)) {
+      flushThoughts();
+      const content = renderBeat(beat, "title");
+      const rendered = content != null && host.renderAnnotation ? host.renderAnnotation("progress", content) : content;
+      slots.push(
+        <li
+          className="annotation-slot side-right"
+          key={`${beat.id}:progress`}
+          data-kind="progress"
+          data-beat-row={beat.row}
+          data-end-row={beat.titleEnd <= beats.length ? beat.titleEnd : undefined}
+          data-prev-row={prevProgressRow}
+          style={{ "--beat-row": beat.row } as CSSProperties}
+        >
+          {rendered}
+        </li>,
+      );
+      prevProgressRow = beat.row;
+    }
+    if (beat.ask) flushThoughts();
+    if (beat.thoughts.length > 0) {
+      if (thoughtRun == null) {
+        thoughtRun = { first: beat, beats: [beat], slotIndex: slots.length, prevRow: prevThoughtsRow };
+        slots.push(null);
+        prevThoughtsRow = beat.row;
+      } else {
+        thoughtRun.beats.push(beat);
+      }
+    }
+    const endingModels = modelByEndRow.get(beat.row);
+    if (endingModels != null) {
+      flushThoughts();
+      for (const modelBeat of endingModels) {
+        const span = modelBeat.modelSpan!;
+        slots.push(
+          <li
+            className="annotation-slot side-right model-slot"
+            key={`${modelBeat.id}:model`}
+            data-kind="model"
+            data-beat-row={modelBeat.row}
+            data-model-last-row={span.lastRow}
+            style={
+              {
+                "--beat-row": modelBeat.row,
+                "--model-last-row": span.lastRow,
+              } as CSSProperties
+            }
+          >
+            <ModelNote span={span} wire={nameWire(span.connection)} />
+          </li>,
+        );
+      }
+    }
+  }
+
+  flushThoughts();
+
+  const annotationCount = slots.length;
+  useLaneLayout({ timelineRef, version: `${beats.length}:${annotationCount}` });
+
+  // Agents still out fly in one deck: it pins from the first spawn and holds
+  // until the last answer lands. A settled agent leaves the deck for the record
+  // under its call; when none are out, the deck and its flight unmount.
+  const decked = new Set<string>();
+  for (const beat of beats) {
+    for (const span of beat.agentSpans) if (span.lastRow == null) decked.add(span.id);
+  }
+  const groups = beats
+    .map((beat) => beat.agents.filter((agent) => decked.has(agent.id)))
+    .filter((cells) => cells.length > 0);
+  const firstFlight =
+    decked.size === 0 ? -1 : beats.findIndex((beat) => beat.agentSpans.some((span) => span.lastRow == null));
+  const flightBeat = firstFlight < 0 ? null : (beats[firstFlight] ?? null);
+
+  type ReadsRunState = { interleaved: boolean };
+  const readsRuns: ("flat" | "lane" | undefined)[] = [];
+  let activeReadsRun: ReadsRunState | null = null;
+  let openThoughtAnchor: number | null = null;
+  for (const beat of beats) {
+    if (hasVisibleMark(beat.mark) || beat.ask) openThoughtAnchor = null;
+    const openedThoughtHere = beat.thoughts.length > 0 && openThoughtAnchor === null;
+    if (openedThoughtHere) openThoughtAnchor = beat.row;
+    const closedModelHere = modelByEndRow.has(beat.row);
+    if (closedModelHere) openThoughtAnchor = null;
+
+    if (beat.ask || beat.bodyShape === "other") {
+      readsRuns.push(undefined);
+      activeReadsRun = null;
+      continue;
+    }
+
+    const beforeBodyFold = hasVisibleMark(beat.mark) || openedThoughtHere;
+    if (beat.bodyShape === "empty") {
+      readsRuns.push(undefined);
+      if (activeReadsRun !== null && (beforeBodyFold || closedModelHere)) {
+        activeReadsRun.interleaved = true;
+      }
+      continue;
+    }
+
+    if (activeReadsRun === null) {
+      readsRuns.push(undefined);
+      activeReadsRun = { interleaved: closedModelHere };
+    } else {
+      readsRuns.push(activeReadsRun.interleaved || beforeBodyFold ? "lane" : "flat");
+      activeReadsRun.interleaved = closedModelHere;
+    }
+  }
+
+  const runByBeatId = new Map<string, "flat" | "lane" | undefined>(
+    beats.map((beat, index) => [beat.id, readsRuns[index]]),
+  );
+  const body = (beat: T) => (
+    <div className="beat-slot" key={beat.id} data-reads-run={runByBeatId.get(beat.id)}>
+      {renderBeat(beat, "body")}
+    </div>
+  );
+
+  // Agents still out belong to now: when this tape has a composer, the deck
+  // lives in its now slot above the field. A tape without one (an agent's peek)
+  // keeps the deck pinned in the flight instead.
+  const [nowHost, setNowHost] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const tape = timelineRef.current?.closest(".tape");
+    setNowHost(tape?.querySelector<HTMLElement>(".composer .composer-agents") ?? null);
+  });
+  const deck =
+    flightBeat == null ? null : (
+      <div className="agent-deck" role="region" aria-label={voice.transcript.agentsInFlightLabel}>
+        {groups.map((cells) => (
+          <CellFence key={cells[0]?.id ?? flightBeat.id}>
+            <AgentList cells={cells} />
+          </CellFence>
         ))}
       </div>
-      {pane("left")}
-      {pane("right")}
+    );
+
+  return (
+    <div className="timeline" ref={timelineRef}>
+      <DeckedAgentsContext.Provider value={decked}>
+        <div className="timeline-main">
+          {flightBeat == null || nowHost != null ? (
+            beats.map(body)
+          ) : (
+            <>
+              {beats.slice(0, firstFlight).map(body)}
+              <div className="beat-flight">
+                {body(flightBeat)}
+                {deck}
+                {beats.slice(firstFlight + 1).map(body)}
+              </div>
+            </>
+          )}
+        </div>
+        {deck != null && nowHost != null ? createPortal(deck, nowHost) : null}
+      </DeckedAgentsContext.Provider>
+      <aside className="side-pane side-right" aria-label={voice.transcript.annotationsLabel}>
+        <ol className="side-notes" role="list">
+          {slots}
+        </ol>
+      </aside>
     </div>
   );
 }
 
-/** Consecutive agents become one list under the call that sent them; everything else keeps its own slot. */
+/** Agents the flight deck holds pinned; their notes are not also drawn in the body. */
+const DeckedAgentsContext = createContext<ReadonlySet<string>>(new Set());
+
+/** Consecutive settled agents become one list under the call that sent them; everything else keeps its own slot. */
 function bodyRuns(cells: readonly TapeBodyCell[]): (TapeBodyCell | AgentCell[])[] {
   const runs: (TapeBodyCell | AgentCell[])[] = [];
   for (const cell of cells) {
@@ -1359,6 +2083,7 @@ function BeatSection({
   delegatedBriefId,
   delegatedBriefText,
   onEdit,
+  onCommitEdit,
 }: {
   readonly beat: TapeBeat;
   readonly row: number;
@@ -1366,8 +2091,26 @@ function BeatSection({
   readonly delegatedBriefText?: string;
   readonly onOpen: (file: OpenFile) => void;
   readonly onEdit?: (cellId: string) => void;
+  readonly onCommitEdit?: (cellId: string, prompt: string) => Promise<string | null>;
 }) {
   const voice = useVoice();
+  const decked = useContext(DeckedAgentsContext);
+  const cells =
+    decked.size === 0 ? beat.cells : beat.cells.filter((cell) => cell.kind !== "agent" || !decked.has(cell.id));
+  const cellNode = (cell: TapeBodyCell) => (
+    <CellFence key={cell.id} fallbackText={voice.transcript.cellErrorNotice}>
+      <CellView
+        cell={cell}
+        delegatedBrief={cell.id === delegatedBriefId}
+        delegatedBriefText={delegatedBriefText}
+        onOpen={onOpen}
+        {...(onEdit == null || cell.kind !== "user" ? {} : { onEdit: () => onEdit(cell.id) })}
+        {...(onCommitEdit == null || cell.kind !== "user"
+          ? {}
+          : { onCommitEdit: (prompt: string) => onCommitEdit(cell.id, prompt) })}
+      />
+    </CellFence>
+  );
   return (
     <section
       aria-labelledby={beat.mark == null || beat.mark.title === "" ? undefined : `${beat.id}-title`}
@@ -1376,21 +2119,13 @@ function BeatSection({
       style={{ "--beat-row": row } as CSSProperties}
     >
       <div className="beat-body">
-        {bodyRuns(beat.cells).map((run) =>
+        {bodyRuns(cells).map((run) =>
           Array.isArray(run) ? (
             <CellFence key={run[0].id} fallbackText={voice.transcript.cellErrorNotice}>
               <AgentList cells={run} />
             </CellFence>
           ) : (
-            <CellFence key={run.id} fallbackText={voice.transcript.cellErrorNotice}>
-              <CellView
-                cell={run}
-                delegatedBrief={run.id === delegatedBriefId}
-                delegatedBriefText={delegatedBriefText}
-                onOpen={onOpen}
-                {...(onEdit == null || run.kind !== "user" ? {} : { onEdit: () => onEdit(run.id) })}
-              />
-            </CellFence>
+            cellNode(run)
           ),
         )}
       </div>
@@ -1400,32 +2135,48 @@ function BeatSection({
 
 export function BeatTimeline({
   beats,
+  sessionId,
   onOpen,
 }: {
   readonly beats: readonly TapeBeat[];
+  readonly sessionId?: string;
   readonly onOpen: (file: OpenFile) => void;
 }) {
-  return (
+  const decked = new Set<string>();
+  const spanned = stickyBeats(
+    agentSpans(
+      modelSpans(beats).map((beat) => ({
+        ...beat,
+        ask: beat.cells.some((cell) => cell.kind === "user"),
+        agents: beat.agents.map((agent) => ({ ...agent, live: agent.outcome === "live" })),
+      })),
+    ),
+  );
+  for (const beat of spanned) {
+    for (const span of beat.agentSpans) if (span.lastRow == null) decked.add(span.id);
+  }
+  const layout = (
     <TimelineLayout
-      beats={stickyBeats(
-        agentSpans(
-          modelSpans(beats).map((beat) => ({
-            ...beat,
-            agents: beat.agents.map((agent) => ({ ...agent, live: agent.outcome === "live" })),
-          })),
-        ),
-      )}
+      beats={spanned.map((beat) => ({
+        ...beat,
+        bodyShape: beatBodyShape(beat.cells, decked),
+      }))}
       nameWire={(connection) => connection}
-      renderBeat={(beat, part) =>
+      renderBeat={(beat, part, run) =>
         part === "title" ? (
           <TitleNote beat={beat} />
         ) : part === "thoughts" ? (
-          <ThoughtNotes beat={beat} />
+          <ThoughtNotes thoughts={(run ?? [beat]).flatMap((item) => item.thoughts)} />
         ) : (
           <BeatSection beat={beat} row={beat.row} onOpen={onOpen} />
         )
       }
     />
+  );
+  return sessionId === undefined ? (
+    layout
+  ) : (
+    <SessionIdContext.Provider value={sessionId}>{layout}</SessionIdContext.Provider>
   );
 }
 
@@ -1438,6 +2189,7 @@ const LiveBeat = observer(function LiveBeatView({
   part,
   onOpen,
   delegatedBriefId,
+  thoughtRun,
 }: {
   readonly turn: SessionTurn;
   readonly projectPath: string;
@@ -1447,10 +2199,14 @@ const LiveBeat = observer(function LiveBeatView({
   readonly part: BeatPart;
   readonly delegatedBriefId?: string;
   readonly onOpen: (file: OpenFile) => void;
+  /** The glued reasoning run this note speaks for; absent outside a thoughts part. */
+  readonly thoughtRun?: readonly { readonly id: string; readonly turn: SessionTurn }[];
 }) {
   const host = useTranscriptHost();
   const beat = turnBeats(turn, projectPath).find((item) => item.id === beatId);
   const editable = host.canEditMessages?.() ?? false;
+  const commit = host.commitMessageEdit;
+  const inline = editable && commit != null && (host.canEditMessagesInline?.() ?? false);
   if (part === "title") return <TitleNote beat={{ id: beatId, mark }} />;
   if (beat == null) {
     // A plugin can change before the first completion. Its status-only round
@@ -1459,7 +2215,13 @@ const LiveBeat = observer(function LiveBeatView({
       <section className="beat" data-beat-row={row} style={{ "--beat-row": row } as CSSProperties} />
     ) : null;
   }
-  if (part === "thoughts") return <ThoughtNotes beat={beat} />;
+  if (part === "thoughts") {
+    // The outline carries only thought presence; the run's texts come from each round's beats.
+    const thoughts = (thoughtRun ?? [{ id: beatId, turn }]).flatMap(
+      (item) => turnBeats(item.turn, projectPath).find((item2) => item2.id === item.id)?.thoughts ?? [],
+    );
+    return thoughts.length === 0 ? null : <ThoughtNotes thoughts={thoughts} />;
+  }
   return (
     <BeatSection
       beat={beat}
@@ -1474,6 +2236,12 @@ const LiveBeat = observer(function LiveBeatView({
             },
           }
         : {})}
+      {...(inline && commit != null
+        ? {
+            onCommitEdit: (cellId: string, prompt: string) =>
+              cellId === `${turn.uuid}:user` ? commit(turn, prompt) : Promise.resolve(null),
+          }
+        : {})}
     />
   );
 });
@@ -1484,15 +2252,16 @@ const LiveBeat = observer(function LiveBeatView({
  * a long wait says why. CSS alone: no timer outlives the mount.
  */
 function Connecting() {
+  const voice = useVoice();
   return (
     <section className="transcript-empty transcript-column connecting" role="status">
-      <span className="visually-hidden">Connecting to the harness daemon</span>
+      <span className="visually-hidden">{voice.transcript.connectingDaemonSrLabel}</span>
       <span className="connecting-lines" aria-hidden>
         <span />
         <span />
         <span />
       </span>
-      <p className="connecting-hint">Waiting for the local daemon.</p>
+      <p className="connecting-hint">{voice.transcript.connectingDaemonHint}</p>
     </section>
   );
 }
@@ -1518,7 +2287,7 @@ function SessionTimeline({
         beats={beats}
         nameWire={(connection) => wireName(host.kernel?.root.connections[connection], connection)}
         {...(live == null ? {} : { live })}
-        renderBeat={(beat, part) => (
+        renderBeat={(beat, part, run) => (
           // A beat that cannot render costs that beat, not the session.
           <CellFence>
             <LiveBeat
@@ -1530,6 +2299,7 @@ function SessionTimeline({
               row={beat.row}
               part={part}
               turn={beat.turn}
+              {...(run == null ? {} : { thoughtRun: run.map((item) => ({ id: item.id, turn: item.turn })) })}
             />
           </CellFence>
         )}
@@ -1540,11 +2310,12 @@ function SessionTimeline({
 
 export const Tape = observer(function TapeView() {
   const host = useTranscriptHost();
+  const voice = useVoice();
   const preview = useFilePreview();
   const root = host.session?.root ?? null;
   const project = host.project?.root ?? null;
   const kvs: Readonly<Record<string, string | undefined>> = root?.kvs ?? {};
-  const laid = root == null ? [] : sessionBeats(root);
+  const laid = root == null ? [] : sessionBeats(root, voice.transcript);
   return (
     <div className="transcript">
       {root == null && host.kernel == null ? (
@@ -1556,7 +2327,7 @@ export const Tape = observer(function TapeView() {
             {host.renderLinkNotice ? (
               host.renderLinkNotice()
             ) : (
-              <LinkNoticeBlock mode="needs" message="Daemon connection unavailable." />
+              <LinkNoticeBlock mode="needs" message={voice.transcript.daemonUnavailableNotice} />
             )}
           </section>
         )
@@ -1564,7 +2335,7 @@ export const Tape = observer(function TapeView() {
         <WorkspaceHome host={host} project={project} />
       ) : laid.length === 0 ? (
         // Nothing to title yet. The page names where the work happens; the composer is the rest.
-        <section className="transcript-fresh transcript-column" aria-label="New conversation">
+        <section className="transcript-fresh transcript-column" aria-label={voice.transcript.newConversationLabel}>
           <h2>
             {root.title.trim() === ""
               ? (projectNames(Object.keys(host.kernel?.root.projects ?? {})).get(root.path) ?? root.path)
@@ -1604,14 +2375,15 @@ const WorkspaceHome = observer(function WorkspaceHomeView({
   readonly host: TranscriptHost;
   readonly project: { readonly path: string; readonly sessions: Readonly<Record<string, string>> } | null;
 }) {
+  const voice = useVoice();
   const routed = host.requestedTarget;
   const routedPath = routed.kind === "project" || routed.kind === "project-session" ? routed.path : null;
   const path = routedPath ?? project?.path ?? null;
   if (path == null) {
     return (
       <section className="transcript-empty transcript-column">
-        <h2>Your workspace</h2>
-        <p>Pick a project from the tabs below. + Add is for adding a project.</p>
+        <h2>{voice.transcript.workspaceEmptyHeading}</h2>
+        <p>{voice.transcript.workspacePickProjectHint}</p>
       </section>
     );
   }
@@ -1624,8 +2396,8 @@ const WorkspaceHome = observer(function WorkspaceHomeView({
       <p className="mono empty-project-path">{path}</p>
       <p>
         {Object.keys(sessions).length === 0
-          ? "Write the first message below. The session starts when you send it."
-          : "Open a session, or write a first message below to start another."}
+          ? voice.transcript.projectEmptyFirstMessageHint
+          : voice.transcript.projectExistingSessionsHint}
       </p>
     </section>
   );

@@ -1,4 +1,15 @@
 import { useLayoutEffect, type RefObject } from "react";
+import {
+  autoUpdate,
+  computePosition,
+  flip,
+  offset as offsetMiddleware,
+  shift,
+  size,
+  type Placement,
+} from "@floating-ui/react-dom";
+
+export { autoUpdate } from "@floating-ui/react-dom";
 
 /** Supported placements for top-layer floating popovers and tooltips without CSS Anchors. */
 export type FloatingPlacement =
@@ -35,6 +46,8 @@ export interface FloatingPositionInput {
   readonly offset?: number;
   readonly viewportMargin?: number;
   readonly matchTriggerWidth?: boolean;
+  readonly dir?: "ltr" | "rtl";
+  readonly viewportOffset?: { readonly x: number; readonly y: number };
 }
 
 export interface FloatingPositionResult {
@@ -88,6 +101,19 @@ const PLACEMENT_ALIASES: Readonly<Record<string, FloatingPlacement>> = {
   "start end": "left-end",
 };
 
+const RTL_LOGICAL_ALIASES: Readonly<Record<string, FloatingPlacement | undefined>> = {
+  "end top": "left-start",
+  "end start": "left-start",
+  end: "left-start",
+  "end bottom": "left-end",
+  "end end": "left-end",
+  "start top": "right-start",
+  "start start": "right-start",
+  start: "right-start",
+  "start bottom": "right-end",
+  "start end": "right-end",
+};
+
 /**
  * Normalizes hyphenated, space-separated, or logical placement strings (such as RAC's
  * `"bottom start"` or `"end top"`) into a canonical {@link FloatingPlacement}.
@@ -95,9 +121,14 @@ const PLACEMENT_ALIASES: Readonly<Record<string, FloatingPlacement>> = {
 export function normalizePlacement(
   placement: unknown,
   fallback: FloatingPlacement = "bottom-start",
+  dir: "ltr" | "rtl" = "ltr",
 ): FloatingPlacement {
   if (typeof placement !== "string") return fallback;
   const key = placement.trim().toLowerCase().replaceAll(/\s+/g, " ");
+  if (dir === "rtl") {
+    const rtlMatch = RTL_LOGICAL_ALIASES[key];
+    if (rtlMatch != null) return rtlMatch;
+  }
   return PLACEMENT_ALIASES[key] ?? fallback;
 }
 
@@ -127,12 +158,25 @@ const ORIGIN_BY_PLACEMENT: Readonly<Record<FloatingPlacement, string>> = {
   "left-end": "bottom right",
 };
 
+const RTL_ORIGIN_BY_PLACEMENT: Readonly<Record<FloatingPlacement, string>> = {
+  "bottom-start": "top right",
+  "bottom-end": "top left",
+  bottom: "top center",
+  "top-start": "bottom right",
+  "top-end": "bottom left",
+  top: "bottom center",
+  "right-start": "top left",
+  "right-end": "bottom left",
+  "left-start": "top right",
+  "left-end": "bottom right",
+};
+
 function flipPlacement(placement: FloatingPlacement): FloatingPlacement {
   return FLIPPED_PLACEMENT[placement];
 }
 
-function originForPlacement(placement: FloatingPlacement): string {
-  return ORIGIN_BY_PLACEMENT[placement];
+function originForPlacement(placement: FloatingPlacement, dir: "ltr" | "rtl" = "ltr"): string {
+  return dir === "rtl" ? RTL_ORIGIN_BY_PLACEMENT[placement] : ORIGIN_BY_PLACEMENT[placement];
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -153,19 +197,27 @@ export function computeFloatingPosition({
   offset = 4,
   viewportMargin = 8,
   matchTriggerWidth = false,
+  dir = "ltr",
+  viewportOffset = { x: 0, y: 0 },
 }: FloatingPositionInput): FloatingPositionResult {
   const safeViewportW = viewport.width > 0 ? viewport.width : 1024;
   const safeViewportH = viewport.height > 0 ? viewport.height : 768;
+  const originX = Number.isFinite(viewportOffset.x) ? viewportOffset.x : 0;
+  const originY = Number.isFinite(viewportOffset.y) ? viewportOffset.y : 0;
+  const minX = originX + viewportMargin;
+  const minY = originY + viewportMargin;
+  const maxRight = originX + safeViewportW - viewportMargin;
+  const maxBottom = originY + safeViewportH - viewportMargin;
 
   const effectiveWidth = matchTriggerWidth ? Math.max(floatingSize.width, triggerRect.width) : floatingSize.width;
   const effectiveHeight = floatingSize.height;
 
-  const spaceBelow = Math.max(0, safeViewportH - triggerRect.bottom - offset - viewportMargin);
-  const spaceAbove = Math.max(0, triggerRect.top - offset - viewportMargin);
-  const spaceRight = Math.max(0, safeViewportW - triggerRect.right - offset - viewportMargin);
-  const spaceLeft = Math.max(0, triggerRect.left - offset - viewportMargin);
+  const spaceBelow = Math.max(0, maxBottom - triggerRect.bottom - offset);
+  const spaceAbove = Math.max(0, triggerRect.top - offset - minY);
+  const spaceRight = Math.max(0, maxRight - triggerRect.right - offset);
+  const spaceLeft = Math.max(0, triggerRect.left - offset - minX);
 
-  const normalizedPlacement = normalizePlacement(placement);
+  const normalizedPlacement = normalizePlacement(placement, "bottom-start", dir);
   let resolvedPlacement = normalizedPlacement;
   if (
     normalizedPlacement.startsWith("bottom") &&
@@ -207,23 +259,22 @@ export function computeFloatingPosition({
     const renderedHeight = Math.min(effectiveHeight, maxHeight);
     y = isTop ? triggerRect.top - offset - renderedHeight : triggerRect.bottom + offset;
 
-    if (resolvedPlacement.endsWith("-end")) {
-      x = triggerRect.right - effectiveWidth;
-    } else if (resolvedPlacement === "top" || resolvedPlacement === "bottom") {
+    if (resolvedPlacement === "top" || resolvedPlacement === "bottom") {
       x = triggerRect.left + (triggerRect.width - effectiveWidth) / 2;
     } else {
-      x = triggerRect.left;
+      const alignEnd = dir === "rtl" ? resolvedPlacement.endsWith("-start") : resolvedPlacement.endsWith("-end");
+      x = alignEnd ? triggerRect.right - effectiveWidth : triggerRect.left;
     }
 
-    x = clamp(x, viewportMargin, Math.max(viewportMargin, safeViewportW - viewportMargin - effectiveWidth));
-    y = clamp(y, viewportMargin, Math.max(viewportMargin, safeViewportH - viewportMargin - renderedHeight));
+    x = clamp(x, minX, Math.max(minX, maxRight - effectiveWidth));
+    y = clamp(y, minY, Math.max(minY, maxBottom - renderedHeight));
   } else {
     const isLeft = resolvedPlacement.startsWith("left");
     x = isLeft ? triggerRect.left - offset - effectiveWidth : triggerRect.right + offset;
     y = resolvedPlacement.endsWith("-end") ? triggerRect.bottom - effectiveHeight : triggerRect.top;
 
-    x = clamp(x, viewportMargin, Math.max(viewportMargin, safeViewportW - viewportMargin - effectiveWidth));
-    y = clamp(y, viewportMargin, Math.max(viewportMargin, safeViewportH - viewportMargin - effectiveHeight));
+    x = clamp(x, minX, Math.max(minX, maxRight - effectiveWidth));
+    y = clamp(y, minY, Math.max(minY, maxBottom - effectiveHeight));
   }
 
   return {
@@ -233,7 +284,7 @@ export function computeFloatingPosition({
     maxWidth: Math.round(Math.max(120, safeViewportW - viewportMargin * 2)),
     triggerWidth: Math.round(triggerRect.width),
     resolvedPlacement,
-    transformOrigin: originForPlacement(resolvedPlacement),
+    transformOrigin: originForPlacement(resolvedPlacement, dir),
   };
 }
 
@@ -245,6 +296,41 @@ export interface UseFloatingPositionOptions {
   readonly offset?: number;
   readonly viewportMargin?: number;
   readonly matchTriggerWidth?: boolean;
+}
+
+function readViewport(): { width: number; height: number; offsetX: number; offsetY: number } {
+  const vv = window.visualViewport;
+  if (vv != null && vv.width > 0 && vv.height > 0) {
+    return {
+      width: vv.width,
+      height: vv.height,
+      offsetX: vv.offsetLeft,
+      offsetY: vv.offsetTop,
+    };
+  }
+  return {
+    width: window.innerWidth,
+    height: window.innerHeight,
+    offsetX: 0,
+    offsetY: 0,
+  };
+}
+
+function readDirection(el: Element): "ltr" | "rtl" {
+  const computed = window.getComputedStyle(el).direction;
+  if (computed === "rtl") return "rtl";
+  if (computed === "ltr") return "ltr";
+  return el.closest("[dir]")?.getAttribute("dir") === "rtl" ? "rtl" : "ltr";
+}
+
+function writeVars(floating: HTMLElement, next: FloatingPositionResult): void {
+  floating.style.setProperty("--rt-x", `${next.x}px`);
+  floating.style.setProperty("--rt-y", `${next.y}px`);
+  floating.style.setProperty("--rt-max-h", `${next.maxHeight}px`);
+  floating.style.setProperty("--rt-max-w", `${next.maxWidth}px`);
+  floating.style.setProperty("--rt-trigger-w", `${next.triggerWidth}px`);
+  floating.style.setProperty("--rt-origin", next.transformOrigin);
+  floating.dataset.resolvedPlacement = next.resolvedPlacement;
 }
 
 /**
@@ -266,54 +352,101 @@ export function useFloatingPosition({
     const floating = floatingRef.current;
     if (!trigger || !floating) return;
 
-    const normalizedPlacement = normalizePlacement(placement);
+    const state = { cancelled: false, sequence: 0 };
 
-    const apply = (): void => {
+    const applySync = (): void => {
+      const dir = readDirection(trigger);
+      const normalizedPlacement = normalizePlacement(placement, "bottom-start", dir);
       const triggerRect = trigger.getBoundingClientRect();
       const floatingRect = floating.getBoundingClientRect();
       const floatingWidth = floatingRect.width > 0 ? floatingRect.width : floating.offsetWidth;
       const floatingHeight = floatingRect.height > 0 ? floatingRect.height : floating.offsetHeight;
+      const viewport = readViewport();
 
       const next = computeFloatingPosition({
         triggerRect,
         floatingSize: { width: floatingWidth, height: floatingHeight },
-        viewport: { width: window.innerWidth, height: window.innerHeight },
+        viewport: { width: viewport.width, height: viewport.height },
+        viewportOffset: { x: viewport.offsetX, y: viewport.offsetY },
         placement: normalizedPlacement,
         offset,
         viewportMargin,
         matchTriggerWidth,
+        dir,
       });
 
-      floating.style.setProperty("--rt-x", `${next.x}px`);
-      floating.style.setProperty("--rt-y", `${next.y}px`);
-      floating.style.setProperty("--rt-max-h", `${next.maxHeight}px`);
-      floating.style.setProperty("--rt-max-w", `${next.maxWidth}px`);
-      floating.style.setProperty("--rt-trigger-w", `${next.triggerWidth}px`);
-      floating.style.setProperty("--rt-origin", next.transformOrigin);
-      floating.dataset.resolvedPlacement = next.resolvedPlacement;
+      writeVars(floating, next);
     };
 
-    apply();
-    const rafId = window.requestAnimationFrame(apply);
+    const updateAsync = (): void => {
+      if (state.cancelled) return;
+      const mySeq = ++state.sequence;
+      if (floating.offsetWidth === 0 && floating.offsetHeight === 0) {
+        applySync();
+        return;
+      }
 
-    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(apply) : null;
-    observer?.observe(trigger);
-    observer?.observe(floating);
+      const dir = readDirection(trigger);
+      const normalizedPlacement = normalizePlacement(placement, "bottom-start", dir);
+      const viewport = readViewport();
+      let availableW = Math.max(120, viewport.width - viewportMargin * 2);
+      let availableH = Math.max(96, viewport.height - viewportMargin * 2);
+
+      void (async () => {
+        const pos = await computePosition(trigger, floating, {
+          strategy: "fixed",
+          placement: normalizedPlacement as Placement,
+          middleware: [
+            offsetMiddleware(offset),
+            flip({ padding: viewportMargin }),
+            shift({ padding: viewportMargin }),
+            size({
+              padding: viewportMargin,
+              apply: ({ availableWidth, availableHeight }) => {
+                availableW = availableWidth;
+                availableH = availableHeight;
+              },
+            }),
+          ],
+        });
+        if (state.cancelled || mySeq !== state.sequence) return;
+        if (!Number.isFinite(pos.x) || !Number.isFinite(pos.y)) return;
+        const resolved = normalizePlacement(pos.placement, normalizedPlacement, "ltr");
+        writeVars(floating, {
+          x: Math.round(pos.x),
+          y: Math.round(pos.y),
+          maxHeight: Math.max(96, Math.round(availableH)),
+          maxWidth: Math.max(120, Math.round(availableW)),
+          triggerWidth: Math.round(trigger.getBoundingClientRect().width),
+          resolvedPlacement: resolved,
+          transformOrigin: originForPlacement(resolved, dir),
+        });
+      })();
+    };
+
+    applySync();
+    const cleanupAutoUpdate = autoUpdate(trigger, floating, updateAsync, {
+      ancestorScroll: true,
+      ancestorResize: true,
+      elementResize: true,
+      layoutShift: true,
+    });
 
     const handleToggle = (): void => {
-      apply();
+      updateAsync();
     };
 
     floating.addEventListener("toggle", handleToggle);
-    window.addEventListener("scroll", apply, { capture: true, passive: true });
-    window.addEventListener("resize", apply);
+    const vv = window.visualViewport;
+    vv?.addEventListener("resize", updateAsync);
+    vv?.addEventListener("scroll", updateAsync);
 
     return () => {
-      window.cancelAnimationFrame(rafId);
-      observer?.disconnect();
+      state.cancelled = true;
+      cleanupAutoUpdate();
       floating.removeEventListener("toggle", handleToggle);
-      window.removeEventListener("scroll", apply, { capture: true });
-      window.removeEventListener("resize", apply);
+      vv?.removeEventListener("resize", updateAsync);
+      vv?.removeEventListener("scroll", updateAsync);
     };
   }, [triggerRef, floatingRef, isOpen, placement, offset, viewportMargin, matchTriggerWidth]);
 }

@@ -16,13 +16,6 @@ export interface TokenRun {
 /** Single highlighted line of token runs. */
 export type HighlightLine = readonly TokenRun[];
 
-/** Embedded language slice detected within a compound shell command. */
-export interface EmbedRegion {
-  readonly start: number;
-  readonly end: number;
-  readonly lang: string;
-}
-
 /** Styled token run returned by diff syntax highlighting. */
 export interface DiffTokenRun {
   readonly text: string;
@@ -40,7 +33,6 @@ export interface SyntaxHighlighter {
   highlightLines(code: string, lang: string, scheme: ColorScheme, guess?: boolean): Promise<HighlightLine[] | null>;
   highlightDiff?(oldText: string, newText: string, path: string): Promise<DiffHighlightResult | null>;
   guessLang?(code: string): string | undefined;
-  detectShellEmbeds?(command: string): readonly EmbedRegion[];
 }
 
 /** Character cap above which syntax coloring stays off to keep frames responsive. */
@@ -84,9 +76,6 @@ const plainSyntaxHighlighter: SyntaxHighlighter = {
   },
   guessLang() {
     return undefined;
-  },
-  detectShellEmbeds() {
-    return [];
   },
 };
 

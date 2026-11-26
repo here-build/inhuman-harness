@@ -22,7 +22,7 @@ Individual CSS layers are also exported for custom host pipelines:
 ## Exports
 
 - `@inhuman.tools/harness-ui`: Unified barrel re-exporting all layers below plus `cn`.
-- `./primitives` (`./primitives/*`): Accessible UI primitives (`Button`, `Input`, `Textarea`, `Checkbox`, `RadioGroup`, `Switch`, `Tabs`, `TextField`, `DropdownSelect`, `Autocomplete`, `Menu`, `NativePopover`, `NativeDialog`, `Dialog`, `Tooltip`, `ControlGroup`).
+- `./primitives` (`./primitives/*`): Accessible UI primitives (`Button`, `Input`, `Textarea`, `Checkbox`, `RadioGroup`, `Switch`, `Tabs`, `TextField`, `DropdownSelect`, `Autocomplete`, `Menu`, `NativePopover`, `ModalDialog`, `Dialog`, `Tooltip`, `ControlGroup`).
 - `./theme`: Axis context wrappers and boundaries (`SurfaceScope`, `ProminenceScope`, `EmphasisScope`, `DensityScope`, `Visibility`).
 - `./voice`: Multilingual and white-label copy customization (`VoiceCatalog`, `enVoiceCatalog`, `defineVoiceCatalog`, `VoiceProvider`, `useVoice`).
 - `./positioning`: Geometry-driven overlay placement (`useFloatingPosition`, `computeFloatingPosition`, `useLaneLayout`, `solveLaneSlots`).
@@ -104,8 +104,8 @@ export function BrandedApp() {
 ## Primitives & Layer Contracts
 
 - **Native vs. compound event contracts:** `Button`, `Input`, `Textarea`, and `NativeSelect` preserve native DOM props/events/refs (`Button` also accepts `onPress`, and its `content` variant preserves natural-case text). `FieldButton`, `FieldInput`, and `FieldTextArea` participate in React Aria compound field contexts (`SearchField`, `NumberField`, `CheckboxField`/`CheckboxButton`, `RadioField`/`RadioButton`, `SwitchField`/`SwitchButton`).
-- **Floating overlays (`NativePopover`):** Renders `<div popover="manual" | "auto">` positioned via `useFloatingPosition` instead of CSS Anchor Positioning. Its hidden-collection pre-render relies on `react-aria/private/collections/Hidden`; verify anchored, menu, collection, date-picker, and browser dismissal checks when upgrading `react-aria`.
-- **Modals:** `NativeDialog` adds React Aria semantics onto a caller-owned `<dialog>` (`showModal`/`close`). `Dialog` owns the `<dialog>` lifecycle; `DialogContent` provides interior ARIA dialog semantics only. Never nest two modal lifecycle owners.
+- **Floating overlays (`NativePopover` & `Tooltip`):** Built on public React Aria `<Popover>` and `<TooltipTrigger>`/`<Tooltip>` without `react-aria/private/*` imports.
+- **Modals:** `ModalDialog` unifies modal presentation across `<ModalOverlay>`, `<Modal>`, and `<Dialog>` so overlays and popovers share a single stacking context (`z-index: 900` modals, `1000` popovers, `1100` tooltips). `DialogContent` provides interior ARIA dialog semantics only. Never nest two modal lifecycle owners.
 - **Composer slots:** Pass optional model/effort selectors via `lane` (placed in the narrow left track on desktop) and `<PermissionModeControl />` via `footer` (aligned beneath the prompt column).
 
 ## Normative Brand & Design Guides

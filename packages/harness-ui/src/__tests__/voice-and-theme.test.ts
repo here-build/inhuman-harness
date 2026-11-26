@@ -4,6 +4,7 @@ import { act, createElement as h, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { Button, Input } from "../primitives/index.js";
 import { DensityScope, EmphasisScope, ProminenceScope, SurfaceScope, Visibility } from "../theme/index.js";
 import { VoiceProvider, defineVoiceCatalog, enVoiceCatalog, useVoice } from "../voice/index.js";
 
@@ -122,5 +123,28 @@ describe("voice and theme foundations", () => {
     expect(host.querySelector("[data-prominence='raised']")?.className).toContain("prominence-boundary");
     expect(host.querySelector("[data-emphasis='accent']")?.className).toContain("emphasis-boundary");
     expect(host.querySelector("[data-density='compact']")?.className).toContain("density-boundary");
+  });
+
+  it("wires primitive data-ui hooks and nested axis scope resets cleanly", () => {
+    act(() => {
+      root.render(
+        h(
+          SurfaceScope,
+          { surface: "soft" },
+          h(
+            DensityScope,
+            { density: "compact" },
+            h(Input, { "aria-label": "Compact input", defaultValue: "x" }),
+            h(SurfaceScope, { surface: "paper" }, h(Button, { variant: "secondary" }, "Nested button")),
+          ),
+        ),
+      );
+    });
+
+    const input = host.querySelector("input");
+    const button = host.querySelector("button");
+    expect(input?.dataset.ui).toBe("input");
+    expect(button?.dataset.ui).toBe("button");
+    expect(host.querySelectorAll(".surface-boundary")).toHaveLength(2);
   });
 });

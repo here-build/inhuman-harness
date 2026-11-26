@@ -1,12 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { IconArrowRight } from "@tabler/icons-react";
 
-import {
-  ConnectStepBlock,
-  type ConnectParkForm,
-  type ConnectRpcRequest,
-  type ConnectStepStart,
-} from "./connect-step-block.js";
+import { ConnectStepBlock, type ConnectFlowPort, type ConnectStepStart } from "./connect-step-block.js";
 import { GROUP_LABELS, type ProviderGroup, type ProviderRow } from "./providers.js";
 import { Button } from "../primitives/button.js";
 import { FieldInput, Label, SearchField } from "../primitives/form-controls.js";
@@ -25,8 +20,7 @@ const SIZES: Readonly<Record<ProviderGroup, "large" | "medium" | "small">> = {
 
 export interface SplashBlockProps {
   readonly rows: readonly ProviderRow[];
-  readonly request: ConnectRpcRequest | null;
-  readonly parsePark?: (body: string) => Promise<ConnectParkForm>;
+  readonly port: ConnectFlowPort | null;
   readonly notice?: ReactNode;
   readonly heading?: string;
   readonly subtitle?: string;
@@ -39,8 +33,7 @@ export interface SplashBlockProps {
  */
 export function SplashBlock({
   rows,
-  request,
-  parsePark,
+  port,
   notice,
   heading = "Connect a model",
   subtitle = "Choose where completions come from. Add more any time.",
@@ -74,7 +67,7 @@ export function SplashBlock({
   }, [panel]);
 
   const start = (row: ProviderRow): void => {
-    if (request == null || row.start == null) return;
+    if (port == null || row.start == null) return;
     opener.current = row.key;
     setPanel({ start: row.start, key: row.key });
   };
@@ -86,7 +79,7 @@ export function SplashBlock({
         row.group === group && (group !== "key" || `${row.name} ${row.description}`.toLowerCase().includes(needle)),
     );
   const tiles = (group: ProviderGroup) =>
-    by(group).map((row) => <Tile key={row.key} row={row} enabled={request != null} onPick={() => start(row)} />);
+    by(group).map((row) => <Tile key={row.key} row={row} enabled={port != null} onPick={() => start(row)} />);
 
   const subscriptions = tiles("subscription");
   const gateways = tiles("gateway");
@@ -142,12 +135,11 @@ export function SplashBlock({
           </div>
         ) : (
           <section className="splash-panel" aria-label="Connect">
-            {"start" in panel && request != null ? (
+            {"start" in panel && port != null ? (
               <ConnectStepBlock
                 key={panel.key}
                 start={panel.start}
-                request={request}
-                parsePark={parsePark}
+                port={port}
                 onDone={() => setPanel({ landing: true })}
                 onCancel={() => setPanel(null)}
               />
@@ -209,9 +201,8 @@ function Tile({
   return (
     <li className="tile-item">
       <Button
-        variant="secondary"
+        variant="content"
         className="tile"
-        style={{ fontVariantCaps: "normal", letterSpacing: "normal" }}
         data-size={size}
         data-tile={row.key}
         disabled={!enabled || row.start == null}
@@ -220,7 +211,7 @@ function Tile({
       >
         <span className="tile-top">
           {row.group === "local" ? <span className="visually-hidden">Running: </span> : null}
-          <span className="tile-name" style={{ fontFamily: "var(--font-sans)" }}>
+          <span className="tile-name">
             {row.group === "local" ? <span className="live-dot" aria-hidden /> : null}
             {row.name}
           </span>

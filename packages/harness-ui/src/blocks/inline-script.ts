@@ -1,3 +1,5 @@
+import { parse, type Command, type DoubleQuotedChild, type Node as BashNode, type Word, type WordPart } from "unbash";
+
 /** Parsed inline Python or Node.js script embedded inside a shell invocation. */
 export interface InlineScript {
   readonly lang: "python" | "javascript";
@@ -5,44 +7,134 @@ export interface InlineScript {
   readonly source: string;
 }
 
+const WRAPPER_FLAGS: Readonly<Record<string, ReadonlySet<string> | undefined>> = {
+  sudo: new Set(["-u", "-g", "-C", "-h", "-p", "-r", "-t", "-U", "--user", "--group", "--host"]),
+  env: new Set(["-u", "-C", "-S", "--unset", "--chdir", "--split-string"]),
+  command: new Set(),
+  exec: new Set(["-a"]),
+};
+
 /** Extracts an inline Python or Node.js program from a shell command, or returns null. */
 export function detectInlineScript(command: string): InlineScript | null {
-  const stripped = stripPrefix(command.trim());
-  if (stripped === "") return null;
-  const newline = stripped.indexOf("\n");
-  const header = newline === -1 ? stripped : stripped.slice(0, newline);
-  const rest = newline === -1 ? "" : stripped.slice(newline + 1);
-  const heredoc = heredocScript(header, rest);
-  if (heredoc !== undefined) return heredoc;
-  return evalScript(stripped);
-}
+  const trimmed = command.trim();
+  if (trimmed === "") return null;
+  const script = parse(trimmed);
+  if (script.errors !== undefined && script.errors.length > 0) return null;
+  const target = pickTargetCommand(script.commands.map((statement) => statement.command));
+  if (target === null) return null;
+  const unwrapped = unwrapWrappers(target);
+  if (unwrapped === null) return null;
+  const kind = kindOf(unwrapped.argv0);
+  if (kind === null) return null;
 
-function pythonScript(source: string): InlineScript {
-  return { lang: "python", label: "Python script", source };
-}
-
-function nodeScript(source: string): InlineScript {
-  return { lang: "javascript", label: "NodeJS script", source };
-}
-
-function stripPrefix(command: string): string {
-  let rest = command;
-  const cd = /^cd\s+(?:'[^']*'|"[^"]*"|\S+)\s*(?:&&|;)\s*/.exec(rest);
-  if (cd !== null) rest = rest.slice(cd[0].length);
-  for (;;) {
-    rest = rest.replace(/^[ \t]+/, "");
-    const assign = /^[A-Z_]\w*=(?:'[^']*'|"[^"]*"|[^\s;&|]+)\s+/i.exec(rest);
-    if (assign !== null) {
-      rest = rest.slice(assign[0].length);
-      continue;
+  const heredoc = unwrapped.redirects.find(
+    (redirect) => (redirect.operator === "<<" || redirect.operator === "<<-") && typeof redirect.content === "string",
+  );
+  if (heredoc?.content !== undefined) {
+    for (const arg of unwrapped.args) {
+      const value = arg.value;
+      if (!value.startsWith("-") || value.startsWith("-m")) return null;
     }
-    const wrap = /^(?:env|sudo|command|exec)\s+/.exec(rest);
-    if (wrap !== null) {
-      rest = rest.slice(wrap[0].length);
-      continue;
-    }
-    return rest;
+    return makeScript(kind, normalizeHeredoc(heredoc.content, heredoc.operator === "<<-"));
   }
+
+  return extractEvalScript(kind, unwrapped.args);
+}
+
+function makeScript(kind: "python" | "javascript", source: string): InlineScript {
+  return kind === "python"
+    ? { lang: "python", label: "Python script", source }
+    : { lang: "javascript", label: "NodeJS script", source };
+}
+
+function normalizeHeredoc(content: string, stripTabs: boolean): string {
+  const withoutTrailingNewline = content.endsWith("\n") ? content.slice(0, -1) : content;
+  if (!stripTabs && !withoutTrailingNewline.includes("\r")) return withoutTrailingNewline;
+  return withoutTrailingNewline
+    .split("\n")
+    .map((line) => (stripTabs ? line.replace(/^\t+/, "") : line).replace(/\r$/, ""))
+    .join("\n");
+}
+
+function pickTargetCommand(nodes: readonly BashNode[]): Command | null {
+  if (nodes.length === 0) return null;
+  const first = nodes[0]!;
+  if (nodes.length >= 2 && isSimpleCd(unwrapSinglePipeline(first))) {
+    return unwrapCommandFromAndOrHead(nodes[1]!);
+  }
+  if (
+    first.type === "AndOr" &&
+    first.commands.length >= 2 &&
+    first.operators[0] === "&&" &&
+    isSimpleCd(unwrapSinglePipeline(first.commands[0]!))
+  ) {
+    return unwrapCommandFromAndOrHead(first.commands[1]!);
+  }
+  return unwrapCommandFromAndOrHead(first);
+}
+
+function unwrapCommandFromAndOrHead(node: BashNode): Command | null {
+  if (node.type === "AndOr") {
+    return node.commands.length === 0 ? null : unwrapSinglePipeline(node.commands[0]!);
+  }
+  return unwrapSinglePipeline(node);
+}
+
+function unwrapSinglePipeline(node: BashNode): Command | null {
+  if (node.type === "Command") return node;
+  if (node.type !== "Pipeline") return null;
+  if (node.commands.length !== 1 || node.operators.length > 0) return null;
+  if (node.negated === true || node.time === true) return null;
+  const inner = node.commands[0]!;
+  return inner.type === "Command" ? inner : null;
+}
+
+function isSimpleCd(command: Command | null): boolean {
+  if (command === null || command.prefix.length > 0 || command.redirects.length > 0) return false;
+  if (command.name === undefined) return false;
+  return baseName(command.name.value) === "cd" && command.suffix.length === 1;
+}
+
+function unwrapWrappers(command: Command): {
+  readonly argv0: string;
+  readonly args: readonly Word[];
+  readonly redirects: Command["redirects"];
+} | null {
+  if (command.name === undefined) return null;
+  let argv0 = command.name.value;
+  let args = command.suffix;
+  for (;;) {
+    const base = baseName(argv0).toLowerCase();
+    const valuedFlags = WRAPPER_FLAGS[base];
+    if (valuedFlags === undefined) {
+      return { argv0, args, redirects: command.redirects };
+    }
+    let index = 0;
+    while (index < args.length) {
+      const value = args[index]!.value;
+      if (value === "--") {
+        index += 1;
+        break;
+      }
+      if (value.startsWith("-") && value.length > 1) {
+        index += 1;
+        if (valuedFlags.has(value) && !value.includes("=")) index += 1;
+        continue;
+      }
+      if (base === "env" && /^[A-Z_]\w*=/i.test(value)) {
+        index += 1;
+        continue;
+      }
+      break;
+    }
+    if (index >= args.length) return null;
+    argv0 = args[index]!.value;
+    args = args.slice(index + 1);
+  }
+}
+
+function baseName(word: string): string {
+  return word.split("/").pop() ?? word;
 }
 
 function isPythonBin(base: string): boolean {
@@ -54,130 +146,62 @@ function isPythonBin(base: string): boolean {
 }
 
 function kindOf(argv0: string): "python" | "javascript" | null {
-  const base = argv0.split("/").pop() ?? argv0;
+  const base = baseName(argv0);
   if (isPythonBin(base)) return "python";
   if (base === "node" || base === "nodejs") return "javascript";
   return null;
 }
 
-function heredocScript(header: string, rest: string): InlineScript | null | undefined {
-  const open = /<<(-)?\s*\\?(['"]?)([A-Z_]\w*)\2/i.exec(header);
-  if (open === null) return undefined;
-  const lead = header.slice(0, open.index).trim();
-  const words = lead.split(/\s+/).filter((word) => word !== "");
-  const kind = kindOf(words[0] ?? "");
-  if (kind === null) return null;
-  for (const flag of words.slice(1)) {
-    if (!flag.startsWith("-") || flag.startsWith("-m")) return null;
-  }
-  const tail = header.slice(open.index + open[0].length).replaceAll("||", "");
-  if (tail.includes("|")) return null;
-  const source = heredocBody(rest, open[3], open[1] === "-");
-  return kind === "python" ? pythonScript(source) : nodeScript(source);
-}
-
-function heredocBody(rest: string, delimiter: string, stripTabs: boolean): string {
-  if (rest === "") return "";
-  const lines = rest.endsWith("\n") ? rest.slice(0, -1).split("\n") : rest.split("\n");
-  const body: string[] = [];
-  for (const line of lines) {
-    const bare = (stripTabs ? line.replace(/^\t+/, "") : line).replace(/\r$/, "");
-    if (bare.trimEnd() === delimiter) break;
-    body.push(bare);
-  }
-  return body.join("\n");
-}
-
-function evalScript(command: string): InlineScript | null {
-  let index = 0;
-  const argv0 = readWord(command, index);
-  if (argv0 === null) return null;
-  const kind = kindOf(argv0.value);
-  if (kind === null) return null;
-  index = argv0.end;
-  while (index < command.length) {
-    index = skipSpace(command, index);
-    if (index >= command.length) return null;
-    if (isBoundary(command, index)) return null;
-    const word = readWord(command, index);
-    if (word === null) return null;
+function extractEvalScript(kind: "python" | "javascript", args: readonly Word[]): InlineScript | null {
+  for (let index = 0; index < args.length; index += 1) {
+    const word = args[index]!;
     const text = word.value;
     if (text === "-m" || text.startsWith("-m")) return null;
-    const code = evalCode(kind, text, command, word.end);
-    if (code !== undefined) {
-      if (code.includes("$(") || code.includes("`")) return null;
-      return kind === "python" ? pythonScript(code) : nodeScript(code);
+    const next = index + 1 < args.length ? args[index + 1] : undefined;
+    const picked = pickEvalWord(kind, text, next);
+    if (picked !== undefined) {
+      if (picked === null) return null;
+      if (containsShellExpansion(picked.word) || picked.code.includes("$(") || picked.code.includes("`")) return null;
+      return makeScript(kind, picked.code);
     }
     if (!text.startsWith("-")) return null;
-    index = word.end;
   }
   return null;
 }
 
-function evalCode(kind: "python" | "javascript", text: string, command: string, end: number): string | undefined {
+function pickEvalWord(
+  kind: "python" | "javascript",
+  text: string,
+  next: Word | undefined,
+): { readonly code: string; readonly word: Word } | null | undefined {
   if (kind === "python") {
-    if (text === "-c") return readWord(command, skipSpace(command, end))?.value;
-    if (text.startsWith("-c")) return text.slice(2);
+    if (text === "-c") return next === undefined ? null : { code: next.value, word: next };
+    if (text.startsWith("-c")) return { code: text.slice(2), word: { text, value: text, pos: 0, end: 0 } };
     return undefined;
   }
-  if (text === "-e" || text === "--eval") return readWord(command, skipSpace(command, end))?.value;
-  if (text.startsWith("--eval=")) return text.slice("--eval=".length);
-  if (text.startsWith("-e")) return text.slice(2);
+  if (text === "-e" || text === "--eval") return next === undefined ? null : { code: next.value, word: next };
+  if (text.startsWith("--eval=")) {
+    const code = text.slice("--eval=".length);
+    return { code, word: { text: code, value: code, pos: 0, end: 0 } };
+  }
+  if (text.startsWith("-e")) return { code: text.slice(2), word: { text, value: text, pos: 0, end: 0 } };
   return undefined;
 }
 
-function readWord(text: string, start: number): { readonly value: string; readonly end: number } | null {
-  let index = start;
-  if (index >= text.length || isBoundary(text, index)) return null;
-  let value = "";
-  while (index < text.length && !isBoundary(text, index)) {
-    const quote = text[index];
-    if (quote === "'" || quote === '"') {
-      const close = scanQuoted(text, index + 1, quote);
-      if (close === undefined) {
-        value += text.slice(index + 1);
-        return { value, end: text.length };
-      }
-      const inner = text.slice(index + 1, close);
-      value += quote === "'" ? inner : inner.replaceAll(/\\(["\\])/g, "$1");
-      index = close + 1;
-      continue;
-    }
-    value += text[index];
-    index += 1;
+function containsShellExpansion(word: Word): boolean {
+  return word.parts?.some(partHasExpansion) ?? false;
+}
+
+function partHasExpansion(part: WordPart | DoubleQuotedChild): boolean {
+  switch (part.type) {
+    case "CommandExpansion":
+    case "ProcessSubstitution":
+    case "ArithmeticExpansion":
+      return true;
+    case "DoubleQuoted":
+    case "LocaleString":
+      return part.parts.some(partHasExpansion);
+    default:
+      return false;
   }
-  return value === "" ? null : { value, end: index };
-}
-
-function scanQuoted(text: string, from: number, quote: string): number | undefined {
-  for (let index = from; index < text.length; index += 1) {
-    if (text[index] === "\\") {
-      index += 1;
-      continue;
-    }
-    if (text[index] === quote) return index;
-  }
-  return undefined;
-}
-
-function skipSpace(text: string, index: number): number {
-  let cursor = index;
-  while (cursor < text.length && (text[cursor] === " " || text[cursor] === "\t" || text[cursor] === "\n")) cursor += 1;
-  return cursor;
-}
-
-function isBoundary(text: string, index: number): boolean {
-  const ch = text[index];
-  return (
-    ch === " " ||
-    ch === "\t" ||
-    ch === "\n" ||
-    ch === "\r" ||
-    ch === ";" ||
-    ch === "|" ||
-    ch === "&" ||
-    ch === "<" ||
-    ch === ">" ||
-    text.startsWith("<<", index)
-  );
 }

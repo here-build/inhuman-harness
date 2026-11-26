@@ -43,12 +43,12 @@ export const TextField = forwardRef<HTMLInputElement | HTMLTextAreaElement, Text
   ref,
 ) {
   return (
-    <AriaTextField {...props} className={cn("flex flex-col gap-1 text-sm data-[disabled]:opacity-50", className)}>
-      <Label className="text-sm text-ink">{label}</Label>
+    <AriaTextField {...props} className={cn("gp-field", className)}>
+      <Label className="gp-field-caption">{label}</Label>
       {multiline ? (
         <AriaTextArea
           ref={ref as ComponentProps<typeof AriaTextArea>["ref"]}
-          className={cn(fieldControlClassName, "resize-y py-2", inputClassName)}
+          className={cn(fieldControlClassName, "gp-field-textarea", inputClassName)}
           placeholder={placeholder}
           spellCheck={spellCheck}
           rows={rows}
@@ -56,17 +56,17 @@ export const TextField = forwardRef<HTMLInputElement | HTMLTextAreaElement, Text
       ) : (
         <AriaInput
           ref={ref as ComponentProps<typeof AriaInput>["ref"]}
-          className={cn(fieldControlClassName, "h-9", inputClassName)}
+          className={cn(fieldControlClassName, "gp-field-input", inputClassName)}
           placeholder={placeholder}
           spellCheck={spellCheck}
         />
       )}
       {description != null && (
-        <Text slot="description" className="text-xs text-muted">
+        <Text slot="description" className="gp-field-description">
           {description}
         </Text>
       )}
-      <FieldError className="text-xs text-danger">{errorMessage}</FieldError>
+      <FieldError className="gp-field-error">{errorMessage}</FieldError>
     </AriaTextField>
   );
 });

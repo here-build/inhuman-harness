@@ -9,8 +9,56 @@
     max-block-size: max-content;
   }
 
+  .rail {
+    display: none;
+    inline-size: 100%;
+    flex-shrink: 0;
+    flex-direction: column;
+    overflow-y: auto;
+    background: var(--axis-surface, var(--wash));
+    color: var(--axis-surface-ink, var(--ink));
+  }
+
+  .rail[data-open] {
+    display: flex;
+  }
+
+  .rail-body {
+    display: flex;
+    flex-direction: column;
+  }
+
+  @media (max-width: 63.999rem) {
+    .rail {
+      max-block-size: 70dvh;
+    }
+
+    .rail[data-open] {
+      border-block-end: 1px solid var(--axis-surface-rule, var(--line));
+    }
+  }
+
+  @media (min-width: 64rem) {
+    .rail {
+      display: flex;
+      inline-size: var(--rail-width);
+      max-block-size: none;
+      overflow: hidden;
+      border-inline-end: 1px solid var(--axis-surface-rule, var(--line));
+    }
+
+    .rail-body {
+      min-block-size: 0;
+      flex: 1 1 0%;
+    }
+
+    .workspace-nav-toggle {
+      display: none;
+    }
+  }
+
   .rail-section + .rail-section {
-    border-block-start: 1px solid var(--line);
+    border-block-start: 1px solid var(--axis-surface-rule, var(--line));
   }
 
   .rail-section > ul {
@@ -22,6 +70,9 @@
      frame. The corner under the rail is the cell that rule and the rail's right
      rule close. The active tab carries a 2px ink bar on that top rule. */
   .frame {
+    /* The rail's share of the row, read by the tape's column math. Zero where
+       the rail is not beside the tape (stacked on a narrow page, or embedded). */
+    --rail-width: 0px;
     display: flex;
     flex-direction: column;
     block-size: 100dvh;
@@ -38,6 +89,12 @@
   }
 
   @media (width >= 64rem) {
+    /* Beside the tape the rail holds 18rem up to a 1920 window, then grows with
+       it and stops at 22rem; the left column around it is the tape's. */
+    .frame:not([data-embed]) {
+      --rail-width: clamp(18rem, 15vw, 22rem);
+    }
+
     .frame-body {
       position: relative;
       flex-direction: row;
@@ -51,16 +108,17 @@
     flex: none;
     align-items: stretch;
     min-block-size: 2.5rem;
-    border-block-start: 1px solid var(--line);
-    background: var(--wash);
+    border-block-start: 1px solid var(--axis-surface-rule, var(--line));
+    background: var(--axis-surface, var(--wash));
+    color: var(--axis-surface-ink, var(--ink));
   }
 
   .rail-machines {
     flex: none;
     padding: calc(var(--spacing, 0.25rem) * 2) calc(var(--spacing, 0.25rem) * 4);
-    border-block-end: 1px solid var(--line);
+    border-block-end: 1px solid var(--axis-surface-rule, var(--line));
     font-size: var(--text-sm);
-    color: var(--muted);
+    color: var(--axis-surface-muted, var(--muted));
     text-decoration: none;
   }
 
@@ -75,7 +133,7 @@
     min-block-size: 3rem;
     margin: 0;
     padding-inline: calc(var(--spacing, 0.25rem) * 4);
-    border-block-end: 1px solid var(--line);
+    border-block-end: 1px solid var(--axis-surface-rule, var(--line));
     font-size: var(--text-base);
   }
 
@@ -86,8 +144,8 @@
     justify-content: flex-start;
     gap: calc(var(--spacing, 0.25rem) * 2);
     padding-inline: calc(var(--spacing, 0.25rem) * 4);
-    border-inline-end: 1px solid var(--line);
-    color: var(--ink);
+    border-inline-end: 1px solid var(--axis-surface-rule, var(--line));
+    color: var(--axis-surface-ink, var(--ink));
     font-size: var(--text-sm);
   }
 
@@ -110,9 +168,8 @@
     box-shadow: var(--overlay-shadow);
   }
 
-  .settings-dialog::backdrop,
   .picker-backdrop {
-    background: light-dark(rgb(0 0 0 / 0.25), rgb(0 0 0 / 0.55));
+    background: var(--scrim);
   }
 
   .picker-backdrop {
@@ -127,12 +184,27 @@
     flex: 1;
   }
 
+  .settings-nav-column {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    justify-content: space-between;
+    inline-size: 11rem;
+    background: var(--wash);
+    border-inline-end: 1px solid var(--line);
+  }
+
   .settings-nav {
     display: flex;
     flex: none;
     flex-direction: column;
-    inline-size: 11rem;
+    inline-size: 100%;
     background: var(--wash);
+  }
+
+  .settings-nav-footer {
+    padding: calc(var(--spacing, 0.25rem) * 3);
+    border-block-start: 1px solid var(--line);
   }
 
   .settings-nav button {
@@ -145,6 +217,12 @@
 
   .settings-nav button:hover {
     background: var(--hover);
+  }
+
+  @media (pointer: coarse) {
+    .settings-nav button {
+      min-block-size: 3rem;
+    }
   }
 
   .settings-nav button[aria-current="true"],
@@ -177,16 +255,32 @@
       flex-direction: column;
     }
 
+    .settings-nav-column {
+      flex-direction: row;
+      flex-wrap: wrap;
+      align-items: center;
+      inline-size: auto;
+      border-inline-end: 0;
+      border-block-end: 1px solid var(--line);
+    }
+
     .settings-nav {
+      flex: 1 1 auto;
       flex-direction: row;
       inline-size: auto;
       overflow-x: auto;
+    }
+
+    .settings-nav-footer {
+      flex: none;
+      border-block-start: 0;
+      border-inline-start: 1px solid var(--line);
     }
   }
 
   @media (width >= 64rem) {
     .project-corner {
-      inline-size: 18rem;
+      inline-size: var(--rail-width);
     }
   }
 
@@ -197,18 +291,42 @@
   }
 
   .tape {
-    /* One geometry for transcript, annotations, sent messages and drafting.
-       The body owns its measure; equal gutters hold numbers and actions. */
+    /* The frame row reads as three columns: left 1fr | centre auto | right 1fr.
+       The centre (gutter | body | gutter) sits in the middle of the row the rail
+       and tape share; the rail is left-aligned in the left column, the lane is
+       left-aligned in the right column, next to the body. The tape holds the
+       centre and the right column plus whatever of the left column the rail
+       leaves, so the whole tape scrolls the transcript.
+
+       Row = tape content + edge air + rail. The lane holds from an 89rem row
+       (40rem body, 21rem per side: 2rem gap + 18rem lane + 1rem edge) and folds
+       below it; with the 18rem rail that is a 69rem tape. Above it, every extra
+       rem goes 25 to the body and 27 to each side, so the body (65rem) and the
+       lane (45rem) reach their caps together at a 168rem row. */
     --gutter-width: 3.5rem;
-    --status-gap: calc(var(--spacing, 0.25rem) * 4);
-    --body-width: min(48rem, 54cqw);
-    /* The selector row under the model lane; held model notes rest above it. */
-    --model-rest: 3.75rem;
+    --edge-air: calc(var(--spacing, 0.25rem) * 4);
+    --status-gap: calc(var(--spacing, 0.25rem) * 8);
+    --lane-min: 18rem;
+    --row-width: calc(100cqw + 2 * var(--edge-air) + var(--rail-width, 0px));
+    --body-width: min(
+      clamp(40rem, calc(40rem + (var(--row-width) - 89rem) * 25 / 79), 65rem),
+      calc(var(--row-width) - 2 * (var(--status-gap) + var(--lane-min) + var(--edge-air)) - 2 * var(--gutter-width))
+    );
+    --side-width: calc((var(--row-width) - var(--body-width) - 2 * var(--gutter-width)) / 2);
+    /* What of the left column lies inside the tape, before the centre starts. */
+    --lead: max(0px, calc(var(--side-width) - var(--rail-width, 0px) - var(--edge-air)));
+    --lane-width: min(45rem, calc(var(--side-width) - var(--status-gap) - var(--edge-air)));
+    /* Prose keeps a reading measure inside the wide track; code, diffs and terminals take the whole track. */
+    --prose-measure: 70ch;
+    /* A held model note rests level with the field's bottom edge (the composer's bottom air). */
+    --model-rest: calc(var(--spacing, 0.25rem) * 3);
 
     /* Proximity is the grouping: a tool run touches, cells in a round sit apart, rounds sit further. */
     --cell-gap: calc(var(--spacing, 0.25rem) * 4);
     --round-gap: calc(var(--spacing, 0.25rem) * 8);
     --note-gap: calc(var(--spacing, 0.25rem) * 6);
+    /* Sentences inside one ambient look block, and the gap a continuing look run keeps across rounds. */
+    --look-gap: calc(var(--spacing, 0.25rem) * 1);
     display: flex;
     min-width: 0;
     flex: 1;
@@ -217,6 +335,13 @@
     overflow-anchor: auto;
     scrollbar-gutter: stable;
     container-type: inline-size;
+    /* Structural edge air separates the tape's outermost containers — the
+       sent-message wash and the drafting field — from the frame rule.
+       Full-bleed beats stop at this edge, never on the rail's border. cqw
+       measures the content box, so the track widths already absorb it. */
+    padding-inline: var(--edge-air);
+    background: var(--axis-surface, var(--canvas));
+    color: var(--axis-surface-ink, var(--ink));
   }
 
   .tape > * {
@@ -231,14 +356,15 @@
 
   .file-sidebar {
     display: flex;
-    width: min(36rem, 40vw);
+    width: clamp(24rem, 42vw, 48rem);
     min-width: 18rem;
     min-height: 0;
     flex-shrink: 0;
     flex-direction: column;
     overflow: hidden;
-    border-left: 1px solid var(--line);
-    background: var(--canvas);
+    border-left: 1px solid var(--axis-surface-rule, var(--line));
+    background: var(--axis-surface, var(--canvas));
+    color: var(--axis-surface-ink, var(--ink));
   }
 
   @media (max-width: 767px) {
@@ -253,18 +379,21 @@
     }
   }
 
-  /* The row is the rail plus the tape plus the preview. Overlay under the 89rem tape-and-preview
-     floor (52rem lanes + 1rem gutter + 36rem cap) plus the 18rem rail, so the tape keeps the
-     width beside the rail and its lanes stay open. Phones keep the fixed sheet below. */
-  @container preview-row (max-width: calc(89rem + 18rem)) {
+  /* The row is the rail plus the tape plus the preview. Overlay below the
+     71rem tape floor (69rem open-lane content + 2×1rem edge air) + 18rem rail +
+     36rem docked preview floor (125rem), so the tape keeps its right auxiliary
+     track open beside the rail. The rail only outgrows 18rem past a 1920 window,
+     where the row is wider than this floor anyway. */
+  @container preview-row (max-width: calc(71rem + 18rem + 36rem)) {
     .file-sidebar {
       position: absolute;
       inset-block: 0;
       right: 0;
       z-index: 30;
-      width: min(36rem, max(18rem, 40vw));
-      background: var(--canvas);
-      border-left: 1px solid var(--line);
+      width: min(44rem, max(20rem, 50vw));
+      background: var(--axis-surface, var(--canvas));
+      border-left: 1px solid var(--axis-surface-rule, var(--line));
+      box-shadow: var(--overlay-shadow);
     }
   }
 

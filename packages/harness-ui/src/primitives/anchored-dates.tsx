@@ -54,7 +54,7 @@ function CalendarDialog({ children }: { children: ReactNode }) {
       ?.focus({ preventScroll: true });
   }, []);
   return (
-    <Dialog ref={ref} className="font-sans text-sm text-ink outline-none [font-variant-caps:normal]">
+    <Dialog ref={ref} className="gp-calendar-dialog">
       {children}
     </Dialog>
   );
@@ -64,11 +64,11 @@ function CalendarContents() {
   const voice = useVoice();
   return (
     <>
-      <header className="mb-2 flex items-center justify-between gap-3">
+      <header className="gp-calendar-dialog-header">
         <FieldButton slot="previous" aria-label={voice.date.previousMonth}>
           ‹
         </FieldButton>
-        <Heading className="font-heading text-base" />
+        <Heading className="gp-calendar-dialog-heading" />
         <FieldButton slot="next" aria-label={voice.date.nextMonth}>
           ›
         </FieldButton>
@@ -77,7 +77,7 @@ function CalendarContents() {
         <CalendarGridHeader>{(day) => <CalendarHeaderCell>{day}</CalendarHeaderCell>}</CalendarGridHeader>
         <CalendarGridBody>{(day) => <CalendarCell date={day} />}</CalendarGridBody>
       </CalendarGrid>
-      <Text slot="errorMessage" className="text-xs text-danger" />
+      <Text slot="errorMessage" className="gp-field-error" />
     </>
   );
 }

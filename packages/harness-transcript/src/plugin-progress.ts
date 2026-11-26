@@ -1,5 +1,18 @@
 import type { ProgressItem } from "./tape-read.js";
 
+/** Optional localized copy for task and goal plugin progress lines. */
+export interface PluginProgressCopy {
+  readonly goalProgressLabel?: string;
+  readonly goalClearedStatus?: string;
+  readonly goalLoopsLeftSuffix?: string;
+  readonly taskPendingStatus?: string;
+  readonly taskActiveStatus?: string;
+  readonly taskLimboStatus?: string;
+  readonly taskCompletedStatus?: string;
+  readonly taskDroppedStatus?: string;
+  readonly taskAfterPrefix?: string;
+}
+
 export type PluginSnapshot = Readonly<Record<string, string>>;
 type Action = Readonly<Record<string, unknown>>;
 type TaskStatus = "pending" | "active" | "limbo" | "completed" | "dropped";
@@ -19,7 +32,8 @@ type Goal = {
 
 // sessionStateKey = manifest plugin name + namespace (not the npm package name).
 const TASKS = "tasks:state";
-const GOAL = "inhuman-plugin-goal:state";
+const GOAL = "goal:state";
+const LEGACY_GOAL = "inhuman-plugin-goal:state";
 
 function actionLog(json: string | undefined): readonly Action[] | null {
   if (json === undefined) return [];
@@ -53,8 +67,23 @@ function text(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
+function taskStatusText(status: TaskStatus, copy?: PluginProgressCopy): string {
+  switch (status) {
+    case "pending":
+      return copy?.taskPendingStatus ?? "pending";
+    case "active":
+      return copy?.taskActiveStatus ?? "active";
+    case "limbo":
+      return copy?.taskLimboStatus ?? "limbo";
+    case "completed":
+      return copy?.taskCompletedStatus ?? "completed";
+    case "dropped":
+      return copy?.taskDroppedStatus ?? "dropped";
+  }
+}
+
 /** Mirrors plugins/inhuman-plugin-tasks/behavior/session.scm, including reducer no-ops. */
-function taskAction(pages: Page[], action: Action): ProgressItem[] {
+function taskAction(pages: Page[], action: Action, copy?: PluginProgressCopy): ProgressItem[] {
   const id = text(action["task-id"]);
   const page = pages.find((candidate) => candidate.id === id);
   const items: ProgressItem[] = [];
@@ -63,7 +92,7 @@ function taskAction(pages: Page[], action: Action): ProgressItem[] {
   };
   const status = (target: Page, next: TaskStatus): void => {
     target.status = next;
-    item(target, next);
+    item(target, taskStatusText(next, copy));
   };
   if (action.type === "create") {
     if (id === "" || page != null) return items;
@@ -76,7 +105,8 @@ function taskAction(pages: Page[], action: Action): ProgressItem[] {
       reason: "",
     };
     pages.push(created);
-    item(created, created.description === "" ? "pending" : `pending · ${created.description}`);
+    const pendingWord = taskStatusText("pending", copy);
+    item(created, created.description === "" ? pendingWord : `${pendingWord} · ${created.description}`);
   } else if (page != null) {
     switch (action.type) {
       case "start":
@@ -92,12 +122,14 @@ function taskAction(pages: Page[], action: Action): ProgressItem[] {
           status(page, action.ok ? "completed" : "pending");
         }
         break;
-      case "drop":
+      case "drop": {
         if (page.status === "completed" || page.status === "dropped") break;
         page.status = "dropped";
         page.reason = text(action.reason);
-        item(page, page.reason === "" ? "dropped" : `dropped · ${page.reason}`);
+        const droppedWord = taskStatusText("dropped", copy);
+        item(page, page.reason === "" ? droppedWord : `${droppedWord} · ${page.reason}`);
         break;
+      }
       case "after": {
         const pred = pages.find((candidate) => candidate.id === action.after);
         if (
@@ -109,7 +141,7 @@ function taskAction(pages: Page[], action: Action): ProgressItem[] {
         )
           break;
         page.preds.push(pred.id);
-        item(page, `after ${pred.subject || pred.id}`);
+        item(page, `${copy?.taskAfterPrefix ?? "after"} ${pred.subject || pred.id}`);
         break;
       }
     }
@@ -140,19 +172,24 @@ function goalAction(state: Goal, action: Action): Goal {
  * Owners have independent logs: their relative ordering is fixed here, not a global chronology.
  * IDs use the owner and absolute action index; a start's demotion also names its page.
  */
-export function pluginProgress(previous: PluginSnapshot, current: PluginSnapshot): ProgressItem[] {
+export function pluginProgress(
+  previous: PluginSnapshot,
+  current: PluginSnapshot,
+  copy?: PluginProgressCopy,
+): ProgressItem[] {
   const items: ProgressItem[] = [];
   const tasks = logs(previous, current, TASKS);
   if (tasks != null) {
     const pages: Page[] = [];
     for (const [index, action] of tasks.after.entries()) {
-      const changes = taskAction(pages, action);
+      const changes = taskAction(pages, action, copy);
       if (index >= tasks.offset) {
         items.push(...changes.map((item) => ({ ...item, id: `${TASKS}:${index}:${item.id}` })));
       }
     }
   }
-  const goal = logs(previous, current, GOAL);
+  const goalOwner = Object.hasOwn(current, GOAL) || Object.hasOwn(previous, GOAL) ? GOAL : LEGACY_GOAL;
+  const goal = logs(previous, current, goalOwner);
   if (goal != null) {
     let state: Goal = { text: "", status: "none", loops: 0 };
     for (const [index, action] of goal.after.entries()) {
@@ -162,12 +199,12 @@ export function pluginProgress(previous: PluginSnapshot, current: PluginSnapshot
         (next.text !== state.text || next.status !== state.status || next.loops !== state.loops)
       ) {
         items.push({
-          id: `${GOAL}:${index}`,
-          label: "Goal",
+          id: `${goalOwner}:${index}`,
+          label: copy?.goalProgressLabel ?? "Goal",
           detail:
             next.status === "none"
-              ? "cleared"
-              : `${next.status} · ${next.loops} loops left${next.text === "" ? "" : ` · ${next.text}`}`,
+              ? (copy?.goalClearedStatus ?? "cleared")
+              : `${next.status} · ${next.loops} ${copy?.goalLoopsLeftSuffix ?? "loops left"}${next.text === "" ? "" : ` · ${next.text}`}`,
         });
       }
       state = next;

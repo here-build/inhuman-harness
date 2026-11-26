@@ -7,8 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ModelPickerBlock,
   wireAccount,
-  type ConnectRpcRequest,
   type ModelPickerBlockProps,
+  type ModelPickerPort,
   type ModelWireItem,
 } from "../index.js";
 
@@ -122,12 +122,29 @@ async function interact(action: () => unknown) {
   });
 }
 
+function mockPort(overrides: Partial<ModelPickerPort> = {}): ModelPickerPort {
+  return {
+    startCreate: vi.fn<ModelPickerPort["startCreate"]>(async () => ({
+      status: "done",
+      result: { connectionId: "created" },
+    })),
+    startAuth: vi.fn<ModelPickerPort["startAuth"]>(async () => ({
+      status: "done",
+      result: { authenticated: true },
+    })),
+    submitFlow: vi.fn<ModelPickerPort["submitFlow"]>(async () => ({ status: "done", result: {} })),
+    cancelFlow: vi.fn<ModelPickerPort["cancelFlow"]>(async () => ({ cancelled: true })),
+    deleteConnection: vi.fn<ModelPickerPort["deleteConnection"]>(async () => ({ deleted: true })),
+    ...overrides,
+  };
+}
+
 function baseProps(overrides: Partial<ModelPickerBlockProps> = {}): ModelPickerBlockProps {
   return {
     wires: [wire("a", "ChatGPT", ["same-model", "fast-model"]), wire("b", "Grok")],
     current: { connection: "a", model: "same-model" },
     disabled: false,
-    request: vi.fn<ConnectRpcRequest>(async () => ({ ok: true })),
+    port: mockPort(),
     onChoose: vi.fn(),
     onLook: vi.fn(),
     ...overrides,
@@ -308,25 +325,24 @@ describe("ModelPickerBlock", () => {
   it("manages onLook subscriptions and guards auth-recovery and provider deletion lifecycles", async () => {
     const onLook = vi.fn<ModelPickerBlockProps["onLook"]>();
     const onChoose = vi.fn();
-    let resolveDrop!: (value: unknown) => void;
-    const request = vi.fn<ConnectRpcRequest>(async (method) => {
-      if (method === "connect/login") {
-        return {
-          form: "ui",
-          pending: "p-auth",
-          body: JSON.stringify({ kind: "input", name: "API key", description: "", secret: true }),
-        };
-      }
-      if (method === "connect/drop") {
-        return await new Promise((resolve) => {
-          resolveDrop = resolve;
-        });
-      }
-      return { ok: true };
-    });
+    let resolveDelete!: (value: { readonly deleted: boolean }) => void;
+    const startAuth = vi.fn<ModelPickerPort["startAuth"]>(async () => ({
+      status: "needs_input",
+      flowId: "flow-auth",
+      expiresAtMs: Date.now() + 60_000,
+      step: { kind: "input", title: "API key", description: "", secret: true },
+    }));
+    const cancelFlow = vi.fn<ModelPickerPort["cancelFlow"]>(async () => ({ cancelled: true }));
+    const deleteConnection = vi.fn<ModelPickerPort["deleteConnection"]>(
+      async () =>
+        await new Promise<{ readonly deleted: boolean }>((resolve) => {
+          resolveDelete = resolve;
+        }),
+    );
+    const port = mockPort({ startAuth, cancelFlow, deleteConnection });
 
     const render = (wires: readonly ModelWireItem[]) =>
-      interact(() => root.render(h(ModelPickerBlock, baseProps({ wires, request, onLook, onChoose }))));
+      interact(() => root.render(h(ModelPickerBlock, baseProps({ wires, port, onLook, onChoose }))));
 
     const wireA = wire("a", "ChatGPT", ["same-model"]);
     const wireB = wire("b", "Grok");
@@ -352,33 +368,41 @@ describe("ModelPickerBlock", () => {
     const cachedModelsHidden = !submenu("ChatGPT").textContent.includes("Stale Model");
 
     await interact(() => buttonByText("Sign in again").click());
-    const connectLoginCall = request.mock.calls.at(-1);
+    const startAuthCall = startAuth.mock.calls.at(-1);
+    const authInputShown = container.querySelector<HTMLInputElement>('input[type="password"]') !== null;
     await interact(() => menu().hidePopover());
-    const cancelOnHideCall = request.mock.calls.at(-1);
+    const cancelOnHideCall = cancelFlow.mock.calls.at(-1);
 
     await openPicker();
     await pressKey("ArrowRight", combobox());
     await pressKey("End", combobox());
     await pressKey("Enter", combobox());
-    await interact(() => resolveDrop({ ok: false }));
+    expect(deleteConnection).not.toHaveBeenCalled();
+    await interact(() => buttonByText("Cancel").click());
+    expect(buttonByText("Delete")).toBeTruthy();
+
+    await pressKey("Enter", combobox());
+    await pressKey("Enter", combobox());
+    await interact(() => resolveDelete({ deleted: false }));
     const alertNode = findNode('[role="alert"]');
     const failedDeleteState = {
       message: alertNode.textContent,
       describedByAlert: (combobox().getAttribute("aria-describedby") ?? "").split(" ").includes(alertNode.id),
     };
 
-    await interact(() => buttonByText("Delete").click());
-    await interact(() => resolveDrop({ ok: true }));
+    await interact(() => buttonByText("Confirm delete").click());
+    await interact(() => resolveDelete({ deleted: true }));
     const clearedAlertAfterRetry = container.querySelector('[role="alert"]') === null;
 
-    // Start a pending drop, dismiss/reopen before it resolves, then verify stale failure does not pollute reopened picker.
+    // Start a pending delete, dismiss/reopen before it resolves, then verify stale failure does not pollute reopened picker.
     await pressKey("ArrowRight", combobox());
     await pressKey("End", combobox());
+    await pressKey("Enter", combobox());
     await pressKey("Enter", combobox());
     await interact(() => menu().hidePopover());
     await openPicker();
     await interact(() => optionByText("Grok").click());
-    await interact(() => resolveDrop({ ok: false }));
+    await interact(() => resolveDelete({ deleted: false }));
     const staleIgnored = {
       grokOpen: opened.has(submenu("Grok")),
       alertAfterReopen: container.querySelector('[role="alert"]'),
@@ -396,7 +420,8 @@ describe("ModelPickerBlock", () => {
       afterAddingWire,
       afterHide,
       cachedModelsHidden,
-      connectLoginCall,
+      startAuthCall,
+      authInputShown,
       cancelOnHideCall,
       failedDeleteState,
       clearedAlertAfterRetry,
@@ -409,8 +434,9 @@ describe("ModelPickerBlock", () => {
       afterAddingWire: [["a", "b", "c"], []],
       afterHide: [[], []],
       cachedModelsHidden: true,
-      connectLoginCall: ["connect/login", { id: "expired" }],
-      cancelOnHideCall: ["ui/resolve", { pending: "p-auth", kind: "cancel" }],
+      startAuthCall: ["expired"],
+      authInputShown: true,
+      cancelOnHideCall: ["flow-auth"],
       failedDeleteState: {
         message: "Could not delete the provider. Try again.",
         describedByAlert: true,
@@ -423,5 +449,35 @@ describe("ModelPickerBlock", () => {
       },
       afterUnmount: [[], []],
     });
+  });
+
+  it("drills down inline with a back button on narrow viewports", async () => {
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn().mockImplementation((query: string) => ({
+        matches: query === "(max-width: 40rem)",
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })),
+    );
+    await interact(() =>
+      root.render(
+        h(
+          ModelPickerBlock,
+          baseProps({
+            wires: [wire("a", "OpenAI", ["same-model"]), wire("b", "Anthropic", ["other-model"])],
+            current: { connection: "a", model: "same-model" },
+          }),
+        ),
+      ),
+    );
+    await openPicker();
+    expect(container.querySelectorAll(".model-submenu")).toHaveLength(0);
+    await interact(() => optionByText("OpenAI").click());
+    expect(buttonByText("← All providers")).toBeTruthy();
+    expect(optionByText("Same Model")).toBeTruthy();
+    await interact(() => buttonByText("← All providers").click());
+    expect(optionByText("Anthropic")).toBeTruthy();
   });
 });

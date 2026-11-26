@@ -14,18 +14,16 @@ import {
 } from "react";
 import { IconCheck, IconChevronRight } from "@tabler/icons-react";
 
-import {
-  ConnectStepBlock,
-  type ConnectParkForm,
-  type ConnectRpcRequest,
-  type ConnectStepStart,
-} from "./connect-step-block.js";
+import { ConnectStepBlock, type ConnectFlowPort, type ConnectStepStart } from "./connect-step-block.js";
 import { ProviderIcon, accountAnnotation, accountWindowLines, type WireAccount } from "./providers.js";
+import { BADGE_TAGS, naturalName, stripVendorPrefix } from "../lib/names.js";
 import { useFloatingPosition } from "../positioning/index.js";
 import { Button } from "../primitives/button.js";
 import { glyph } from "../primitives/glyph.js";
 import { Input } from "../primitives/input.js";
 import { useVoice } from "../voice/index.js";
+
+export { naturalName } from "../lib/names.js";
 
 /** A completion wire and one live model id on it. */
 export interface ModelChoiceItem {
@@ -64,90 +62,7 @@ export interface ModelWireItem {
   readonly modelCapabilities?: Readonly<Record<string, ModelCapabilityItem>>;
 }
 
-const BADGE_TAGS = new Set(["free", "thinking", "extended", "beta", "preview", "nitro", "online", "floor", "exacto"]);
 const SINGLE_PROVIDER_SEARCH_THRESHOLD = 20;
-
-const KNOWN_MODEL_TOKENS: Readonly<Record<string, string | undefined>> = {
-  gpt: "GPT",
-  gpt4: "GPT-4",
-  gpt4o: "GPT-4o",
-  gpt5: "GPT-5",
-  chatgpt: "ChatGPT",
-  glm: "GLM",
-  glm4: "GLM-4",
-  chatglm: "ChatGLM",
-  ai: "AI",
-  nvidia: "NVIDIA",
-  openai: "OpenAI",
-  xai: "xAI",
-  deepseek: "DeepSeek",
-  qwen: "Qwen",
-  qwen2: "Qwen2",
-  "qwen2.5": "Qwen2.5",
-  qwen3: "Qwen3",
-  "qwen3.5": "Qwen3.5",
-  qwen4: "Qwen4",
-  qwq: "QwQ",
-  qvq: "QvQ",
-  minimax: "MiniMax",
-  codellama: "CodeLlama",
-  starcoder: "StarCoder",
-  starcoder2: "StarCoder2",
-  deepcoder: "DeepCoder",
-  wizardlm: "WizardLM",
-  wizardcoder: "WizardCoder",
-  internlm: "InternLM",
-  internvl: "InternVL",
-  olmo: "OLMo",
-  olmoe: "OLMoE",
-  molmo: "Molmo",
-  dbrx: "DBRX",
-  rwkv: "RWKV",
-  ernie: "ERNIE",
-  lfm: "LFM",
-  lfm2: "LFM2",
-  afm: "AFM",
-  nemotron: "Nemotron",
-  mixtral: "Mixtral",
-  mistral: "Mistral",
-  pixtral: "Pixtral",
-  codestral: "Codestral",
-  ministral: "Ministral",
-  magistral: "Magistral",
-  devstral: "Devstral",
-  claude: "Claude",
-  sonnet: "Sonnet",
-  haiku: "Haiku",
-  opus: "Opus",
-  gemini: "Gemini",
-  gemma: "Gemma",
-  learnlm: "LearnLM",
-  grok: "Grok",
-  llama: "Llama",
-  hermes: "Hermes",
-  nous: "Nous",
-  sonar: "Sonar",
-  r1: "R1",
-  v2: "V2",
-  "v2.5": "V2.5",
-  v3: "V3",
-  "v3.1": "V3.1",
-  o1: "o1",
-  o3: "o3",
-  o4: "o4",
-  "4o": "4o",
-  vl: "VL",
-  moe: "MoE",
-  it: "IT",
-  fp8: "FP8",
-  fp16: "FP16",
-  bf16: "BF16",
-  int4: "INT4",
-  int8: "INT8",
-  awq: "AWQ",
-  gptq: "GPTQ",
-  gguf: "GGUF",
-};
 
 const OPENROUTER_DEFAULT_PROVIDER: OpenRouterProviderInfo = {
   key: "openrouter",
@@ -206,24 +121,6 @@ const OPENROUTER_PROVIDERS: Readonly<Record<string, OpenRouterProviderInfo | und
 
 export function modelChoiceValue(choice: ModelChoiceItem): string {
   return JSON.stringify([choice.connection, choice.model]);
-}
-
-export function naturalName(id: string, apiName?: string): string {
-  const cleanedApi = apiName === undefined ? "" : stripApiName(apiName);
-  if (cleanedApi !== "") return normalizeModelPhrase(cleanedApi);
-  const slug = stripBadgesFromSlug(stripVendorPrefix(id.trim()));
-  if (slug === "") return id.trim();
-  const normalizedSlug = slug
-    .replaceAll(/\bcommand-r-plus\b/gi, "Command-R+")
-    .replaceAll(/\bcommand-r\+\b/gi, "Command-R+")
-    .replaceAll(/\bcommand-r\b/gi, "Command-R")
-    .replaceAll(/\bcommand-a\b/gi, "Command-A");
-  return normalizedSlug
-    .split(/[\s_]+/)
-    .flatMap((chunk) => (/^Command-(?:A|R\+?)$/i.test(chunk) ? [chunk] : chunk.split("-")))
-    .filter((part) => part !== "")
-    .map(formatModelToken)
-    .join(" ");
 }
 
 export function modelBadges(id: string, apiName?: string, pricing?: ModelPricingHint): string[] {
@@ -292,30 +189,43 @@ interface PreparedWire {
 
 type ViewState = "models" | { readonly start: ConnectStepStart } | { readonly landing: string };
 
+/** Typed oRPC v2 transport port required by {@link ModelPickerBlock} for reauth flows and deleting connections. */
+export interface ModelPickerPort extends ConnectFlowPort {
+  readonly deleteConnection: (connectionId: string) => Promise<{ readonly deleted: boolean }>;
+}
+
 export interface ModelPickerBlockProps {
   readonly wires: readonly ModelWireItem[];
   readonly current: ModelChoiceItem;
   readonly disabled: boolean;
-  readonly request: ConnectRpcRequest | null;
-  readonly parsePark?: (body: string) => Promise<ConnectParkForm>;
+  readonly port: ModelPickerPort | null;
   readonly onChoose: (choice: ModelChoiceItem) => void;
   readonly onLook: (connections: readonly string[], drivers: readonly string[]) => void;
+}
+
+function useMatchMedia(query: string): boolean {
+  const [matches, setMatches] = useState(
+    () => typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia(query).matches,
+  );
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const media = window.matchMedia(query);
+    setMatches(media.matches);
+    if (typeof media.addEventListener !== "function") return;
+    const onChange = (event: MediaQueryListEvent) => setMatches(event.matches);
+    media.addEventListener("change", onChange);
+    return () => media.removeEventListener("change", onChange);
+  }, [query]);
+  return matches;
 }
 
 /**
  * Pure model switcher menu supporting single-provider lists, multi-provider submenus, inline search, and reconnection.
  */
-export function ModelPickerBlock({
-  wires,
-  current,
-  disabled,
-  request,
-  parsePark,
-  onChoose,
-  onLook,
-}: ModelPickerBlockProps) {
+export function ModelPickerBlock({ wires, current, disabled, port, onChoose, onLook }: ModelPickerBlockProps) {
   const voice = useVoice();
   const id = useId();
+  const isNarrow = useMatchMedia("(max-width: 40rem)");
   const root = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLDivElement>(null);
@@ -332,6 +242,7 @@ export function ModelPickerBlock({
   const [visible, setVisible] = useState(false);
   const [notice, setNotice] = useState("");
   const [removing, setRemoving] = useState<string | null>(null);
+  const [confirmingDelete, setConfirmingDelete] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
 
   const preparedWires = useMemo<readonly PreparedWire[]>(
@@ -386,7 +297,7 @@ export function ModelPickerBlock({
     triggerRef,
     floatingRef: root,
     isOpen: visible,
-    placement: "top-end",
+    placement: "top-start",
     offset: 4,
   });
 
@@ -402,6 +313,7 @@ export function ModelPickerBlock({
     if (wire.account.needsAuth) setQuery("");
     if (open !== wire.connection) {
       shouldScroll.current = true;
+      setConfirmingDelete(null);
       setOpen(wire.connection);
       setSubActive(
         wire.account.needsAuth
@@ -412,8 +324,10 @@ export function ModelPickerBlock({
             ),
       );
     }
-    const submenu = submenus.current.get(wire.connection);
-    if (submenu != null && !submenu.matches(":popover-open")) submenu.showPopover();
+    if (!isNarrow) {
+      const submenu = submenus.current.get(wire.connection);
+      if (submenu != null && !submenu.matches(":popover-open")) submenu.showPopover();
+    }
   };
 
   const pick = useCallback(
@@ -457,24 +371,26 @@ export function ModelPickerBlock({
   }, [flow, showSearch]);
 
   const reconnect = (wire: ModelWireItem): void => {
-    if (request == null || removing != null) return;
+    if (port == null || removing != null) return;
     submenus.current.get(wire.connection)?.hidePopover();
+    setConfirmingDelete(null);
     setOpen(null);
     setView({ start: { driver: "", name: wire.name, reconnect: wire.connection } });
   };
 
   const remove = async (wire: ModelWireItem): Promise<void> => {
-    if (request == null || removing != null) return;
+    if (port == null || removing != null) return;
     const mine = interaction.current;
     setRemoving(wire.connection);
     setNotice("");
     try {
-      const result = await request("connect/drop", { id: wire.connection, confirm: true });
-      if (typeof result !== "object" || result == null || !("ok" in result) || result.ok !== true) {
+      const result = await port.deleteConnection(wire.connection);
+      if (result.deleted !== true) {
         throw new Error("Could not delete the provider. Try again.");
       }
       if (mine !== interaction.current) return;
       submenus.current.get(wire.connection)?.hidePopover();
+      setConfirmingDelete(null);
       setOpen(null);
       setActive(0);
     } catch (error) {
@@ -485,12 +401,17 @@ export function ModelPickerBlock({
     }
   };
 
+  const authActionCount = (wire: ModelWireItem): number => (confirmingDelete === wire.connection ? 3 : 2);
+
   const onKey = (event: KeyboardEvent<HTMLElement>): void => {
     const length =
       singleWire != null
         ? singleItems.length
-        : ((openWire == null ? undefined : openWire.account.needsAuth ? 2 : openWire.choices.length) ??
-          (searching ? resultItems.length + authResults.length : wires.length));
+        : ((openWire == null
+            ? undefined
+            : openWire.account.needsAuth
+              ? authActionCount(openWire)
+              : openWire.choices.length) ?? (searching ? resultItems.length + authResults.length : wires.length));
     const at = openWire == null ? active : subActive;
     const moves: Partial<Record<string, number>> = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: length - 1 };
     const move = moves[event.key];
@@ -509,10 +430,22 @@ export function ModelPickerBlock({
       if (event.key === "Enter") {
         if (openWire.account.needsAuth) {
           if (subActive === 0) reconnect(openWire);
-          else void remove(openWire);
+          else if (confirmingDelete === openWire.connection) {
+            if (subActive === 1) void remove(openWire);
+            else {
+              setConfirmingDelete(null);
+              setSubActive(1);
+            }
+          } else {
+            setConfirmingDelete(openWire.connection);
+          }
         } else pick(openWire.choices.at(subActive));
       }
-      if (event.key === "ArrowLeft") submenus.current.get(openWire.connection)?.hidePopover();
+      if (event.key === "ArrowLeft") {
+        submenus.current.get(openWire.connection)?.hidePopover();
+        setConfirmingDelete(null);
+        setOpen(null);
+      }
     } else if (searching) {
       if (event.key === "Enter") {
         if (active < resultItems.length) pick(resultItems.at(active)?.choice);
@@ -605,6 +538,75 @@ export function ModelPickerBlock({
     });
   };
 
+  const renderAuthActions = (wire: ModelWireItem): ReactNode => {
+    const isConfirming = confirmingDelete === wire.connection;
+    return (
+      <>
+        <Button
+          variant="ghost"
+          className="model-option model-option-action"
+          role="menuitem"
+          id={optionId(wire.connection, 0)}
+          data-active={subActive === 0 ? "" : undefined}
+          disabled={port == null || removing != null}
+          onPointerMove={() => setSubActive(0)}
+          onClick={() => reconnect(wire)}
+        >
+          Sign in again
+        </Button>
+        {isConfirming ? (
+          <>
+            <Button
+              variant="ghost"
+              className="model-option model-option-action"
+              data-destructive=""
+              role="menuitem"
+              id={optionId(wire.connection, 1)}
+              data-active={subActive === 1 ? "" : undefined}
+              disabled={port == null || removing != null}
+              onPointerMove={() => setSubActive(1)}
+              onClick={() => void remove(wire)}
+            >
+              {removing === wire.connection ? "Deleting…" : "Confirm delete"}
+            </Button>
+            <Button
+              variant="ghost"
+              className="model-option model-option-action"
+              role="menuitem"
+              id={optionId(wire.connection, 2)}
+              data-active={subActive === 2 ? "" : undefined}
+              disabled={removing != null}
+              onPointerMove={() => setSubActive(2)}
+              onClick={() => {
+                setConfirmingDelete(null);
+                setSubActive(1);
+              }}
+            >
+              Cancel
+            </Button>
+          </>
+        ) : (
+          <Button
+            variant="ghost"
+            className="model-option model-option-action"
+            data-destructive=""
+            role="menuitem"
+            id={optionId(wire.connection, 1)}
+            data-active={subActive === 1 ? "" : undefined}
+            disabled={port == null || removing != null}
+            onPointerMove={() => setSubActive(1)}
+            onClick={() => {
+              setConfirmingDelete(wire.connection);
+              setSubActive(1);
+            }}
+          >
+            {removing === wire.connection ? "Deleting…" : "Delete"}
+          </Button>
+        )}
+      </>
+    );
+  };
+
   let resultOffset = 0;
   const currentApiName = currentWire?.modelNames?.[current.model];
   const currentPricing = currentWire?.modelPricing?.[current.model];
@@ -617,10 +619,12 @@ export function ModelPickerBlock({
         variant="ghost"
         className="model-trigger"
         popoverTarget={`${id}-root`}
+        aria-haspopup="listbox"
+        aria-expanded={visible}
         disabled={disabled}
         aria-label={`${voice.composer.modelLabel}: ${named === "" ? "none chosen" : named}`}
       >
-        <span className={named === "" ? "truncate" : "truncate [font-variant-caps:normal] tracking-normal"}>
+        <span className={named === "" ? "model-trigger-name" : "model-trigger-name model-trigger-name-named"}>
           {named === "" ? "Choose a model" : named}
         </span>
         {currentBadges.map((badge) => (
@@ -629,9 +633,7 @@ export function ModelPickerBlock({
           </span>
         ))}
         {wires.length > 1 && current.connection !== "" ? (
-          <span className="text-muted [font-variant-caps:normal] tracking-normal">
-            {currentWire?.name ?? current.connection}
-          </span>
+          <span className="model-trigger-wire">{currentWire?.name ?? current.connection}</span>
         ) : null}
       </Button>
       <div
@@ -644,10 +646,13 @@ export function ModelPickerBlock({
           setVisible(event.newState === "open");
           if (event.newState !== "open") {
             interaction.current += 1;
+            setConfirmingDelete(null);
             setOpen(null);
             setView("models");
             return;
           }
+          setConfirmingDelete(null);
+          setOpen(null);
           setView("models");
           setQuery("");
           setNotice("");
@@ -667,12 +672,11 @@ export function ModelPickerBlock({
         }}
       >
         <div className="model-sheet">
-          {flow != null && request != null ? (
+          {flow != null && port != null ? (
             <ConnectStepBlock
               key={`${flow.reconnect ?? flow.driver}:${flow.name}`}
               start={flow}
-              request={request}
-              parsePark={parsePark}
+              port={port}
               onDone={(connection) => {
                 setQuery("");
                 setView({ landing: connection });
@@ -681,12 +685,30 @@ export function ModelPickerBlock({
             />
           ) : (
             <>
+              {isNarrow && openWire != null ? (
+                <div className="model-drilldown-head">
+                  <Button
+                    variant="ghost"
+                    type="button"
+                    className="model-back"
+                    onClick={() => {
+                      const prevWire = openWire.connection;
+                      setConfirmingDelete(null);
+                      setOpen(null);
+                      requestAnimationFrame(() => wireRefs.current.get(prevWire)?.focus());
+                    }}
+                  >
+                    ← All providers
+                  </Button>
+                  <span className="model-drilldown-title">{openWire.name}</span>
+                </div>
+              ) : null}
               <div
                 ref={list}
                 className="model-list"
                 id={`${id}-list`}
-                role="listbox"
-                aria-label="Models"
+                role={isNarrow && openWire?.account.needsAuth ? "menu" : "listbox"}
+                aria-label={isNarrow && openWire != null ? openWire.name : "Models"}
                 aria-activedescendant={showSearch ? undefined : activeId}
                 tabIndex={showSearch ? undefined : -1}
                 onKeyDown={showSearch ? undefined : onKey}
@@ -695,6 +717,18 @@ export function ModelPickerBlock({
                   <p className="model-empty" role="status">
                     Connected. Loading its models…
                   </p>
+                ) : isNarrow && openWire != null ? (
+                  openWire.account.needsAuth ? (
+                    renderAuthActions(openWire)
+                  ) : (
+                    renderChoices(
+                      openWire,
+                      preparedByConnection.get(openWire.connection) ?? [],
+                      openWire.connection,
+                      subActive,
+                      setSubActive,
+                    )
+                  )
                 ) : singleWire != null ? (
                   singleItems.length === 0 ? (
                     <p className="model-empty" role="status">
@@ -747,7 +781,7 @@ export function ModelPickerBlock({
                           }}
                           onClick={() => showModels(wire)}
                         >
-                          <span className="truncate">{wire.name}</span>
+                          <span className="model-option-name">{wire.name}</span>
                           <IconChevronRight {...glyph} aria-hidden />
                           <span className="provider-note">Please sign in again.</span>
                         </div>
@@ -780,14 +814,16 @@ export function ModelPickerBlock({
                         aria-selected={wire === currentWire}
                         aria-haspopup={wire.account.needsAuth ? "menu" : "listbox"}
                         aria-expanded={open === wire.connection}
-                        aria-controls={`${id}-submenu-${index}`}
+                        aria-controls={isNarrow ? `${id}-list` : `${id}-submenu-${index}`}
                         data-active={open == null && index === active ? "" : undefined}
                         data-open={open === wire.connection ? "" : undefined}
                         onPointerDown={(event) => event.preventDefault()}
-                        onPointerEnter={() => showModels(wire)}
+                        onPointerEnter={(event) => {
+                          if (!isNarrow && event.pointerType !== "touch") showModels(wire);
+                        }}
                         onClick={() => showModels(wire)}
                       >
-                        <span className="truncate">{wire.name}</span>
+                        <span className="model-option-name">{wire.name}</span>
                         {showAccount ? (
                           <span className="model-wire-account" title={accountTitle === "" ? undefined : accountTitle}>
                             {statusText !== "" ? (
@@ -807,7 +843,7 @@ export function ModelPickerBlock({
                             )}
                           </span>
                         ) : null}
-                        <IconChevronRight {...glyph} aria-hidden className="model-wire-chevron shrink-0 text-muted" />
+                        <IconChevronRight {...glyph} aria-hidden className="model-wire-chevron" />
                       </div>
                     );
                   })
@@ -819,7 +855,7 @@ export function ModelPickerBlock({
                 </p>
               )}
               {showSearch ? (
-                <div className="flex shrink-0 flex-col p-2 text-sm">
+                <div className="model-search-wrap">
                   <Input
                     id={`${id}-search`}
                     ref={search}
@@ -830,12 +866,16 @@ export function ModelPickerBlock({
                     aria-label="Search by model name"
                     aria-describedby={notice === "" ? undefined : `${id}-notice`}
                     aria-expanded="true"
-                    aria-haspopup={openWire?.account.needsAuth ? "menu" : "listbox"}
-                    aria-controls={openWire == null ? `${id}-list` : `${id}-submenu-${wires.indexOf(openWire)}`}
+                    aria-haspopup="listbox"
+                    aria-controls={
+                      openWire == null || isNarrow ? `${id}-list` : `${id}-submenu-${wires.indexOf(openWire)}`
+                    }
                     aria-activedescendant={activeId}
                     value={query}
                     onChange={(event) => {
                       if (open != null) submenus.current.get(open)?.hidePopover();
+                      setConfirmingDelete(null);
+                      setOpen(null);
                       setQuery(event.target.value);
                       setActive(0);
                     }}
@@ -846,7 +886,7 @@ export function ModelPickerBlock({
             </>
           )}
         </div>
-        {singleWire == null
+        {singleWire == null && !isNarrow
           ? wires.map((wire, index) => (
               <ModelSubmenuSurface
                 key={wire.connection}
@@ -854,18 +894,23 @@ export function ModelPickerBlock({
                 index={index}
                 connection={wire.connection}
                 name={wire.name}
-                needsAuth={wire.account.needsAuth}
+                role={wire.account.needsAuth ? "menu" : "listbox"}
                 isOpen={open === wire.connection}
                 wireRefs={wireRefs}
                 submenus={submenus}
                 onKeyDown={(event) => {
                   if (!wire.account.needsAuth) return;
+                  const maxIdx = authActionCount(wire) - 1;
                   const next =
-                    event.key === "ArrowDown" || event.key === "End"
-                      ? 1
-                      : event.key === "ArrowUp" || event.key === "Home"
-                        ? 0
-                        : null;
+                    event.key === "ArrowDown"
+                      ? Math.min(maxIdx, subActive + 1)
+                      : event.key === "End"
+                        ? maxIdx
+                        : event.key === "ArrowUp"
+                          ? Math.max(0, subActive - 1)
+                          : event.key === "Home"
+                            ? 0
+                            : null;
                   if (next == null) return;
                   event.preventDefault();
                   event.stopPropagation();
@@ -875,6 +920,7 @@ export function ModelPickerBlock({
                 onToggle={(event) => {
                   if (event.newState === "open") {
                     setActive(index);
+                    setConfirmingDelete(null);
                     setOpen(wire.connection);
                     setSubActive(
                       Math.max(
@@ -883,47 +929,22 @@ export function ModelPickerBlock({
                       ),
                     );
                   } else {
+                    setConfirmingDelete((shown) => (shown === wire.connection ? null : shown));
                     setOpen((shown) => (shown === wire.connection ? null : shown));
                   }
                 }}
               >
-                {open === wire.connection && wire.account.needsAuth ? (
-                  <>
-                    <Button
-                      variant="ghost"
-                      className="model-option justify-start"
-                      role="menuitem"
-                      id={optionId(wire.connection, 0)}
-                      data-active={subActive === 0 ? "" : undefined}
-                      disabled={request == null || removing != null}
-                      onPointerMove={() => setSubActive(0)}
-                      onClick={() => reconnect(wire)}
-                    >
-                      Sign in again
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      className="model-option justify-start"
-                      data-destructive=""
-                      role="menuitem"
-                      id={optionId(wire.connection, 1)}
-                      data-active={subActive === 1 ? "" : undefined}
-                      disabled={request == null || removing != null}
-                      onPointerMove={() => setSubActive(1)}
-                      onClick={() => void remove(wire)}
-                    >
-                      {removing === wire.connection ? "Deleting…" : "Delete"}
-                    </Button>
-                  </>
-                ) : open === wire.connection ? (
-                  renderChoices(
-                    wire,
-                    preparedByConnection.get(wire.connection) ?? [],
-                    wire.connection,
-                    subActive,
-                    setSubActive,
-                  )
-                ) : null}
+                {open === wire.connection && wire.account.needsAuth
+                  ? renderAuthActions(wire)
+                  : open === wire.connection
+                    ? renderChoices(
+                        wire,
+                        preparedByConnection.get(wire.connection) ?? [],
+                        wire.connection,
+                        subActive,
+                        setSubActive,
+                      )
+                    : null}
               </ModelSubmenuSurface>
             ))
           : null}
@@ -937,7 +958,7 @@ function ModelSubmenuSurface({
   index,
   connection,
   name,
-  needsAuth,
+  role = "listbox",
   isOpen,
   wireRefs,
   submenus,
@@ -949,7 +970,7 @@ function ModelSubmenuSurface({
   readonly index: number;
   readonly connection: string;
   readonly name: string;
-  readonly needsAuth: boolean;
+  readonly role?: "listbox" | "menu";
   readonly isOpen: boolean;
   readonly wireRefs: RefObject<Map<string, HTMLDivElement>>;
   readonly submenus: RefObject<Map<string, HTMLDivElement>>;
@@ -964,17 +985,12 @@ function ModelSubmenuSurface({
     triggerRef.current = wireRefs.current.get(connection) ?? null;
   }, [wireRefs, connection, isOpen]);
 
-  const isNarrow =
-    typeof window !== "undefined" &&
-    typeof window.matchMedia === "function" &&
-    window.matchMedia("(max-width: 40rem)").matches;
-
   useFloatingPosition({
     triggerRef,
     floatingRef: submenuRef,
     isOpen,
-    placement: isNarrow ? (needsAuth ? "top-start" : "bottom-start") : "right-start",
-    offset: isNarrow ? 8 : 4,
+    placement: "right-start",
+    offset: 4,
   });
 
   return (
@@ -987,7 +1003,7 @@ function ModelSubmenuSurface({
       id={`${id}-submenu-${index}`}
       popover="auto"
       className="model-menu model-submenu"
-      role={needsAuth ? "menu" : "listbox"}
+      role={role}
       aria-label={name}
       onKeyDown={onKeyDown}
       onToggle={onToggle}
@@ -1047,7 +1063,7 @@ const ModelOption = memo(function ModelOptionRow({
       onClick={() => onPick(item.choice)}
     >
       <div className="model-option-title">
-        <span className="truncate">{item.label}</span>
+        <span className="model-option-name">{item.label}</span>
         {item.badges.map((badge) => (
           <span key={badge} className="model-badge">
             {badge}
@@ -1056,90 +1072,11 @@ const ModelOption = memo(function ModelOptionRow({
       </div>
       <div className="model-option-meta">
         {item.priceText === "" ? null : <span className="model-pricing">{item.priceText}</span>}
-        {selected ? <IconCheck {...glyph} aria-hidden className="shrink-0" /> : null}
+        {selected ? <IconCheck {...glyph} aria-hidden className="model-option-check" /> : null}
       </div>
     </div>
   );
 });
-
-function stripVendorPrefix(id: string): string {
-  const slash = id.indexOf("/");
-  if (slash <= 0 || slash === id.length - 1) return id;
-  return id.slice(slash + 1);
-}
-
-function stripBadgesFromSlug(slug: string): string {
-  const withoutColon = slug.split(":")[0] ?? slug;
-  const parts = withoutColon.split("-").filter((part) => part !== "");
-  while (parts.length > 1 && BADGE_TAGS.has(parts[parts.length - 1]!.toLowerCase())) {
-    parts.pop();
-  }
-  return parts.join("-");
-}
-
-function stripApiName(apiName: string): string {
-  let text = apiName.trim();
-  const colon = text.indexOf(": ");
-  if (colon > 0) text = text.slice(colon + 2).trim();
-  text = text
-    .replaceAll(/\s*\(([^()]+)\)\s*$/g, (full, inner: string) =>
-      BADGE_TAGS.has(inner.trim().toLowerCase()) || inner.trim().toLowerCase() === "self-moderated" ? "" : full,
-    )
-    .trim();
-  return text;
-}
-
-function normalizeModelPhrase(phrase: string): string {
-  const replaced = phrase
-    .replaceAll(/\bcommand[\s-]+r[\s-]+plus\b/gi, "Command-R+")
-    .replaceAll(/\bcommand[\s-]+r\+/gi, "Command-R+")
-    .replaceAll(/\bcommand[\s-]+r\b/gi, "Command-R")
-    .replaceAll(/\bcommand[\s-]+a\b/gi, "Command-A");
-  return replaced
-    .split(/\s+/)
-    .filter((word) => word !== "")
-    .map((word) => {
-      if (/^Command-(?:A|R\+?)$/i.test(word)) return word;
-      if (word.includes("-")) {
-        return word
-          .split("-")
-          .map((sub) => formatModelToken(sub))
-          .join("-");
-      }
-      return formatModelToken(word);
-    })
-    .join(" ");
-}
-
-function formatModelToken(part: string): string {
-  if (/^Command-(?:A|R\+?)$/i.test(part)) {
-    const suffix = part.slice("Command-".length).toUpperCase();
-    return `Command-${suffix}`;
-  }
-  const lower = part.toLowerCase();
-  const known = KNOWN_MODEL_TOKENS[lower];
-  if (known !== undefined) return known;
-  if (lower.startsWith("a") && lower.endsWith("b") && isNumericToken(lower.slice(1, -1))) {
-    return part.toUpperCase();
-  }
-  if (lower.endsWith("b") || lower.endsWith("m") || lower.endsWith("k")) {
-    const unit = lower.slice(-1).toUpperCase();
-    const stem = lower.slice(0, -1);
-    if (isNumericToken(stem)) return `${stem}${unit}`;
-    const xIndex = stem.indexOf("x");
-    if (xIndex > 0 && /^\d+$/.test(stem.slice(0, xIndex)) && isNumericToken(stem.slice(xIndex + 1))) {
-      return `${stem.slice(0, xIndex)}x${stem.slice(xIndex + 1)}${unit}`;
-    }
-  }
-  return part.charAt(0).toUpperCase() + part.slice(1);
-}
-
-function isNumericToken(value: string): boolean {
-  if (value === "") return false;
-  const parts = value.split(".");
-  if (parts.length > 2) return false;
-  return parts.every((segment) => segment !== "" && /^\d+$/.test(segment));
-}
 
 function formatRate(rate: number): string {
   return Number(rate.toFixed(4)).toString();

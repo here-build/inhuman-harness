@@ -42,20 +42,14 @@ export const Link = forwardRef<HTMLAnchorElement, SystemLinkProps>(function Link
     <AriaLink
       {...props}
       ref={ref}
-      className={composeRenderProps(className, (value) =>
-        cn(
-          "cursor-pointer text-ink underline underline-offset-4 outline-none data-[hovered]:text-ink data-[current]:text-ink data-[current]:no-underline data-[pressed]:opacity-80 data-[focus-visible]:outline-solid data-[focus-visible]:outline-2 data-[focus-visible]:outline-offset-2 data-[focus-visible]:outline-[var(--focus)] data-[disabled]:cursor-default data-[disabled]:opacity-50",
-          isCommand && "label",
-          value,
-        ),
-      )}
+      className={composeRenderProps(className, (value) => cn("gp-link", isCommand && "label", value))}
     />
   );
 });
 
 // Keep the collection item type inferred, including function children and render overrides.
 export function Breadcrumbs<T>({ className, ...props }: BreadcrumbsProps<T> & RefAttributes<HTMLOListElement>) {
-  return <AriaBreadcrumbs {...props} className={cn("flex flex-wrap items-center gap-2 text-sm", className)} />;
+  return <AriaBreadcrumbs {...props} className={cn("gp-breadcrumbs", className)} />;
 }
 
 export const Breadcrumb = forwardRef<HTMLLIElement, BreadcrumbProps>(function BreadcrumbControl(
@@ -66,12 +60,7 @@ export const Breadcrumb = forwardRef<HTMLLIElement, BreadcrumbProps>(function Br
     <AriaBreadcrumb
       {...props}
       ref={ref}
-      className={composeRenderProps(className, (value) =>
-        cn(
-          "flex items-center gap-2 text-muted after:text-muted after:content-['/'] last:after:hidden data-[current]:text-ink",
-          value,
-        ),
-      )}
+      className={composeRenderProps(className, (value) => cn("gp-breadcrumb", value))}
     />
   );
 });
@@ -84,7 +73,7 @@ export const Disclosure = forwardRef<HTMLDivElement, DisclosureProps>(function D
     <AriaDisclosure
       {...props}
       ref={ref}
-      className={composeRenderProps(className, (value) => cn("border-b border-edge py-2", value))}
+      className={composeRenderProps(className, (value) => cn("gp-disclosure", value))}
     />
   );
 });
@@ -97,7 +86,7 @@ export const DisclosureGroup = forwardRef<HTMLDivElement, DisclosureGroupProps>(
     <AriaDisclosureGroup
       {...props}
       ref={ref}
-      className={composeRenderProps(className, (value) => cn("flex flex-col", value))}
+      className={composeRenderProps(className, (value) => cn("gp-disclosure-group", value))}
     />
   );
 });
@@ -110,9 +99,7 @@ export const DisclosurePanel = forwardRef<HTMLDivElement, DisclosurePanelProps>(
     <AriaDisclosurePanel
       {...props}
       ref={ref}
-      className={composeRenderProps(className, (value) =>
-        cn("px-3 py-2 text-sm text-ink data-[focus-visible-within]:outline-[var(--focus)]", value),
-      )}
+      className={composeRenderProps(className, (value) => cn("gp-disclosure-panel", value))}
     />
   );
 });
@@ -127,28 +114,14 @@ export const FieldButton = forwardRef<HTMLButtonElement, ButtonProps>(function F
     <AriaButton
       {...props}
       ref={ref}
-      className={composeRenderProps(className, (value) =>
-        cn(
-          "label touch-target inline-flex min-h-8 items-center justify-center gap-2 rounded-[var(--radius-sm)] border border-edge px-3 py-1 text-sm outline-none data-[hovered]:bg-hover data-[pressed]:bg-hover data-[focus-visible]:outline-solid data-[focus-visible]:outline-2 data-[focus-visible]:outline-offset-2 data-[focus-visible]:outline-[var(--focus)] data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 data-[pending]:cursor-wait",
-          value,
-        ),
-      )}
+      className={composeRenderProps(className, (value) => cn("label touch-target gp-field-trigger", value))}
     />
   );
 });
 
 export const Toolbar = forwardRef<HTMLDivElement, ToolbarProps>(function ToolbarControl({ className, ...props }, ref) {
   return (
-    <AriaToolbar
-      {...props}
-      ref={ref}
-      className={composeRenderProps(className, (value) =>
-        cn(
-          "flex flex-wrap items-center gap-2 data-[orientation=vertical]:flex-col data-[orientation=vertical]:items-start",
-          value,
-        ),
-      )}
-    />
+    <AriaToolbar {...props} ref={ref} className={composeRenderProps(className, (value) => cn("gp-toolbar", value))} />
   );
 });
 
@@ -161,8 +134,8 @@ export const Separator = forwardRef<HTMLElement, SeparatorProps>(function Separa
       {...props}
       ref={ref}
       className={cn(
-        "shrink-0 border-0 bg-edge",
-        props.orientation === "vertical" ? "mx-1 h-5 w-px" : "my-2 h-px w-full",
+        "gp-toolbar-separator",
+        props.orientation === "vertical" ? "gp-toolbar-separator-vertical" : "gp-toolbar-separator-horizontal",
         className,
       )}
     />
@@ -173,15 +146,15 @@ export const Heading = forwardRef<HTMLHeadingElement, HeadingProps>(function Hea
   { className, ...props },
   ref,
 ) {
-  return <AriaHeading {...props} ref={ref} className={cn("text-xl font-normal leading-tight", className)} />;
+  return <AriaHeading {...props} ref={ref} className={cn("gp-heading", className)} />;
 });
 
 export const Text = forwardRef<HTMLElement, TextProps>(function TextControl({ className, ...props }, ref) {
-  return <AriaText {...props} ref={ref} className={cn("text-sm leading-relaxed", className)} />;
+  return <AriaText {...props} ref={ref} className={cn("gp-text", className)} />;
 });
 
 export const Keyboard: typeof AriaKeyboard = forwardRef<HTMLElement, ComponentPropsWithoutRef<typeof AriaKeyboard>>(
   function KeyboardControl({ className, ...props }, ref) {
-    return <AriaKeyboard {...props} ref={ref} className={cn("font-mono text-xs text-muted", className)} />;
+    return <AriaKeyboard {...props} ref={ref} className={cn("gp-keyboard", className)} />;
   },
 );

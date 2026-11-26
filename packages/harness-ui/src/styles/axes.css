@@ -16,6 +16,11 @@
       --axis-surface-muted: var(--muted);
       --axis-surface-rule: var(--line);
     }
+    :where(:scope) {
+      background-color: var(--axis-surface);
+      color: var(--axis-surface-ink);
+      border-color: var(--axis-surface-rule);
+    }
   }
 
   @scope ([data-surface="soft"]) to (:scope .surface-boundary) {
@@ -24,6 +29,11 @@
       --axis-surface-ink: var(--ink);
       --axis-surface-muted: var(--muted);
       --axis-surface-rule: var(--line);
+    }
+    :where(:scope) {
+      background-color: var(--axis-surface);
+      color: var(--axis-surface-ink);
+      border-color: var(--axis-surface-rule);
     }
   }
 
@@ -34,6 +44,11 @@
       --axis-surface-muted: var(--muted);
       --axis-surface-rule: var(--edge);
     }
+    :where(:scope) {
+      background-color: var(--axis-surface);
+      color: var(--axis-surface-ink);
+      border-color: var(--axis-surface-rule);
+    }
   }
 
   @scope ([data-surface="raised"]) to (:scope .surface-boundary) {
@@ -43,6 +58,11 @@
       --axis-surface-muted: var(--muted);
       --axis-surface-rule: var(--line);
     }
+    :where(:scope) {
+      background-color: var(--axis-surface);
+      color: var(--axis-surface-ink);
+      border-color: var(--axis-surface-rule);
+    }
   }
 
   @scope ([data-surface="field"]) to (:scope .surface-boundary) {
@@ -51,6 +71,11 @@
       --axis-surface-ink: var(--ink);
       --axis-surface-muted: var(--muted);
       --axis-surface-rule: var(--edge);
+    }
+    :where(:scope) {
+      background-color: var(--axis-surface);
+      color: var(--axis-surface-ink);
+      border-color: var(--axis-surface-rule);
     }
   }
 
@@ -71,6 +96,12 @@
       --axis-prominence-shadow: none;
       --axis-prominence-ink: var(--muted);
     }
+    :where(:scope) {
+      background-color: var(--axis-prominence-bg);
+      border-color: var(--axis-prominence-border);
+      box-shadow: var(--axis-prominence-shadow);
+      color: var(--axis-prominence-ink);
+    }
   }
 
   @scope ([data-prominence="standard"]) to (:scope .prominence-boundary) {
@@ -79,6 +110,12 @@
       --axis-prominence-border: var(--line);
       --axis-prominence-shadow: none;
       --axis-prominence-ink: var(--ink);
+    }
+    :where(:scope) {
+      background-color: var(--axis-prominence-bg);
+      border-color: var(--axis-prominence-border);
+      box-shadow: var(--axis-prominence-shadow);
+      color: var(--axis-prominence-ink);
     }
   }
 
@@ -89,6 +126,12 @@
       --axis-prominence-shadow: var(--overlay-shadow);
       --axis-prominence-ink: var(--ink);
     }
+    :where(:scope) {
+      background-color: var(--axis-prominence-bg);
+      border-color: var(--axis-prominence-border);
+      box-shadow: var(--axis-prominence-shadow);
+      color: var(--axis-prominence-ink);
+    }
   }
 
   @scope ([data-prominence="focal"]) to (:scope .prominence-boundary) {
@@ -97,6 +140,12 @@
       --axis-prominence-border: var(--focus);
       --axis-prominence-shadow: none;
       --axis-prominence-ink: var(--accent-ink);
+    }
+    :where(:scope) {
+      background-color: var(--axis-prominence-bg);
+      border-color: var(--axis-prominence-border);
+      box-shadow: var(--axis-prominence-shadow);
+      color: var(--axis-prominence-ink);
     }
   }
 
@@ -115,6 +164,11 @@
       --axis-emphasis-bg: transparent;
       --axis-emphasis-border: transparent;
     }
+    :where(:scope) {
+      color: var(--axis-emphasis-fg);
+      background-color: var(--axis-emphasis-bg);
+      border-color: var(--axis-emphasis-border);
+    }
   }
 
   @scope ([data-emphasis="neutral"]) to (:scope .emphasis-boundary) {
@@ -122,6 +176,11 @@
       --axis-emphasis-fg: var(--ink);
       --axis-emphasis-bg: var(--wash);
       --axis-emphasis-border: var(--line);
+    }
+    :where(:scope) {
+      color: var(--axis-emphasis-fg);
+      background-color: var(--axis-emphasis-bg);
+      border-color: var(--axis-emphasis-border);
     }
   }
 
@@ -131,6 +190,11 @@
       --axis-emphasis-bg: var(--accent);
       --axis-emphasis-border: var(--accent);
     }
+    :where(:scope) {
+      color: var(--axis-emphasis-fg);
+      background-color: var(--axis-emphasis-bg);
+      border-color: var(--axis-emphasis-border);
+    }
   }
 
   @scope ([data-emphasis="danger"]) to (:scope .emphasis-boundary) {
@@ -138,6 +202,11 @@
       --axis-emphasis-fg: var(--danger);
       --axis-emphasis-bg: color-mix(in oklab, var(--danger) 10%, transparent);
       --axis-emphasis-border: var(--danger);
+    }
+    :where(:scope) {
+      color: var(--axis-emphasis-fg);
+      background-color: var(--axis-emphasis-bg);
+      border-color: var(--axis-emphasis-border);
     }
   }
 
@@ -147,6 +216,11 @@
       --axis-emphasis-bg: color-mix(in oklab, var(--warning) 10%, transparent);
       --axis-emphasis-border: var(--warning);
     }
+    :where(:scope) {
+      color: var(--axis-emphasis-fg);
+      background-color: var(--axis-emphasis-bg);
+      border-color: var(--axis-emphasis-border);
+    }
   }
 
   @scope ([data-emphasis="success"]) to (:scope .emphasis-boundary) {
@@ -155,14 +229,18 @@
       --axis-emphasis-bg: color-mix(in oklab, var(--success) 10%, transparent);
       --axis-emphasis-border: var(--success);
     }
+    :where(:scope) {
+      color: var(--axis-emphasis-fg);
+      background-color: var(--axis-emphasis-bg);
+      border-color: var(--axis-emphasis-border);
+    }
   }
 
   /* -------------------------------------------------------------------------
    * 4. Density axis: independent donut scope stopped by .density-boundary
    * ------------------------------------------------------------------------- */
   .density-boundary:not([data-density]) {
-    --axis-density-scale: 1;
-    --axis-pad-y: var(--space-y-sm);
+    --axis-pad-y: var(--space-y-xs);
     --axis-pad-x: var(--space-x-sm);
     --axis-gap: var(--space-x-xs);
     --axis-control-min-h: var(--control-min-h);
@@ -170,31 +248,28 @@
 
   @scope ([data-density="compact"]) to (:scope .density-boundary) {
     :scope {
-      --axis-density-scale: 0.78;
-      --axis-pad-y: 0.14lh;
+      --axis-pad-y: 0.12lh;
       --axis-pad-x: 0.75ch;
       --axis-gap: 0.45ch;
-      --axis-control-min-h: 1.45lh;
+      --axis-control-min-h: 1.4lh;
     }
   }
 
   @scope ([data-density="cozy"]) to (:scope .density-boundary) {
     :scope {
-      --axis-density-scale: 1;
-      --axis-pad-y: 0.25lh;
-      --axis-pad-x: 1.1ch;
-      --axis-gap: 0.7ch;
-      --axis-control-min-h: 1.75lh;
+      --axis-pad-y: var(--space-y-xs);
+      --axis-pad-x: var(--space-x-sm);
+      --axis-gap: var(--space-x-xs);
+      --axis-control-min-h: var(--control-min-h);
     }
   }
 
   @scope ([data-density="comfortable"]) to (:scope .density-boundary) {
     :scope {
-      --axis-density-scale: 1.25;
-      --axis-pad-y: 0.42lh;
-      --axis-pad-x: 1.6ch;
-      --axis-gap: 1ch;
-      --axis-control-min-h: 2.1lh;
+      --axis-pad-y: var(--space-y-sm);
+      --axis-pad-x: var(--space-x-md);
+      --axis-gap: var(--space-x-sm);
+      --axis-control-min-h: 2lh;
     }
   }
 

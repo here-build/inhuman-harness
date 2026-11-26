@@ -7,6 +7,7 @@ describe("solveLaneSlots", () => {
     name: string;
     inputs: readonly LaneSlotInput[];
     gap?: number;
+    limit?: number;
     expected: readonly LaneSlotOutput[];
   }>([
     {
@@ -37,7 +38,79 @@ describe("solveLaneSlots", () => {
       inputs: [{ id: "model", startTop: 40, naturalHeight: 48, spanBottom: 520 }],
       expected: [{ id: "model", top: 40, height: 480 }],
     },
-  ])("$name", ({ inputs, gap, expected }) => {
-    expect(solveLaneSlots(inputs, gap)).toEqual(expected);
+    {
+      name: "clamps sticky-glide height before subsequent slots in a single unified right track",
+      inputs: [
+        { id: "progress", startTop: 0, naturalHeight: 60, spanBottom: 900 },
+        { id: "thoughts", startTop: 200, naturalHeight: 80, spanBottom: 900 },
+        { id: "model", startTop: 500, naturalHeight: 50, spanBottom: 550 },
+      ],
+      expected: [
+        { id: "progress", top: 0, height: 192 },
+        { id: "thoughts", top: 200, height: 292 },
+        { id: "model", top: 500, height: 50 },
+      ],
+    },
+    {
+      name: "restores full sticky-bottom glide for a standalone end-aligned model slot",
+      inputs: [{ id: "model", startTop: 40, naturalHeight: 48, spanBottom: 520, align: "end" }],
+      expected: [{ id: "model", top: 40, height: 480 }],
+    },
+    {
+      name: "lets an end-aligned model slot glide after an earlier annotation ends",
+      inputs: [
+        { id: "progress", startTop: 0, naturalHeight: 60, spanBottom: 200 },
+        { id: "model", startTop: 0, naturalHeight: 50, spanBottom: 900, align: "end" },
+      ],
+      expected: [
+        { id: "progress", top: 0, height: 200 },
+        { id: "model", top: 208, height: 692 },
+      ],
+    },
+    {
+      name: "keeps prior sticky-top glide and places an end-aligned model cleanly at span foot without overlap",
+      inputs: [
+        { id: "progress", startTop: 0, naturalHeight: 60, spanBottom: 900 },
+        { id: "thoughts", startTop: 200, naturalHeight: 80, spanBottom: 900 },
+        { id: "model", startTop: 0, naturalHeight: 50, spanBottom: 550, align: "end" },
+      ],
+      expected: [
+        { id: "progress", top: 0, height: 192 },
+        { id: "thoughts", top: 200, height: 292 },
+        { id: "model", top: 500, height: 50 },
+      ],
+    },
+    {
+      name: "pulls an over-pushed tail back inside the pane when the whole lane fits",
+      inputs: [
+        { id: "n1", startTop: 0, naturalHeight: 140, spanBottom: 100 },
+        { id: "n2", startTop: 90, naturalHeight: 80, spanBottom: 300 },
+        { id: "n3", startTop: 300, naturalHeight: 160, spanBottom: 380 },
+      ],
+      gap: 16,
+      limit: 440,
+      expected: [
+        { id: "n1", top: 0, height: 140 },
+        { id: "n2", top: 156, height: 108 },
+        { id: "n3", top: 280, height: 160 },
+      ],
+    },
+    {
+      name: "keeps forward placement rather than overlapping notes when they cannot fit the pane",
+      inputs: [
+        { id: "n1", startTop: 0, naturalHeight: 140, spanBottom: 100 },
+        { id: "n2", startTop: 90, naturalHeight: 80, spanBottom: 300 },
+        { id: "n3", startTop: 300, naturalHeight: 160, spanBottom: 380 },
+      ],
+      gap: 16,
+      limit: 300,
+      expected: [
+        { id: "n1", top: 0, height: 140 },
+        { id: "n2", top: 156, height: 128 },
+        { id: "n3", top: 300, height: 160 },
+      ],
+    },
+  ])("$name", ({ inputs, gap, limit, expected }) => {
+    expect(solveLaneSlots(inputs, gap, limit)).toEqual(expected);
   });
 });

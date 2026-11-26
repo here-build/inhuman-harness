@@ -20,7 +20,7 @@ export * from "./session-status-block.js";
 export * from "./settings-blocks.js";
 export * from "./skill-slash-menu.js";
 export * from "./splash-block.js";
-export * from "./swipe-row.js";
+export * from "./confirm-delete-button.js";
 export * from "./syntax.js";
 export * from "./terminal-block.js";
 export * from "./transcript-disclosure.js";

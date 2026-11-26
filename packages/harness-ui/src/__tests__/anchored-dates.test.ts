@@ -48,7 +48,7 @@ function describedText(element: HTMLElement) {
     .join(" ");
 }
 
-// happy-dom exercises NativePopover's local fallback, not native top-layer CSS.
+// Portals mount popovers to document.body; query portaled dialogs against document.body.
 describe("anchored date pickers", () => {
   it("opens by mouse, selects a date, closes and returns focus", async () => {
     const onChange = vi.fn();
@@ -67,11 +67,11 @@ describe("anchored date pickers", () => {
     expect(describedText(within(container).getByRole("spinbutton", { name: /month/ }))).toContain("When to review.");
     await interact(() => user.click(trigger()));
     expect(ref.current?.classList.contains("calendar-open")).toBe(true);
-    const dialog = within(container).getByRole("dialog");
+    const dialog = within(document.body).getByRole("dialog");
     expect(dialog.getAttribute("aria-labelledby")).toBeTruthy();
     await interact(() => user.click(within(dialog).getByRole("button", { name: /Thursday, October 22, 2026/ })));
     expect(onChange.mock.calls[0]?.[0].toString()).toBe("2026-10-22");
-    expect(within(container).queryByRole("dialog")).toBeNull();
+    expect(within(document.body).queryByRole("dialog")).toBeNull();
     await vi.waitFor(() => expect(document.activeElement).toBe(trigger()));
   });
 
@@ -80,15 +80,15 @@ describe("anchored date pickers", () => {
     await render(h(LabeledDatePicker<CalendarDate>, { label: "Review date", defaultValue: date, onChange }));
     await interact(() => trigger().focus());
     await interact(() => user.keyboard(key));
-    expect(within(container).getByRole("dialog")).toBeTruthy();
+    expect(within(document.body).getByRole("dialog")).toBeTruthy();
     await vi.waitFor(() =>
       expect(document.activeElement).toBe(
-        within(container).getByRole("button", { name: /Thursday, October 15, 2026/ }),
+        within(document.body).getByRole("button", { name: /Thursday, October 15, 2026/ }),
       ),
     );
     await interact(() => user.keyboard("{ArrowRight}{Enter}"));
     expect(onChange.mock.calls[0]?.[0].toString()).toBe("2026-10-16");
-    expect(within(container).queryByRole("dialog")).toBeNull();
+    expect(within(document.body).queryByRole("dialog")).toBeNull();
     await vi.waitFor(() => expect(document.activeElement).toBe(trigger()));
   });
 
@@ -115,9 +115,9 @@ describe("anchored date pickers", () => {
         () => user.click(within(container).getByText("Outside calendar")),
       ]) {
         await interact(() => user.click(trigger()));
-        expect(within(container).getByRole("dialog")).toBeTruthy();
+        expect(within(document.body).getByRole("dialog")).toBeTruthy();
         await interact(dismiss);
-        expect(within(container).queryByRole("dialog")).toBeNull();
+        expect(within(document.body).queryByRole("dialog")).toBeNull();
         await vi.waitFor(() => expect(document.activeElement).toBe(trigger()));
       }
       expect(onChange).not.toHaveBeenCalled();
@@ -140,12 +140,12 @@ describe("anchored date pickers", () => {
     expect(ref.current?.classList.contains("range-closed")).toBe(true);
     await interact(() => user.click(trigger()));
     expect(ref.current?.classList.contains("range-open")).toBe(true);
-    await interact(() => user.click(within(container).getByRole("button", { name: /Tuesday, October 20, 2026/ })));
-    expect(within(container).getByRole("dialog")).toBeTruthy();
-    await interact(() => user.click(within(container).getByRole("button", { name: /Friday, October 23, 2026/ })));
+    await interact(() => user.click(within(document.body).getByRole("button", { name: /Tuesday, October 20, 2026/ })));
+    expect(within(document.body).getByRole("dialog")).toBeTruthy();
+    await interact(() => user.click(within(document.body).getByRole("button", { name: /Friday, October 23, 2026/ })));
     expect(onChange.mock.calls[0]?.[0].start.toString()).toBe("2026-10-20");
     expect(onChange.mock.calls[0]?.[0].end.toString()).toBe("2026-10-23");
-    expect(within(container).queryByRole("dialog")).toBeNull();
+    expect(within(document.body).queryByRole("dialog")).toBeNull();
     await vi.waitFor(() => expect(document.activeElement).toBe(trigger()));
   });
 
@@ -162,18 +162,18 @@ describe("anchored date pickers", () => {
     await interact(() => user.keyboard(key));
     await vi.waitFor(() =>
       expect(document.activeElement).toBe(
-        within(container).getByRole("button", { name: /Thursday, October 15, 2026/ }),
+        within(document.body).getByRole("button", { name: /Thursday, October 15, 2026/ }),
       ),
     );
     await interact(() => user.keyboard("{ArrowRight}{Enter}"));
-    expect(within(container).getByRole("dialog")).toBeTruthy();
+    expect(within(document.body).getByRole("dialog")).toBeTruthy();
     expect(onChange).not.toHaveBeenCalled();
     // RAC advances to the following day after anchoring a range.
     expect(document.activeElement?.getAttribute("aria-label")).toMatch(/Saturday, October 17, 2026/);
     await interact(() => user.keyboard("{ArrowRight}{Enter}"));
     expect(onChange.mock.calls[0]?.[0].start.toString()).toBe("2026-10-16");
     expect(onChange.mock.calls[0]?.[0].end.toString()).toBe("2026-10-18");
-    expect(within(container).queryByRole("dialog")).toBeNull();
+    expect(within(document.body).queryByRole("dialog")).toBeNull();
     await vi.waitFor(() => expect(document.activeElement).toBe(trigger()));
   });
 
@@ -199,10 +199,10 @@ describe("anchored date pickers", () => {
     );
     const triggers = within(container).getAllByRole("button", { name: /Calendar/ });
     await interact(() => user.click(triggers[0]!));
-    await interact(() => user.click(within(container).getByRole("button", { name: /Thursday, October 22, 2026/ })));
+    await interact(() => user.click(within(document.body).getByRole("button", { name: /Thursday, October 22, 2026/ })));
     await interact(() => user.click(triggers[1]!));
-    await interact(() => user.click(within(container).getByRole("button", { name: /Tuesday, October 20, 2026/ })));
-    await interact(() => user.click(within(container).getByRole("button", { name: /Friday, October 23, 2026/ })));
+    await interact(() => user.click(within(document.body).getByRole("button", { name: /Tuesday, October 20, 2026/ })));
+    await interact(() => user.click(within(document.body).getByRole("button", { name: /Friday, October 23, 2026/ })));
     await interact(() => user.click(within(container).getByRole("button", { name: "Save" })));
     expect(onSubmit.mock.results[0]?.value).toEqual({ review: "2026-10-22", start: "2026-10-20", end: "2026-10-23" });
     await interact(() => user.click(within(container).getByRole("button", { name: "Reset" })));
@@ -213,7 +213,10 @@ describe("anchored date pickers", () => {
     });
     await interact(() => user.click(triggers[0]!));
     expect(
-      Object.hasOwn(within(container).getByRole("button", { name: /Thursday, October 15, 2026/ }).dataset, "selected"),
+      Object.hasOwn(
+        within(document.body).getByRole("button", { name: /Thursday, October 15, 2026/ }).dataset,
+        "selected",
+      ),
     ).toBe(true);
   });
 
@@ -310,7 +313,7 @@ describe("anchored date pickers", () => {
     expect((trigger() as HTMLButtonElement).disabled).toBe(true);
     await interact(() => user.click(trigger()));
     await interact(() => user.keyboard("{Enter}"));
-    expect(within(container).queryByRole("dialog")).toBeNull();
+    expect(within(document.body).queryByRole("dialog")).toBeNull();
     expect(onChange).not.toHaveBeenCalled();
     expect([...new FormData(container.querySelector("form")!)]).toEqual([]);
   });
@@ -320,7 +323,7 @@ describe("anchored date pickers", () => {
     const onChange = vi.fn();
     await render(h(LabeledDatePicker<typeof value>, { label: "Meeting", defaultValue: value, onChange }));
     await interact(() => user.click(trigger()));
-    await interact(() => user.click(within(container).getByRole("button", { name: /Friday, October 16, 2026/ })));
+    await interact(() => user.click(within(document.body).getByRole("button", { name: /Friday, October 16, 2026/ })));
     const next = onChange.mock.calls[0]?.[0];
     expect(next.timeZone).toBe("America/New_York");
     expect(next.hour).toBe(9);

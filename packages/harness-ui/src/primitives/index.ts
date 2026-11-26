@@ -105,4 +105,4 @@ export * as Navigation from "./navigation.js";
 export * as Feedback from "./feedback.js";
 export * as Anchored from "./anchored.js";
 
-export { NativeDialog } from "./native-dialog.js";
+export { ModalDialog, type ModalDialogProps } from "./modal-dialog.js";

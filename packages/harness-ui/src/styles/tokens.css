@@ -3,30 +3,32 @@
     color-scheme: light dark;
 
     /* Color planes and inks (OKLCH light-dark pairs) */
-    --canvas: light-dark(oklch(1 0 0), oklch(0.18 0.005 286));
-    --wash: light-dark(oklch(0.967 0.005 286), oklch(0.225 0.005 286));
-    --raised: light-dark(oklch(1 0 0), oklch(0.27 0.005 286));
-    --field: light-dark(oklch(1 0 0), oklch(0.21 0.005 286));
-    --line: light-dark(oklch(0.905 0.005 286), oklch(0.31 0.005 286));
-    --edge: light-dark(oklch(0.62 0.005 286), oklch(0.535 0.005 286));
+    --canvas: light-dark(oklch(0.985 0.003 286), oklch(0.175 0.005 286));
+    --wash: light-dark(oklch(0.96 0.005 286), oklch(0.235 0.005 286));
+    --raised: light-dark(oklch(1 0 0), oklch(0.28 0.005 286));
+    --field: light-dark(oklch(1 0 0), oklch(0.215 0.005 286));
+    --line: light-dark(oklch(0.9 0.005 286), oklch(0.325 0.005 286));
+    --edge: light-dark(oklch(0.585 0.005 286), oklch(0.575 0.005 286));
     --ink: light-dark(oklch(0.21 0.005 286), oklch(0.93 0.004 286));
     --muted: light-dark(oklch(0.44 0.005 286), oklch(0.76 0.005 286));
-    --subtle: light-dark(oklch(0.52 0.005 286), oklch(0.665 0.005 286));
-    --danger: light-dark(oklch(0.53 0.2 27), oklch(0.72 0.16 25));
-    --warning: light-dark(oklch(0.53 0.13 65), oklch(0.8 0.15 80));
-    --success: light-dark(oklch(0.5 0.13 152), oklch(0.76 0.15 152));
-    --working: light-dark(oklch(0.53 0.15 255), oklch(0.74 0.13 250));
+    --subtle: light-dark(oklch(0.505 0.005 286), oklch(0.68 0.005 286));
+    --danger: light-dark(oklch(0.515 0.2 27), oklch(0.72 0.16 25));
+    --warning: light-dark(oklch(0.515 0.13 65), oklch(0.8 0.15 80));
+    --success: light-dark(oklch(0.495 0.13 152), oklch(0.76 0.15 152));
+    --working: light-dark(oklch(0.515 0.15 255), oklch(0.74 0.13 250));
     --accent: light-dark(oklch(0.88 0.2 125), oklch(0.84 0.2 125));
     --accent-ink: light-dark(oklch(0.21 0.005 286), oklch(0.21 0.005 286));
     --selection-marker: light-dark(oklch(0.44 0.005 286), oklch(0.76 0.005 286));
     --focus: light-dark(oklch(0.21 0.005 286), oklch(0.93 0.004 286));
 
-    --added-line: light-dark(oklch(0.965 0.04 152), oklch(0.235 0.035 152));
-    --removed-line: light-dark(oklch(0.975 0.032 25), oklch(0.235 0.035 25));
+    --added-line: light-dark(oklch(0.945 0.04 152), oklch(0.23 0.035 152));
+    --removed-line: light-dark(oklch(0.95 0.032 25), oklch(0.23 0.035 25));
     --hover: color-mix(in oklab, var(--ink) 7%, transparent);
     --selected: color-mix(in oklab, var(--ink) 11%, transparent);
 
     --overlay-shadow: 0 0.75rem 2rem light-dark(rgb(0 0 0 / 0.14), rgb(0 0 0 / 0.45));
+    --scrim: light-dark(rgb(0 0 0 / 0.25), rgb(0 0 0 / 0.55));
+    --scrim-strong: light-dark(rgb(0 0 0 / 0.72), rgb(0 0 0 / 0.82));
 
     /* Semantic color aliases for utility-free block and composition CSS */
     --color-canvas: var(--canvas);
@@ -61,8 +63,8 @@
     --text-sm--line-height: 1.25rem;
     --text-base: 1rem;
     --text-base--line-height: 1.5rem;
-    --text-lg: 1.25rem;
-    --text-lg--line-height: 1.625rem;
+    --text-lg: 1.125rem;
+    --text-lg--line-height: 1.5rem;
     --text-xl: 1.25rem;
     --text-xl--line-height: 1.625rem;
     --text-2xl: 1.75rem;
@@ -77,16 +79,19 @@
     --radius-pill: 9999px;
 
     /* Intrinsic Nlh / Nch rhythm tokens */
-    --space-y-xs: 0.15lh;
-    --space-y-sm: 0.28lh;
+    --space-y-xs: 0.16lh;
+    --space-y-sm: 0.25lh;
     --space-y-md: 0.55lh;
     --space-y-lg: 0.9lh;
     --space-x-xs: 0.6ch;
     --space-x-sm: 1.1ch;
     --space-x-md: 1.75ch;
     --space-x-lg: 2.5ch;
-    --measure-prose: 64ch;
-    --control-min-h: 1.75lh;
+    --measure-prose: 120ch;
+    --table-col-min-head: 12ch;
+    --table-col-min-body: 24ch;
+    --table-col-max: 60ch;
+    --control-min-h: 1.6lh;
 
     /* Leaf transition curve */
     --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
@@ -108,11 +113,17 @@
     --axis-emphasis-bg: transparent;
     --axis-emphasis-border: var(--line);
 
-    --axis-density-scale: 1;
-    --axis-pad-y: var(--space-y-sm);
+    --axis-pad-y: var(--space-y-xs);
     --axis-pad-x: var(--space-x-sm);
     --axis-gap: var(--space-x-xs);
     --axis-control-min-h: var(--control-min-h);
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-scheme="light"]) {
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
   }
 
   :root[data-scheme="light"] {
@@ -121,5 +132,7 @@
 
   :root[data-scheme="dark"] {
     color-scheme: dark;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
 }

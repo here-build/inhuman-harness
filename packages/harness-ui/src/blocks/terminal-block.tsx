@@ -7,6 +7,7 @@ import { TranscriptDisclosurePanel } from "./transcript-disclosure.js";
 import { cn } from "../lib/cn.js";
 import { glyph } from "../primitives/glyph.js";
 import { Disclosure, FieldButton } from "../primitives/navigation.js";
+import { useVoice } from "../voice/index.js";
 
 const CUBE = [0, 95, 135, 175, 215, 255] as const;
 
@@ -42,6 +43,8 @@ export interface TerminalBlockProps {
   readonly outcome?: TerminalOutcome;
   /** Keep inline Python/Node scripts expanded when approval is pending. */
   readonly expanded?: boolean;
+  /** Render the command and full output directly without a collapsible disclosure trigger. */
+  readonly staticReceipt?: boolean;
   /** Optional parser turning raw VT output into styled runs; defaults to plain line splitting. */
   readonly parseOutput?: (text: string) => Iterable<readonly VtRun[]>;
   /** Optional pre-parsed VT lines taking precedence over {@link parseOutput}. */
@@ -61,10 +64,12 @@ export function TerminalBlock({
   exitCode,
   outcome = "ok",
   expanded = false,
+  staticReceipt = false,
   parseOutput,
   lines: explicitLines,
   className,
 }: TerminalBlockProps) {
+  const voice = useVoice();
   const script = detectInlineScript(command);
   const exit = exitCode !== undefined && exitCode !== 0 ? exitCode : undefined;
   const live = outcome === "live";
@@ -77,6 +82,51 @@ export function TerminalBlock({
     if (pinned.current) return;
     setOpen(live || failed || reveal);
   }, [failed, live, reveal]);
+
+  const heading = (
+    <>
+      <div className="shell-identity">
+        {directory === undefined ? null : <p className="shell-cwd">{directory}</p>}
+        {script === null ? (
+          <div className="shell-cmd">
+            <span className="shell-sigil">$</span>
+            {command === "" ? null : <CodeBlock lang="bash" plain text={command} />}
+          </div>
+        ) : (
+          <div className="shell-cmd shell-script-name">
+            <span className="shell-script-label">{script.label}</span>
+          </div>
+        )}
+      </div>
+      {exit === undefined ? null : (
+        <p className="shell-exit">
+          {voice.transcript.shellExitCodePrefix} {exit}
+        </p>
+      )}
+    </>
+  );
+
+  const content = (
+    <>
+      {script === null || script.source === "" ? null : (
+        <div className="shell-script">
+          <CodeBlock lang={script.lang} plain text={script.source} />
+        </div>
+      )}
+      {output === "" && explicitLines === undefined ? null : (
+        <TerminalOutput live={live} lines={explicitLines} parseOutput={parseOutput} text={output} />
+      )}
+    </>
+  );
+
+  if (staticReceipt) {
+    return (
+      <section className={cn("shell-term shell-term-static", className)} data-outcome={failed ? "failed" : outcome}>
+        <div className="shell-header">{heading}</div>
+        <div className="shell-disclosure-panel">{content}</div>
+      </section>
+    );
+  }
 
   return (
     <Disclosure
@@ -92,31 +142,9 @@ export function TerminalBlock({
         <span className="shell-chevron" aria-hidden>
           <IconChevronRight {...glyph} />
         </span>
-        <div className="shell-identity">
-          {directory === undefined ? null : <p className="shell-cwd">{directory}</p>}
-          {script === null ? (
-            <div className="shell-cmd">
-              <span className="shell-sigil">$</span>
-              {command === "" ? null : <CodeBlock lang="bash" plain text={command} />}
-            </div>
-          ) : (
-            <div className="shell-cmd shell-script-name">
-              <span className="text-subtle">{script.label}</span>
-            </div>
-          )}
-        </div>
-        {exit === undefined ? null : <p className="shell-exit">exit code {exit}</p>}
+        {heading}
       </FieldButton>
-      <TranscriptDisclosurePanel className="shell-disclosure-panel">
-        {script === null || script.source === "" ? null : (
-          <div className="shell-script">
-            <CodeBlock lang={script.lang} plain text={script.source} />
-          </div>
-        )}
-        {output === "" && explicitLines === undefined ? null : (
-          <TerminalOutput live={live} lines={explicitLines} parseOutput={parseOutput} text={output} />
-        )}
-      </TranscriptDisclosurePanel>
+      <TranscriptDisclosurePanel className="shell-disclosure-panel">{content}</TranscriptDisclosurePanel>
     </Disclosure>
   );
 }
@@ -137,14 +165,22 @@ function TerminalOutput({
     [explicitLines, parseOutput, text],
   );
   const scroller = useRef<HTMLPreElement>(null);
+  const pinnedToTail = useRef(true);
   useLayoutEffect(() => {
     const node = scroller.current;
-    if (!live || node == null) return;
+    if (!live || !pinnedToTail.current || node == null) return;
     node.scrollTop = node.scrollHeight;
-  }, [live, text]);
+  }, [live, text, lines]);
 
   return (
-    <pre className={live ? "shell-out shell-out-live" : "shell-out"} ref={scroller}>
+    <pre
+      className={live ? "shell-out shell-out-live" : "shell-out"}
+      ref={scroller}
+      onScroll={(event) => {
+        const node = event.currentTarget;
+        pinnedToTail.current = node.scrollHeight - node.clientHeight - node.scrollTop <= 4;
+      }}
+    >
       <code>
         {lines.map((line, index) => (
           <span className="shell-out-line" key={index}>

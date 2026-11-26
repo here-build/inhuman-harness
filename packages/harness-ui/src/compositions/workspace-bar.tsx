@@ -10,9 +10,21 @@ export interface MobileNavToggle {
   readonly open: boolean;
   readonly onToggle: () => void;
   readonly controls?: string;
+  /** Accessible label when the navigation drawer is closed (pressing will open it). */
+  readonly whenClosedAriaLabel?: string;
+  /** Accessible label when the navigation drawer is open (pressing will close it). */
+  readonly whenOpenAriaLabel?: string;
+  /** Visible button text when the navigation drawer is closed. */
+  readonly whenClosedLabel?: string;
+  /** Visible button text when the navigation drawer is open. */
+  readonly whenOpenLabel?: string;
+  /** @deprecated Use `whenClosedAriaLabel`. */
   readonly openAriaLabel?: string;
+  /** @deprecated Use `whenOpenAriaLabel`. */
   readonly closeAriaLabel?: string;
+  /** @deprecated Use `whenOpenLabel`. */
   readonly openText?: string;
+  /** @deprecated Use `whenClosedLabel`. */
   readonly closeText?: string;
 }
 
@@ -37,10 +49,12 @@ export function WorkspaceBar({
 }: WorkspaceBarProps) {
   const voice = useVoice();
   const controlsId = mobileNavToggle?.controls ?? "navigation-rail";
-  const openAria = mobileNavToggle?.openAriaLabel ?? voice.workspace.openSidebarLabel;
-  const closeAria = mobileNavToggle?.closeAriaLabel ?? voice.workspace.closeSidebarLabel;
-  const openLabel = mobileNavToggle?.openText ?? voice.common.close;
-  const closedLabel = mobileNavToggle?.closeText ?? "Browse";
+  const whenClosedAria =
+    mobileNavToggle?.whenClosedAriaLabel ?? mobileNavToggle?.openAriaLabel ?? voice.workspace.openSidebarLabel;
+  const whenOpenAria =
+    mobileNavToggle?.whenOpenAriaLabel ?? mobileNavToggle?.closeAriaLabel ?? voice.workspace.closeSidebarLabel;
+  const whenOpenLabel = mobileNavToggle?.whenOpenLabel ?? mobileNavToggle?.openText ?? voice.common.close;
+  const whenClosedLabel = mobileNavToggle?.whenClosedLabel ?? mobileNavToggle?.closeText ?? voice.workspace.browseLabel;
   return (
     <SurfaceScope
       as="div"
@@ -52,13 +66,13 @@ export function WorkspaceBar({
       {mobileNavToggle == null ? null : (
         <Button
           variant="ghost"
-          className="min-[64rem]:hidden"
-          aria-label={mobileNavToggle.open ? closeAria : openAria}
+          className="workspace-nav-toggle"
+          aria-label={mobileNavToggle.open ? whenOpenAria : whenClosedAria}
           aria-controls={controlsId}
           aria-expanded={mobileNavToggle.open}
           onClick={mobileNavToggle.onToggle}
         >
-          {mobileNavToggle.open ? openLabel : closedLabel}
+          {mobileNavToggle.open ? whenOpenLabel : whenClosedLabel}
         </Button>
       )}
       {children}

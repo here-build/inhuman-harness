@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext } from "react";
 import type { Region } from "@here.build/arrival-provenance";
 import { isWorkflowLeafMeta, type WorkflowLeafMeta } from "@inhuman.tools/harness-model/session";
-import { Button, Disclosure, DisclosurePanel, FieldButton, glyph } from "@inhuman.tools/harness-ui";
+import { Button, Disclosure, DisclosurePanel, FieldButton, glyph, useVoice } from "@inhuman.tools/harness-ui";
 import { IconChevronRight } from "@tabler/icons-react";
 
 import type { WorkflowCell } from "./cell.js";
@@ -16,13 +16,17 @@ import { toolLabel } from "../tool-label.js";
 /** Each card hands its element up by id, so the graph can measure what ELK has to place. */
 export const MeasureCtx = createContext<(id: number, el: HTMLElement | null) => void>(() => {});
 
-const STATE_WORDS: Readonly<Record<AgentState, string>> = {
-  live: "running",
-  ok: "done",
-  failed: "failed",
-  cancelled: "cancelled",
-  asking: "awaiting approval",
-};
+function workflowStateWords(
+  transcript: ReturnType<typeof useVoice>["transcript"],
+): Readonly<Record<AgentState, string>> {
+  return {
+    live: transcript.workflowStatusRunning,
+    ok: transcript.workflowStatusDone,
+    failed: transcript.workflowStatusFailed,
+    cancelled: transcript.workflowStatusCancelled,
+    asking: transcript.workflowStatusAsking,
+  };
+}
 
 /** The cell is the live truth; the leaf is what the trace settled to. */
 export function leafState(leaf: Leaf | Extract<Region, { kind: "output" }>, cell?: WorkflowCell): AgentState {
@@ -35,12 +39,12 @@ function ValueView({ value, code }: { readonly value: unknown; readonly code?: b
   if (!isStructured(value))
     return <p className={code === true ? "wf-preview mono" : "wf-value"}>{valueSummary(value)}</p>;
   return (
-    <Disclosure className="wf-json border-0 p-0">
-      <FieldButton slot="trigger" className="wf-json-trigger border-0 p-0 font-normal">
+    <Disclosure className="wf-json">
+      <FieldButton slot="trigger" className="wf-json-trigger">
         <IconChevronRight {...glyph} aria-hidden className="wf-chevron" />
         <span className="wf-summary">{valueSummary(value)}</span>
       </FieldButton>
-      <DisclosurePanel className="p-0">
+      <DisclosurePanel className="wf-json-panel">
         <pre className="wf-json-body">{valueJson(value)}</pre>
       </DisclosurePanel>
     </Disclosure>
@@ -61,6 +65,8 @@ type CardProps = {
 
 /** An agent or bot is an actor: who, what it was told, how it is going, what it said. A tool is an instrument. */
 export function LeafCard({ leaf, id = leaf.id, cell, onPick }: CardProps) {
+  const voice = useVoice();
+  const stateWords = workflowStateWords(voice.transcript);
   const register = useContext(MeasureCtx);
   const ref = useCallback((el: HTMLElement | null) => register(id, el), [register, id]);
   const meta = metaOf(leaf);
@@ -77,7 +83,7 @@ export function LeafCard({ leaf, id = leaf.id, cell, onPick }: CardProps) {
       data-card={id}
       data-kind={actor ? "actor" : "tool"}
       data-state={state}
-      aria-label={`${meta.verb} ${meta.name}, ${STATE_WORDS[state]}`}
+      aria-label={`${meta.verb} ${meta.name}, ${stateWords[state]}`}
     >
       <header className="wf-head">
         {onPick === undefined || !actor ? (
@@ -126,7 +132,9 @@ export function LeafCard({ leaf, id = leaf.id, cell, onPick }: CardProps) {
         <div className="wf-result" data-anchor="result">
           {state === "failed" ? (
             <p className="wf-error">
-              {valueSummary(typeof cell?.value === "string" ? cell.value : (leaf.error ?? "failed"))}
+              {valueSummary(
+                typeof cell?.value === "string" ? cell.value : (leaf.error ?? voice.transcript.outcomeFailedLabel),
+              )}
             </p>
           ) : state === "cancelled" || value === undefined ? null : (
             <ValueView value={value} code={!actor} />
@@ -139,6 +147,7 @@ export function LeafCard({ leaf, id = leaf.id, cell, onPick }: CardProps) {
 
 /** The program's last value: the one card everything flows into. */
 export function OutputCard({ region }: { readonly region: Extract<Region, { kind: "output" }> }) {
+  const voice = useVoice();
   const register = useContext(MeasureCtx);
   const ref = useCallback((el: HTMLElement | null) => register(region.id, el), [register, region.id]);
   const state = leafState(region);
@@ -149,15 +158,19 @@ export function OutputCard({ region }: { readonly region: Extract<Region, { kind
       data-card={region.id}
       data-kind="output"
       data-state={state}
-      aria-label="result"
+      aria-label={voice.transcript.workflowResultLabel}
     >
       <header className="wf-head">
-        <span className="label wf-verb">result</span>
+        <span className="label wf-verb">{voice.transcript.workflowResultLabel}</span>
         {state === "live" ? <Outcome outcome="live" /> : null}
       </header>
       {state === "live" ? null : (
         <div className="wf-result" data-anchor="result" data-field="" data-role="in">
-          {state === "failed" ? <p className="wf-value">failed</p> : <ValueView value={region.value} />}
+          {state === "failed" ? (
+            <p className="wf-value">{voice.transcript.outcomeFailedLabel}</p>
+          ) : (
+            <ValueView value={region.value} />
+          )}
         </div>
       )}
     </article>

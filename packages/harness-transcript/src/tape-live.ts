@@ -1,8 +1,10 @@
 import type { SessionTurn } from "@inhuman.tools/harness-model";
 import { comparer, computed, type IComputedValue } from "mobx";
 
-import { type AgentMark, groupBeats, type ProgressMark, type TapeBeat } from "./tape-beats.js";
-import { projectUserTurn } from "./tape-read.js";
+import { groupBeats, type ProgressMark, type TapeBeat } from "./tape-beats.js";
+import { type AgentCell, projectUserTurn } from "./tape-read.js";
+
+export type BeatBodyShape = "reads" | "empty" | "other";
 
 export type BeatOutline = {
   readonly id: string;
@@ -10,9 +12,25 @@ export type BeatOutline = {
   readonly model: string;
   readonly connection: string;
   readonly hasThoughts: boolean;
-  readonly agents: readonly AgentMark[];
+  /** The round answers a user ask: a new question breaks any open reasoning run. */
+  readonly ask: boolean;
+  readonly bodyShape: BeatBodyShape;
+  /** The full cells: the flight deck draws live agents from the outline itself. */
+  readonly agents: readonly (AgentCell & { readonly live: boolean })[];
   readonly settles: readonly string[];
 };
+
+export function beatBodyShape(
+  cells: readonly { readonly kind: string; readonly id?: string }[],
+  decked?: ReadonlySet<string>,
+): BeatBodyShape {
+  const visible =
+    decked == null || decked.size === 0
+      ? cells
+      : cells.filter((cell) => cell.kind !== "agent" || (cell.id != null && !decked.has(cell.id)));
+  if (visible.length === 0) return "empty";
+  return visible.every((cell) => cell.kind === "reads") ? "reads" : "other";
+}
 
 type TurnLive = {
   readonly path: string;
@@ -37,11 +55,9 @@ function turnLive(turn: SessionTurn, projectPath: string): TurnLive {
         model: beat.model,
         connection: beat.connection,
         hasThoughts: beat.thoughts.length > 0,
-        agents: beat.agents.map((agent) => ({
-          id: agent.id,
-          background: agent.background,
-          live: agent.outcome === "live",
-        })),
+        ask: beat.cells.some((cell) => cell.kind === "user"),
+        bodyShape: beatBodyShape(beat.cells),
+        agents: beat.agents.map((agent) => ({ ...agent, live: agent.outcome === "live" })),
         settles: beat.settles,
       })),
     { equals: comparer.structural, name: "turnOutline" },

@@ -9,7 +9,7 @@ import {
   type Ref,
   type RefObject,
 } from "react";
-import { IconCornerDownLeft, IconPlayerPlayFilled, IconPlayerStopFilled } from "@tabler/icons-react";
+import { IconCornerDownLeft, IconPhotoPlus, IconPlayerPlayFilled, IconPlayerStopFilled } from "@tabler/icons-react";
 
 import { PictureChipsBlock, PictureDropSurface, type DraftPicture } from "./attachments.js";
 import { SkillSlashMenuBlock, type SkillSlashMenuModel } from "./skill-slash-menu.js";
@@ -18,8 +18,7 @@ import { fieldGlyph, glyph } from "../primitives/glyph.js";
 import { Textarea } from "../primitives/input.js";
 import { useVoice } from "../voice/index.js";
 
-const fieldActionClass =
-  "absolute right-2 bottom-2 inline-flex size-8 min-h-0 p-0 items-center justify-center rounded-sm text-ink hover:bg-hover disabled:opacity-40 pointer-coarse:right-1 pointer-coarse:bottom-1 pointer-coarse:size-12";
+const fieldActionClass = "composer-field-action";
 
 /** Approval cover card presentation model rendered over the inactive draft field. */
 export interface ApprovalCoverView {
@@ -123,6 +122,7 @@ export function ComposerBlock({
 }: ComposerBlockProps) {
   const voice = useVoice();
   const formRef = useRef<HTMLFormElement>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const draftId = useId();
   const noticeId = useId();
   const covered = cover != null;
@@ -151,7 +151,18 @@ export function ComposerBlock({
         pictures={pictures}
         onRemove={onRemovePicture}
         onPick={onPickPictures}
+        inputRef={fileInputRef}
       />
+      <Button
+        variant="ghost"
+        type="button"
+        aria-label={voice.composer.attachImageLabel}
+        className="composer-attach"
+        disabled={picturesDisabled || draftDisabled}
+        onClick={() => fileInputRef.current?.click()}
+      >
+        <IconPhotoPlus {...fieldGlyph} aria-hidden />
+      </Button>
       <SkillSlashMenuBlock menu={slashMenu} />
       <Textarea
         {...slashFieldProps}
@@ -159,7 +170,7 @@ export function ComposerBlock({
         id={draftId}
         aria-label={draftLabel ?? voice.composer.promptLabel}
         aria-describedby={noticeId}
-        className="composer-draft rounded-none border-0 bg-transparent px-4 py-3 pr-12 text-base pointer-coarse:py-4 pointer-coarse:pr-14"
+        className="composer-draft"
         disabled={draftDisabled}
         placeholder={draftPlaceholder ?? voice.composer.promptPlaceholder}
         rows={1}
@@ -168,6 +179,18 @@ export function ComposerBlock({
         onKeyDown={onDraftKeyDown}
         onPaste={onDraftPaste}
       />
+      {/* The settings for this message live in the field: the permission mode on
+          the left text rail, model and effort ending on the right one. */}
+      {lane == null && footer == null ? null : (
+        <div className="composer-tools">
+          {footer == null ? null : <div className="composer-mode">{footer}</div>}
+          {lane == null ? null : (
+            <div className="composer-lane">
+              <div className="composer-picks">{lane}</div>
+            </div>
+          )}
+        </div>
+      )}
       {showSend ? (
         <Button
           variant="ghost"
@@ -209,17 +232,22 @@ export function ComposerBlock({
   return (
     <form
       ref={formRef}
-      className="composer sticky bottom-0 z-10"
+      className="composer"
       hidden={hidden}
       onSubmit={(event) => {
         event.preventDefault();
       }}
     >
       <div className="composer-column">
-        {topNotices}
+        {/* Now: agents still out (the transcript portals its deck into the first
+            child) and the session's status. Empty, it takes no room. */}
+        <div className="composer-now">
+          <div className="composer-agents" />
+          {topNotices}
+        </div>
         <output
           id={noticeId}
-          className={notice === "" ? "block text-sm text-muted" : "mb-2 block text-sm text-muted"}
+          className={notice === "" ? "composer-notice" : "composer-notice composer-notice-active"}
           role="status"
         >
           {notice}
@@ -241,12 +269,6 @@ export function ComposerBlock({
           draftSurface
         )}
       </div>
-      {lane == null ? null : (
-        <div className="composer-lane">
-          <div className="composer-picks">{lane}</div>
-        </div>
-      )}
-      {footer}
     </form>
   );
 }
@@ -267,26 +289,19 @@ function ApprovalCoverCard({ cover }: { readonly cover: ApprovalCoverView }) {
   const decisionHelpId = useId();
 
   return (
-    <section className="mb-3 rounded-md border border-edge bg-raised p-3" aria-labelledby={headingId}>
-      <div className="mb-3 min-w-0">
-        <h3
-          ref={cover.headingRef}
-          id={headingId}
-          tabIndex={-1}
-          className="composer-ask font-heading text-base font-strong break-words text-balance"
-        >
+    <section className="composer-cover" aria-labelledby={headingId}>
+      <div className="composer-cover-head">
+        <h3 ref={cover.headingRef} id={headingId} tabIndex={-1} className="composer-ask">
           {cover.heading}
         </h3>
-        {!cover.isAck || cover.kicker == null ? null : (
-          <p className="ack-kicker text-sm font-strong text-warning">{cover.kicker}</p>
-        )}
-        {cover.summary == null ? null : <p className="mono mt-1 text-sm break-words text-muted">{cover.summary}</p>}
+        {!cover.isAck || cover.kicker == null ? null : <p className="ack-kicker">{cover.kicker}</p>}
+        {cover.summary == null ? null : <p className="mono composer-cover-summary">{cover.summary}</p>}
       </div>
-      {!cover.isAck || cover.lede == null ? null : <p className="mb-3 text-sm text-muted">{cover.lede}</p>}
+      {!cover.isAck || cover.lede == null ? null : <p className="composer-cover-lede">{cover.lede}</p>}
       {cover.proposedOperation}
       {cover.ackBlock}
-      <label htmlFor={commentId} className="mb-1 block text-sm text-ink">
-        Approval comment <span className="text-muted">(optional)</span>
+      <label htmlFor={commentId} className="composer-comment-label">
+        Approval comment <span className="composer-comment-optional">(optional)</span>
       </label>
       <Textarea
         key={cover.leafId}
@@ -299,8 +314,8 @@ function ApprovalCoverCard({ cover }: { readonly cover: ApprovalCoverView }) {
         value={cover.comment}
         onChange={(event) => cover.onCommentChange(event.target.value)}
       />
-      <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
-        <p id={decisionHelpId} className="text-sm text-muted" aria-live="polite">
+      <div className="composer-cover-actions">
+        <p id={decisionHelpId} className="composer-decision-help" aria-live="polite">
           {cover.submitting
             ? "Sending decision…"
             : cover.armed
@@ -309,7 +324,7 @@ function ApprovalCoverCard({ cover }: { readonly cover: ApprovalCoverView }) {
           {cover.submitting || cover.riskPhrase == null || cover.riskPhrase === "" ? null : ` ${cover.riskPhrase}`}
           {cover.armed && !cover.submitting ? <ShortcutKeys yes={cover.copyYes} no={cover.copyNo} /> : null}
         </p>
-        <div className="flex gap-2">
+        <div className="composer-decision-buttons">
           <Button variant="secondary" disabled={cover.disabled} onClick={cover.onDeny}>
             {cover.copyNo}
           </Button>
@@ -320,7 +335,7 @@ function ApprovalCoverCard({ cover }: { readonly cover: ApprovalCoverView }) {
       </div>
       {cover.alwaysAutoLabels == null || cover.alwaysAutoLabels.length === 0 || cover.onAlwaysAuto == null ? null : (
         <div className="always-auto" role="group" aria-label="Always auto">
-          <span className="text-muted">
+          <span className="always-auto-label">
             Allow, then let auto decide every “{cover.alwaysAutoLabels.join(", ")}” call:
           </span>
           <Button variant="secondary" disabled={cover.disabled} onClick={() => cover.onAlwaysAuto?.("session")}>

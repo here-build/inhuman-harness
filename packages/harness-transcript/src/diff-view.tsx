@@ -1,5 +1,11 @@
 import { useEffect, useMemo, useRef } from "react";
-import { type ColorScheme, type DiffHighlightResult, useScheme, useSyntaxHighlighter } from "@inhuman.tools/harness-ui";
+import {
+  type ColorScheme,
+  type DiffHighlightResult,
+  useScheme,
+  useSyntaxHighlighter,
+  useVoice,
+} from "@inhuman.tools/harness-ui";
 import { FileDiff, type FileDiffMetadata, type ThemedDiffResult } from "@pierre/diffs";
 
 import { projectDiff, type DiffInput } from "./diff-model.js";
@@ -10,7 +16,7 @@ const THEME = { light: "github-light-high-contrast", dark: "github-dark-default"
 // Pierre mixes a changed line's color into the background again; at 0% the page's line tokens paint as they are.
 // Context lines keep the mix, which lands them on the canvas.
 const DIFF_CSS = `
-  :host { --diffs-font-family: var(--font-mono, 'Monaspace Krypton', monospace); --diffs-font-size: 14px; --diffs-line-height: 20px; }
+  :host { --diffs-font-family: var(--font-mono, 'Monaspace Krypton', monospace); --diffs-font-size: var(--text-sm, 0.875rem); --diffs-line-height: var(--text-sm--line-height, 1.25rem); }
   * { --diffs-bg: var(--canvas) !important; --diffs-light-bg: var(--canvas) !important; --diffs-dark-bg: var(--canvas) !important; }
   [data-line-type^=change-] { --mix-light: 0% !important; --mix-dark: 0% !important; }
   /* Keep Pierre's shared row sizing, but hang the intrinsic-width gutter off
@@ -33,17 +39,66 @@ const DIFF_CSS = `
 /** Color variables only. Weight, style, and background would change the line box. */
 const TOKEN_COLOR = ["--diffs-token-light", "--diffs-token-dark"] as const;
 
-/** The next diff's highlight turn waits until this one has finished. Layout does not. */
-let highlightTurn: Promise<void> = Promise.resolve();
+const MAX_CONCURRENT_HIGHLIGHTS = 2;
+const VIEWPORT_PRIORITY_MARGIN_PX = 300;
 
-function takeHighlightTurn(): { readonly ready: Promise<void>; release(): void } {
-  let release = (): void => {};
-  const ticket = new Promise<void>((resolve) => {
-    release = () => resolve();
-  });
-  const ready = highlightTurn;
-  highlightTurn = highlightTurn.then(() => ticket);
-  return { ready, release };
+type HighlightJob = {
+  readonly node: HTMLElement;
+  readonly run: () => Promise<void>;
+  cancelled: boolean;
+};
+
+const pendingHighlights: HighlightJob[] = [];
+let activeHighlights = 0;
+
+function isNearViewport(node: HTMLElement): boolean {
+  if (!node.isConnected) return false;
+  const rect = node.getBoundingClientRect();
+  return (
+    rect.height > 0 &&
+    rect.bottom >= -VIEWPORT_PRIORITY_MARGIN_PX &&
+    rect.top <= window.innerHeight + VIEWPORT_PRIORITY_MARGIN_PX
+  );
+}
+
+function pickNextHighlight(): HighlightJob | undefined {
+  while (pendingHighlights.length > 0) {
+    let pickedIndex = pendingHighlights.length - 1;
+    for (let i = pendingHighlights.length - 1; i >= 0; i -= 1) {
+      const candidate = pendingHighlights.at(i);
+      if (candidate == null || candidate.cancelled) continue;
+      if (isNearViewport(candidate.node)) {
+        pickedIndex = i;
+        break;
+      }
+    }
+    const job = pendingHighlights.splice(pickedIndex, 1).at(0);
+    if (job != null && !job.cancelled) return job;
+  }
+  return undefined;
+}
+
+function pumpHighlights(): void {
+  while (activeHighlights < MAX_CONCURRENT_HIGHLIGHTS && pendingHighlights.length > 0) {
+    const job = pickNextHighlight();
+    if (job == null) break;
+    activeHighlights += 1;
+    void job.run().finally(() => {
+      activeHighlights -= 1;
+      pumpHighlights();
+    });
+  }
+}
+
+function enqueueHighlight(node: HTMLElement, run: () => Promise<void>): () => void {
+  const job: HighlightJob = { node, run, cancelled: false };
+  pendingHighlights.push(job);
+  pumpHighlights();
+  return () => {
+    job.cancelled = true;
+    const index = pendingHighlights.indexOf(job);
+    if (index !== -1) pendingHighlights.splice(index, 1);
+  };
 }
 
 type HastNode = {
@@ -204,6 +259,7 @@ function mountDiff(
 }
 
 export function DiffView({ oldText, newText, path, lineStart }: DiffInput) {
+  const voice = useVoice();
   const scheme = useScheme();
   const highlighter = useSyntaxHighlighter();
   const host = useRef<HTMLDivElement>(null);
@@ -228,37 +284,31 @@ export function DiffView({ oldText, newText, path, lineStart }: DiffInput) {
       laidOut = true;
       apply();
     });
-    const turn = takeHighlightTurn();
-    const release = turn.release;
-    const runHighlight = async (): Promise<void> => {
-      await turn.ready;
-      try {
-        if (!node.isConnected) return;
-        const result = (await highlighter.highlightDiff?.(oldText, newText, path)) ?? null;
-        if (result != null) {
-          pending = result;
-          apply();
-        }
-      } finally {
-        release();
+    const cancelHighlight = enqueueHighlight(node, async () => {
+      if (cancelled || !node.isConnected) return;
+      const result = (await highlighter.highlightDiff?.(oldText, newText, path)) ?? null;
+      if (result != null) {
+        pending = result;
+        apply();
       }
-    };
-    void runHighlight();
+    });
     return () => {
       cancelled = true;
-      release();
+      cancelHighlight();
       renderer.cleanUp();
       container.remove();
     };
   }, [highlighter, lineStart, model, newText, oldText, path, scheme]);
 
   return (
-    <div className="diff" aria-label={path === "" ? "Diff" : path}>
+    <div className="diff" aria-label={path === "" ? voice.transcript.diffLabel : path}>
       {path === "" ? null : <p className="diff-path mono">{path}</p>}
       {model.status === "diff" ? (
         <div ref={host} />
       ) : (
-        <p className="diff-note">{model.status === "empty" ? "Empty file" : "No changes"}</p>
+        <p className="diff-note">
+          {model.status === "empty" ? voice.transcript.diffEmptyFile : voice.transcript.diffNoChanges}
+        </p>
       )}
     </div>
   );

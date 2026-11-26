@@ -24,7 +24,7 @@ export function InspectorDrawer({
   title,
   titleTooltip,
   ariaLabel,
-  closeAriaLabel = "Close inspector",
+  closeAriaLabel,
   closeLabel,
   busy,
   surface = "paper",
@@ -52,7 +52,11 @@ export function InspectorDrawer({
               </h2>
             )}
             {onClose == null ? null : (
-              <Button variant="ghost" aria-label={closeAriaLabel} onClick={onClose}>
+              <Button
+                variant="ghost"
+                aria-label={closeAriaLabel ?? voice.workspace.closeInspectorLabel}
+                onClick={onClose}
+              >
                 {closeLabel ?? voice.common.close}
               </Button>
             )}

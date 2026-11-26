@@ -1,4 +1,5 @@
 export {
+  autoUpdate,
   computeFloatingPosition,
   normalizePlacement,
   useFloatingPosition,
@@ -16,3 +17,4 @@ export {
   type LaneSlotOutput,
   type UseLaneLayoutOptions,
 } from "./lanes.js";
+export { supportsOverflowAnchor, useTailAnchor } from "./tail-anchor.js";

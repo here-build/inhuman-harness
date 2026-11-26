@@ -60,8 +60,7 @@ export {
   type WaterfallLayoutOptions,
 } from "react-aria-components";
 
-const focusClassName =
-  "outline-none data-[focus-visible]:outline-solid data-[focus-visible]:outline-2 data-[focus-visible]:outline-offset-[-2px] data-[focus-visible]:outline-[var(--focus)]";
+const focusClassName = "gp-focus-inset";
 
 // React 19 ref props retain RAC's generic value/collection inference without
 // narrowing it to object through forwardRef.
@@ -70,12 +69,7 @@ export function TokenField<T extends TokenFieldValue = TokenFieldValue>({
   ...props
 }: TokenFieldProps<T> & RefAttributes<HTMLDivElement>) {
   return (
-    <AriaTokenField
-      {...props}
-      className={composeRenderProps(className, (value) =>
-        cn("gp-token-field flex flex-col gap-1 text-sm text-ink data-[disabled]:opacity-50", value),
-      )}
-    />
+    <AriaTokenField {...props} className={composeRenderProps(className, (value) => cn("gp-token-field", value))} />
   );
 }
 
@@ -86,39 +80,20 @@ export function TokenInput<T extends TokenFieldValue = TokenFieldValue>({
   return (
     <AriaTokenInput
       {...props}
-      className={composeRenderProps(className, (value) =>
-        cn(
-          "gp-token-input min-h-10 whitespace-pre-wrap break-words rounded-[var(--radius-sm)] border border-edge bg-canvas px-3 py-2 text-sm text-ink data-[hovered]:border-muted data-[disabled]:cursor-not-allowed data-[readonly]:text-muted",
-          focusClassName,
-          value,
-        ),
-      )}
+      className={composeRenderProps(className, (value) => cn("gp-token-input", focusClassName, value))}
     />
   );
 }
 
 export const Token = forwardRef<HTMLSpanElement, TokenProps>(function TokenControl({ className, ...props }, ref) {
-  return (
-    <AriaToken
-      {...props}
-      ref={ref}
-      className={composeRenderProps(className, (value) =>
-        cn(
-          "gp-token inline rounded-[var(--radius-xs)] border border-edge border-b-2 bg-canvas px-1 py-0.5 text-sm text-ink data-[selected]:border-b-[var(--selection-marker)] data-[selected]:bg-hover data-[disabled]:opacity-50",
-          value,
-        ),
-      )}
-    />
-  );
+  return <AriaToken {...props} ref={ref} className={composeRenderProps(className, (value) => cn("gp-token", value))} />;
 });
 
 export function NavigationTree<T>({ className, ...props }: NavigationTreeProps<T> & RefAttributes<HTMLDivElement>) {
   return (
     <AriaNavigationTree
       {...props}
-      className={composeRenderProps(className, (value) =>
-        cn("gp-navigation-tree flex flex-col gap-1 text-sm text-ink", focusClassName, value),
-      )}
+      className={composeRenderProps(className, (value) => cn("gp-navigation-tree", focusClassName, value))}
     />
   );
 }
@@ -130,13 +105,7 @@ export function NavigationTreeItem<T extends object>({
   return (
     <AriaNavigationTreeItem
       {...props}
-      className={composeRenderProps(className, (value) =>
-        cn(
-          "gp-navigation-tree-item group rounded-[var(--radius-xs)] border-s-2 border-transparent text-sm text-ink data-[hovered]:bg-hover data-[current]:border-s-[var(--selection-marker)] data-[current]:bg-hover data-[disabled]:opacity-50",
-          focusClassName,
-          value,
-        ),
-      )}
+      className={composeRenderProps(className, (value) => cn("gp-navigation-tree-item", focusClassName, value))}
     />
   );
 }
@@ -147,7 +116,7 @@ export function NavigationTreeItemContent({ children }: NavigationTreeItemConten
   return (
     <AriaNavigationTreeItemContent>
       {(state) => (
-        <div className="gp-navigation-tree-item-content flex min-h-10 items-center gap-2 py-1 pe-3 ps-[calc((var(--tree-item-level)-1)*1rem+0.5rem)]">
+        <div className="gp-navigation-tree-item-content">
           {typeof children === "function" ? children(state) : children}
         </div>
       )}
@@ -156,18 +125,11 @@ export function NavigationTreeItemContent({ children }: NavigationTreeItemConten
 }
 
 export function NavigationTreeSection<T extends object>({ className, ...props }: NavigationTreeSectionProps<T>) {
-  return (
-    <AriaNavigationTreeSection {...props} className={cn("gp-navigation-tree-section flex flex-col gap-1", className)} />
-  );
+  return <AriaNavigationTreeSection {...props} className={cn("gp-navigation-tree-section", className)} />;
 }
 
 export function NavigationTreeHeader({ className, ...props }: NavigationTreeHeaderProps) {
-  return (
-    <AriaNavigationTreeHeader
-      {...props}
-      className={cn("gp-navigation-tree-header px-3 py-2 text-xs text-muted", className)}
-    />
-  );
+  return <AriaNavigationTreeHeader {...props} className={cn("gp-navigation-tree-header", className)} />;
 }
 
 // SharedElementTransition, PreviewTrigger, and Sheet are intentionally not

@@ -19,9 +19,7 @@ export const Tabs = forwardRef<HTMLDivElement, TabsProps>(function TabsControl({
       {...props}
       ref={ref}
       data-ui="tabs"
-      className={composeRenderProps(className, (value) =>
-        cn("flex flex-col gap-3 data-[orientation=vertical]:flex-row", value),
-      )}
+      className={composeRenderProps(className, (value) => cn("gp-tabs", value))}
     />
   );
 });
@@ -35,12 +33,7 @@ export const TabList = forwardRef<HTMLDivElement, TabListProps<object>>(function
       {...props}
       ref={ref}
       data-ui="tab-list"
-      className={composeRenderProps(className, (value) =>
-        cn(
-          "flex gap-1 border-b border-edge data-[orientation=vertical]:flex-col data-[orientation=vertical]:border-r data-[orientation=vertical]:border-b-0",
-          value,
-        ),
-      )}
+      className={composeRenderProps(className, (value) => cn(value))}
     />
   );
 });
@@ -51,12 +44,7 @@ export const Tab = forwardRef<HTMLDivElement, TabProps>(function TabControl({ cl
       {...props}
       ref={ref}
       data-ui="tab"
-      className={composeRenderProps(className, (value) =>
-        cn(
-          "label touch-target cursor-pointer rounded-[var(--radius-sm)] px-3 py-2 text-muted outline-none data-[selected]:bg-[var(--selected)] data-[selected]:font-semibold data-[selected]:text-ink data-[hovered]:bg-hover data-[focus-visible]:outline-solid data-[focus-visible]:outline-2 data-[focus-visible]:outline-offset-[-2px] data-[focus-visible]:outline-[var(--focus)] data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50",
-          value,
-        ),
-      )}
+      className={composeRenderProps(className, (value) => cn("label touch-target gp-tab", value))}
     />
   );
 });
@@ -70,12 +58,7 @@ export const TabPanel = forwardRef<HTMLDivElement, TabPanelProps>(function TabPa
       {...props}
       ref={ref}
       data-ui="tab-panel"
-      className={composeRenderProps(className, (value) =>
-        cn(
-          "text-sm outline-none data-[focus-visible]:outline-solid data-[focus-visible]:outline-2 data-[focus-visible]:outline-offset-2 data-[focus-visible]:outline-[var(--focus)]",
-          value,
-        ),
-      )}
+      className={composeRenderProps(className, (value) => cn("gp-tab-panel", value))}
     />
   );
 });

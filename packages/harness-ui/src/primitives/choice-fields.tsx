@@ -14,7 +14,7 @@ import { cn } from "../lib/cn.js";
 
 // RAC 1.22 separates field semantics (description/validation) from its clickable
 // label. Keep these composable alongside the existing convenience controls.
-const fieldClassName = "flex flex-col items-start gap-1 text-sm data-[disabled]:opacity-50";
+const fieldClassName = "gp-choice-field";
 
 export const CheckboxField = forwardRef<HTMLDivElement, ComponentProps<typeof AriaCheckboxField>>(
   function CheckboxFieldControl({ className, ...props }, ref) {
@@ -84,8 +84,8 @@ export const RadioButton = forwardRef<HTMLLabelElement, ComponentProps<typeof Ar
       >
         {composeRenderProps(children, (content) => (
           <>
-            <span aria-hidden="true" className={cn(choiceIndicatorClassName, "rounded-full")}>
-              <span className="size-2 rounded-full bg-current opacity-0 group-data-[selected]:opacity-100" />
+            <span aria-hidden="true" className={cn(choiceIndicatorClassName, "gp-choice-indicator-round")}>
+              <span className="gp-choice-dot gp-choice-dot-round" />
             </span>
             <span>{content}</span>
           </>
@@ -105,11 +105,8 @@ export const SwitchButton = forwardRef<HTMLLabelElement, ComponentProps<typeof A
       >
         {composeRenderProps(children, (content) => (
           <>
-            <span
-              aria-hidden="true"
-              className="inline-flex h-5 w-9 shrink-0 items-center rounded-[var(--radius-sm)] border border-edge bg-field p-px group-data-[selected]:border-[var(--accent)] group-data-[selected]:bg-[var(--accent)] group-data-[focus-visible]:outline-2 group-data-[focus-visible]:outline-offset-2 group-data-[focus-visible]:outline-[var(--focus)]"
-            >
-              <span className="h-3.5 w-3.5 rounded-[var(--radius-xs)] bg-muted group-data-[selected]:translate-x-4 group-data-[selected]:bg-[var(--accent-ink)]" />
+            <span aria-hidden="true" className="gp-switch-track gp-switch-track-field">
+              <span className="gp-switch-thumb gp-switch-thumb-field" />
             </span>
             <span>{content}</span>
           </>

@@ -77,15 +77,15 @@ export function StoredPermissionList<Row extends StoredPermissionRowView>({
   readonly onRevoke: (row: Row) => void;
 }) {
   return (
-    <section className="flex flex-col gap-2" aria-label={title}>
-      <h3 className="text-xl leading-[26px]">{title}</h3>
-      {rows.length === 0 ? <p className="text-sm text-subtle">{empty}</p> : null}
+    <section className="permissions-section" aria-label={title}>
+      <h3 className="permissions-heading">{title}</h3>
+      {rows.length === 0 ? <p className="permissions-subtle">{empty}</p> : null}
       {rows.map((row) => (
         <article key={row.id} className="settings-row">
           <div className="settings-row-main">
             <div className="settings-grow">
-              <p className="text-sm font-strong break-words">{row.label}</p>
-              <p className="text-sm text-muted">
+              <p className="permissions-grant-title">{row.label}</p>
+              <p className="permissions-grant-meta">
                 {row.scope} · created {row.created} · {row.expires} · {row.source}
               </p>
             </div>
@@ -99,7 +99,7 @@ export function StoredPermissionList<Row extends StoredPermissionRowView>({
                 Revoke
               </Button>
             ) : (
-              <span className="text-sm text-subtle">in settings</span>
+              <span className="permissions-subtle">in settings</span>
             )}
           </div>
         </article>
@@ -128,12 +128,12 @@ export function PermissionsBodyBlock<Row extends StoredPermissionRowView>({
   return (
     <>
       {view.warnings.map((warning) => (
-        <p key={warning} className="text-sm text-warning" role="status">
+        <p key={warning} className="permissions-warning" role="status">
           {warning}
         </p>
       ))}
       <section aria-label="Mode and classes">
-        <h3 className="text-xl leading-[26px]">
+        <h3 className="permissions-heading">
           Mode: <span className="permissions-mode">{view.mode}</span>
         </h3>
         <table className="permissions-table">
@@ -168,13 +168,13 @@ export function PermissionsBodyBlock<Row extends StoredPermissionRowView>({
         busy={busy}
         onRevoke={onRevoke}
       />
-      <section className="flex flex-col gap-2" aria-label="Flags in force">
-        <h3 className="text-xl leading-[26px]">Needs acknowledgement</h3>
-        {view.flags.length === 0 ? <p className="text-sm text-subtle">No flags in force.</p> : null}
+      <section className="permissions-section" aria-label="Flags in force">
+        <h3 className="permissions-heading">Needs acknowledgement</h3>
+        {view.flags.length === 0 ? <p className="permissions-subtle">No flags in force.</p> : null}
         {view.flags.map((flag) => (
-          <p key={`${flag.layer}\0${flag.label}`} className="text-sm break-words">
+          <p key={`${flag.layer}\0${flag.label}`} className="permissions-flag">
             {flag.label} <LayerBadge layer={flag.layer} />
-            {flag.why === "" ? null : <span className="text-muted"> — {flag.why}</span>}
+            {flag.why === "" ? null : <span className="permissions-flag-why"> — {flag.why}</span>}
           </p>
         ))}
       </section>
@@ -193,7 +193,7 @@ export function PermissionsBodyBlock<Row extends StoredPermissionRowView>({
 /** Renders the `<dl>` output of a permission explain probe. */
 export function ExplainResultBlock({ lines }: { readonly lines: ExplainResultView }) {
   return (
-    <dl className="permissions-explain text-sm" aria-label="Explain result">
+    <dl className="permissions-explain" aria-label="Explain result">
       <dt>Outcome</dt>
       <dd>{lines.outcome}</dd>
       <dt>Why</dt>
@@ -255,9 +255,9 @@ export function PermissionsExplainBlock({
 
   return (
     <section aria-label="Explain">
-      <h3 className="text-xl leading-[26px]">What would happen?</h3>
+      <h3 className="permissions-heading">What would happen?</h3>
       <form
-        className="mt-2 flex items-end gap-2"
+        className="permissions-probe-form"
         onSubmit={(event) => {
           event.preventDefault();
           onSubmit();
@@ -266,7 +266,7 @@ export function PermissionsExplainBlock({
         <TextField
           id={probeId}
           label="Command, path or mcp:server/tool"
-          className="min-w-0 flex-1"
+          className="permissions-probe-field"
           inputClassName="mono"
           aria-describedby={describedBy}
           placeholder="git push, ~/.ssh/config, mcp:gmail/send_email"
@@ -278,7 +278,7 @@ export function PermissionsExplainBlock({
         </Button>
       </form>
       {canExplain ? null : (
-        <p id={probeHelpId} className="text-sm text-subtle">
+        <p id={probeHelpId} className="permissions-subtle">
           Open a session to explain a call.
         </p>
       )}

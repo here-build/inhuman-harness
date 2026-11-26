@@ -4,30 +4,20 @@ import { mergeProps, useButton, useFocusRing, useObjectRef, type AriaButtonProps
 
 import { cn } from "../lib/cn.js";
 
-const actionButtonBase =
-  "touch-target label inline-flex text-sm font-normal min-h-8 items-center justify-center gap-2 px-3 py-1 disabled:border disabled:border-[var(--line)] disabled:bg-[var(--wash)] disabled:text-[var(--subtle)] data-[disabled]:border data-[disabled]:border-[var(--line)] data-[disabled]:bg-[var(--wash)] data-[disabled]:text-[var(--subtle)]";
+const actionButtonBase = "touch-target label gp-btn-action";
 
-export const buttonVariants = cva(
-  "rounded-[var(--radius-sm)] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus)] data-[focus-visible]:outline-2 data-[focus-visible]:outline-offset-2 data-[focus-visible]:outline-[var(--focus)] data-[pressed]:brightness-90 disabled:pointer-events-none disabled:cursor-not-allowed data-[disabled]:pointer-events-none data-[disabled]:cursor-not-allowed data-[busy]:cursor-wait",
-  {
-    variants: {
-      variant: {
-        default: cn(
-          actionButtonBase,
-          "bg-[var(--accent)] text-[var(--accent-ink)] hover:bg-[color-mix(in_oklab,var(--accent),var(--canvas)_12%)]",
-        ),
-        danger: cn(
-          actionButtonBase,
-          "bg-danger text-canvas hover:bg-[color-mix(in_oklab,var(--danger),var(--canvas)_12%)]",
-        ),
-        secondary: cn(actionButtonBase, "border border-edge hover:bg-hover"),
-        ghost: cn(actionButtonBase, "hover:bg-hover"),
-        content: "disabled:opacity-50 data-[disabled]:opacity-50",
-      },
+export const buttonVariants = cva("gp-btn", {
+  variants: {
+    variant: {
+      default: cn(actionButtonBase, "gp-btn-default"),
+      danger: cn(actionButtonBase, "gp-btn-danger"),
+      secondary: cn(actionButtonBase, "gp-btn-secondary"),
+      ghost: cn(actionButtonBase, "gp-btn-ghost"),
+      content: "gp-btn-content",
     },
-    defaultVariants: { variant: "default" },
   },
-);
+  defaultVariants: { variant: "default" },
+});
 
 export type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> &
   VariantProps<typeof buttonVariants> & {

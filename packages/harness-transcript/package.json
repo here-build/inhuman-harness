@@ -36,6 +36,10 @@
       "types": "./dist/plugin-progress.d.ts",
       "import": "./dist/plugin-progress.js"
     },
+    "./pretty-tool": {
+      "types": "./dist/pretty-tool.d.ts",
+      "import": "./dist/pretty-tool.js"
+    },
     "./read-line": {
       "types": "./dist/read-line.d.ts",
       "import": "./dist/read-line.js"
@@ -135,6 +139,10 @@
     "./workflow/workflow-graph": {
       "types": "./dist/workflow/workflow-graph.d.ts",
       "import": "./dist/workflow/workflow-graph.js"
+    },
+    "./workflow/workflow-peek": {
+      "types": "./dist/workflow/workflow-peek.d.ts",
+      "import": "./dist/workflow/workflow-peek.js"
     }
   },
   "files": [
@@ -153,22 +161,19 @@
   },
   "dependencies": {
     "@here.build/arrival-provenance": "^0.10.0",
+    "@inhuman.tools/harness-contract": "workspace:^",
     "@inhuman.tools/harness-model": "workspace:^",
     "@inhuman.tools/harness-peer": "workspace:^",
     "@inhuman.tools/harness-scheme": "workspace:^",
     "@inhuman.tools/harness-ui": "workspace:^",
     "@inhuman.tools/model": "workspace:^",
+    "@inhuman.tools/pretty-mcp": "workspace:^",
+    "@inhuman.tools/rpc-core": "workspace:^",
     "@pierre/diffs": "^1.6.1",
     "@tabler/icons-react": "^3.49.0",
-    "diff": "^9.0.0",
     "elkjs": "0.12.0",
-    "mdast-util-from-markdown": "^2.1.0",
-    "mdast-util-gfm": "^3.1.0",
-    "micromark-extension-gfm": "^3.0.0",
     "mobx": "6.16.1",
-    "mobx-react-lite": "^4.1.1",
-    "react-aria-components": "^1.22.1",
-    "remend": "^1.4.0"
+    "mobx-react-lite": "^4.1.1"
   },
   "peerDependencies": {
     "react": "^19.3.1",
@@ -176,11 +181,14 @@
   },
   "devDependencies": {
     "@-internal-/eslint-configs": "workspace:*",
+    "@here.build/arrival": "^0.10.2",
+    "@inhuman.tools/expectations": "workspace:^",
+    "@inhuman.tools/harness-commons": "workspace:^",
     "@storybook/react-vite": "10.6.3",
-    "@types/mdast": "^4.0.4",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "eslint": "10.13.0",
+    "happy-dom": "^21.0.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "storybook": "10.6.3",

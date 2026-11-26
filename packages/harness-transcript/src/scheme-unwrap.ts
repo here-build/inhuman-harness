@@ -36,6 +36,8 @@ const HOST_SYMBOLS = new Set([
   "web_search",
   "web_extract",
   "mcp/call",
+  "tool/describe",
+  "connection/models",
   "update_metadata",
   "context_recall",
   "bot/send",
@@ -48,6 +50,24 @@ const HOST_SYMBOLS = new Set([
   "agent/void",
   "agent/notify",
 ]);
+
+const SIDE_CHANNEL_SYMBOLS = new Set(["tool/describe", "connection/models"]);
+
+/** True when a program consists solely of schema/model introspection calls with no admitted tool jobs. */
+export function schemeSideChannelOnly(expr: string): boolean {
+  const hit = formsOf.get(expr);
+  if (hit === undefined) {
+    void schemeExprReady(expr);
+    return false;
+  }
+  if (hit === "error") return false;
+  const statements = unwrapTopLevelBegins(hit);
+  if (statements.length === 0) return false;
+  return statements.every((form) => {
+    const name = headSymbol(form);
+    return name !== undefined && SIDE_CHANNEL_SYMBOLS.has(name);
+  });
+}
 
 type SExpr =
   | { readonly kind: "string"; readonly value: string }

@@ -26,15 +26,22 @@ export const RadioGroup = forwardRef<HTMLDivElement, RadioGroupProps>(function R
   ref,
 ) {
   return (
-    <AriaRadioGroup {...props} ref={ref} className={cn("flex flex-col gap-1 text-sm", className)}>
-      <Label className="text-sm text-ink">{label}</Label>
+    <AriaRadioGroup {...props} ref={ref} className={cn("gp-field", className)}>
+      <Label className="gp-field-caption">{label}</Label>
       {description != null && (
-        <Text slot="description" className="text-xs text-muted">
+        <Text slot="description" className="gp-field-description">
           {description}
         </Text>
       )}
-      <div className={cn("flex gap-2", props.orientation === "horizontal" ? "flex-row" : "flex-col")}>{children}</div>
-      <FieldError className="text-xs text-danger">{errorMessage}</FieldError>
+      <div
+        className={cn(
+          "gp-radio-items",
+          props.orientation === "horizontal" ? "gp-radio-items-horizontal" : "gp-radio-items-vertical",
+        )}
+      >
+        {children}
+      </div>
+      <FieldError className="gp-field-error">{errorMessage}</FieldError>
     </AriaRadioGroup>
   );
 });
@@ -51,7 +58,7 @@ export const Radio = forwardRef<HTMLLabelElement, RadioProps>(function RadioCont
   return (
     <AriaRadio {...props} ref={ref} className={cn(choiceClassName, className)}>
       <span aria-hidden="true" className={choiceIndicatorClassName}>
-        <span className="gp-choice-dot size-2 bg-current opacity-0 group-data-[selected]:opacity-100" />
+        <span className="gp-choice-dot" />
       </span>
       <span>{children}</span>
     </AriaRadio>

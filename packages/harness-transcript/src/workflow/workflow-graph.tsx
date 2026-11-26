@@ -1,6 +1,6 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Region, RegionGraph } from "@here.build/arrival-provenance";
-import { Button, glyph } from "@inhuman.tools/harness-ui";
+import { Button, glyph, useVoice } from "@inhuman.tools/harness-ui";
 import { IconChevronRight, IconTool } from "@tabler/icons-react";
 import { observer } from "mobx-react-lite";
 
@@ -90,6 +90,7 @@ const FrameBox = observer(function FrameView({
   readonly onSelect: (id: number, i: number) => void;
   readonly onToggle: (id: number) => void;
 }) {
+  const voice = useVoice();
   const region = placed.region as Fanout;
   const n = region.iterations.length;
   const merged = mergedFanout(region);
@@ -109,7 +110,7 @@ const FrameBox = observer(function FrameView({
           type="button"
           className="wf-toggle"
           aria-expanded={!collapsed}
-          aria-label={collapsed ? "Expand" : "Collapse"}
+          aria-label={collapsed ? voice.transcript.workflowExpandLabel : voice.transcript.workflowCollapseLabel}
           onClick={() => onToggle(region.id)}
         >
           <IconChevronRight {...glyph} aria-hidden className="wf-chevron" />
@@ -117,13 +118,13 @@ const FrameBox = observer(function FrameView({
         <span className="label wf-crumb">{fanoutOrder(region)}</span>
         {region.incoming > n ? (
           <span className="mono wf-count">
-            {n} of {region.incoming}
+            {n} {voice.transcript.workflowCountSeparator} {region.incoming}
           </span>
         ) : collapsed && n > 1 ? (
           <span className="mono wf-count">×{n}</span>
         ) : null}
         {collapsed || n < 2 ? null : n <= (merged ? MERGED_TAB_CAP : TAB_CAP) ? (
-          <div role="group" aria-label="Iterations" className="wf-tabs">
+          <div role="group" aria-label={voice.transcript.workflowIterationsLabel} className="wf-tabs">
             {region.iterations.map((body, i) => (
               <Tab
                 key={i}
@@ -135,13 +136,13 @@ const FrameBox = observer(function FrameView({
             ))}
           </div>
         ) : (
-          <div role="group" aria-label="Iterations" className="wf-tabs">
+          <div role="group" aria-label={voice.transcript.workflowIterationsLabel} className="wf-tabs">
             <Button
               variant="content"
               type="button"
               className="wf-tab mono"
               disabled={sel <= 0}
-              aria-label="Previous"
+              aria-label={voice.transcript.workflowPreviousIteration}
               onClick={() => pick(sel - 1)}
             >
               ‹
@@ -152,7 +153,7 @@ const FrameBox = observer(function FrameView({
               type="button"
               className="wf-tab mono"
               disabled={sel >= n - 1}
-              aria-label="Next"
+              aria-label={voice.transcript.workflowNextIteration}
               onClick={() => pick(sel + 1)}
             >
               ›
@@ -175,12 +176,23 @@ function Tab({
   mark: AgentState | undefined;
   onClick?: () => void;
 }) {
+  const voice = useVoice();
+  const markLabel =
+    mark === "live"
+      ? voice.transcript.workflowStatusRunning
+      : mark === "failed"
+        ? voice.transcript.workflowStatusFailed
+        : mark === "cancelled"
+          ? voice.transcript.workflowStatusCancelled
+          : mark === "asking"
+            ? voice.transcript.workflowStatusAsking
+            : mark === "ok"
+              ? voice.transcript.workflowStatusDone
+              : undefined;
   return (
     <Button variant="content" type="button" className="wf-tab mono" aria-pressed={selected} onClick={onClick}>
       {label}
-      {mark === undefined ? null : (
-        <span className="wf-dot" data-state={mark} role="img" aria-label={mark === "live" ? "running" : mark} />
-      )}
+      {mark === undefined ? null : <span className="wf-dot" data-state={mark} role="img" aria-label={markLabel} />}
     </Button>
   );
 }
@@ -516,7 +528,8 @@ export function WorkflowGraph({
     [],
   );
 
-  if (graph.roots.length === 0) return <p className="wf-empty">Nothing has run yet.</p>;
+  const voice = useVoice();
+  if (graph.roots.length === 0) return <p className="wf-empty">{voice.transcript.workflowEmptyNotice}</p>;
 
   const { placed, width, height, depthOf } = layout
     ? placeRegions(layout)
@@ -544,7 +557,7 @@ export function WorkflowGraph({
         <div className="wf-bar">
           <Button variant="ghost" className="wf-bar-toggle" aria-pressed={tools} onClick={() => setTools((on) => !on)}>
             <IconTool {...glyph} aria-hidden />
-            Tools
+            {voice.transcript.workflowToolsToggle}
           </Button>
         </div>
       ) : null}

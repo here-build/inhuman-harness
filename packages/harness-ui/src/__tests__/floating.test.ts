@@ -22,6 +22,11 @@ describe("normalizePlacement", () => {
   ] as const)("maps %j -> %s", (input, expected) => {
     expect(normalizePlacement(input)).toBe(expected);
   });
+
+  it("maps logical placements for RTL direction", () => {
+    expect(normalizePlacement("end top", "bottom-start", "rtl")).toBe("left-start");
+    expect(normalizePlacement("start bottom", "bottom-start", "rtl")).toBe("right-end");
+  });
 });
 
 describe("computeFloatingPosition", () => {
@@ -85,6 +90,39 @@ describe("computeFloatingPosition", () => {
       },
       expected: { x: 8, maxWidth: 304 },
     },
+    {
+      name: "aligns bottom-start flush to trigger right edge with top-right origin in RTL",
+      input: {
+        triggerRect: { left: 300, top: 80, right: 460, bottom: 112, width: 160, height: 32 },
+        floatingSize: { width: 200, height: 140 },
+        viewport: { width: 1200, height: 800 },
+        placement: "bottom-start",
+        offset: 4,
+        dir: "rtl",
+      },
+      expected: {
+        resolvedPlacement: "bottom-start",
+        x: 460 - 200,
+        y: 116,
+        transformOrigin: "top right",
+      },
+    },
+    {
+      name: "clamps within visual viewport offset bounds",
+      input: {
+        triggerRect: { left: 210, top: 50, right: 310, bottom: 82, width: 100, height: 32 },
+        floatingSize: { width: 280, height: 140 },
+        viewport: { width: 320, height: 300 },
+        viewportOffset: { x: 20, y: 40 },
+        placement: "bottom-start",
+        viewportMargin: 8,
+      },
+      expected: {
+        resolvedPlacement: "bottom-start",
+        x: 20 + 320 - 8 - 280,
+        y: 86,
+      },
+    },
   ])("$name", ({ input, expected }) => {
     expect(computeFloatingPosition(input)).toMatchObject(expected);
   });
@@ -125,6 +163,62 @@ describe("useFloatingPosition", () => {
     } finally {
       await act(async () => root.unmount());
       host.remove();
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("honors window.visualViewport bounds and offsets", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+
+    const listeners = new Map<string, Set<EventListenerOrEventListenerObject>>();
+    const vvMock = {
+      width: 300,
+      height: 240,
+      offsetLeft: 20,
+      offsetTop: 40,
+      addEventListener(type: string, listener: EventListenerOrEventListenerObject) {
+        const set = listeners.get(type) ?? new Set();
+        set.add(listener);
+        listeners.set(type, set);
+      },
+      removeEventListener(type: string, listener: EventListenerOrEventListenerObject) {
+        listeners.get(type)?.delete(listener);
+      },
+    };
+    const originalVv = Object.getOwnPropertyDescriptor(window, "visualViewport");
+    Object.defineProperty(window, "visualViewport", { configurable: true, value: vvMock });
+
+    function Probe() {
+      const triggerRef = useRef<HTMLButtonElement>(null);
+      const floatingRef = useRef<HTMLDivElement>(null);
+      useFloatingPosition({ triggerRef, floatingRef, isOpen: true, placement: "bottom-start" });
+      return h(
+        "div",
+        null,
+        h("button", { ref: triggerRef, type: "button" }, "Open"),
+        h("div", { ref: floatingRef, "data-testid": "floating" }, "Panel"),
+      );
+    }
+
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.tagName === "BUTTON") return new DOMRect(10, 60, 120, 32);
+      return new DOMRect(0, 0, 260, 120);
+    });
+
+    try {
+      await act(async () => root.render(h(Probe)));
+      const panel = host.querySelector<HTMLElement>("[data-testid='floating']")!;
+      expect(panel.style.getPropertyValue("--rt-x")).toBe("28px");
+      expect(panel.style.getPropertyValue("--rt-max-w")).toBe("284px");
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+      if (originalVv === undefined) Reflect.deleteProperty(window, "visualViewport");
+      else Object.defineProperty(window, "visualViewport", originalVv);
       vi.restoreAllMocks();
       vi.unstubAllGlobals();
     }

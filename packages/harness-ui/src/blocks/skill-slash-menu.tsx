@@ -227,22 +227,18 @@ export function SkillSlashMenuBlock({ menu }: SkillSlashMenuBlockProps) {
   return (
     <NativePopover
       isOpen
-      popover="auto"
+      isNonModal
       triggerRef={menu.fieldRef}
       placement="top-start"
       matchTriggerWidth
       restoreFocus={false}
+      shouldCloseOnInteractOutside={(element) => !menu.fieldRef.current?.contains(element)}
       onOpenChange={(open) => {
         if (!open) menu.dismiss();
       }}
       className="skill-slash-popover"
     >
-      <div
-        id={menu.id}
-        role="listbox"
-        aria-label={voice.composer.slashCommandsLabel}
-        className="font-sans text-sm text-ink normal-case"
-      >
+      <div id={menu.id} role="listbox" aria-label={voice.composer.slashCommandsLabel} className="skill-slash-list">
         {menu.rows.map((row, index) => {
           const id = `${menu.id}-${index}`;
           return (
@@ -253,18 +249,16 @@ export function SkillSlashMenuBlock({ menu }: SkillSlashMenuBlockProps) {
               aria-selected={index === menu.index}
               aria-labelledby={`${id}-label`}
               aria-describedby={row.description ? `${id}-description` : undefined}
-              className={`block w-full cursor-default border-l-2 px-3 py-2 text-left hover:bg-hover ${
-                index === menu.index ? "border-[var(--selection-marker)] bg-selected" : "border-transparent"
-              }`}
+              className="skill-slash-option"
               onPointerDown={(event) => event.preventDefault()}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => menu.choose(row)}
             >
-              <Text id={`${id}-label`} elementType="code" className="block truncate font-mono normal-case">
+              <Text id={`${id}-label`} elementType="code" className="skill-slash-name">
                 /{skillInvoke(row)}
               </Text>
               {!row.description ? null : (
-                <Text id={`${id}-description`} className="line-clamp-2 break-words font-sans text-muted normal-case">
+                <Text id={`${id}-description`} className="skill-slash-description">
                   {row.description}
                 </Text>
               )}

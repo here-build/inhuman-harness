@@ -262,6 +262,56 @@ describe("native fields", () => {
     expect(input.current?.value).toBe("");
     expect(input.current?.hasAttribute("data-disabled")).toBe(true);
   });
+
+  it("auto-grows Textarea up to maxHeight when CSS field-sizing is unsupported (Safari 18.7 / Firefox fallback)", async () => {
+    const supportsSpy = vi.fn((prop: string, val?: string) => {
+      if (prop === "field-sizing" && val === "content") return false;
+      return false;
+    });
+    vi.stubGlobal("CSS", { escape: CSS.escape, supports: supportsSpy });
+    const textarea = createRef<HTMLTextAreaElement>();
+    let mockScrollHeight = 84;
+
+    await render(
+      h(Textarea, {
+        ref: textarea,
+        "aria-label": "Prompt",
+        value: "one",
+        onChange: () => undefined,
+        style: { maxHeight: "120px" },
+      }),
+    );
+
+    const node = textarea.current!;
+    Object.defineProperty(node, "scrollHeight", {
+      configurable: true,
+      get: () => mockScrollHeight,
+    });
+
+    await render(
+      h(Textarea, {
+        ref: textarea,
+        "aria-label": "Prompt",
+        value: "one\ntwo\nthree",
+        onChange: () => undefined,
+        style: { maxHeight: "120px" },
+      }),
+    );
+    expect(node.style.height).toBe("84px");
+
+    mockScrollHeight = 220;
+    await render(
+      h(Textarea, {
+        ref: textarea,
+        "aria-label": "Prompt",
+        value: "one\ntwo\nthree\nfour\nfive\nsix",
+        onChange: () => undefined,
+        style: { maxHeight: "120px" },
+      }),
+    );
+    expect(node.style.height).toBe("120px");
+    expect(supportsSpy).toHaveBeenCalledWith("field-sizing", "content");
+  });
 });
 
 describe("TextField", () => {

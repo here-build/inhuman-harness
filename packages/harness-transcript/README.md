@@ -5,7 +5,7 @@ Live session transcript tape, diff viewer, tool receipts, and causal workflow gr
 ## Subpath Exports
 
 - `@inhuman.tools/harness-transcript`: Main `Tape`, `BeatTimeline`, `ToolBodyView`, and `Outcome`.
-- `./context`: `TranscriptProvider` and `TranscriptHost` adapter interface (active session, kernel/project roots, RPC transport, `peek`, workflow stream, edit hook, link notice).
+- `./context`: `TranscriptProvider` and `TranscriptHost` adapter interface (active session, kernel/project roots, HTTP visual asset port, `peek`, workflow stream, edit hook, link notice).
 - `./diff-view`, `./diff-model`: Unified/split diff projection and `@pierre/diffs` renderer reading the outer `SyntaxHighlightProvider`.
 - `./tool-receipt`, `./read-line`, `./blob-cache`, `./tape-read`, `./tape-live`, `./tape-beats`, `./session-reducer`, `./scheme-unwrap`, `./tool-label`, `./row-title`: Framework-agnostic transcript reducers and formatting helpers.
 - `./workflow/*`: Causal DAG / ELK layout engines and workflow graph views (`workflow-graph`, `use-workflow-graph`, `use-region-graph`, `region-elk-layout`, `feed`, `causal`).

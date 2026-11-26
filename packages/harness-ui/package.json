@@ -8,6 +8,10 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./lib/names": {
+      "types": "./dist/lib/names.d.ts",
+      "import": "./dist/lib/names.js"
+    },
     "./primitives": {
       "types": "./dist/primitives/index.d.ts",
       "import": "./dist/primitives/index.js"
@@ -69,16 +73,17 @@
     "test": "tsc -p tsconfig.json --noEmit && vitest run"
   },
   "dependencies": {
+    "@floating-ui/react-dom": "^2.1.9",
+    "@inhuman.tools/rpc-core": "workspace:^",
     "@tabler/icons-react": "^3.49.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "react-aria": "^3.53.1",
     "react-aria-components": "^1.22.1",
     "react-markdown": "^10.1.0",
-    "react-stately": "^3.51.0",
     "remark-gfm": "^4.0.1",
     "remend": "^1.4.0",
-    "tailwind-merge": "^3.7.0"
+    "unbash": "4.0.12"
   },
   "peerDependencies": {
     "react": "^19.3.1",
@@ -87,6 +92,7 @@
   "devDependencies": {
     "@-internal-/eslint-configs": "workspace:*",
     "@internationalized/date": "^3.12.4",
+    "@storybook/react-vite": "10.6.3",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "eslint": "10.13.0",

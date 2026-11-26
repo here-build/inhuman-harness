@@ -58,7 +58,7 @@ export function ProjectTabsBlock({
   }, [activeKey]);
 
   return (
-    <div className="flex min-w-0 flex-1">
+    <div className="project-tabs">
       <nav ref={listRef} className="project-tablist" aria-label={listLabel ?? voice.workspace.projectsLabel}>
         {tabs.map((tab) => {
           const select: NonNullable<ComponentProps<typeof Link>["onClick"]> = (event): void => {
@@ -85,21 +85,21 @@ export function ProjectTabsBlock({
                   onClick={tab.onSelect}
                 >
                   {tab.icon}
-                  <span className="project-tab-label truncate">{tab.label}</span>
+                  <span className="project-tab-label">{tab.label}</span>
                   {tab.status}
                 </Button>
               ) : (
                 <Link
                   isCommand
                   aria-current={tab.active ? "page" : undefined}
-                  className="project-tab-main no-underline"
+                  className="project-tab-main"
                   href={tab.href}
                   aria-label={tab.label}
                   title={tab.title ?? tab.label}
                   onClick={select}
                 >
                   {tab.icon}
-                  <span className="project-tab-label truncate">{tab.label}</span>
+                  <span className="project-tab-label">{tab.label}</span>
                   {tab.status}
                 </Link>
               )}
@@ -174,9 +174,9 @@ export function ProjectTabMenu({ path, name, newSessionLabel, onMint }: ProjectT
   const newSession = newSessionLabel ?? voice.workspace.newSessionLabel;
 
   return (
-    <div className={`project-tab-menu${isOpen ? " [.project-tab:not(:has(.project-tab-main:hover))_&]:bg-hover" : ""}`}>
+    <div className="project-tab-menu" data-open={isOpen ? "" : undefined}>
       <MenuTrigger isOpen={isOpen} onOpenChange={changeOpen}>
-        <FieldButton className="project-tab-chevron border-0 p-0" aria-label={`${name} menu`}>
+        <FieldButton className="project-tab-chevron" aria-label={`${name} menu`}>
           <IconChevronDown {...glyph} aria-hidden />
         </FieldButton>
         <NativePopover placement="top-end">
@@ -207,7 +207,7 @@ export function ProjectTabMenu({ path, name, newSessionLabel, onMint }: ProjectT
             </MenuItem>
           </Menu>
           {copyStatus === "error" ? (
-            <p id={errorId} role="alert" className="px-2 py-1 text-sm text-danger">
+            <p id={errorId} role="alert" className="project-menu-error">
               Could not copy path. Try again or copy it manually: {path}
             </p>
           ) : null}

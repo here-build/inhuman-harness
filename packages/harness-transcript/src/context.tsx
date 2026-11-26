@@ -1,8 +1,11 @@
 import { createContext, useContext, type ReactNode } from "react";
 import type { RegionGraph } from "@here.build/arrival-provenance";
 import type { KernelRoot, SessionDocument, SessionRoot, SessionTurn, ToolCallJob } from "@inhuman.tools/harness-model";
+import type { VisualAssetPort } from "@inhuman.tools/harness-ui";
 
 import type { ToolBody, ToolOutcome } from "./tool-receipt.js";
+
+export type { VisualAssetPort } from "@inhuman.tools/harness-ui";
 
 /** Project directory summary read by workspace home and navigation fallbacks. */
 export interface TranscriptProjectRoot {
@@ -14,7 +17,21 @@ export interface TranscriptProjectRoot {
 export interface ToolCallPresentation {
   readonly title?: ReactNode;
   readonly subtitle?: ReactNode;
+  readonly reason?: string;
+  readonly detailsLabel?: string;
   readonly body?: ToolBody;
+}
+
+/** Props passed to {@link TranscriptHost.renderToolDetails} when a host supplies custom row details chrome. */
+export interface ToolDetailsRenderProps {
+  readonly kind: "tool" | "reads" | "agent";
+  readonly call?: ToolCallDescriptor;
+  readonly outcome: ToolOutcome;
+  readonly running: boolean;
+  readonly reason?: string;
+  readonly label?: string;
+  readonly resultInBody?: boolean;
+  readonly children?: ReactNode | ((close: () => void) => ReactNode);
 }
 
 /** Normalized metadata for formatting a tool call cell via {@link TranscriptHost.formatToolCall}. */
@@ -25,6 +42,9 @@ export interface ToolCallDescriptor {
   readonly outcome: ToolOutcome;
   readonly outcomeSnap: ToolCallJob["outcomeSnap"];
   readonly genericBody: boolean;
+  readonly connectionKey?: string;
+  readonly serverToolName?: string;
+  readonly existed?: boolean;
 }
 
 /** Reactive host adapter connecting the transcript tape to a runtime/client transport. */
@@ -36,7 +56,8 @@ export interface TranscriptHost {
   readonly attaching: boolean;
   readonly requestedTarget: { readonly kind: string; readonly path?: string; readonly sessionId?: string };
   readonly projects: ReadonlyMap<string, { readonly root: TranscriptProjectRoot }>;
-  readonly sessionRpc: { request(method: string, params: unknown): Promise<unknown> } | null;
+  /** HTTP asset loader for session visuals (`/assets/sessions/:sessionId/visuals/:id`). */
+  readonly visuals?: VisualAssetPort | null;
   peek(
     sessionId: string,
     signal: AbortSignal,
@@ -48,9 +69,15 @@ export interface TranscriptHost {
     signal: AbortSignal,
   ): void;
   canEditMessages?(): boolean;
+  /** Inline editing belongs to the page that owns its send path; the native embed keeps the draft hand-off. */
+  canEditMessagesInline?(): boolean;
   editMessage?(turn: SessionTurn): Promise<void>;
+  /** Commits an inline edit; resolves to a notice for the block, or null when the send landed. */
+  commitMessageEdit?(turn: SessionTurn, prompt: string): Promise<string | null>;
   renderLinkNotice?(): ReactNode;
   formatToolCall?(call: ToolCallDescriptor): ToolCallPresentation | null | undefined;
+  formatTurnStop?(detail: string): ToolCallPresentation | null | undefined;
+  renderToolDetails?(details: ToolDetailsRenderProps): ReactNode;
   renderAnnotation?(kind: "progress" | "thoughts", content: ReactNode): ReactNode;
 }
 
@@ -62,7 +89,7 @@ const disconnectedHost: TranscriptHost = {
   attaching: false,
   requestedTarget: { kind: "kernel" },
   projects: new Map(),
-  sessionRpc: null,
+  visuals: null,
   peek: async () => {
     throw new Error("TranscriptHost peek unavailable");
   },
@@ -71,7 +98,7 @@ const disconnectedHost: TranscriptHost = {
 const TranscriptHostContext = createContext<TranscriptHost>(disconnectedHost);
 
 export interface TranscriptProviderProps {
-  /** Host runtime adapter providing active session, kernel directory, RPC, and modal peek access. */
+  /** Host runtime adapter providing active session, kernel directory, visual asset loading, and modal peek access. */
   readonly host: TranscriptHost;
   readonly children?: ReactNode;
 }

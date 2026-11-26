@@ -4,7 +4,7 @@ import { CodeBlock } from "./code-block.js";
 import { langFromPath } from "./lang.js";
 import { MarkdownBlock } from "./markdown-block.js";
 import { fileFace, looksBinary, type FileFace } from "./read-line.js";
-import { cn } from "../lib/cn.js";
+import { InspectorDrawer } from "../compositions/inspector-drawer.js";
 import { Button } from "../primitives/button.js";
 import { useVoice } from "../voice/index.js";
 
@@ -16,10 +16,15 @@ export interface OpenFile {
   readonly text?: string;
 }
 
+export type LoadedFileContent = { readonly kind: "text"; readonly text: string } | { readonly kind: "binary" };
+
+export type FileContentLoader = (absolutePath: string, signal: AbortSignal) => Promise<LoadedFileContent>;
+
 /** Active file preview selection and resolver configuration. */
 export interface FilePreviewContextValue {
   readonly file: OpenFile | null;
   readonly resolveFileUrl: (absolutePath: string) => string;
+  readonly loadFile?: FileContentLoader;
   open(file: OpenFile): void;
   close(): void;
 }
@@ -33,6 +38,8 @@ export interface FilePreviewProviderProps {
   readonly resetKey: string | null;
   /** Maps an absolute workspace file path to an HTTP endpoint for fetching or media display. */
   readonly resolveFileUrl?: (absolutePath: string) => string;
+  /** Optional custom loader decoupling preview fetches from HTTP response header conventions. */
+  readonly loadFile?: FileContentLoader;
   /** Optional host handler taking over file opening instead of mounting the built-in preview drawer. */
   readonly onOpen?: (file: OpenFile) => void;
 }
@@ -42,6 +49,7 @@ export function FilePreviewProvider({
   children,
   resetKey,
   resolveFileUrl = defaultResolveUrl,
+  loadFile,
   onOpen,
 }: FilePreviewProviderProps) {
   const [file, setFile] = useState<OpenFile | null>(null);
@@ -53,6 +61,7 @@ export function FilePreviewProvider({
       value={{
         file,
         resolveFileUrl,
+        ...(loadFile === undefined ? {} : { loadFile }),
         open: (next) => {
           if (onOpen !== undefined) {
             onOpen(next);
@@ -79,18 +88,21 @@ export function useFilePreview(): FilePreviewContextValue {
 export interface FilePreviewPaneProps {
   readonly projectPath: string;
   readonly resolveFileUrl?: (absolutePath: string) => string;
+  readonly loadFile?: FileContentLoader;
 }
 
 /** Renders the active file sidebar whenever a preview file is selected inside a workspace. */
-export function FilePreviewPane({ projectPath, resolveFileUrl }: FilePreviewPaneProps) {
-  const { file, close, resolveFileUrl: contextResolver } = useFilePreview();
+export function FilePreviewPane({ projectPath, resolveFileUrl, loadFile }: FilePreviewPaneProps) {
+  const { file, close, resolveFileUrl: contextResolver, loadFile: contextLoader } = useFilePreview();
   if (file == null || projectPath === "") return null;
+  const loader = loadFile ?? contextLoader;
   return (
     <FilePreviewPanel
       file={file}
       onClose={close}
       projectPath={projectPath}
       resolveFileUrl={resolveFileUrl ?? contextResolver}
+      {...(loader === undefined ? {} : { loadFile: loader })}
     />
   );
 }
@@ -105,6 +117,7 @@ export interface FilePreviewPanelProps {
   readonly file: OpenFile;
   readonly projectPath: string;
   readonly resolveFileUrl?: (absolutePath: string) => string;
+  readonly loadFile?: FileContentLoader;
   readonly onClose: () => void;
   readonly className?: string;
 }
@@ -114,6 +127,7 @@ export function FilePreviewPanel({
   file,
   projectPath,
   resolveFileUrl = defaultResolveUrl,
+  loadFile,
   onClose,
   className,
 }: FilePreviewPanelProps) {
@@ -134,56 +148,71 @@ export function FilePreviewPanel({
     const controller = new AbortController();
     let live = true;
     setLoad({ path: file.path, kind: "pending" });
-    void fetch(resolveFileUrl(absolute), { signal: controller.signal })
-      .then(async (response) => {
-        if (!response.ok) throw new Error(response.status === 404 ? "File not found." : "Could not open this file.");
-        if (response.headers.get("x-harness-file") !== "1") {
-          throw new Error("Could not open this file.");
-        }
-        const bytes = new Uint8Array(await response.arrayBuffer());
-        if (looksBinary(bytes)) return { path: file.path, kind: "binary" as const };
-        return { path: file.path, kind: "text" as const, text: new TextDecoder().decode(bytes) };
-      })
+    const pendingLoad: Promise<Load> =
+      loadFile !== undefined
+        ? loadFile(absolute, controller.signal).then((result) => ({ path: file.path, ...result }))
+        : fetch(resolveFileUrl(absolute), { signal: controller.signal }).then(async (response) => {
+            if (!response.ok) {
+              throw new Error(response.status === 404 ? voice.workspace.fileNotFound : voice.workspace.fileOpenError);
+            }
+            const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
+            if (contentType.includes("text/html") && response.headers.get("x-harness-file") !== "1") {
+              throw new Error(voice.workspace.fileOpenError);
+            }
+            const bytes = new Uint8Array(await response.arrayBuffer());
+            if (looksBinary(bytes)) return { path: file.path, kind: "binary" as const };
+            return { path: file.path, kind: "text" as const, text: new TextDecoder().decode(bytes) };
+          });
+    void pendingLoad
       .then((next) => {
         if (live) setLoad(next);
         return undefined;
       })
       .catch((error: unknown) => {
         if (!live || (error instanceof DOMException && error.name === "AbortError")) return;
-        const message = error instanceof Error ? error.message : "Could not open this file.";
+        const message = error instanceof Error ? error.message : voice.workspace.fileOpenError;
         setLoad({ path: file.path, kind: "error", message });
       });
     return () => {
       live = false;
       controller.abort();
     };
-  }, [absolute, face, file.path, file.text, resolveFileUrl, retry]);
+  }, [
+    absolute,
+    face,
+    file.path,
+    file.text,
+    loadFile,
+    resolveFileUrl,
+    retry,
+    voice.workspace.fileNotFound,
+    voice.workspace.fileOpenError,
+  ]);
 
   const current = load.path === file.path ? load : { path: file.path, kind: "pending" as const };
   const src = resolveFileUrl(absolute);
 
   return (
-    <aside className={cn("file-sidebar", className)} aria-label="File">
-      <header className="file-sidebar-head">
-        <h2 className="mono" title={file.path}>
-          {file.label}
-        </h2>
-        <Button variant="ghost" aria-label="Close file" onClick={onClose}>
-          {voice.common.close}
-        </Button>
-      </header>
-      <div className="file-sidebar-body" aria-busy={face === "text" && current.kind === "pending"}>
-        <FileBody
-          face={face}
-          src={src}
-          load={current}
-          path={file.path}
-          loadingLabel={voice.transcript.openingLabel}
-          retryLabel={voice.common.tryAgain}
-          onRetry={() => setRetry((count) => count + 1)}
-        />
-      </div>
-    </aside>
+    <InspectorDrawer
+      title={file.label}
+      titleTooltip={file.path}
+      ariaLabel={voice.workspace.fileLabel}
+      closeAriaLabel={voice.workspace.closeFileLabel}
+      closeLabel={voice.common.close}
+      busy={face === "text" && current.kind === "pending"}
+      className={className}
+      onClose={onClose}
+    >
+      <FileBody
+        face={face}
+        src={src}
+        load={current}
+        path={file.path}
+        loadingLabel={voice.transcript.openingLabel}
+        retryLabel={voice.common.tryAgain}
+        onRetry={() => setRetry((count) => count + 1)}
+      />
+    </InspectorDrawer>
   );
 }
 
@@ -219,7 +248,7 @@ function FileBody({
   }
   if (load.kind === "error") {
     return (
-      <div className="tool-empty flex flex-col items-start gap-2">
+      <div className="tool-empty file-preview-error">
         <p role="alert">{load.message}</p>
         <Button variant="secondary" onClick={onRetry}>
           {retryLabel}

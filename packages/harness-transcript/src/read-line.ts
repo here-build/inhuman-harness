@@ -14,7 +14,5 @@ export {
  * (starts with `/` or climbs with `..`) stays absolute.
  */
 export function displayPath(projectPath: string, raw: string): string {
-  const shown = workspacePath(projectPath, raw);
-  if (shown.startsWith("/") || shown.split("/").includes("..")) return shown;
-  return shown;
+  return workspacePath(projectPath, raw);
 }

@@ -1,16 +1,18 @@
 /**
  * Blob text for the tape. The document names a large body by hash and keeps its
  * head; a file mutation's prior text is the first such body. The daemon serves
- * the rest over `blob/get`. One cache serves the page, seated by the dial's
- * context over the open session's port.
+ * the rest over HTTP `GET /assets/sessions/:sessionId/blobs/:sha256`. One cache
+ * serves the page, seated by the dial's context over the open session's asset port.
  *
  * A peek is a MobX read keyed by hash, so a tape computed that peeked a blob
  * recomputes when that text lands, as it does when the document changes, and
  * no other computed does.
  */
 import type { BlobPeek } from "@inhuman.tools/harness-model";
-import { type BlobCache, type BlobRequest, createBlobCache } from "@inhuman.tools/harness-peer";
+import { type BlobAssetPort, type BlobCache, createBlobCache } from "@inhuman.tools/harness-peer";
 import { observable, runInAction } from "mobx";
+
+export type { BlobAssetPort } from "@inhuman.tools/harness-peer";
 
 /** Bumped per landing of a hash, so a re-landing after an eviction is a change too. */
 const landed = observable.map<string, number>([], { deep: false });
@@ -36,11 +38,12 @@ const view: BlobPeek = {
 };
 
 /**
- * Seat a cache over `request`, the open session's JSON-RPC call; null clears the seat. What the previous cache
- * held goes with it. The release it returns clears the seat only if it still holds this cache.
+ * Seat a cache over `port`, an HTTP `/assets/sessions/:sessionId/blobs/:sha256`
+ * asset port; `null` clears the seat. What the previous cache held goes with it.
+ * The release it returns clears the seat only if it still holds this cache.
  */
-export function bindBlobCache(request: BlobRequest | null): () => void {
-  const cache = request === null ? null : createBlobCache(request, land);
+export function bindBlobCache(port: BlobAssetPort | null): () => void {
+  const cache = port === null ? null : createBlobCache(port, land);
   runInAction(() => {
     seat.set(cache);
   });

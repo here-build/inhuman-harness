@@ -20,9 +20,13 @@ export function useWorkflowGraph(sessionId: string, program: ProgrammaticJob): R
   useEffect(() => {
     if (!program.trackMatch) {
       setTrace(null);
+      if (host.workflow == null) {
+        setFed({ graph: null, done: true });
+        return;
+      }
       const abort = new AbortController();
       setFed({ graph: null, done: false });
-      host.workflow?.(sessionId, program.uuid, (graph, done) => setFed({ graph, done }), abort.signal);
+      host.workflow(sessionId, program.uuid, (graph, done) => setFed({ graph, done }), abort.signal);
       return () => abort.abort();
     }
     const next = new EvalTrace();

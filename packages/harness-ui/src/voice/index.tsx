@@ -2,6 +2,8 @@ import { createContext, useContext, useMemo, type ReactNode } from "react";
 
 /** White-label voice and accessible copy strings used across UI primitives, blocks, and compositions. */
 export interface VoiceCatalog {
+  /** Optional BCP-47 locale(s) used by locale-aware formatters such as `Intl.ListFormat`. */
+  readonly locale?: string | readonly string[];
   readonly common: {
     readonly close: string;
     readonly cancel: string;
@@ -85,6 +87,95 @@ export interface VoiceCatalog {
     readonly agentCompletedStatus: string;
     readonly agentAskingApprovalStatus: string;
     readonly agentAskingQuestionStatus: string;
+    readonly userMessageLabel: string;
+    readonly assistantMessageLabel: string;
+    readonly editMessageAction: string;
+    readonly editMessageRegionLabel: string;
+    readonly editMessageInputLabel: string;
+    readonly newConversationLabel: string;
+    readonly imageNumberPrefix: string;
+    readonly imageResizedFromPrefix: string;
+    readonly schemeToolLabel: string;
+    readonly lookReadVerb: string;
+    readonly lookSearchVerb: string;
+    readonly lookFindVerb: string;
+    readonly lookInScope: string;
+    readonly lookNoMatchesSuffix: string;
+    readonly lookBinarySuffix: string;
+    readonly failLinePrefix: string;
+    readonly failVerbWrite: string;
+    readonly failVerbEdit: string;
+    readonly failVerbOverwrite: string;
+    readonly failWhyPrefix: string;
+    readonly callFailedFallback: string;
+    readonly fileUpdateFailedFallback: string;
+    readonly diffLabel: string;
+    readonly diffEmptyFile: string;
+    readonly diffNoChanges: string;
+    readonly shellExitCodePrefix: string;
+    readonly turnStoppedSummary: string;
+    readonly unreadableStepSummary: string;
+    readonly modelRequestInterruptedSummary: string;
+    readonly modelRequestFailedSummary: string;
+    readonly modelRequestFailedFallback: string;
+    readonly agentDefaultName: string;
+    readonly spawnedAgentsLabel: string;
+    readonly agentsInFlightLabel: string;
+    readonly annotationsLabel: string;
+    readonly openAgentSessionLabel: string;
+    readonly graphButtonLabel: string;
+    readonly workflowHeading: string;
+    readonly workflowStatusRunning: string;
+    readonly workflowStatusDone: string;
+    readonly workflowStatusFailed: string;
+    readonly workflowStatusCancelled: string;
+    readonly workflowStatusAsking: string;
+    readonly workflowOpeningNotice: string;
+    readonly workflowMissingNotice: string;
+    readonly workflowEmptyNotice: string;
+    readonly workflowToolsToggle: string;
+    readonly workflowIterationsLabel: string;
+    readonly workflowExpandLabel: string;
+    readonly workflowCollapseLabel: string;
+    readonly workflowPreviousIteration: string;
+    readonly workflowNextIteration: string;
+    readonly workflowCountSeparator: string;
+    readonly workflowResultLabel: string;
+    readonly sessionActivityLabel: string;
+    readonly activityReady: string;
+    readonly activityStopping: string;
+    readonly activityApproval: string;
+    readonly activityTools: string;
+    readonly activityAgents: string;
+    readonly activityCompacting: string;
+    readonly activityWorking: string;
+    readonly activityWaiting: string;
+    readonly activityThinking: string;
+    readonly activityResponding: string;
+    readonly activityRetrying: string;
+    readonly activityChecking: string;
+    readonly activityTurnStopped: string;
+    readonly lastAttemptFailedSummary: string;
+    readonly autoUnavailableSummary: string;
+    readonly autoApprovalsUnavailableNotice: string;
+    readonly unsuccessfulForegroundAttemptsSuffix: string;
+    readonly unsuccessfulBackgroundAttemptsSuffix: string;
+    readonly connectingDaemonSrLabel: string;
+    readonly connectingDaemonHint: string;
+    readonly daemonUnavailableNotice: string;
+    readonly workspaceEmptyHeading: string;
+    readonly workspacePickProjectHint: string;
+    readonly projectEmptyFirstMessageHint: string;
+    readonly projectExistingSessionsHint: string;
+    readonly goalProgressLabel: string;
+    readonly goalClearedStatus: string;
+    readonly goalLoopsLeftSuffix: string;
+    readonly taskPendingStatus: string;
+    readonly taskActiveStatus: string;
+    readonly taskLimboStatus: string;
+    readonly taskCompletedStatus: string;
+    readonly taskDroppedStatus: string;
+    readonly taskAfterPrefix: string;
   };
   readonly composer: {
     readonly promptLabel: string;
@@ -123,6 +214,12 @@ export interface VoiceCatalog {
     readonly connectedLabel: string;
     readonly offlineNotice: string;
     readonly reconnectAction: string;
+    readonly browseLabel: string;
+    readonly closeInspectorLabel: string;
+    readonly fileLabel: string;
+    readonly closeFileLabel: string;
+    readonly fileNotFound: string;
+    readonly fileOpenError: string;
   };
   readonly settings: {
     readonly title: string;
@@ -138,12 +235,15 @@ export interface VoiceCatalog {
     readonly deleteLabel: string;
     readonly enabledLabel: string;
     readonly disabledLabel: string;
+    readonly compactionThresholdsLabel: string;
   };
 }
 
 /** Partial override shape accepted by {@link defineVoiceCatalog} and {@link VoiceProvider}. */
 export type VoiceCatalogOverrides = {
-  readonly [K in keyof VoiceCatalog]?: Partial<VoiceCatalog[K]>;
+  readonly locale?: string | readonly string[];
+} & {
+  readonly [K in Exclude<keyof VoiceCatalog, "locale">]?: Partial<VoiceCatalog[K]>;
 };
 
 /** Default English operator-grade copy catalog following the Graphic Precision text brandbook. */
@@ -231,6 +331,96 @@ export const enVoiceCatalog: VoiceCatalog = {
     agentCompletedStatus: "Completed",
     agentAskingApprovalStatus: "awaiting approval",
     agentAskingQuestionStatus: "has a question",
+    userMessageLabel: "Your message",
+    assistantMessageLabel: "Assistant message",
+    editMessageAction: "Edit",
+    editMessageRegionLabel: "Edit your message",
+    editMessageInputLabel: "Edit message",
+    newConversationLabel: "New conversation",
+    imageNumberPrefix: "Image",
+    imageResizedFromPrefix: "resized from",
+    schemeToolLabel: "Scheme",
+    lookReadVerb: "Reading",
+    lookSearchVerb: "Searching for",
+    lookFindVerb: "Finding",
+    lookInScope: "in",
+    lookNoMatchesSuffix: "(no matches)",
+    lookBinarySuffix: "(binary)",
+    failLinePrefix: "Failed to",
+    failVerbWrite: "write",
+    failVerbEdit: "edit",
+    failVerbOverwrite: "overwrite",
+    failWhyPrefix: "Why this failed:",
+    callFailedFallback: "The call failed.",
+    fileUpdateFailedFallback: "The file could not be updated.",
+    diffLabel: "Diff",
+    diffEmptyFile: "Empty file",
+    diffNoChanges: "No changes",
+    shellExitCodePrefix: "exit code",
+    turnStoppedSummary: "turn stopped",
+    unreadableStepSummary: "unreadable step",
+    modelRequestInterruptedSummary: "Model request interrupted",
+    modelRequestFailedSummary: "Model request failed",
+    modelRequestFailedFallback: "The model request did not complete. Resume the turn to try again.",
+    agentDefaultName: "agent",
+    spawnedAgentsLabel: "Spawned agents",
+    agentsInFlightLabel: "Agents in flight",
+    annotationsLabel: "Transcript annotations",
+    openAgentSessionLabel: "Open session",
+    graphButtonLabel: "Graph",
+    workflowHeading: "workflow",
+    workflowStatusRunning: "running",
+    workflowStatusDone: "done",
+    workflowStatusFailed: "failed",
+    workflowStatusCancelled: "cancelled",
+    workflowStatusAsking: "awaiting approval",
+    workflowOpeningNotice: "Opening the graph…",
+    workflowMissingNotice: "No graph was kept for this run.",
+    workflowEmptyNotice: "Nothing has run yet.",
+    workflowToolsToggle: "Tools",
+    workflowIterationsLabel: "Iterations",
+    workflowExpandLabel: "Expand",
+    workflowCollapseLabel: "Collapse",
+    workflowPreviousIteration: "Previous",
+    workflowNextIteration: "Next",
+    workflowCountSeparator: "of",
+    workflowResultLabel: "result",
+    sessionActivityLabel: "Session activity",
+    activityReady: "Ready",
+    activityStopping: "Stopping",
+    activityApproval: "Waiting for your approval",
+    activityTools: "Using tools",
+    activityAgents: "Waiting for agents",
+    activityCompacting: "Compacting context",
+    activityWorking: "Working",
+    activityWaiting: "Waiting for model",
+    activityThinking: "Thinking",
+    activityResponding: "Responding",
+    activityRetrying: "Waiting to retry",
+    activityChecking: "Checking with judge",
+    activityTurnStopped: "Turn stopped",
+    lastAttemptFailedSummary: "Last model request failed",
+    autoUnavailableSummary: "Auto unavailable",
+    autoApprovalsUnavailableNotice:
+      "Automatic approvals are unavailable. Check the configured judge connection and model.",
+    unsuccessfulForegroundAttemptsSuffix: "unsuccessful foreground attempts",
+    unsuccessfulBackgroundAttemptsSuffix: "unsuccessful background attempts",
+    connectingDaemonSrLabel: "Connecting to the harness daemon",
+    connectingDaemonHint: "Waiting for the local daemon.",
+    daemonUnavailableNotice: "Daemon connection unavailable.",
+    workspaceEmptyHeading: "Your workspace",
+    workspacePickProjectHint: "Pick a project from the tabs below. + Add is for adding a project.",
+    projectEmptyFirstMessageHint: "Write the first message below. The session starts when you send it.",
+    projectExistingSessionsHint: "Open a session, or write a first message below to start another.",
+    goalProgressLabel: "Goal",
+    goalClearedStatus: "cleared",
+    goalLoopsLeftSuffix: "loops left",
+    taskPendingStatus: "pending",
+    taskActiveStatus: "active",
+    taskLimboStatus: "limbo",
+    taskCompletedStatus: "completed",
+    taskDroppedStatus: "dropped",
+    taskAfterPrefix: "after",
   },
   composer: {
     promptLabel: "Message",
@@ -269,6 +459,12 @@ export const enVoiceCatalog: VoiceCatalog = {
     connectedLabel: "Connected",
     offlineNotice: "Runtime disconnected",
     reconnectAction: "Reconnect",
+    browseLabel: "Browse",
+    closeInspectorLabel: "Close inspector",
+    fileLabel: "File",
+    closeFileLabel: "Close file",
+    fileNotFound: "File not found.",
+    fileOpenError: "Could not open this file.",
   },
   settings: {
     title: "Settings",
@@ -284,6 +480,7 @@ export const enVoiceCatalog: VoiceCatalog = {
     deleteLabel: "Delete",
     enabledLabel: "Enabled",
     disabledLabel: "Disabled",
+    compactionThresholdsLabel: "Compaction thresholds",
   },
 };
 
@@ -292,7 +489,9 @@ export function defineVoiceCatalog(
   overrides: VoiceCatalogOverrides,
   base: VoiceCatalog = enVoiceCatalog,
 ): VoiceCatalog {
+  const locale = overrides.locale !== undefined ? overrides.locale : base.locale;
   return {
+    ...(locale === undefined ? {} : { locale }),
     common: { ...base.common, ...overrides.common },
     dialog: { ...base.dialog, ...overrides.dialog },
     select: { ...base.select, ...overrides.select },

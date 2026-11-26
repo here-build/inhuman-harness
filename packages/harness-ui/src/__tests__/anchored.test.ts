@@ -54,7 +54,7 @@ async function interact(action: () => unknown) {
   });
 }
 function popup() {
-  return container.querySelector<HTMLElement>(".gp-native-popover");
+  return document.body.querySelector<HTMLElement>(".gp-native-popover");
 }
 function description(element: HTMLElement) {
   return (element.getAttribute("aria-describedby") ?? "")
@@ -78,7 +78,7 @@ describe("DropdownSelect", () => {
     expect(document.activeElement).toBe(trigger);
     await interact(() => user.keyboard("{ArrowDown}"));
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
-    expect(within(container).getByRole("listbox")).toBeTruthy();
+    expect(within(document.body).getByRole("listbox")).toBeTruthy();
     await interact(() => user.keyboard("{Enter}"));
     expect(changed).toHaveBeenCalledWith("apple");
     expect(popup()).toBeNull();
@@ -122,7 +122,7 @@ describe("DropdownSelect", () => {
     expect(select.name).toBe("fruit");
     expect(new FormData(form).get("fruit")).toBe("apple");
     await interact(() => user.click(within(container).getByRole("button", { name: /Fruit/ })));
-    await interact(() => user.click(within(container).getByRole("option", { name: "Banana" })));
+    await interact(() => user.click(within(document.body).getByRole("option", { name: "Banana" })));
     expect(new FormData(form).get("fruit")).toBe("banana");
     await interact(() => form.reset());
     expect(new FormData(form).get("fruit")).toBe("apple");
@@ -173,11 +173,11 @@ describe("DropdownSelect", () => {
     expect(select.getAttribute("form")).toBe("external");
     expect(select.validity.valueMissing).toBe(true);
     await interact(() => user.click(within(container).getByRole("button", { name: /Fruit/ })));
-    await interact(() => user.click(within(container).getByRole("option", { name: "Apple" })));
+    await interact(() => user.click(within(document.body).getByRole("option", { name: "Apple" })));
     expect(select.validity.valueMissing).toBe(false);
   });
 
-  it("synchronizes controlled open state with native toggle dismissal", async () => {
+  it("synchronizes controlled open state with Escape dismissal", async () => {
     const changed = vi.fn();
     function Controlled() {
       const [isOpen, setOpen] = useState(true);
@@ -192,17 +192,15 @@ describe("DropdownSelect", () => {
       });
     }
     await render(h(Controlled));
-    const event = new Event("toggle");
-    Object.defineProperty(event, "newState", { value: "closed" });
-    await interact(() => popup()!.dispatchEvent(event));
+    await interact(() => user.keyboard("{Escape}"));
     expect(changed).toHaveBeenCalledWith(false);
     expect(popup()).toBeNull();
   });
 
-  it("light dismisses in the local non-native fallback", async () => {
+  it("light dismisses on outside pointer interaction", async () => {
     await render(h("div", null, h(DropdownSelect, { label: "Fruit", options }), h("button", null, "Outside")));
     await interact(() => user.click(within(container).getByRole("button", { name: /Fruit/ })));
-    await interact(() => user.click(within(container).getByRole("button", { name: "Outside" })));
+    await interact(() => user.click(within(container).getByText("Outside")));
     expect(popup()).toBeNull();
   });
 });
@@ -215,8 +213,8 @@ describe("Autocomplete", () => {
     );
     const input = within(container).getByRole("combobox", { name: "Fruit" });
     await interact(() => user.type(input, "Ban"));
-    expect(within(container).getByRole("option", { name: "Banana" })).toBeTruthy();
-    expect(within(container).queryByRole("option", { name: "Apple" })).toBeNull();
+    expect(within(document.body).getByRole("option", { name: "Banana" })).toBeTruthy();
+    expect(within(document.body).queryByRole("option", { name: "Apple" })).toBeNull();
     expect(document.activeElement).toBe(input);
     await interact(() => user.keyboard("{ArrowDown}{Enter}"));
     expect(changed).toHaveBeenCalledWith("banana");
@@ -229,7 +227,7 @@ describe("Autocomplete", () => {
   it("opens from its button and Escape closes without stealing input focus", async () => {
     await render(h(Autocomplete, { label: "Fruit", options }));
     await interact(() => user.click(within(container).getByRole("button", { name: /Show suggestions/ })));
-    expect(within(container).getAllByRole("option")).toHaveLength(3);
+    expect(within(document.body).getAllByRole("option")).toHaveLength(3);
     await interact(() => user.keyboard("{Escape}"));
     expect(popup()).toBeNull();
     expect(document.activeElement).toBe(within(container).getByRole("combobox", { name: "Fruit" }));
@@ -239,7 +237,7 @@ describe("Autocomplete", () => {
     const changed = vi.fn();
     await render(h(Autocomplete, { label: "Fruit", options, onSelectionChange: changed }));
     await interact(() => user.click(within(container).getByRole("button", { name: /Show suggestions/ })));
-    await interact(() => user.click(within(container).getByRole("option", { name: "Cherry" })));
+    await interact(() => user.click(within(document.body).getByRole("option", { name: "Cherry" })));
     expect(changed).not.toHaveBeenCalled();
     await render(h(Autocomplete, { label: "Fruit", options, isDisabled: true }));
     expect((within(container).getByRole("combobox") as HTMLInputElement).disabled).toBe(true);
@@ -277,8 +275,8 @@ describe("Menu", () => {
     const trigger = within(container).getByRole("button", { name: "Actions" });
     await interact(() => user.tab());
     await interact(() => user.keyboard("{ArrowDown}"));
-    expect(within(container).getByRole("menu")).toBeTruthy();
-    expect(within(container).getByRole("menuitem", { name: "Delete" }).getAttribute("aria-disabled")).toBe("true");
+    expect(within(document.body).getByRole("menu")).toBeTruthy();
+    expect(within(document.body).getByRole("menuitem", { name: "Delete" }).getAttribute("aria-disabled")).toBe("true");
     await interact(() => user.keyboard("r{Enter}"));
     expect(action.mock.calls[0]?.[0]).toBe("rename");
     expect(popup()).toBeNull();
@@ -291,12 +289,12 @@ describe("Menu", () => {
     await interact(() => user.tab());
     await interact(() => user.keyboard("{ArrowDown}"));
     await interact(() => user.keyboard("s"));
-    expect(document.activeElement).toBe(within(container).getByRole("menuitem", { name: "Share" }));
+    expect(document.activeElement).toBe(within(document.body).getByRole("menuitem", { name: "Share" }));
     await interact(() => user.keyboard("{ArrowRight}"));
-    expect(within(container).getAllByRole("menu")).toHaveLength(2);
-    expect(document.activeElement).toBe(within(container).getByRole("menuitem", { name: "Copy link" }));
+    expect(within(document.body).getAllByRole("menu")).toHaveLength(2);
+    expect(document.activeElement).toBe(within(document.body).getByRole("menuitem", { name: "Copy link" }));
     await interact(() => user.keyboard("{ArrowLeft}"));
-    expect(within(container).getAllByRole("menu")).toHaveLength(1);
+    expect(within(document.body).getAllByRole("menu")).toHaveLength(1);
     await interact(() => user.keyboard("{Escape}"));
     expect(popup()).toBeNull();
     await settleFocus();
@@ -304,7 +302,7 @@ describe("Menu", () => {
   });
 });
 
-describe("native overlays", () => {
+describe("portaled overlays", () => {
   it("provides a tooltip description immediately and cancels delayed hover after leaving", async () => {
     vi.useFakeTimers();
     await render(
@@ -323,9 +321,10 @@ describe("native overlays", () => {
       vi.advanceTimersByTime(600);
     });
     expect(popup()).toBeNull();
-    await interact(() => trigger.focus());
+    vi.useRealTimers();
+    await interact(() => user.tab());
     expect(popup()).not.toBeNull();
-    await interact(() => trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    await interact(() => user.keyboard("{Escape}"));
     expect(popup()).toBeNull();
   });
 
@@ -344,7 +343,20 @@ describe("native overlays", () => {
     expect(popup()).toBeNull();
   });
 
-  it("uses a labelled native dialog and synchronizes cancel with controlled state", async () => {
+  it("toggles Tooltip open on touch tap and closes on outside pointerdown", async () => {
+    await render(h(Tooltip, { content: "Touch hint", children: h("button", null, "Info") }));
+    const trigger = within(container).getByRole("button", { name: "Info" });
+    await interact(() =>
+      trigger.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch" })),
+    );
+    expect(popup()?.textContent).toContain("Touch hint");
+    await interact(() =>
+      document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch" })),
+    );
+    expect(popup()).toBeNull();
+  });
+
+  it("uses a labelled modal dialog and synchronizes Escape with controlled state", async () => {
     const changed = vi.fn();
     function Example() {
       const [isOpen, setOpen] = useState(true);
@@ -359,15 +371,14 @@ describe("native overlays", () => {
       });
     }
     await render(h(Example));
-    const dialog = within(container).getByRole("dialog", { name: "Delete project?" }) as HTMLDialogElement;
-    expect(dialog.tagName).toBe("DIALOG");
-    expect(dialog.open).toBe(true);
-    await interact(() => dialog.dispatchEvent(new Event("cancel", { cancelable: true })));
+    const dialog = within(document.body).getByRole("dialog", { name: "Delete project?" });
+    expect(dialog).toBeTruthy();
+    await interact(() => user.keyboard("{Escape}"));
     expect(changed).toHaveBeenCalledWith(false);
-    expect(dialog.open).toBe(false);
+    expect(within(document.body).queryByRole("dialog", { name: "Delete project?" })).toBeNull();
   });
 
-  it("click-toggles DropdownSelect and MenuTrigger via manual popovers without pointerup light-dismiss", async () => {
+  it("click-toggles DropdownSelect and MenuTrigger without pointerup light-dismiss", async () => {
     await render(
       h(
         "div",
@@ -379,34 +390,26 @@ describe("native overlays", () => {
     );
     const selectTrigger = within(container).getByRole("button", { name: /Fruit/ });
     await interact(() => user.click(selectTrigger));
-    const selectPopover = popup();
-    expect(selectPopover?.getAttribute("popover")).toBe("manual");
-    expect(selectPopover?.hasAttribute("data-light-dismiss")).toBe(true);
-    expect(within(container).getByRole("listbox")).toBeTruthy();
+    expect(popup()).not.toBeNull();
+    expect(within(document.body).getByRole("listbox")).toBeTruthy();
 
     await interact(() => user.click(selectTrigger));
     expect(popup()).toBeNull();
 
     await interact(() => user.click(selectTrigger));
     expect(popup()).not.toBeNull();
-    await interact(() =>
-      within(container)
-        .getByRole("button", { name: "Outside" })
-        .dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })),
-    );
+    await interact(() => user.click(within(container).getByText("Outside")));
     expect(popup()).toBeNull();
 
     const menuTrigger = within(container).getByRole("button", { name: "Actions" });
     await interact(() => user.click(menuTrigger));
-    expect(popup()?.getAttribute("popover")).toBe("manual");
+    expect(popup()).not.toBeNull();
     await interact(() => user.click(menuTrigger));
     expect(popup()).toBeNull();
   });
 
   it("Escape inside an open DropdownSelect closes only the popover and keeps an enclosing modal Dialog open", async () => {
     const dialogChanged = vi.fn();
-    let clock = 1000;
-    vi.spyOn(performance, "now").mockImplementation(() => clock);
     function ModalWithSelect() {
       const [isOpen, setOpen] = useState(true);
       return h(Dialog, {
@@ -420,21 +423,18 @@ describe("native overlays", () => {
       });
     }
     await render(h(ModalWithSelect));
-    const dialog = within(container).getByRole("dialog", { name: "Workspace filters" }) as HTMLDialogElement;
-    const selectTrigger = within(container).getByRole("button", { name: /Fruit/ });
+    const dialog = within(document.body).getByRole("dialog", { name: "Workspace filters" });
+    const selectTrigger = within(dialog).getByRole("button", { name: /Fruit/ });
     await interact(() => user.click(selectTrigger));
-    expect(within(container).getByRole("listbox")).toBeTruthy();
+    expect(within(document.body).getByRole("listbox")).toBeTruthy();
 
     await interact(() => user.keyboard("{Escape}"));
-    // Simulate a same-frame browser cancel event emitted right after Escape inside top-layer controls.
-    await interact(() => dialog.dispatchEvent(new Event("cancel", { cancelable: true })));
     expect(popup()).toBeNull();
     expect(dialogChanged).not.toHaveBeenCalled();
-    expect(dialog.open).toBe(true);
+    expect(dialog.isConnected).toBe(true);
 
-    clock += 100;
-    await interact(() => dialog.dispatchEvent(new Event("cancel", { cancelable: true })));
+    await interact(() => user.keyboard("{Escape}"));
     expect(dialogChanged).toHaveBeenCalledWith(false);
-    expect(dialog.open).toBe(false);
+    expect(within(document.body).queryByRole("dialog", { name: "Workspace filters" })).toBeNull();
   });
 });

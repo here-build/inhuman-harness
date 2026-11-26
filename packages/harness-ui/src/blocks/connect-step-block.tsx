@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
+import { flowStepSchema, type FlowAnswer, type FlowResult, type FlowStep } from "@inhuman.tools/rpc-core/flow";
 
 import { Button, buttonVariants } from "../primitives/button.js";
 import { Disclosure, DisclosurePanel, FieldButton, Link, TextField, type TextFieldProps } from "../primitives/index.js";
@@ -14,30 +15,37 @@ export interface ConnectFailure {
   readonly detail: string | null;
 }
 
-/** Parsed interactive step form yielded by a parked `connect/adopt` or `connect/login` RPC. */
-export type ConnectParkForm =
-  | {
-      readonly kind: "open-url";
-      readonly url: string;
-      readonly description: string;
-      readonly paste: string;
-      readonly input: "password" | "text" | null;
-    }
-  | { readonly kind: "input"; readonly name: string; readonly description: string; readonly secret: boolean }
-  | { readonly kind: "confirm"; readonly name: string; readonly description: string }
-  | { readonly kind: "unknown" };
-
-/** Parameters required to initiate or reauthorize a completion connection. */
+/** Parameters required to initiate or reauthorize a completion or MCP connection. */
 export interface ConnectStepStart {
   /** Existing connection id to reauthorize instead of adopting a new connection. */
   readonly reconnect?: string;
   readonly driver: string;
   readonly name: string;
   readonly settings?: Readonly<Record<string, unknown>>;
+  /** Optional MCP URL or command when adopting an MCP connection directly. */
+  readonly mcpInput?: string;
 }
 
-/** Generic JSON-RPC transport function used by connect steps. */
-export type ConnectRpcRequest = (method: string, params: unknown) => Promise<unknown>;
+/** Terminal payload returned when a connection create or reauth flow finishes. */
+export interface ConnectFlowDone {
+  readonly connectionId?: string;
+  readonly authenticated?: boolean;
+}
+
+/** Typed HTTP oRPC v2 transport port driving multi-step connection adoption and authentication flows. */
+export interface ConnectFlowPort {
+  readonly startCreate: (start: ConnectStepStart) => Promise<FlowResult<ConnectFlowDone>>;
+  readonly startAuth: (connectionId: string) => Promise<FlowResult<ConnectFlowDone>>;
+  readonly submitFlow: (flowId: string, answer: FlowAnswer) => Promise<FlowResult<unknown>>;
+  readonly cancelFlow: (flowId: string) => Promise<unknown>;
+}
+
+/** Already-active `needs_input` flow state used to resume an in-flight connection flow. */
+export interface ConnectInitialFlow {
+  readonly flowId: string;
+  readonly step: FlowStep;
+  readonly expiresAtMs?: number;
+}
 
 const AUTH_STATUS = /(?:^|\D)40[13](?:\D|$)/;
 const TIMEOUT = /\b(?:ETIMEDOUT|UND_ERR_(?:CONNECT|HEADERS|BODY)_TIMEOUT)\b|\btimed?\s*out\b/i;
@@ -62,7 +70,10 @@ function summaryFor(name: string, line: string): { readonly kind: FailureKind; r
 }
 
 /** Chooses HTML input type for redirect URLs vs pasted tokens/passwords in OAuth browser steps. */
-export function openUrlFieldType(paste: string, input: "password" | "text" | null): "url" | "password" | "text" {
+export function openUrlFieldType(
+  paste: string,
+  input: "password" | "text" | null | undefined,
+): "url" | "password" | "text" {
   if (paste !== "" && isRedirectAddress(paste)) return "url";
   if (input === "password") return "password";
   return "text";
@@ -72,80 +83,84 @@ function isRedirectAddress(paste: string): boolean {
   return /\b(?:address|url)\b/i.test(paste) && !/\b(?:key|token|secret|password)\b/i.test(paste);
 }
 
+type RenderStep = FlowStep | { readonly kind: "unknown" };
+
 type StepState =
   | { readonly phase: "starting" }
-  | { readonly phase: "form"; readonly pending: string; readonly form: ConnectParkForm }
-  | { readonly phase: "waiting"; readonly form: ConnectParkForm }
-  | { readonly phase: "sending"; readonly form: ConnectParkForm }
+  | { readonly phase: "form"; readonly flowId: string; readonly step: RenderStep }
+  | { readonly phase: "waiting"; readonly step: RenderStep }
+  | { readonly phase: "sending"; readonly step: RenderStep }
   | { readonly phase: "error"; readonly summary: string; readonly detail: string | null };
-
-type ParkAnswer =
-  | { readonly kind: "accept" }
-  | { readonly kind: "cancel" }
-  | { readonly kind: "text"; readonly input: string }
-  | { readonly kind: "opened"; readonly url: string };
 
 export interface ConnectStepBlockProps {
   readonly start: ConnectStepStart;
-  readonly request: ConnectRpcRequest;
-  readonly parsePark?: (body: string) => Promise<ConnectParkForm>;
+  readonly port: ConnectFlowPort;
+  readonly initialFlow?: ConnectInitialFlow;
+  readonly submitLabel?: string;
   readonly onDone: (id: string) => void;
   readonly onCancel: () => void;
 }
 
-async function fallbackParsePark(): Promise<ConnectParkForm> {
-  return { kind: "unknown" };
-}
-
 /**
- * Pure multi-step provider connection / reauthorization wizard powered by injected RPC & park parser callbacks.
+ * Multi-step provider connection / reauthorization wizard driven by typed oRPC v2 Flow callbacks.
  */
-export function ConnectStepBlock({
-  start,
-  request,
-  parsePark = fallbackParsePark,
-  onDone,
-  onCancel,
-}: ConnectStepBlockProps) {
+export function ConnectStepBlock({ start, port, initialFlow, submitLabel, onDone, onCancel }: ConnectStepBlockProps) {
   const [step, setStep] = useState<StepState>({ phase: "starting" });
   const root = useRef<HTMLDivElement>(null);
   const call = useRef(0);
   const held = useRef<string | null>(null);
   const mounted = useRef(false);
   const started = useRef(false);
-  const latest = useRef({ request, parsePark, onDone, onCancel, start });
-  latest.current = { request, parsePark, onDone, onCancel, start };
+  const latest = useRef({ port, onDone, onCancel, start, initialFlow });
+  latest.current = { port, onDone, onCancel, start, initialFlow };
 
-  const drop = (pending: string): void => {
-    latest.current.request("ui/resolve", { pending, kind: "cancel" }).catch(() => undefined);
+  const drop = (flowId: string): void => {
+    latest.current.port.cancelFlow(flowId).catch(() => undefined);
   };
   const release = (): void => {
-    const pending = held.current;
+    const flowId = held.current;
     held.current = null;
-    if (pending != null) drop(pending);
+    if (flowId != null) drop(flowId);
   };
 
-  async function advance(result: unknown, mine: number): Promise<void> {
-    const park = parkOf(result);
-    if (park != null) {
-      const stale = (): boolean => mine !== call.current || !mounted.current;
-      if (stale()) return drop(park.pending);
-      const form = await latest.current.parsePark(park.body);
-      if (stale()) return drop(park.pending);
-      held.current = park.pending;
-      setStep({ phase: "form", pending: park.pending, form });
-      return;
-    }
-    held.current = null;
+  function advance(result: unknown, mine: number): void {
+    const parsed = readFlowResult(result);
     const currentStart = latest.current.start;
-    const id = idOf(result) ?? (currentStart.reconnect != null && isSuccess(result) ? currentStart.reconnect : null);
-    if (id != null) latest.current.onDone(id);
-    else if (isRefusal(result)) latest.current.onCancel();
-    else {
+    if (parsed == null) {
+      held.current = null;
       setStep({
         phase: "error",
         ...connectError(currentStart.name, "The daemon gave an answer this page does not know."),
       });
+      return;
+    }
+    switch (parsed.status) {
+      case "needs_input": {
+        const stale = (): boolean => mine !== call.current || !mounted.current;
+        if (stale()) return drop(parsed.flowId);
+        held.current = parsed.flowId;
+        setStep({ phase: "form", flowId: parsed.flowId, step: parsed.step });
+        return;
+      }
+      case "done": {
+        held.current = null;
+        const hasInitialFlow = latest.current.initialFlow != null;
+        const id = doneIdOf(parsed.result, currentStart, hasInitialFlow);
+        if (id != null) {
+          latest.current.onDone(id);
+        } else {
+          setStep({
+            phase: "error",
+            ...connectError(currentStart.name, "The daemon gave an answer this page does not know."),
+          });
+        }
+        return;
+      }
+      case "cancelled": {
+        held.current = null;
+        latest.current.onCancel();
+        return;
+      }
     }
   }
 
@@ -155,11 +170,11 @@ export function ConnectStepBlock({
       try {
         const result = await send();
         if (mine !== call.current || !mounted.current) {
-          const late = parkOf(result);
-          if (late != null) drop(late.pending);
+          const late = readFlowResult(result);
+          if (late?.status === "needs_input") drop(late.flowId);
           return;
         }
-        await advance(result, mine);
+        advance(result, mine);
       } catch (error) {
         if (mine !== call.current || !mounted.current) return;
         release();
@@ -173,18 +188,32 @@ export function ConnectStepBlock({
 
   const begin = (): void => {
     setStep({ phase: "starting" });
+    const initial = latest.current.initialFlow;
+    if (initial != null) {
+      const mine = (call.current += 1);
+      advance(
+        {
+          status: "needs_input",
+          flowId: initial.flowId,
+          expiresAtMs: initial.expiresAtMs ?? 0,
+          step: initial.step,
+        },
+        mine,
+      );
+      return;
+    }
     const currentStart = latest.current.start;
-    const req = latest.current.request;
+    const currentPort = latest.current.port;
     run(() =>
       currentStart.reconnect == null
-        ? req("connect/adopt", currentStart)
-        : req("connect/login", { id: currentStart.reconnect }),
+        ? currentPort.startCreate(currentStart)
+        : currentPort.startAuth(currentStart.reconnect),
     );
   };
 
-  function answer(pending: string, form: ConnectParkForm, reply: ParkAnswer): void {
-    setStep({ phase: reply.kind === "opened" ? "waiting" : "sending", form });
-    run(() => request("ui/resolve", { pending, ...reply }));
+  function answer(flowId: string, activeStep: RenderStep, reply: FlowAnswer): void {
+    setStep({ phase: reply.kind === "opened" ? "waiting" : "sending", step: activeStep });
+    run(() => port.submitFlow(flowId, reply));
   }
 
   function cancel(): void {
@@ -205,11 +234,12 @@ export function ConnectStepBlock({
     };
   }, []);
 
+  const currentFormStep = step.phase === "form" ? step.step : null;
   useEffect(() => {
     root.current?.querySelector<HTMLElement>("[data-first]")?.focus();
-  }, [step.phase]);
+  }, [step.phase, currentFormStep]);
 
-  const cancelFirst = step.phase === "form" ? step.form.kind === "unknown" : step.phase !== "error";
+  const cancelFirst = step.phase === "form" ? step.step.kind === "unknown" : step.phase !== "error";
   return (
     <div
       ref={root}
@@ -221,10 +251,14 @@ export function ConnectStepBlock({
         cancel();
       }}
     >
-      <h2 className="text-xl leading-[26px]">{start.name}</h2>
+      {start.name.trim() === "" ? null : <h2 className="connect-heading">{start.name}</h2>}
       {step.phase === "starting" ? <Pending>Connecting…</Pending> : null}
       {step.phase === "form" ? (
-        <ParkStepForm form={step.form} onAnswer={(reply) => answer(step.pending, step.form, reply)} />
+        <FlowStepForm
+          step={step.step}
+          submitLabel={submitLabel}
+          onAnswer={(reply) => answer(step.flowId, step.step, reply)}
+        />
       ) : null}
       {step.phase === "waiting" ? <Pending>Waiting for the browser…</Pending> : null}
       {step.phase === "sending" ? <Pending>Connecting…</Pending> : null}
@@ -234,17 +268,19 @@ export function ConnectStepBlock({
           <div className="link-text">
             <span>{step.summary}</span>
             {step.detail == null ? null : (
-              <Disclosure className="connect-detail border-0 p-0">
-                <FieldButton slot="trigger" className="min-h-0 justify-start border-0 p-0 text-sm">
+              <Disclosure className="connect-detail">
+                <FieldButton slot="trigger" className="connect-detail-trigger">
                   Details
                 </FieldButton>
-                <DisclosurePanel className="connect-detail-panel px-0 py-1 mono text-sm">{step.detail}</DisclosurePanel>
+                <DisclosurePanel className="connect-detail-panel mono">{step.detail}</DisclosurePanel>
               </Disclosure>
             )}
           </div>
-          <Button variant="secondary" data-first onClick={begin}>
-            Retry
-          </Button>
+          {initialFlow == null ? (
+            <Button variant="secondary" data-first onClick={begin}>
+              Retry
+            </Button>
+          ) : null}
         </div>
       ) : null}
       <div className="connect-actions">
@@ -265,17 +301,23 @@ function Pending({ children }: { readonly children: string }) {
   );
 }
 
-function ParkStepForm({
-  form,
+function FlowStepForm({
+  step,
+  submitLabel = "Connect",
   onAnswer,
 }: {
-  readonly form: ConnectParkForm;
-  readonly onAnswer: (reply: ParkAnswer) => void;
+  readonly step: RenderStep;
+  readonly submitLabel?: string;
+  readonly onAnswer: (reply: FlowAnswer) => void;
 }) {
   const id = useId();
   const [text, setText] = useState("");
+  useEffect(() => {
+    setText("");
+  }, [step]);
+
   const submit = (): void => {
-    if (text !== "" || form.kind === "input") onAnswer({ kind: "text", input: text });
+    if (text !== "" || step.kind === "input") onAnswer({ kind: "text", input: text });
   };
   const enter: NonNullable<TextFieldProps["onKeyDown"]> = (event) => {
     event.continuePropagation();
@@ -283,30 +325,43 @@ function ParkStepForm({
     event.preventDefault();
     submit();
   };
-  switch (form.kind) {
-    case "open-url":
+
+  switch (step.kind) {
+    case "open-url": {
+      const description = step.description?.trim() ?? "";
+      const code = step.code?.trim() ?? "";
+      const rawTitle = step.title?.trim() ?? "";
+      const pasteLabel = step.input !== undefined ? (rawTitle !== "" ? rawTitle : "Or paste it here") : "";
+      const titleNote = step.input === undefined ? rawTitle : "";
+      const showCode = code !== "" && !description.includes(code);
       return (
         <>
-          {form.description === "" ? null : <p className="connect-note">{form.description}</p>}
+          {titleNote === "" ? null : <p className="connect-note">{titleNote}</p>}
+          {description === "" ? null : <p className="connect-note">{description}</p>}
+          {showCode ? (
+            <p className="connect-note">
+              Code: <code>{code}</code>
+            </p>
+          ) : null}
           <Link
             isCommand
-            className={`${buttonVariants()} no-underline`}
+            className={`${buttonVariants()} connect-command-link`}
             data-first
-            href={form.url}
+            href={step.url}
             target="_blank"
             rel="noopener noreferrer"
-            onClick={() => onAnswer({ kind: "opened", url: form.url })}
+            onClick={() => onAnswer({ kind: "opened", url: step.url })}
           >
             Open
           </Link>
-          {form.paste ? (
+          {pasteLabel === "" ? null : (
             <div className="connect-field">
-              <div className="connect-row items-end">
+              <div className="connect-row">
                 <TextField
                   id={`${id}-paste`}
-                  label={form.paste}
-                  className="min-w-0 flex-1"
-                  type={openUrlFieldType(form.paste, form.input)}
+                  label={pasteLabel}
+                  className="connect-input"
+                  type={openUrlFieldType(pasteLabel, step.input)}
                   autoComplete="off"
                   spellCheck={false}
                   value={text}
@@ -314,50 +369,45 @@ function ParkStepForm({
                   onKeyDown={enter}
                 />
                 <Button disabled={text === ""} onClick={submit}>
-                  Connect
+                  {submitLabel}
                 </Button>
               </div>
             </div>
-          ) : null}
+          )}
         </>
       );
-    case "input":
+    }
+    case "input": {
+      const description = step.description?.trim() ?? "";
+      const label = step.title.trim() === "" ? "Input" : step.title;
       return (
         <div className="connect-field">
-          {form.description === "" ? null : (
+          {description === "" ? null : (
             <p className="connect-note" id={`${id}-note`}>
-              {form.description}
+              {description}
             </p>
           )}
-          <div className="connect-row items-end">
+          <div className="connect-row">
             <TextField
               id={`${id}-input`}
-              label={form.name}
-              className="min-w-0 flex-1"
+              label={label}
+              className="connect-input"
               ref={(node) => {
                 node?.setAttribute("data-first", "");
               }}
-              type={form.secret ? "password" : "text"}
+              type={step.secret === true ? "password" : "text"}
               autoComplete="off"
               spellCheck={false}
-              aria-describedby={form.description === "" ? undefined : `${id}-note`}
+              aria-describedby={description === "" ? undefined : `${id}-note`}
               value={text}
               onChange={setText}
               onKeyDown={enter}
             />
-            <Button onClick={submit}>Connect</Button>
+            <Button onClick={submit}>{submitLabel}</Button>
           </div>
         </div>
       );
-    case "confirm":
-      return (
-        <>
-          <p className="connect-note">{form.description === "" ? form.name : form.description}</p>
-          <Button data-first onClick={() => onAnswer({ kind: "accept" })}>
-            Accept
-          </Button>
-        </>
-      );
+    }
     case "unknown":
       return (
         <p className="connect-note">
@@ -367,21 +417,52 @@ function ParkStepForm({
   }
 }
 
-function parkOf(result: unknown): { readonly pending: string; readonly body: string } | null {
-  if (typeof result !== "object" || result == null) return null;
-  const { form, pending, body } = result as Record<string, unknown>;
-  return form === "ui" && typeof pending === "string" && typeof body === "string" ? { pending, body } : null;
+type ParsedFlowResult =
+  | { readonly status: "done"; readonly result: unknown }
+  | { readonly status: "cancelled" }
+  | { readonly status: "needs_input"; readonly flowId: string; readonly step: RenderStep };
+
+function readFlowResult(value: unknown): ParsedFlowResult | null {
+  if (!isRecord(value)) return null;
+  const status = own(value, "status");
+  if (status === "cancelled") return { status: "cancelled" };
+  if (status === "done" && Object.hasOwn(value, "result")) {
+    return { status: "done", result: own(value, "result") };
+  }
+  if (status === "needs_input") {
+    const flowId = own(value, "flowId");
+    if (typeof flowId !== "string" || flowId.trim() === "") return null;
+    const rawStep = own(value, "step");
+    const parsedStep = flowStepSchema.safeParse(rawStep);
+    if (!parsedStep.success) return { status: "needs_input", flowId, step: { kind: "unknown" } };
+    if (parsedStep.data.kind === "open-url" && !isHttpUrl(parsedStep.data.url)) {
+      return { status: "needs_input", flowId, step: { kind: "unknown" } };
+    }
+    return { status: "needs_input", flowId, step: parsedStep.data };
+  }
+  return null;
 }
 
-function idOf(result: unknown): string | null {
-  const id = typeof result === "object" && result != null ? (result as Record<string, unknown>).id : undefined;
-  return typeof id === "string" && id !== "" ? id : null;
+function doneIdOf(value: unknown, currentStart: ConnectStepStart, hasInitialFlow: boolean): string | null {
+  if (!isRecord(value)) return null;
+  const connectionId = own(value, "connectionId");
+  if (typeof connectionId === "string" && connectionId.trim() !== "") return connectionId;
+  const authenticated = own(value, "authenticated");
+  if ((currentStart.reconnect != null || hasInitialFlow) && authenticated === true) {
+    return currentStart.reconnect ?? "";
+  }
+  return null;
 }
 
-function isRefusal(result: unknown): boolean {
-  return typeof result === "object" && result != null && (result as Record<string, unknown>).ok === false;
+function isHttpUrl(url: string): boolean {
+  return /^https?:\/\//i.test(url.trim());
 }
 
-function isSuccess(result: unknown): boolean {
-  return typeof result === "object" && result != null && (result as Record<string, unknown>).ok === true;
+function isRecord(value: unknown): value is object {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function own(value: object, key: string): unknown {
+  if (!Object.hasOwn(value, key)) return undefined;
+  return Object.getOwnPropertyDescriptor(value, key)?.value;
 }

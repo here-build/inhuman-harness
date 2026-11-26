@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   AckBlock,
   ComposerBlock,
+  ConfirmDeleteButton,
   ConversationStage,
   FilePreviewPane,
   FilePreviewProvider,
@@ -20,7 +21,6 @@ import {
   SessionRailBlock,
   SessionSidebar,
   SettingsModal,
-  SwipeRow,
   TerminalBlock,
   VoiceProvider,
   WorkspaceBar,
@@ -72,6 +72,7 @@ describe("blocks and compositions", () => {
       embed?: boolean;
       picking?: boolean;
       activeSetting?: string;
+      showSettings?: boolean;
     }) =>
       h(WorkspaceShell, {
         layout: props.layout,
@@ -102,19 +103,22 @@ describe("blocks and compositions", () => {
           { mobileNavToggle: { open: false, onToggle: () => undefined } },
           h("span", null, "Tabs"),
         ),
-        overlay: h(
-          SettingsModal,
-          {
-            items: [
-              { id: "general", label: "General" },
-              { id: "runtime", label: "Runtime" },
-            ],
-            activeId: props.activeSetting ?? "general",
-            onSelect: onSelectSetting,
-            onDismiss: onSettingsDismiss,
-          },
-          h("p", null, "Settings panel"),
-        ),
+        overlay:
+          props.showSettings === false
+            ? null
+            : h(
+                SettingsModal,
+                {
+                  items: [
+                    { id: "general", label: "General" },
+                    { id: "runtime", label: "Runtime" },
+                  ],
+                  activeId: props.activeSetting ?? "general",
+                  onSelect: onSelectSetting,
+                  onDismiss: onSettingsDismiss,
+                },
+                h("p", null, "Settings panel"),
+              ),
       });
 
     await render(renderShell({ layout: "rail-left", picking: true }));
@@ -141,9 +145,10 @@ describe("blocks and compositions", () => {
       inspectorSurface: "paper",
     });
 
+    await interact(() => user.click(within(document.body).getByRole("button", { name: "Runtime" })));
+    await interact(() => user.click(within(document.body).getByRole("button", { name: "Close" })));
+    await render(renderShell({ layout: "rail-left", picking: true, showSettings: false }));
     await interact(() => user.click(within(container).getByRole("button", { name: "Close inspector" })));
-    await interact(() => user.click(within(container).getByRole("button", { name: "Runtime" })));
-    await interact(() => user.click(within(container).getByRole("button", { name: "Close" })));
     expect({
       inspectClosed: onInspectClose.mock.calls.length,
       selectedSetting: onSelectSetting.mock.calls,
@@ -173,7 +178,7 @@ describe("blocks and compositions", () => {
   it("propagates custom VoiceProvider labels across blocks", async () => {
     const customVoice = defineVoiceCatalog(
       {
-        common: { close: "Dismiss" },
+        common: { close: "Close panel" },
         workspace: {
           sessionsLabel: "Workstreams",
           projectsLabel: "Workspaces",
@@ -242,16 +247,16 @@ describe("blocks and compositions", () => {
       projectsNav: within(container).queryByRole("navigation", { name: "Workspaces" }) !== null,
       prompt: within(container).queryByRole("textbox", { name: "Client instruction" }) !== null,
       send: within(container).queryByRole("button", { name: "Dispatch" }) !== null,
-      permissionGroup: within(container).queryByRole("radiogroup", { name: "Safety policy" }) !== null,
+      permissionTrigger: within(container).queryByRole("button", { name: /^Safety policy: auto/ }) !== null,
       effortBtn: within(container).queryByRole("button", { name: "Thinking budget: high" }) !== null,
-      settingsNav: within(container).queryByRole("navigation", { name: "Client Settings" }) !== null,
-      closeBtn: within(container).queryByRole("button", { name: "Dismiss" }) !== null,
+      settingsNav: within(document.body).queryByRole("navigation", { name: "Client Settings" }) !== null,
+      closeBtn: within(document.body).queryByRole("button", { name: "Close panel" }) !== null,
     }).toEqual({
       sessionsNav: true,
       projectsNav: true,
       prompt: true,
       send: true,
-      permissionGroup: true,
+      permissionTrigger: true,
       effortBtn: true,
       settingsNav: true,
       closeBtn: true,
@@ -312,6 +317,31 @@ describe("blocks and compositions", () => {
       beforematchAriaHidden: "false",
       beforematchHiddenAttr: false,
     });
+  });
+
+  it("renders staticReceipt TerminalBlock directly without disclosure chrome or nested shell-identity", async () => {
+    const customVoice = defineVoiceCatalog({ transcript: { shellExitCodePrefix: "Exit" } }, enVoiceCatalog);
+    await render(
+      h(
+        VoiceProvider,
+        { catalog: customVoice },
+        h(TerminalBlock, {
+          command: "ls -la",
+          directory: "packages",
+          output: "total 0\n",
+          exitCode: 2,
+          outcome: "failed",
+          staticReceipt: true,
+        }),
+      ),
+    );
+
+    const section = container.querySelector("section.shell-term.shell-term-static");
+    expect(section).not.toBeNull();
+    expect(section?.querySelectorAll(".shell-identity")).toHaveLength(1);
+    expect(section?.querySelector(".shell-header > .shell-identity")).not.toBeNull();
+    expect(section?.querySelector(".shell-header > .shell-exit")?.textContent).toBe("Exit 2");
+    expect(within(container).queryByRole("button")).toBeNull();
   });
 
   it("handles PictureChipsBlock remote/missing previews, PictureDropSurface drops, and AckBlock round-trip", async () => {
@@ -390,10 +420,10 @@ describe("blocks and compositions", () => {
     const cleanText = (node: HTMLElement) => node.textContent.replace("▾", "").trim();
     const initialText = cleanText(select);
     await interact(() => user.click(select));
-    await interact(() => user.click(within(container).getByRole("option", { name: "Shell · this session" })));
+    await interact(() => user.click(within(document.body).getByRole("option", { name: "Shell · this session" })));
     const selectedText = cleanText(select);
     await interact(() => user.click(select));
-    await interact(() => user.click(within(container).getByRole("option", { name: "Just this once" })));
+    await interact(() => user.click(within(document.body).getByRole("option", { name: "Just this once" })));
     expect({
       initialText,
       selectedText,
@@ -405,109 +435,78 @@ describe("blocks and compositions", () => {
     });
   });
 
-  it("handles SwipeRow keyboard reveal, pointer direction capture, and busy focus recovery", async () => {
-    const onToggle = vi.fn();
-    const onPress = vi.fn();
-    const renderRow = (disabled = false) =>
+  it("handles ConfirmDeleteButton two-step arming, Escape cancel, Cancel button, and Confirm execution", async () => {
+    const onConfirm = vi.fn();
+    const renderButton = (disabled = false) =>
       render(
-        h(SwipeRow, {
-          label: "Enable integration",
-          title: "Integration",
-          detail: "Ready",
-          checked: true,
+        h(ConfirmDeleteButton, {
+          label: "Delete",
+          ariaLabel: "Delete integration",
+          confirmAriaLabel: "Confirm deleting integration",
           disabled,
-          trailing: { label: "Delete", name: "Delete integration", tone: "destructive", onPress },
-          onToggle,
+          onConfirm,
         }),
       );
 
-    await renderRow(false);
-    const main = container.querySelector<HTMLButtonElement>('[role="switch"]')!;
-    const action = container.querySelector<HTMLButtonElement>('button[aria-label="Delete integration"]')!;
-    const initiallyHidden = action.getAttribute("aria-hidden");
-    await interact(() =>
-      main.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true })),
-    );
-    const revealedTabIndex = action.tabIndex;
-    const revealedAriaHidden = action.hasAttribute("aria-hidden");
-    await interact(() => action.focus());
-    await interact(() => action.click());
-    expect({
-      initiallyHidden,
-      revealedTabIndex,
-      revealedAriaHidden,
-      onPressCalls: onPress.mock.calls.length,
-      onToggleCalls: onToggle.mock.calls.length,
-      restoredTabIndex: action.tabIndex,
-      focusOnMain: document.activeElement === main,
-    }).toEqual({
-      initiallyHidden: "true",
-      revealedTabIndex: 0,
-      revealedAriaHidden: false,
-      onPressCalls: 1,
-      onToggleCalls: 0,
-      restoredTabIndex: -1,
-      focusOnMain: true,
-    });
+    await renderButton(false);
+    const trigger = container.querySelector<HTMLButtonElement>('button[aria-label="Delete integration"]')!;
+    await interact(() => trigger.click());
+    expect(onConfirm).toHaveBeenCalledTimes(0);
 
-    const capture = vi.fn();
-    Object.defineProperty(main, "setPointerCapture", { configurable: true, value: capture });
-    const ptr = async (type: string, x: number, y: number) => {
-      await interact(() =>
-        main.dispatchEvent(
-          new PointerEvent(type, {
-            bubbles: true,
-            cancelable: true,
-            pointerId: 1,
-            pointerType: "touch",
-            button: 0,
-            clientX: x,
-            clientY: y,
-          }),
-        ),
-      );
-    };
-    await ptr("pointerdown", 100, 100);
-    await ptr("pointermove", 95, 150);
-    const verticalCaptured = capture.mock.calls.length;
-    await ptr("pointerup", 95, 150);
-    await ptr("pointerdown", 100, 100);
-    await ptr("pointermove", 50, 102);
-    const horizontalCaptured = capture.mock.calls.length;
-    const draggingDuringMove = container.querySelector<HTMLElement>(".swipe-clip")!.dataset.dragging;
-    await ptr("pointerup", 50, 102);
-    await interact(() => main.click());
-    expect({
-      verticalCaptured,
-      horizontalCaptured,
-      draggingDuringMove,
-      postDragToggleCalls: onToggle.mock.calls.length,
-    }).toEqual({
-      verticalCaptured: 0,
-      horizontalCaptured: 1,
-      draggingDuringMove: "true",
-      postDragToggleCalls: 0,
-    });
-
-    await interact(() =>
-      main.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true })),
+    const confirmBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Confirm deleting integration"]')!;
+    const cancelBtn = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (btn) => btn.textContent === "Cancel",
     );
-    await interact(() => action.focus());
-    await renderRow(true);
-    const busyFocus = document.activeElement === container.querySelector(".swipe-clip");
-    await renderRow(false);
-    const recoveredFocus = document.activeElement === main;
-    await renderRow(true);
-    const outside = document.createElement("button");
-    document.body.append(outside);
-    outside.focus();
-    await renderRow(false);
-    const outsidePreserved = document.activeElement === outside;
-    outside.remove();
-    expect({ busyFocus, recoveredFocus, outsidePreserved }).toEqual({
-      busyFocus: true,
-      recoveredFocus: true,
-      outsidePreserved: true,
+    const confirmFocusOnArm = document.activeElement === confirmBtn;
+
+    const parentKeyDown = vi.fn();
+    container.addEventListener("keydown", parentKeyDown);
+    await interact(() =>
+      confirmBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })),
+    );
+    container.removeEventListener("keydown", parentKeyDown);
+    await Promise.resolve();
+
+    const triggerAfterEscape = container.querySelector<HTMLButtonElement>('button[aria-label="Delete integration"]');
+    const disarmedAfterEscape = triggerAfterEscape != null;
+    const focusReturnedOnEscape = document.activeElement === triggerAfterEscape;
+    const escapeStopped = parentKeyDown.mock.calls.length === 0;
+
+    await interact(() => triggerAfterEscape!.click());
+    const cancelAgain = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (btn) => btn.textContent === "Cancel",
+    )!;
+    await interact(() => cancelAgain.click());
+    await Promise.resolve();
+    const triggerAfterCancel = container.querySelector<HTMLButtonElement>('button[aria-label="Delete integration"]')!;
+    const focusReturnedOnCancel = document.activeElement === triggerAfterCancel;
+    expect(onConfirm).toHaveBeenCalledTimes(0);
+
+    await interact(() => triggerAfterCancel.click());
+    const confirmFinal = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Confirm deleting integration"]',
+    )!;
+    await interact(() => confirmFinal.click());
+    const triggerAfterConfirm = container.querySelector<HTMLButtonElement>('button[aria-label="Delete integration"]');
+
+    expect({
+      confirmFocusOnArm,
+      disarmedAfterEscape,
+      focusReturnedOnEscape,
+      escapeStopped,
+      focusReturnedOnCancel,
+      onConfirmCalls: onConfirm.mock.calls.length,
+      disarmedAfterConfirm: triggerAfterConfirm != null,
+      cancelWasPresent: cancelBtn != null,
+    }).toEqual({
+      confirmFocusOnArm: true,
+      disarmedAfterEscape: true,
+      focusReturnedOnEscape: true,
+      escapeStopped: true,
+      focusReturnedOnCancel: true,
+      onConfirmCalls: 1,
+      disarmedAfterConfirm: true,
+      cancelWasPresent: true,
     });
   });
 
@@ -550,6 +549,102 @@ describe("blocks and compositions", () => {
         delete document.documentElement.dataset.theme;
       });
     }
+  });
+
+  it("follows tail growth when overflow-anchor is unsupported without disturbing manual scroll-up", async () => {
+    const rafQueue: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    vi.stubGlobal("cancelAnimationFrame", () => undefined);
+    const flushFrames = async () => {
+      await act(async () => {
+        await Promise.resolve();
+        while (rafQueue.length > 0) rafQueue.shift()!(performance.now());
+      });
+    };
+
+    let allowOverflowAnchor = false;
+    const supportsSpy = vi.fn((prop: string, val?: string) => {
+      if (prop === "overflow-anchor" && val === "auto") return allowOverflowAnchor;
+      return true;
+    });
+    vi.stubGlobal("CSS", { escape: CSS.escape, supports: supportsSpy });
+
+    const stageRef = createRef<HTMLElement>();
+    await render(h(ConversationStage, { scrollRef: stageRef }, h("div", null, "token 1")));
+    const stage = stageRef.current!;
+    let scrollHeight = 500;
+    let scrollTop = 300;
+    Object.defineProperty(stage, "clientHeight", { configurable: true, value: 200 });
+    Object.defineProperty(stage, "scrollHeight", { configurable: true, get: () => scrollHeight });
+    Object.defineProperty(stage, "scrollTop", {
+      configurable: true,
+      get: () => scrollTop,
+      set: (value: number) => {
+        scrollTop = value;
+      },
+    });
+    stage.dispatchEvent(new Event("scroll"));
+
+    scrollHeight = 720;
+    await render(h(ConversationStage, { scrollRef: stageRef }, h("div", null, "token 1\ntoken 2")));
+    await flushFrames();
+    expect(scrollTop).toBe(520);
+
+    scrollTop = 100;
+    stage.dispatchEvent(new Event("scroll"));
+    scrollHeight = 900;
+    await render(h(ConversationStage, { scrollRef: stageRef }, h("div", null, "token 1\ntoken 2\ntoken 3")));
+    await flushFrames();
+    expect(scrollTop).toBe(100);
+
+    allowOverflowAnchor = true;
+    await render(h("div"));
+    await render(h(ConversationStage, { scrollRef: stageRef }, h("div", null, "token 1")));
+    const nativeStage = stageRef.current!;
+    let nativeScrollHeight = 500;
+    let nativeScrollTop = 300;
+    Object.defineProperty(nativeStage, "clientHeight", { configurable: true, value: 200 });
+    Object.defineProperty(nativeStage, "scrollHeight", { configurable: true, get: () => nativeScrollHeight });
+    Object.defineProperty(nativeStage, "scrollTop", {
+      configurable: true,
+      get: () => nativeScrollTop,
+      set: (value: number) => {
+        nativeScrollTop = value;
+      },
+    });
+    nativeStage.dispatchEvent(new Event("scroll"));
+    nativeScrollHeight = 760;
+    await render(h(ConversationStage, { scrollRef: stageRef }, h("div", null, "token 1\ntoken 2")));
+    await flushFrames();
+    expect(nativeScrollTop).toBe(300);
+  });
+
+  it("keeps live TerminalBlock pinned to tail until the user scrolls up manually", async () => {
+    await render(h(TerminalBlock, { command: "tail -f log", output: "line 1", outcome: "live" }));
+    const scroller = container.querySelector<HTMLPreElement>(".shell-out")!;
+    let scrollHeight = 400;
+    let scrollTop = 300;
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 100 });
+    Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: () => scrollHeight });
+    Object.defineProperty(scroller, "scrollTop", {
+      configurable: true,
+      get: () => scrollTop,
+      set: (value: number) => {
+        scrollTop = value;
+      },
+    });
+
+    await render(h(TerminalBlock, { command: "tail -f log", output: "line 1\nline 2", outcome: "live" }));
+    expect(scrollTop).toBe(400);
+
+    scrollTop = 50;
+    scroller.dispatchEvent(new Event("scroll"));
+    scrollHeight = 520;
+    await render(h(TerminalBlock, { command: "tail -f log", output: "line 1\nline 2\nline 3", outcome: "live" }));
+    expect(scrollTop).toBe(50);
   });
 });
 

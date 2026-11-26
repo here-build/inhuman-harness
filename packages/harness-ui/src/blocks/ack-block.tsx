@@ -39,19 +39,17 @@ export function AckBlock({
   const picked = choices.find((choice) => choice.key === remember) ?? null;
 
   return (
-    <div className="ack-block mb-3" aria-label={voice.composer.acknowledgementHeading}>
+    <div className="ack-block" aria-label={voice.composer.acknowledgementHeading}>
       <ul className="ack-flags">
         {flags.map((flag) => (
           <li key={`${flag.label}\0${flag.why ?? ""}`}>
             <span className="ack-flag-label">{flag.label}</span>
-            {flag.why == null || flag.why === "" ? null : (
-              <span className="ack-flag-why text-muted"> — {flag.why}</span>
-            )}
+            {flag.why == null || flag.why === "" ? null : <span className="ack-flag-why"> — {flag.why}</span>}
           </li>
         ))}
       </ul>
       {choices.length === 0 ? null : (
-        <div className="ack-remember mt-2 flex flex-wrap items-center gap-2">
+        <div className="ack-remember">
           <DropdownSelect
             label={rememberLabel}
             className="ack-remember-select"

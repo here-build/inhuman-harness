@@ -51,8 +51,7 @@ export interface SessionRailBlockProps {
   readonly onNavigate: (href: string) => void;
 }
 
-const rowClass =
-  "touch-target flex min-h-8 w-full items-center gap-2 rounded-none border-l-2 border-transparent px-6 py-1 text-left text-sm hover:bg-hover focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-focus aria-[current=page]:border-selection-marker aria-[current=page]:bg-selected aria-[current=page]:font-strong";
+const rowClass = "touch-target rail-session-row";
 
 /**
  * Pure session-list rail block supporting overview, project, bots, and initial connecting views.
@@ -83,9 +82,9 @@ export function SessionRailBlock({
 
   if (mode === "connecting" || busy) {
     return (
-      <nav className="px-4 py-4" aria-label={ariaLabel} aria-busy="true">
+      <nav className="rail-busy" aria-label={ariaLabel} aria-busy="true">
         {busyMessage == null || busyMessage === "" ? null : (
-          <p className="text-sm text-muted" role="status">
+          <p className="rail-busy-message" role="status">
             {busyMessage}
           </p>
         )}
@@ -95,17 +94,17 @@ export function SessionRailBlock({
 
   if (mode === "bots") {
     return (
-      <nav className="flex min-h-0 flex-1 flex-col" aria-label={ariaLabel}>
-        <header className="flex min-h-12 shrink-0 items-center px-4 py-3">
-          <h2 className="text-base">{heading}</h2>
+      <nav className="rail-nav" aria-label={ariaLabel}>
+        <header className="rail-head">
+          <h2 className="rail-heading">{heading}</h2>
         </header>
         {botGroups.length === 0 ? (
-          <p className="px-4 py-2 text-sm text-subtle">{emptyMessage}</p>
+          <p className="rail-empty-notice">{emptyMessage}</p>
         ) : (
-          <ul className="min-h-0 flex-1 overflow-y-auto pb-3">
+          <ul className="rail-list rail-list-bots">
             {botGroups.map((group) => (
               <li key={group.key}>
-                <p className="truncate px-6 py-1 text-sm font-strong text-muted" title={group.key || undefined}>
+                <p className="rail-group-title" title={group.key || undefined}>
                   {group.name}
                 </p>
                 <ul>
@@ -123,27 +122,27 @@ export function SessionRailBlock({
 
   if (mode === "overview") {
     return (
-      <nav className="flex min-h-0 flex-1 flex-col" aria-label={ariaLabel}>
+      <nav className="rail-nav" aria-label={ariaLabel}>
         {heading === "" && items.length === 0 && !showSearch ? (
-          <p className="px-4 py-4 text-sm text-subtle" role="status">
+          <p className="rail-empty-overview" role="status">
             {emptyMessage}
           </p>
         ) : (
           <>
-            <header className="flex min-h-12 shrink-0 items-center px-4 py-3">
-              <h2 className="text-base">{heading}</h2>
+            <header className="rail-head">
+              <h2 className="rail-heading">{heading}</h2>
             </header>
-            <div className="flex min-h-0 flex-1 flex-col gap-2 pb-3">
+            <div className="rail-panel">
               {showSearch && onSearchChange != null ? (
-                <SearchField className="mx-3" value={searchQuery} onChange={onSearchChange}>
+                <SearchField className="rail-search" value={searchQuery} onChange={onSearchChange}>
                   <Label>{searchLabel}</Label>
                   <FieldInput />
                 </SearchField>
               ) : null}
               {items.length === 0 ? (
-                <p className="px-6 py-1 text-sm text-subtle">{emptyMessage}</p>
+                <p className="rail-empty-list">{emptyMessage}</p>
               ) : (
-                <ul className="min-h-0 flex-1 overflow-y-auto">
+                <ul className="rail-list">
                   {items.map((row) => (
                     <RailRow key={row.key} row={row} onNavigate={onNavigate} />
                   ))}
@@ -157,15 +156,15 @@ export function SessionRailBlock({
   }
 
   return (
-    <nav className="flex min-h-0 flex-1 flex-col" aria-label={ariaLabel}>
-      <header className="flex min-h-12 shrink-0 items-center justify-between gap-2 px-4 py-3">
-        <h2 className="min-w-0 truncate text-base" title={headingTitle}>
+    <nav className="rail-nav" aria-label={ariaLabel}>
+      <header className="rail-head rail-head-split">
+        <h2 className="rail-heading rail-heading-truncate" title={headingTitle}>
           {heading}
         </h2>
         {onMint == null ? null : (
           <Button
             variant="ghost"
-            className="size-8 shrink-0 p-0 text-muted hover:text-ink"
+            className="rail-mint-btn"
             aria-label={mintLabel ?? voice.workspace.newSessionLabel}
             disabled={mintDisabled}
             onClick={onMint}
@@ -176,21 +175,21 @@ export function SessionRailBlock({
       </header>
       {notice}
       {attachingMessage != null ? (
-        <p className="px-4 py-2 text-sm text-subtle" role="status">
+        <p className="rail-empty-notice" role="status">
           {attachingMessage}
         </p>
       ) : (
-        <div className="flex min-h-0 flex-1 flex-col gap-2 pb-3">
+        <div className="rail-panel">
           {showSearch && onSearchChange != null ? (
-            <SearchField className="mx-3" value={searchQuery} onChange={onSearchChange}>
+            <SearchField className="rail-search" value={searchQuery} onChange={onSearchChange}>
               <Label>{searchLabel}</Label>
               <FieldInput />
             </SearchField>
           ) : null}
           {items.length === 0 ? (
-            <p className="px-6 py-1 text-sm text-subtle">{emptyMessage}</p>
+            <p className="rail-empty-list">{emptyMessage}</p>
           ) : (
-            <ul className="min-h-0 flex-1 overflow-y-auto">
+            <ul className="rail-list">
               {items.map((row) => (
                 <RailRow key={row.key} row={row} onNavigate={onNavigate} />
               ))}
@@ -210,7 +209,7 @@ function RailRow({ row, onNavigate }: { readonly row: SessionRailItem; readonly 
   return (
     <li>
       <Link
-        className={`${rowClass} no-underline`}
+        className={rowClass}
         href={row.href}
         aria-current={row.selected ? "page" : undefined}
         title={detail === "" ? title : `${title} — ${detail}`}
@@ -221,21 +220,22 @@ function RailRow({ row, onNavigate }: { readonly row: SessionRailItem; readonly 
         }}
       >
         <Light light={row.light} />
-        <span className="min-w-0 flex-1 truncate">{row.label}</span>
-        {detail === "" ? null : <span className="max-w-32 shrink-0 truncate text-muted">{detail}</span>}
-        {age === "" ? null : <time className="shrink-0 text-xs tabular-nums text-subtle">{age}</time>}
+        <span className="rail-session-label">{row.label}</span>
+        {detail === "" ? null : <span className="rail-session-detail">{detail}</span>}
+        {age === "" ? null : <time className="rail-session-age">{age}</time>}
       </Link>
     </li>
   );
 }
 
 function Light({ light }: { readonly light: RowLight }) {
-  if (light === "idle") return <span aria-hidden className="size-2 shrink-0" />;
+  if (light === "idle") return <span aria-hidden className="rail-light" />;
   return (
     <span
       role="img"
       aria-label={light === "waiting-for-you" ? "waiting for you" : light}
-      className={`inline-block size-2 shrink-0 rounded-xs ${light === "running" ? "bg-success" : "border-2 border-warning"}`}
+      className="rail-light"
+      data-state={light}
     />
   );
 }

@@ -1,4 +1,5 @@
 import { cn } from "../lib/cn.js";
+import { useVoice } from "../voice/index.js";
 
 export interface SessionStatusBlockProps {
   /** Human-readable activity or stopped status label. */
@@ -24,18 +25,22 @@ export function SessionStatusBlock({
   attemptsText,
   stopDetail,
   lastAttemptError,
-  lastAttemptSummary = "Last model request failed",
-  problemSummary = "Auto unavailable",
+  lastAttemptSummary,
+  problemSummary,
   problemDetail,
   isProblem = false,
-  ariaLabel = "Session activity",
+  ariaLabel,
   className,
 }: SessionStatusBlockProps) {
+  const voice = useVoice();
+  const resolvedLastAttemptSummary = lastAttemptSummary ?? voice.transcript.lastAttemptFailedSummary;
+  const resolvedProblemSummary = problemSummary ?? voice.transcript.autoUnavailableSummary;
+  const resolvedAriaLabel = ariaLabel ?? voice.transcript.sessionActivityLabel;
   return (
     <div
       className={cn("session-status", className)}
       role="status"
-      aria-label={ariaLabel}
+      aria-label={resolvedAriaLabel}
       aria-live="polite"
       aria-atomic="true"
     >
@@ -46,13 +51,13 @@ export function SessionStatusBlock({
       {stopDetail == null ? null : <p className="session-status-problem">{stopDetail}</p>}
       {lastAttemptError ? (
         <details className="session-status-error">
-          <summary>{lastAttemptSummary}</summary>
+          <summary>{resolvedLastAttemptSummary}</summary>
           <p>{lastAttemptError}</p>
         </details>
       ) : null}
       {problemDetail == null ? null : (
         <details className="session-status-error">
-          <summary>{problemSummary}</summary>
+          <summary>{resolvedProblemSummary}</summary>
           <p>{problemDetail}</p>
         </details>
       )}

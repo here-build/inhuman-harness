@@ -8,7 +8,7 @@ import type { FileFact } from "./session-reducer.js";
 
 let guessLang: (code: string) => string | undefined = () => undefined;
 
-/** Registers an optional runtime language guesser (e.g. WASM tree-sitter) for extensionless reads. */
+/** Registers an optional runtime language guesser (e.g. WASM irosashi TextMate) for extensionless reads. */
 export function registerLanguageGuesser(guesser: (code: string) => string | undefined): void {
   guessLang = guesser;
 }

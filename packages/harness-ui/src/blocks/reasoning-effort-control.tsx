@@ -29,18 +29,19 @@ export function ReasoningEffortControl({
   onSelect,
 }: ReasoningEffortControlProps) {
   const voice = useVoice();
-  const triggerLabel = `effort: ${triggerWord}`;
+  // Read after the model name as one phrase: "GPT 6.1 Sol · high effort".
+  const triggerLabel = `${triggerWord} effort`;
 
   return (
     <MenuTrigger>
       <Button
-        className="effort-trigger label touch-target"
+        className="effort-trigger touch-target"
         isDisabled={disabled}
         aria-label={`${voice.composer.effortLabel}: ${triggerWord}`}
       >
         {triggerLabel}
       </Button>
-      <NativePopover placement="top-end">
+      <NativePopover placement="top-start">
         <Menu
           aria-label={voice.composer.effortLabel}
           selectionMode="single"
@@ -51,15 +52,9 @@ export function ReasoningEffortControl({
           }}
         >
           {options.map(({ id, label, dropsCache = false }) => (
-            <MenuItem
-              key={id}
-              id={id}
-              textValue={label}
-              className="flex items-center justify-between"
-              shouldCloseOnSelect
-            >
+            <MenuItem key={id} id={id} textValue={label} className="effort-option" shouldCloseOnSelect>
               <span>{label}</span>
-              {dropsCache ? <span className="ml-3 text-xs text-muted">drops cache</span> : null}
+              {dropsCache ? <span className="effort-drops-cache">drops cache</span> : null}
             </MenuItem>
           ))}
         </Menu>

@@ -1,9 +1,10 @@
 import { useEffect, useState, type ReactNode, type RefObject } from "react";
+import type { TurnVisualInput } from "@inhuman.tools/rpc-core/schemas";
 import { IconX } from "@tabler/icons-react";
 
 import { Button } from "../primitives/button.js";
 import { glyph } from "../primitives/glyph.js";
-import { NativeDialog } from "../primitives/index.js";
+import { ModalDialog } from "../primitives/index.js";
 import { useVoice } from "../voice/index.js";
 
 /** One unsent picture. Bytes are standard base64, with no `data:` prefix. */
@@ -18,22 +19,42 @@ export interface DraftPicture {
   readonly sourcePath: string | null;
 }
 
-/** What `turn` accepts. `sourcePath` is omitted when the chip has no name. */
-export interface TurnVisualPayload {
-  mime: string;
-  bytesBase64: string;
-  sourcePath?: string;
-}
+/** What `runtime.turns.start` accepts. `sourcePath` is omitted when the chip has no name. */
+export type TurnVisualPayload = TurnVisualInput;
 
-/** One `turn/visual` body. A remote URL is not a picture. */
-export interface StoredVisual {
+/** Synced metadata describing one picture attached to a user turn. */
+export interface VisualIdentity {
   readonly id: string;
   readonly mime: string;
-  readonly bytesBase64: string;
   readonly width: number;
   readonly height: number;
   readonly resizedFrom: { readonly width: number; readonly height: number } | null;
   readonly sourcePath: string | null;
+}
+
+/** One picture hydrated from HTTP `GET /assets/sessions/:sessionId/visuals/:id`. */
+export interface StoredVisual extends VisualIdentity {
+  readonly bytesBase64: string;
+}
+
+export type VisualAssetFetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
+
+export type VisualAssetHeaders = NonNullable<RequestInit["headers"]>;
+
+export type VisualAssetLoader = (sessionId: string, visualId: string) => Promise<Uint8Array | null>;
+
+/** HTTP asset loader configuration for reading session visuals over `/assets/sessions/:sessionId/visuals/:id`. */
+export interface VisualAssetPort {
+  /** Base HTTP URL of the daemon (e.g. `http://127.0.0.1:3000` or `/m/<machineId>`). Defaults to `""`. */
+  readonly baseUrl?: string;
+  /** Session ID owning requested visuals, or a dynamic getter returning the active session ID. */
+  readonly sessionId?: string | (() => string | null | undefined);
+  /** Custom HTTP-backed byte loader; overrides `fetch` against `/assets/sessions/{sessionId}/visuals/{visualId}`. */
+  readonly loadVisual?: VisualAssetLoader;
+  /** Fetch implementation used when `loadVisual` is not supplied (defaults to `globalThis.fetch`). */
+  readonly fetch?: VisualAssetFetch;
+  /** Optional headers (or dynamic supplier) attached to HTTP asset requests. */
+  readonly headers?: VisualAssetHeaders | (() => VisualAssetHeaders | undefined);
 }
 
 export type WindowDropPhase = "idle" | "over" | "hot";
@@ -225,21 +246,91 @@ export async function adoptPictureFiles(
   void measurePictures(state, added, refresh);
 }
 
-/** Identity from the turn, bytes from `turn/visual`. An http(s) value is refused. */
-export function readStoredVisual(result: unknown): StoredVisual | null {
-  if (!isRecord(result)) return null;
-  const id = text(result, "id");
-  const mime = text(result, "mime");
-  const bytesBase64 = text(result, "bytesBase64");
-  const width = count(result, "width");
-  const height = count(result, "height");
-  const resizedFrom = readResized(result);
-  const sourcePath = readSource(result);
-  if (id == null || mime == null || bytesBase64 == null || width == null || height == null) return null;
-  if (resizedFrom === undefined || sourcePath === undefined) return null;
-  if (id.trim() === "" || bytesBase64.trim() === "" || !usableMime(mime)) return null;
-  if (remote(bytesBase64) || remote(mime)) return null;
-  return { id, mime, bytesBase64, width, height, resizedFrom, sourcePath };
+/** Build the canonical immutable HTTP asset URL for a session visual. */
+export function sessionVisualAssetUrl(sessionId: string, visualId: string, baseUrl = ""): string {
+  const root = baseUrl.replace(/\/+$/, "");
+  return `${root}/assets/sessions/${encodeURIComponent(sessionId)}/visuals/${encodeURIComponent(visualId)}`;
+}
+
+/**
+ * Fetch and hydrate a stored visual over HTTP `GET /assets/sessions/:sessionId/visuals/:id`.
+ * Never fetches `identity.sourcePath` or non-image responses.
+ */
+export async function loadStoredVisual(
+  identity: VisualIdentity,
+  port: VisualAssetPort,
+  signal?: AbortSignal,
+): Promise<StoredVisual | null> {
+  if (identity.id.trim() === "") return null;
+  if (!usableMime(identity.mime) || !identity.mime.toLowerCase().startsWith("image/") || remote(identity.mime)) {
+    return null;
+  }
+  if (
+    !Number.isInteger(identity.width) ||
+    identity.width <= 0 ||
+    !Number.isInteger(identity.height) ||
+    identity.height <= 0
+  ) {
+    return null;
+  }
+
+  let rawSessionId: string | null | undefined;
+  try {
+    rawSessionId = typeof port.sessionId === "function" ? port.sessionId() : port.sessionId;
+  } catch {
+    return null;
+  }
+  if (typeof rawSessionId !== "string") return null;
+  const sessionId = rawSessionId.trim();
+  if (sessionId === "") return null;
+
+  if (port.loadVisual !== undefined) {
+    const bytes = await port.loadVisual(sessionId, identity.id);
+    if (signal?.aborted === true || !isUint8ArrayLike(bytes) || bytes.byteLength === 0) return null;
+    return {
+      id: identity.id,
+      mime: identity.mime,
+      bytesBase64: bytesToBase64(bytes),
+      width: identity.width,
+      height: identity.height,
+      resizedFrom: identity.resizedFrom,
+      sourcePath: identity.sourcePath,
+    };
+  }
+
+  const fetchImpl = port.fetch ?? globalThis.fetch;
+  if (typeof fetchImpl !== "function") return null;
+  const headers = typeof port.headers === "function" ? port.headers() : port.headers;
+  const url = sessionVisualAssetUrl(sessionId, identity.id, port.baseUrl);
+  const init: RequestInit = {
+    method: "GET",
+    ...(headers === undefined ? {} : { headers }),
+    ...(signal === undefined ? {} : { signal }),
+  };
+  const response = await fetchImpl(url, init);
+  if (!response.ok) return null;
+
+  const rawContentType = response.headers.get("content-type");
+  const responseMime = rawContentType?.split(";")[0]?.trim().toLowerCase() ?? "";
+  if (
+    responseMime !== "" &&
+    (!responseMime.startsWith("image/") || !usableMime(responseMime) || remote(responseMime))
+  ) {
+    return null;
+  }
+  const mime = responseMime !== "" ? responseMime : identity.mime;
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (signal?.aborted === true || bytes.byteLength === 0) return null;
+
+  return {
+    id: identity.id,
+    mime,
+    bytesBase64: bytesToBase64(bytes),
+    width: identity.width,
+    height: identity.height,
+    resizedFrom: identity.resizedFrom,
+    sourcePath: identity.sourcePath,
+  };
 }
 
 export interface PictureChipsBlockProps {
@@ -247,10 +338,11 @@ export interface PictureChipsBlockProps {
   readonly onRemove: (key: string) => void;
   readonly onPick: (files: readonly File[]) => void;
   readonly disabled?: boolean;
+  readonly inputRef?: RefObject<HTMLInputElement | null>;
 }
 
 /** The file input and the attachment chips that sit inside the composer pill. */
-export function PictureChipsBlock({ pictures, onRemove, onPick, disabled = false }: PictureChipsBlockProps) {
+export function PictureChipsBlock({ pictures, onRemove, onPick, disabled = false, inputRef }: PictureChipsBlockProps) {
   const voice = useVoice();
   const [openKey, setOpenKey] = useState<string | null>(null);
   const open = pictures.find((picture) => picture.key === openKey) ?? null;
@@ -259,10 +351,11 @@ export function PictureChipsBlock({ pictures, onRemove, onPick, disabled = false
   return (
     <>
       <input
-        className="composer-file sr-only"
+        ref={inputRef}
+        className="composer-file visually-hidden"
         type="file"
         accept="image/png,image/jpeg,image/gif,image/webp"
-        aria-label={voice.composer.attachImageLabel}
+        aria-hidden="true"
         tabIndex={-1}
         multiple
         disabled={disabled}
@@ -282,7 +375,7 @@ export function PictureChipsBlock({ pictures, onRemove, onPick, disabled = false
               <li key={picture.key} className="composer-chip" title={label}>
                 <Button
                   variant="ghost"
-                  className="composer-chip-open focus-visible:-outline-offset-2 data-[focus-visible]:-outline-offset-2"
+                  className="composer-chip-open"
                   aria-label={label}
                   disabled={disabled || preview == null}
                   onClick={() => setOpenKey(picture.key)}
@@ -291,7 +384,7 @@ export function PictureChipsBlock({ pictures, onRemove, onPick, disabled = false
                 </Button>
                 <Button
                   variant="ghost"
-                  className="composer-chip-remove p-0 focus-visible:-outline-offset-2 data-[focus-visible]:-outline-offset-2"
+                  className="composer-chip-remove"
                   aria-label={`${voice.common.remove} ${label}`}
                   disabled={disabled}
                   onClick={() => onRemove(picture.key)}
@@ -310,33 +403,26 @@ export function PictureChipsBlock({ pictures, onRemove, onPick, disabled = false
   );
 }
 
-function PicturePreviewModal({
-  url,
-  label,
-  onClose,
-}: {
+export interface PicturePreviewModalProps {
   readonly url: string;
   readonly label: string;
   readonly onClose: () => void;
-}) {
-  const [node, setNode] = useState<HTMLDialogElement | null>(null);
-  useEffect(() => {
-    if (node == null || node.open) return;
-    if (typeof node.showModal === "function") node.showModal();
-    else node.setAttribute("open", "");
-  }, [node]);
+}
+
+/** Modal lightbox dialog displaying a full-size picture preview. */
+export function PicturePreviewModal({ url, label, onClose }: PicturePreviewModalProps) {
   return (
-    <NativeDialog
-      ref={setNode}
-      className="picture-preview"
-      aria-label={label}
-      onClose={onClose}
-      onClick={(event) => {
-        if (event.target === event.currentTarget) event.currentTarget.close();
+    <ModalDialog
+      isOpen
+      onOpenChange={(open) => {
+        if (!open) onClose();
       }}
+      className="picture-preview"
+      overlayClassName="picture-preview-overlay"
+      aria-label={label}
     >
       <img src={url} alt={label} />
-    </NativeDialog>
+    </ModalDialog>
   );
 }
 
@@ -367,11 +453,7 @@ export function PictureDropSurface({ fieldRef, enabled, onDrop, children }: Pict
   }, [enabled]);
 
   return (
-    <div
-      ref={fieldRef}
-      className="composer-pill relative overflow-hidden"
-      data-drop={phase === "idle" ? undefined : phase}
-    >
+    <div ref={fieldRef} className="composer-pill" data-drop={phase === "idle" ? undefined : phase}>
       {children}
       {phase === "idle" ? null : (
         <div className="composer-drop label" aria-hidden="true">
@@ -410,8 +492,8 @@ function fileName(name: string): string {
   return base.trim();
 }
 
-async function blobBase64(blob: Blob): Promise<string> {
-  const bytes = new Uint8Array(await blob.arrayBuffer());
+/** Encodes raw image bytes into standard base64 without a `data:` prefix. */
+export function bytesToBase64(bytes: Uint8Array): string {
   let binary = "";
   const size = 0x8000;
   for (let index = 0; index < bytes.length; index += size) {
@@ -421,6 +503,10 @@ async function blobBase64(blob: Blob): Promise<string> {
     binary += piece;
   }
   return btoa(binary);
+}
+
+async function blobBase64(blob: Blob): Promise<string> {
+  return bytesToBase64(new Uint8Array(await blob.arrayBuffer()));
 }
 
 async function measurePictures(
@@ -453,22 +539,8 @@ async function pictureSize(mime: string, bytesBase64: string): Promise<{ width: 
   return width > 0 && height > 0 ? { width, height } : null;
 }
 
-function readResized(value: object): { width: number; height: number } | null | undefined {
-  if (!Object.hasOwn(value, "resizedFrom")) return undefined;
-  const found = own(value, "resizedFrom");
-  if (found === null) return null;
-  if (!isRecord(found)) return undefined;
-  const width = count(found, "width");
-  const height = count(found, "height");
-  if (width == null || height == null) return undefined;
-  return { width, height };
-}
-
-function readSource(value: object): string | null | undefined {
-  if (!Object.hasOwn(value, "sourcePath")) return undefined;
-  const found = own(value, "sourcePath");
-  if (found === null) return null;
-  return typeof found === "string" ? found : undefined;
+function isUint8ArrayLike(value: unknown): value is Uint8Array {
+  return value !== null && typeof value === "object" && Object.prototype.toString.call(value) === "[object Uint8Array]";
 }
 
 function usableMime(mime: string): boolean {
@@ -479,25 +551,4 @@ function usableMime(mime: string): boolean {
 function remote(value: string): boolean {
   const head = value.trim().toLowerCase();
   return head.startsWith("http://") || head.startsWith("https://");
-}
-
-function text(value: object, key: string): string | null {
-  const found = own(value, key);
-  return typeof found === "string" ? found : null;
-}
-
-function count(value: object, key: string): number | null {
-  const found = own(value, key);
-  return typeof found === "number" && Number.isInteger(found) && found > 0 ? found : null;
-}
-
-function own(value: object, key: string): unknown {
-  if (!Object.hasOwn(value, key)) return undefined;
-  const descriptor = Object.getOwnPropertyDescriptor(value, key);
-  if (descriptor == null || !("value" in descriptor)) return undefined;
-  return descriptor.value;
-}
-
-function isRecord(value: unknown): value is object {
-  return typeof value === "object" && value !== null;
 }

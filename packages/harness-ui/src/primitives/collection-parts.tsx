@@ -3,9 +3,9 @@ import * as Aria from "react-aria-components";
 
 import { cn } from "../lib/cn.js";
 
-const section = "flex flex-col py-1";
-const header = "px-3 py-2 font-heading text-sm text-muted";
-const loading = "px-3 py-2 text-sm text-muted";
+const section = "gp-collection-section";
+const header = "gp-collection-header";
+const loading = "gp-collection-loading";
 
 export function ListBoxSection<T>({ className, ...props }: Aria.ListBoxSectionProps<T> & RefAttributes<HTMLElement>) {
   return <Aria.ListBoxSection {...props} className={cn(section, className)} />;

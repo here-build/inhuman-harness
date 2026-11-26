@@ -2,9 +2,9 @@ import type { SessionOverview, SessionRoot, SessionTurn } from "@inhuman.tools/h
 import { readListParts, type ReadPart } from "@inhuman.tools/harness-ui/blocks/read-line";
 
 import type { TranscriptHost } from "./context.js";
-import { pluginProgress, type PluginSnapshot } from "./plugin-progress.js";
+import { pluginProgress, type PluginProgressCopy, type PluginSnapshot } from "./plugin-progress.js";
 import { agentSpans, modelSpans, stickyBeats } from "./tape-beats.js";
-import { turnOutline } from "./tape-live.js";
+import { beatBodyShape, turnOutline } from "./tape-live.js";
 import { turnsOldestFirst, type LookItem, type LookVerb } from "./tape-read.js";
 
 // Keep cumulative historical logs out of the streaming render hot path. Cache only
@@ -17,16 +17,32 @@ const progressByTurn = new WeakMap<
   }
 >();
 
-function turnProgress(turn: SessionTurn, previous: PluginSnapshot, current: PluginSnapshot) {
+function progressCacheKey(copy: PluginProgressCopy | undefined): string {
+  if (copy === undefined) return "";
+  return JSON.stringify([
+    copy.goalProgressLabel,
+    copy.goalClearedStatus,
+    copy.goalLoopsLeftSuffix,
+    copy.taskPendingStatus,
+    copy.taskActiveStatus,
+    copy.taskLimboStatus,
+    copy.taskCompletedStatus,
+    copy.taskDroppedStatus,
+    copy.taskAfterPrefix,
+  ]);
+}
+
+function turnProgress(turn: SessionTurn, previous: PluginSnapshot, current: PluginSnapshot, copy?: PluginProgressCopy) {
   const keys = [
     previous["tasks:state"],
-    previous["inhuman-plugin-goal:state"],
+    previous["goal:state"] ?? previous["inhuman-plugin-goal:state"],
     current["tasks:state"],
-    current["inhuman-plugin-goal:state"],
+    current["goal:state"] ?? current["inhuman-plugin-goal:state"],
+    progressCacheKey(copy),
   ];
   const cached = progressByTurn.get(turn);
   if (cached != null && keys.every((key, index) => key === cached.keys[index])) return cached.items;
-  const items = pluginProgress(previous, current);
+  const items = pluginProgress(previous, current, copy);
   progressByTurn.set(turn, { keys, items });
   return items;
 }
@@ -37,7 +53,7 @@ function outlineThoughts(id: string, hasThoughts: boolean): { readonly id: strin
 }
 
 /** A session's rounds laid out for both lanes. Spans cross turns; a turn alone cannot see the round before it. */
-export function sessionBeats(root: SessionRoot) {
+export function sessionBeats(root: SessionRoot, copy?: PluginProgressCopy) {
   let previous: PluginSnapshot = {};
   return stickyBeats(
     agentSpans(
@@ -47,7 +63,7 @@ export function sessionBeats(root: SessionRoot) {
           // transition, but place this turn's delta on its last round. The head uses
           // live state so hooks and /goal update even without a tool or completion.
           const snapshot = turn === root.head ? root.pluginState : turn.pluginState;
-          const items = snapshot == null ? [] : turnProgress(turn, previous, snapshot);
+          const items = snapshot == null ? [] : turnProgress(turn, previous, snapshot, copy);
           if (snapshot != null) previous = snapshot;
           const outlines = [...turnOutline(turn, root.path)];
           if (items.length > 0) {
@@ -59,6 +75,8 @@ export function sessionBeats(root: SessionRoot) {
                 model: "",
                 connection: "",
                 hasThoughts: false,
+                ask: false,
+                bodyShape: beatBodyShape([]),
                 agents: [],
                 settles: [],
               };
@@ -79,6 +97,8 @@ export function sessionBeats(root: SessionRoot) {
             model: outline.model,
             connection: outline.connection,
             thoughts: outlineThoughts(outline.id, outline.hasThoughts),
+            ask: outline.ask,
+            bodyShape: outline.bodyShape,
             agents: outline.agents,
             settles: outline.settles,
             turn,
@@ -100,6 +120,23 @@ export const LOOK_VERB: Readonly<Record<LookVerb, string>> = {
   search: "Searching for",
   find: "Finding",
 };
+
+/** Optional localized read-verb labels for {@link lookVerbs}. */
+export interface LookVerbCopy {
+  readonly lookReadVerb?: string;
+  readonly lookSearchVerb?: string;
+  readonly lookFindVerb?: string;
+}
+
+/** Resolves read-family verb labels with optional {@link VoiceCatalog} overrides. */
+export function lookVerbs(copy?: LookVerbCopy): Readonly<Record<LookVerb, string>> {
+  if (copy == null) return LOOK_VERB;
+  return {
+    read: copy.lookReadVerb ?? LOOK_VERB.read,
+    search: copy.lookSearchVerb ?? LOOK_VERB.search,
+    find: copy.lookFindVerb ?? LOOK_VERB.find,
+  };
+}
 
 /** A run of read-family calls: one sentence per verb, in call order. */
 export function lookSentences(items: readonly LookItem[]): LookItem[][] {

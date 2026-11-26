@@ -37,16 +37,12 @@ export function SessionSidebar({
       id={id}
       aria-label={ariaLabel ?? voice.workspace.sessionsLabel}
       data-density={density}
-      className={cn(
-        "rail w-full shrink-0 flex-col overflow-y-auto bg-wash max-[63.999rem]:max-h-[70dvh] min-[64rem]:w-72 min-[64rem]:max-h-none min-[64rem]:overflow-hidden min-[64rem]:border-r min-[64rem]:border-line",
-        density != null && DENSITY_BOUNDARY,
-        open ? "flex max-[63.999rem]:border-b max-[63.999rem]:border-line" : "hidden min-[64rem]:flex",
-        className,
-      )}
+      data-open={open || undefined}
+      className={cn("rail", density != null && DENSITY_BOUNDARY, className)}
     >
       {typeof brand === "string" ? <h1 className="rail-brand">{brand}</h1> : brand}
       {headerAction}
-      <div className="flex flex-col min-[64rem]:min-h-0 min-[64rem]:flex-1">{children}</div>
+      <div className="rail-body">{children}</div>
     </SurfaceScope>
   );
 }
