@@ -99,7 +99,7 @@ Useful diagnostic files in the kernel directory are:
 
 | File | Purpose |
 | --- | --- |
-| `harness.log` | Daemon and runtime process log. |
+| `harness.log` | Daemon and runtime process log (rotated daily to `harness-YYYY-MM-DD.log`, 7 days retained; `harness.log` points to today's file). |
 | `web.log` | Local web server log. |
 | `web.json` | The running web server's address and process record. |
 

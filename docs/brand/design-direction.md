@@ -13,14 +13,14 @@ Inhuman Harness ships with the **Graphic Precision** visual direction: an archit
 - **Prose / Controls (`--font-sans`):** `Source Sans 3` (`--font-sans`) carries UI controls, natural-case labels, body prose, numbers/dates (`tabular-nums`), and petite-cap `.label` commands.
 - **Headings (`--font-heading`):** `Nunito Sans` (`--font-heading`) carries page titles and section headings with `--font-weight-strong` (`620`).
 - **Instrumentation (`--font-mono`):** `Monaspace Krypton` (`--font-mono`) with tabular figures preserves IDs, paths, commands, shortcuts, and ANSI/terminal output.
-- **Starting Scale:** Page `28/34` (`text-2xl`), Section `20/26` (`text-xl`), Body `16/24` (`text-base`), Compact `14/20` (`text-sm`), Supporting `13/18` (`text-xs`).
+- **Starting Scale:** Page `28/34` (`text-2xl`), Section `20/26` (`text-xl`), Title `18/24` (`text-lg`), Body `16/24` (`text-base`), Compact `14/20` (`text-sm`), Supporting `13/18` (`text-xs`).
 
 ## Intrinsic Metric Sizing (`Nlh` & `Nch`)
 
 Rather than scattering brittle `px` or `rem` heights across inputs, chips, and containers, dimensions track the active font metrics:
 
-- **Vertical heights & rhythm use `lh`:** Standard single-line controls target line-coupled heights and gaps (`--space-y-xs: 0.15lh`, `--space-y-sm: 0.28lh`, `--space-y-md: 0.55lh`, `--space-y-lg: 0.9lh`, `--control-min-h: 1.75lh`), so scaling font size or density automatically re-proportions controls.
-- **Horizontal measure & padding use `ch`:** Horizontal control padding, menu widths, inline gaps, and readable column measures use `ch` (`--space-x-xs: 0.6ch`, `--space-x-sm: 1.1ch`, `--space-x-md: 1.75ch`, `--space-x-lg: 2.5ch`, `--measure-prose: 64ch`).
+- **Vertical heights & rhythm use `lh`:** Standard single-line controls target line-coupled heights and gaps (`--space-y-xs: 0.16lh`, `--space-y-sm: 0.25lh`, `--space-y-md: 0.55lh`, `--space-y-lg: 0.9lh`, `--control-min-h: 1.6lh`), so scaling font size or density automatically re-proportions controls. Touch interfaces enforce a `3rem` (`48px`) coarse-pointer hit-target floor (`pointer: coarse`), while compact desktop triggers keep a `1.5rem` (`24px`) floor.
+- **Horizontal measure & padding use `ch`:** Horizontal control padding, menu widths, inline gaps, and developer-grade content widths use `ch` (`--space-x-xs: 0.6ch`, `--space-x-sm: 1.1ch`, `--space-x-md: 1.75ch`, `--space-x-lg: 2.5ch`, `--measure-prose: 120ch` matching the unified `64rem` main track across prose, code blocks, diffs, and tables). Markdown tables enforce two-tier column floors (`12ch` headers, `24ch` prose cells, `60ch` max column width) inside horizontally scrollable `.prose-table-wrap` wrappers with `1% / 99%` scroll-shadow indicators.
 - **Explicit `px` exceptions:** Hairline border widths (`1px`), focus outline offsets (`1px`–`2px`), and computed viewport popover coordinates (`--rt-x`, `--rt-y`, `--rt-trigger-w`, `--rt-max-h`, `--rt-max-w`).
 
 ## Color & Contrast Commitments
@@ -28,7 +28,7 @@ Rather than scattering brittle `px` or `rem` heights across inputs, chips, and c
 - Every foreground/background pair declared on `:root` uses OKLCH inside `light-dark(...)` and must satisfy automated WCAG AA contrast checks in both light and dark modes (`contrast.test.ts`).
 - Primary action surfaces pair `--accent` with `--accent-ink` in both light and dark schemes; disabled controls move to neutral non-accent surfaces (`--wash` / `--subtle` / `--line`).
 - Semantic state and diff tokens (`--danger`, `--warning`, `--success`, `--working`, `--added-line`, `--removed-line`) retain restrained saturation so copy and indicators remain readable.
-- Terminal output containers (`.shell-term` in `surfaces/web/src/styles.css`) define `--vt-0` through `--vt-15` across both light and dark modes using `light-dark(...)`.
+- Terminal output containers (`.shell-term` in `packages/harness-ui/src/styles/blocks.css`) define `--vt-0` through `--vt-15` across both light and dark modes using `light-dark(...)`.
 
 ## Overlays, Motion & Browser Baseline
 
