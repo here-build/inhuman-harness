@@ -1,0 +1,12 @@
+[workspace]
+members = ["qd", "irosashi"]
+resolver = "3"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+
+[profile.release.package.ferroni]
+opt-level = 3

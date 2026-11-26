@@ -6,10 +6,12 @@
 //! single `.wasm` module directly without `wasm-bindgen` glue.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
 use std::sync::{Mutex, OnceLock};
 
 use irosashi::{CodeToTokensOptions, DiagnosticKind, TokensResult};
+use lru::LruCache;
 use serde::Serialize;
 
 use crate::syntax::TokenRun;
@@ -56,56 +58,24 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
-struct LruCache<V> {
-    order: VecDeque<String>,
-    map: HashMap<String, V>,
-}
-
-impl<V: Clone> LruCache<V> {
-    fn new() -> Self {
-        Self {
-            order: VecDeque::new(),
-            map: HashMap::new(),
-        }
-    }
-
-    fn get(&mut self, key: &str) -> Option<V> {
-        let hit = self.map.get(key).cloned()?;
-        if let Some(index) = self.order.iter().position(|item| item == key) {
-            if let Some(found) = self.order.remove(index) {
-                self.order.push_back(found);
-            }
-        }
-        Some(hit)
-    }
-
-    fn put(&mut self, key: String, value: V) {
-        if self.map.contains_key(&key) {
-            self.map.insert(key, value);
-            return;
-        }
-        while self.order.len() >= CACHE_LIMIT {
-            if let Some(oldest) = self.order.pop_front() {
-                self.map.remove(&oldest);
-            } else {
-                break;
-            }
-        }
-        self.order.push_back(key.clone());
-        self.map.insert(key, value);
-    }
-}
-
-static SINGLE_CACHE: OnceLock<Mutex<LruCache<Vec<Vec<WebTokenRun>>>>> = OnceLock::new();
-static DUAL_CACHE: OnceLock<Mutex<LruCache<Vec<Vec<WebDiffRun>>>>> = OnceLock::new();
+static SINGLE_CACHE: OnceLock<Mutex<LruCache<String, Vec<Vec<WebTokenRun>>>>> = OnceLock::new();
+static DUAL_CACHE: OnceLock<Mutex<LruCache<String, Vec<Vec<WebDiffRun>>>>> = OnceLock::new();
 static DUAL_THEMES: OnceLock<BTreeMap<String, String>> = OnceLock::new();
 
-fn single_cache() -> &'static Mutex<LruCache<Vec<Vec<WebTokenRun>>>> {
-    SINGLE_CACHE.get_or_init(|| Mutex::new(LruCache::new()))
+fn single_cache() -> &'static Mutex<LruCache<String, Vec<Vec<WebTokenRun>>>> {
+    SINGLE_CACHE.get_or_init(|| {
+        Mutex::new(LruCache::new(
+            NonZeroUsize::new(CACHE_LIMIT).expect("cache limit is non-zero"),
+        ))
+    })
 }
 
-fn dual_cache() -> &'static Mutex<LruCache<Vec<Vec<WebDiffRun>>>> {
-    DUAL_CACHE.get_or_init(|| Mutex::new(LruCache::new()))
+fn dual_cache() -> &'static Mutex<LruCache<String, Vec<Vec<WebDiffRun>>>> {
+    DUAL_CACHE.get_or_init(|| {
+        Mutex::new(LruCache::new(
+            NonZeroUsize::new(CACHE_LIMIT).expect("cache limit is non-zero"),
+        ))
+    })
 }
 
 fn dual_themes() -> &'static BTreeMap<String, String> {
@@ -235,7 +205,7 @@ pub fn highlight_web_lines(code: &str, lang: &str, scheme: &str) -> Option<Vec<V
     let key = format!("{theme}\0{resolved}\0{code}");
     if let Ok(mut cache) = single_cache().lock() {
         if let Some(hit) = cache.get(&key) {
-            return Some(hit);
+            return Some(hit.clone());
         }
     }
     let painted = paint_single_with_embeds(code, &resolved, theme)?;
@@ -296,7 +266,7 @@ fn highlight_dual_cached(code: &str, resolved: &str) -> Option<Vec<Vec<WebDiffRu
     let key = format!("{resolved}\0{code}");
     if let Ok(mut cache) = dual_cache().lock() {
         if let Some(hit) = cache.get(&key) {
-            return Some(hit);
+            return Some(hit.clone());
         }
     }
     let painted = paint_dual_with_embeds(code, resolved)?;

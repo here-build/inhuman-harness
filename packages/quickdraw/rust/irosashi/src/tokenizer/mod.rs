@@ -16,8 +16,6 @@ use std::sync::Arc;
 use crate::grammar::{Grammar, GrammarResolver, ROOT_RULE_ID};
 use crate::regex::RegexStore;
 use crate::scope::{ScopeInterner, ScopeListId};
-pub(crate) mod ansi;
-
 use crate::theme::{Theme, ThemeId};
 use crate::token::{
     Diagnostic, DiagnosticKind, ScopeTable, ThemeSlot, ThemedLine, ThemedToken, Token, TokenStyle,
@@ -28,7 +26,6 @@ use crate::tokenizer::line::{LineCtx, TokenBuilder, run_line};
 use crate::tokenizer::memo::{CaptureBuf, Memo};
 use crate::tokenizer::state::{RuleRef, StackFrame, WorkStack};
 
-pub use ansi::ANSI_STANDARD_COLORS;
 pub use injections::InjectionProvider;
 pub use state::StateStack;
 

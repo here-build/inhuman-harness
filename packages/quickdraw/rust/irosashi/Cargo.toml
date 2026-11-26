@@ -14,6 +14,10 @@ embedded-assets = []
 name = "irosashi"
 path = "src/lib.rs"
 
+[[bin]]
+name = "irosashi-corpus"
+path = "src/bin/irosashi-corpus.rs"
+
 [dependencies]
 bitflags = "2"
 ferroni = "1.9.0"

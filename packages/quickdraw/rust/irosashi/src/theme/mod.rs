@@ -1,4 +1,3 @@
-pub mod contrast;
 pub(crate) mod matcher;
 mod normalize;
 mod parse;

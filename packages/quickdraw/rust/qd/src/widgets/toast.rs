@@ -4,8 +4,10 @@ use unicode_width::UnicodeWidthStr;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::Style;
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Widget};
+
+use crate::widgets::WidgetPalette;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ToastKind {
@@ -26,12 +28,12 @@ impl ToastKind {
         }
     }
 
-    pub const fn color(self) -> Color {
+    pub fn style(self, palette: &WidgetPalette) -> Style {
         match self {
-            ToastKind::Success => Color::Green,
-            ToastKind::Info => Color::Cyan,
-            ToastKind::Warning => Color::Yellow,
-            ToastKind::Error => Color::Red,
+            ToastKind::Success => palette.success,
+            ToastKind::Info => palette.accent,
+            ToastKind::Warning => palette.warning,
+            ToastKind::Error => palette.error,
         }
     }
 }
@@ -49,6 +51,7 @@ pub struct ToastWidget {
     pub message: String,
     pub kind: ToastKind,
     pub placement: ToastPlacement,
+    pub palette: WidgetPalette,
 }
 
 impl ToastWidget {
@@ -57,6 +60,7 @@ impl ToastWidget {
             message: message.into(),
             kind: ToastKind::default(),
             placement: ToastPlacement::default(),
+            palette: WidgetPalette::default(),
         }
     }
 
@@ -65,6 +69,7 @@ impl ToastWidget {
             message: message.into(),
             kind: ToastKind::Success,
             placement: ToastPlacement::default(),
+            palette: WidgetPalette::default(),
         }
     }
 
@@ -73,6 +78,7 @@ impl ToastWidget {
             message: message.into(),
             kind: ToastKind::Error,
             placement: ToastPlacement::default(),
+            palette: WidgetPalette::default(),
         }
     }
 
@@ -83,6 +89,11 @@ impl ToastWidget {
 
     pub fn placement(mut self, placement: ToastPlacement) -> Self {
         self.placement = placement;
+        self
+    }
+
+    pub fn with_palette(mut self, palette: WidgetPalette) -> Self {
+        self.palette = palette;
         self
     }
 }
@@ -113,13 +124,14 @@ impl Widget for ToastWidget {
             ),
         };
 
-        let toast_area = Rect::new(x, y, box_width, box_height);
+        let toast_area = Rect::new(x, y, box_width, box_height).intersection(area);
         Clear.render(toast_area, buf);
 
         let block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(self.kind.color()));
+            .border_style(self.kind.style(&self.palette))
+            .style(self.palette.surface);
         let inner = block.inner(toast_area);
         block.render(toast_area, buf);
 
@@ -129,7 +141,7 @@ impl Widget for ToastWidget {
                 inner.top(),
                 full_text,
                 inner.width.saturating_sub(2) as usize,
-                Style::default().fg(Color::White).add_modifier(Modifier::BOLD),
+                self.palette.emphasis,
             );
         }
     }

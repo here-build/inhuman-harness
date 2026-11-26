@@ -1,13 +1,16 @@
-//! Speech widget for assistant/user speech with thinking, recall, compact, failure, syntax spans, and hotkeys.
+//! Speech, thinking, recall, compact, failure, `pulldown-cmark` Markdown, and wrapping widgets.
 
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Widget;
+use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::syntax;
+use crate::widgets::WidgetPalette;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpeechRole {
@@ -67,6 +70,7 @@ pub struct SpeechWidget {
     pub recap_hotkeys: Vec<(String, String)>,
     pub live: bool,
     pub failed: bool,
+    pub palette: WidgetPalette,
 }
 
 impl SpeechWidget {
@@ -85,6 +89,7 @@ impl SpeechWidget {
             recap_hotkeys: Vec::new(),
             live: false,
             failed: false,
+            palette: WidgetPalette::default(),
         }
     }
 
@@ -103,6 +108,7 @@ impl SpeechWidget {
             recap_hotkeys: Vec::new(),
             live: false,
             failed: false,
+            palette: WidgetPalette::default(),
         }
     }
 
@@ -153,7 +159,12 @@ impl SpeechWidget {
         self
     }
 
-    pub fn height(&self) -> u16 {
+    pub fn with_palette(mut self, palette: WidgetPalette) -> Self {
+        self.palette = palette;
+        self
+    }
+
+    fn chrome_rows(&self) -> u16 {
         let mut rows = 0u16;
         if let Some(thinking) = &self.thinking {
             rows += 1;
@@ -164,12 +175,30 @@ impl SpeechWidget {
         if self.recall.is_some() {
             rows += 1;
         }
-        let body_lines = markdown_lines(&self.content, Color::White).len().max(1) as u16;
-        rows += body_lines;
         if !self.hotkeys.is_empty() || (self.recap && !self.recap_hotkeys.is_empty()) {
             rows += 1;
         }
         rows
+    }
+
+    fn body_lines(&self, content_width: Option<u16>) -> Vec<Line<'static>> {
+        let base_fg = self.style.fg;
+        let md = markdown_lines_with_palette(&self.content, base_fg, &self.palette);
+        match content_width {
+            Some(w) if w > 0 => wrap_styled_lines(&md, w),
+            _ => md,
+        }
+    }
+
+    pub fn height(&self) -> u16 {
+        let body_lines = self.body_lines(None).len().max(1) as u16;
+        self.chrome_rows() + body_lines
+    }
+
+    pub fn height_for_width(&self, width: u16) -> u16 {
+        let cw = width.saturating_sub(self.rail_width).max(1);
+        let body_lines = self.body_lines(Some(cw)).len().max(1) as u16;
+        self.chrome_rows() + body_lines
     }
 }
 
@@ -190,14 +219,10 @@ impl Widget for SpeechWidget {
             }
         };
         let rail_style = match self.role {
-            SpeechRole::User => Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
-            SpeechRole::Assistant if self.failed => {
-                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)
-            }
-            SpeechRole::Assistant if self.live => {
-                Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
-            }
-            SpeechRole::Assistant => Style::default().fg(Color::DarkGray),
+            SpeechRole::User => self.palette.accent,
+            SpeechRole::Assistant if self.failed => self.palette.error,
+            SpeechRole::Assistant if self.live => self.palette.running,
+            SpeechRole::Assistant => self.palette.border,
         };
 
         let mut y = area.top();
@@ -212,9 +237,7 @@ impl Widget for SpeechWidget {
                     y,
                     header,
                     area.width as usize,
-                    Style::default()
-                        .fg(Color::DarkGray)
-                        .add_modifier(Modifier::ITALIC),
+                    self.palette.muted.add_modifier(Modifier::ITALIC),
                 );
                 y += 1;
             }
@@ -230,7 +253,7 @@ impl Widget for SpeechWidget {
                         y,
                         line,
                         area.width as usize,
-                        Style::default().fg(Color::Gray),
+                        self.palette.fg,
                     );
                     y += 1;
                 }
@@ -249,15 +272,18 @@ impl Widget for SpeechWidget {
                     y,
                     text,
                     area.width as usize,
-                    Style::default().fg(Color::LightMagenta),
+                    self.palette.attention,
                 );
                 y += 1;
             }
         }
 
-        let base_fg = self.style.fg.unwrap_or(Color::Reset);
-        let styled_lines = markdown_lines(&self.content, base_fg);
         let content_width = area.width.saturating_sub(self.rail_width);
+        let styled_lines = if content_width > 0 {
+            self.body_lines(Some(content_width))
+        } else {
+            Vec::new()
+        };
         let mut first = true;
         for md_line in styled_lines {
             if y >= area.bottom() {
@@ -288,13 +314,13 @@ impl Widget for SpeechWidget {
                 if !right_meta.is_empty() {
                     let meta_str = format!(" {}", right_meta.join(" · "));
                     let mw = meta_str.width() as u16;
-                    if mw < content_width {
+                    if (md_line.width() as u16) + mw < content_width {
                         buf.set_stringn(
                             area.right().saturating_sub(mw),
                             y,
                             &meta_str,
                             mw as usize,
-                            Style::default().fg(Color::DarkGray),
+                            self.palette.whisper,
                         );
                     }
                 }
@@ -310,17 +336,9 @@ impl Widget for SpeechWidget {
                 if i > 0 {
                     hotkey_spans.push(Span::raw("  "));
                 }
-                hotkey_spans.push(Span::styled(
-                    format!("[{key}]"),
-                    Style::default()
-                        .fg(Color::Yellow)
-                        .add_modifier(Modifier::BOLD),
-                ));
+                hotkey_spans.push(Span::styled(format!("[{key}]"), self.palette.warning));
                 hotkey_spans.push(Span::raw(" "));
-                hotkey_spans.push(Span::styled(
-                    label.as_str(),
-                    Style::default().fg(Color::DarkGray),
-                ));
+                hotkey_spans.push(Span::styled(label.as_str(), self.palette.muted));
             }
             buf.set_line(area.left(), y, &Line::from(hotkey_spans), area.width);
         } else if self.recap && !self.recap_hotkeys.is_empty() && y < area.bottom() {
@@ -330,17 +348,9 @@ impl Widget for SpeechWidget {
                 if i > 0 {
                     hotkey_spans.push(Span::raw(" · "));
                 }
-                hotkey_spans.push(Span::styled(
-                    key.as_str(),
-                    Style::default()
-                        .fg(Color::Yellow)
-                        .add_modifier(Modifier::BOLD),
-                ));
+                hotkey_spans.push(Span::styled(key.as_str(), self.palette.warning));
                 hotkey_spans.push(Span::raw(" "));
-                hotkey_spans.push(Span::styled(
-                    label.as_str(),
-                    Style::default().fg(Color::DarkGray),
-                ));
+                hotkey_spans.push(Span::styled(label.as_str(), self.palette.muted));
             }
             buf.set_line(area.left(), y, &Line::from(hotkey_spans), area.width);
         }
@@ -425,11 +435,20 @@ impl ReplicaThinkingBlock {
 
 pub struct ReplicaThinkingWidget<'a> {
     pub block: &'a ReplicaThinkingBlock,
+    pub palette: WidgetPalette,
 }
 
 impl<'a> ReplicaThinkingWidget<'a> {
     pub fn new(block: &'a ReplicaThinkingBlock) -> Self {
-        Self { block }
+        Self {
+            block,
+            palette: WidgetPalette::default(),
+        }
+    }
+
+    pub fn with_palette(mut self, palette: WidgetPalette) -> Self {
+        self.palette = palette;
+        self
     }
 
     pub fn height(&self) -> u16 {
@@ -467,29 +486,22 @@ impl Widget for ReplicaThinkingWidget<'_> {
             "Thinking"
         };
         let mut spans = vec![
-            Span::styled(
-                format!("  {sigil}"),
-                Style::default()
-                    .fg(Color::DarkGray)
-                    .add_modifier(Modifier::DIM),
-            ),
+            Span::styled(format!("  {sigil}"), self.palette.whisper),
             Span::styled(
                 label.to_string(),
-                Style::default()
-                    .fg(Color::Gray)
-                    .add_modifier(Modifier::ITALIC),
+                self.palette.muted.add_modifier(Modifier::ITALIC),
             ),
         ];
         if let Some(ms) = self.block.effective_elapsed_ms() {
             spans.push(Span::styled(
                 format!(" · {}", format_duration_compact(ms)),
-                Style::default().fg(Color::DarkGray),
+                self.palette.whisper,
             ));
         }
         if !self.block.model.is_empty() {
             spans.push(Span::styled(
                 format!(" · {}", self.block.model),
-                Style::default().fg(Color::DarkGray),
+                self.palette.whisper,
             ));
         }
         let first_line = self
@@ -502,9 +514,7 @@ impl Widget for ReplicaThinkingWidget<'_> {
         if self.block.collapsed && !first_line.is_empty() {
             spans.push(Span::styled(
                 format!(" — {first_line}"),
-                Style::default()
-                    .fg(Color::DarkGray)
-                    .add_modifier(Modifier::ITALIC),
+                self.palette.whisper.add_modifier(Modifier::ITALIC),
             ));
         }
         buf.set_line(area.left(), area.top(), &Line::from(spans), area.width);
@@ -520,12 +530,10 @@ impl Widget for ReplicaThinkingWidget<'_> {
                     continue;
                 }
                 let row = Line::from(vec![
-                    Span::styled("    │ ", Style::default().fg(Color::DarkGray)),
+                    Span::styled("    │ ", self.palette.border),
                     Span::styled(
                         trimmed.to_string(),
-                        Style::default()
-                            .fg(Color::Gray)
-                            .add_modifier(Modifier::ITALIC),
+                        self.palette.muted.add_modifier(Modifier::ITALIC),
                     ),
                 ]);
                 buf.set_line(area.left(), y, &row, area.width);
@@ -537,11 +545,20 @@ impl Widget for ReplicaThinkingWidget<'_> {
 
 pub struct ReplicaRecallWidget<'a> {
     pub prompt: &'a str,
+    pub palette: WidgetPalette,
 }
 
 impl<'a> ReplicaRecallWidget<'a> {
     pub fn new(prompt: &'a str) -> Self {
-        Self { prompt }
+        Self {
+            prompt,
+            palette: WidgetPalette::default(),
+        }
+    }
+
+    pub fn with_palette(mut self, palette: WidgetPalette) -> Self {
+        self.palette = palette;
+        self
     }
 }
 
@@ -551,11 +568,11 @@ impl Widget for ReplicaRecallWidget<'_> {
             return;
         }
         let line = Line::from(vec![
-            Span::styled("  ↳ ", Style::default().fg(Color::LightMagenta)),
-            Span::styled("Recalled: ", Style::default().fg(Color::DarkGray)),
+            Span::styled("  ↳ ", self.palette.attention),
+            Span::styled("Recalled: ", self.palette.whisper),
             Span::styled(
                 self.prompt.lines().next().unwrap_or(""),
-                Style::default().fg(Color::Gray),
+                self.palette.muted,
             ),
         ]);
         buf.set_line(area.left(), area.top(), &line, area.width);
@@ -569,11 +586,20 @@ pub struct CompactBlock {
 
 pub struct CompactWidget<'a> {
     pub block: &'a CompactBlock,
+    pub palette: WidgetPalette,
 }
 
 impl<'a> CompactWidget<'a> {
     pub fn new(block: &'a CompactBlock) -> Self {
-        Self { block }
+        Self {
+            block,
+            palette: WidgetPalette::default(),
+        }
+    }
+
+    pub fn with_palette(mut self, palette: WidgetPalette) -> Self {
+        self.palette = palette;
+        self
     }
 }
 
@@ -584,10 +610,10 @@ impl Widget for CompactWidget<'_> {
         }
         let summary = self.block.summary.lines().next().unwrap_or("Compacted");
         let line = Line::from(vec![
-            Span::styled("  ◈ ", Style::default().fg(Color::Cyan)),
+            Span::styled("  ◈ ", self.palette.accent),
             Span::styled(
                 format!("Compacted conversation — {summary}"),
-                Style::default().fg(Color::DarkGray),
+                self.palette.muted,
             ),
         ]);
         buf.set_line(area.left(), area.top(), &line, area.width);
@@ -618,11 +644,20 @@ impl FailureBlock {
 
 pub struct FailureWidget<'a> {
     pub block: &'a FailureBlock,
+    pub palette: WidgetPalette,
 }
 
 impl<'a> FailureWidget<'a> {
     pub fn new(block: &'a FailureBlock) -> Self {
-        Self { block }
+        Self {
+            block,
+            palette: WidgetPalette::default(),
+        }
+    }
+
+    pub fn with_palette(mut self, palette: WidgetPalette) -> Self {
+        self.palette = palette;
+        self
     }
 }
 
@@ -631,23 +666,17 @@ impl Widget for FailureWidget<'_> {
         if area.is_empty() {
             return;
         }
-        let mut spans = vec![Span::styled(
-            "  ■ ",
-            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
-        )];
+        let mut spans = vec![Span::styled("  ■ ", self.palette.error)];
         if !self.block.reason.is_empty() {
-            spans.push(Span::styled(
-                self.block.reason.as_str(),
-                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
-            ));
+            spans.push(Span::styled(self.block.reason.as_str(), self.palette.error));
             if !self.block.detail.is_empty() {
-                spans.push(Span::styled(" — ", Style::default().fg(Color::DarkGray)));
+                spans.push(Span::styled(" — ", self.palette.whisper));
             }
         }
         if !self.block.detail.is_empty() {
             spans.push(Span::styled(
                 self.block.detail.as_str(),
-                Style::default().fg(Color::LightRed),
+                self.palette.error_soft,
             ));
         }
         buf.set_line(area.left(), area.top(), &Line::from(spans), area.width);
@@ -661,7 +690,7 @@ impl Widget for FailureWidget<'_> {
                     area.top(),
                     &clk,
                     cw as usize,
-                    Style::default().fg(Color::DarkGray),
+                    self.palette.whisper,
                 );
             }
         }
@@ -700,7 +729,7 @@ pub fn format_clock_12h(ms: f64) -> String {
     format!("{hour12}:{minute:02} {am_pm}")
 }
 
-fn parse_hex_color(hex: &str) -> Option<Color> {
+pub(crate) fn parse_hex_color(hex: &str) -> Option<Color> {
     let s = hex.strip_prefix('#').unwrap_or(hex);
     if s.len() != 6 {
         return None;
@@ -712,139 +741,377 @@ fn parse_hex_color(hex: &str) -> Option<Color> {
 }
 
 pub fn markdown_lines(text: &str, base_fg: Color) -> Vec<Line<'static>> {
+    markdown_lines_with_palette(text, Some(base_fg), &WidgetPalette::default())
+}
+
+pub fn markdown_lines_with_palette(
+    text: &str,
+    base_fg: Option<Color>,
+    palette: &WidgetPalette,
+) -> Vec<Line<'static>> {
     if text.is_empty() {
         return Vec::new();
     }
-    let mut out = Vec::new();
-    let mut in_fence = false;
-    let mut fence_lang = String::new();
-    let mut fence_buf: Vec<String> = Vec::new();
 
-    for raw in text.lines() {
-        let trimmed = raw.trim_start();
-        if let Some(rest) = trimmed.strip_prefix("```") {
-            if in_fence {
-                let code = fence_buf.join("\n");
-                let token_lines = syntax::highlight(&code, &fence_lang);
-                for tl in token_lines {
-                    let mut spans = vec![Span::styled(
-                        "│ ",
-                        Style::default().fg(Color::DarkGray),
-                    )];
-                    for tok in tl {
-                        let mut st = Style::default().fg(
-                            tok.color
-                                .as_deref()
-                                .and_then(parse_hex_color)
-                                .unwrap_or(Color::White),
-                        );
-                        if tok.bold {
-                            st = st.add_modifier(Modifier::BOLD);
-                        }
-                        if tok.italic {
-                            st = st.add_modifier(Modifier::ITALIC);
-                        }
-                        spans.push(Span::styled(tok.text, st));
-                    }
-                    out.push(Line::from(spans));
-                }
-                fence_buf.clear();
-                fence_lang.clear();
-                in_fence = false;
-            } else {
-                in_fence = true;
-                fence_lang = rest.trim().to_string();
-            }
-            continue;
-        }
-        if in_fence {
-            fence_buf.push(raw.to_string());
+    let normal_base = match base_fg {
+        Some(c) if c != Color::Reset => Style::default().fg(c),
+        _ => palette.fg,
+    };
+    let options =
+        Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
+
+    let mut out: Vec<Line<'static>> = Vec::new();
+    let mut current: Vec<Span<'static>> = Vec::new();
+    let mut quote_depth: usize = 0;
+    let mut list_stack: Vec<Option<u64>> = Vec::new();
+    let mut pending_prefix: Option<String> = None;
+    let mut in_heading = false;
+    let mut bold = 0usize;
+    let mut italic = 0usize;
+    let mut strike = 0usize;
+    let mut in_link = false;
+    let mut in_code_lang: Option<String> = None;
+    let mut code_buf = String::new();
+    let mut in_table = false;
+    let mut in_table_head = false;
+    let mut table_row: Vec<Vec<Span<'static>>> = Vec::new();
+    let mut table_cell: Vec<Span<'static>> = Vec::new();
+    let mut in_table_cell = false;
+
+    let inline_style = |b: usize, it: usize, st: usize, heading: bool, link: bool| -> Style {
+        let mut s = if heading {
+            palette.accent
+        } else if link {
+            palette.accent.add_modifier(Modifier::UNDERLINED)
         } else {
-            out.push(style_inline_markdown(raw, base_fg));
+            normal_base
+        };
+        if b > 0 || heading {
+            s = s.add_modifier(Modifier::BOLD);
         }
-    }
+        if it > 0 {
+            s = s.add_modifier(Modifier::ITALIC);
+        }
+        if st > 0 {
+            s = s.add_modifier(Modifier::CROSSED_OUT);
+        }
+        s
+    };
 
-    if in_fence && !fence_buf.is_empty() {
-        let code = fence_buf.join("\n");
-        for tl in syntax::highlight(&code, &fence_lang) {
-            let mut spans = vec![Span::styled("│ ", Style::default().fg(Color::DarkGray))];
-            for tok in tl {
-                let st = Style::default().fg(
-                    tok.color
-                        .as_deref()
-                        .and_then(parse_hex_color)
-                        .unwrap_or(Color::White),
-                );
-                spans.push(Span::styled(tok.text, st));
+    let build_prefix = |qdepth: usize, list_prefix: Option<&str>| -> Vec<Span<'static>> {
+        let mut p = Vec::new();
+        for _ in 0..qdepth {
+            p.push(Span::styled("│ ", palette.border));
+        }
+        if let Some(lp) = list_prefix {
+            if !lp.is_empty() {
+                p.push(Span::styled(lp.to_string(), palette.accent));
             }
-            out.push(Line::from(spans));
+        }
+        p
+    };
+
+    let flush_line = |out: &mut Vec<Line<'static>>,
+                      current: &mut Vec<Span<'static>>,
+                      qdepth: usize,
+                      pending_prefix: &mut Option<String>| {
+        if current.is_empty() && pending_prefix.is_none() {
+            return;
+        }
+        let mut line_spans = build_prefix(qdepth, pending_prefix.take().as_deref());
+        line_spans.append(current);
+        out.push(Line::from(line_spans));
+    };
+
+    for ev in Parser::new_ext(text, options) {
+        match ev {
+            Event::Start(tag) => match tag {
+                Tag::Paragraph => {}
+                Tag::Heading { .. } => {
+                    flush_line(&mut out, &mut current, quote_depth, &mut pending_prefix);
+                    in_heading = true;
+                }
+                Tag::BlockQuote(_) => {
+                    flush_line(&mut out, &mut current, quote_depth, &mut pending_prefix);
+                    quote_depth += 1;
+                }
+                Tag::List(start) => {
+                    flush_line(&mut out, &mut current, quote_depth, &mut pending_prefix);
+                    list_stack.push(start);
+                }
+                Tag::Item => {
+                    flush_line(&mut out, &mut current, quote_depth, &mut pending_prefix);
+                    let indent = "  ".repeat(list_stack.len().saturating_sub(1));
+                    let marker = match list_stack.last_mut() {
+                        Some(Some(num)) => {
+                            let label = format!("{indent}{num}. ");
+                            *num += 1;
+                            label
+                        }
+                        _ => format!("{indent}• "),
+                    };
+                    pending_prefix = Some(marker);
+                }
+                Tag::CodeBlock(kind) => {
+                    flush_line(&mut out, &mut current, quote_depth, &mut pending_prefix);
+                    let lang = match kind {
+                        CodeBlockKind::Fenced(l) => {
+                            l.split_whitespace().next().unwrap_or("").to_string()
+                        }
+                        CodeBlockKind::Indented => String::new(),
+                    };
+                    in_code_lang = Some(lang);
+                    code_buf.clear();
+                }
+                Tag::Table(_) => {
+                    flush_line(&mut out, &mut current, quote_depth, &mut pending_prefix);
+                    in_table = true;
+                }
+                Tag::TableHead => {
+                    in_table_head = true;
+                    table_row.clear();
+                }
+                Tag::TableRow => {
+                    table_row.clear();
+                }
+                Tag::TableCell => {
+                    in_table_cell = true;
+                    table_cell.clear();
+                }
+                Tag::Strong => bold += 1,
+                Tag::Emphasis => italic += 1,
+                Tag::Strikethrough => strike += 1,
+                Tag::Link { .. } => in_link = true,
+                _ => {}
+            },
+            Event::End(tag) => match tag {
+                TagEnd::Paragraph => {
+                    flush_line(&mut out, &mut current, quote_depth, &mut pending_prefix);
+                }
+                TagEnd::Heading(_) => {
+                    flush_line(&mut out, &mut current, quote_depth, &mut pending_prefix);
+                    in_heading = false;
+                }
+                TagEnd::BlockQuote(_) => {
+                    flush_line(&mut out, &mut current, quote_depth, &mut pending_prefix);
+                    quote_depth = quote_depth.saturating_sub(1);
+                }
+                TagEnd::List(_) => {
+                    flush_line(&mut out, &mut current, quote_depth, &mut pending_prefix);
+                    list_stack.pop();
+                }
+                TagEnd::Item => {
+                    flush_line(&mut out, &mut current, quote_depth, &mut pending_prefix);
+                }
+                TagEnd::CodeBlock => {
+                    let lang = in_code_lang.take().unwrap_or_default();
+                    let code = code_buf.trim_end_matches('\n');
+                    let token_lines = syntax::highlight(code, &lang);
+                    if token_lines.is_empty() && !code.is_empty() {
+                        for raw in code.lines() {
+                            let mut spans = build_prefix(quote_depth, None);
+                            spans.push(Span::styled("│ ", palette.border));
+                            spans.push(Span::styled(raw.to_string(), palette.code));
+                            out.push(Line::from(spans));
+                        }
+                    } else {
+                        for tl in token_lines {
+                            let mut spans = build_prefix(quote_depth, None);
+                            spans.push(Span::styled("│ ", palette.border));
+                            for tok in tl {
+                                let mut st = tok
+                                    .color
+                                    .as_deref()
+                                    .and_then(parse_hex_color)
+                                    .map_or(palette.fg, |c| Style::default().fg(c));
+                                if tok.bold {
+                                    st = st.add_modifier(Modifier::BOLD);
+                                }
+                                if tok.italic {
+                                    st = st.add_modifier(Modifier::ITALIC);
+                                }
+                                spans.push(Span::styled(tok.text, st));
+                            }
+                            out.push(Line::from(spans));
+                        }
+                    }
+                    code_buf.clear();
+                }
+                TagEnd::TableCell => {
+                    in_table_cell = false;
+                    table_row.push(std::mem::take(&mut table_cell));
+                }
+                TagEnd::TableRow | TagEnd::TableHead => {
+                    let mut spans = build_prefix(quote_depth, None);
+                    for (idx, mut cell) in table_row.drain(..).enumerate() {
+                        if idx > 0 {
+                            spans.push(Span::styled(" │ ", palette.border));
+                        }
+                        if in_table_head {
+                            for sp in &mut cell {
+                                sp.style = sp.style.add_modifier(Modifier::BOLD);
+                            }
+                        }
+                        spans.append(&mut cell);
+                    }
+                    if !spans.is_empty() {
+                        out.push(Line::from(spans));
+                    }
+                    if matches!(tag, TagEnd::TableHead) {
+                        in_table_head = false;
+                    }
+                }
+                TagEnd::Table => {
+                    in_table = false;
+                }
+                TagEnd::Strong => bold = bold.saturating_sub(1),
+                TagEnd::Emphasis => italic = italic.saturating_sub(1),
+                TagEnd::Strikethrough => strike = strike.saturating_sub(1),
+                TagEnd::Link => in_link = false,
+                _ => {}
+            },
+            Event::Text(t) => {
+                if in_code_lang.is_some() {
+                    code_buf.push_str(&t);
+                } else {
+                    let st = inline_style(bold, italic, strike, in_heading, in_link);
+                    let target = if in_table && in_table_cell {
+                        &mut table_cell
+                    } else {
+                        &mut current
+                    };
+                    target.push(Span::styled(t.into_string(), st));
+                }
+            }
+            Event::Code(c) => {
+                let mut st = palette.code;
+                if bold > 0 {
+                    st = st.add_modifier(Modifier::BOLD);
+                }
+                if strike > 0 {
+                    st = st.add_modifier(Modifier::CROSSED_OUT);
+                }
+                let target = if in_table && in_table_cell {
+                    &mut table_cell
+                } else {
+                    &mut current
+                };
+                target.push(Span::styled(c.into_string(), st));
+            }
+            Event::TaskListMarker(checked) => {
+                let (box_txt, st) = if checked {
+                    ("[x] ", palette.success)
+                } else {
+                    ("[ ] ", palette.muted)
+                };
+                if let Some(prefix) = pending_prefix.take() {
+                    current.push(Span::styled(prefix, palette.accent));
+                }
+                current.push(Span::styled(box_txt, st));
+            }
+            Event::SoftBreak => {
+                if in_code_lang.is_some() {
+                    code_buf.push('\n');
+                } else {
+                    let st = inline_style(bold, italic, strike, in_heading, in_link);
+                    if in_table && in_table_cell {
+                        table_cell.push(Span::styled(" ", st));
+                    } else {
+                        current.push(Span::styled(" ", st));
+                    }
+                }
+            }
+            Event::HardBreak => {
+                if in_code_lang.is_some() {
+                    code_buf.push('\n');
+                } else {
+                    flush_line(&mut out, &mut current, quote_depth, &mut pending_prefix);
+                }
+            }
+            Event::Rule => {
+                flush_line(&mut out, &mut current, quote_depth, &mut pending_prefix);
+                let mut spans = build_prefix(quote_depth, None);
+                spans.push(Span::styled("────────", palette.border));
+                out.push(Line::from(spans));
+            }
+            Event::Html(h) | Event::InlineHtml(h) => {
+                let trimmed = h.trim();
+                if !trimmed.is_empty() {
+                    current.push(Span::styled(trimmed.to_string(), palette.muted));
+                }
+            }
+            _ => {}
         }
     }
 
+    flush_line(&mut out, &mut current, quote_depth, &mut pending_prefix);
     out
 }
 
-fn style_inline_markdown(line: &str, base_fg: Color) -> Line<'static> {
-    if let Some(heading) = line
-        .strip_prefix("### ")
-        .or_else(|| line.strip_prefix("## "))
-        .or_else(|| line.strip_prefix("# "))
-    {
-        return Line::from(Span::styled(
-            heading.to_string(),
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        ));
+/// Word/grapheme display-width wrapping for styled Ratatui lines.
+pub fn wrap_styled_lines(lines: &[Line<'static>], max_width: u16) -> Vec<Line<'static>> {
+    if max_width == 0 {
+        return lines.to_vec();
     }
+    let limit = max_width as usize;
+    let mut wrapped = Vec::with_capacity(lines.len());
 
-    let mut spans = Vec::new();
-    let mut rest = line;
-    let normal_style = Style::default().fg(base_fg);
+    for line in lines {
+        if line.width() <= limit || line.spans.is_empty() {
+            wrapped.push(line.clone());
+            continue;
+        }
+        let mut cur_spans: Vec<Span<'static>> = Vec::new();
+        let mut cur_w: usize = 0;
 
-    while !rest.is_empty() {
-        let next_code = rest.find('`');
-        let next_bold = rest.find("**");
-
-        match (next_code, next_bold) {
-            (Some(c), b) if b.is_none_or(|b_idx| c <= b_idx) => {
-                if c > 0 {
-                    spans.push(Span::styled(rest[..c].to_string(), normal_style));
-                }
-                let after = &rest[c + 1..];
-                if let Some(end) = after.find('`') {
-                    spans.push(Span::styled(
-                        after[..end].to_string(),
-                        Style::default().fg(Color::LightCyan),
-                    ));
-                    rest = &after[end + 1..];
-                } else {
-                    spans.push(Span::styled(rest[c..].to_string(), normal_style));
-                    break;
+        let push_chunk = |cur_spans: &mut Vec<Span<'static>>, txt: &str, style: Style| {
+            if txt.is_empty() {
+                return;
+            }
+            if let Some(last) = cur_spans.last_mut() {
+                if last.style == style {
+                    last.content.to_mut().push_str(txt);
+                    return;
                 }
             }
-            (_, Some(b)) => {
-                if b > 0 {
-                    spans.push(Span::styled(rest[..b].to_string(), normal_style));
+            cur_spans.push(Span::styled(txt.to_string(), style));
+        };
+
+        for span in &line.spans {
+            for word in span.content.split_inclusive(char::is_whitespace) {
+                let word_w = word.width();
+                if cur_w + word_w <= limit {
+                    push_chunk(&mut cur_spans, word, span.style);
+                    cur_w += word_w;
+                    continue;
                 }
-                let after = &rest[b + 2..];
-                if let Some(end) = after.find("**") {
-                    spans.push(Span::styled(
-                        after[..end].to_string(),
-                        normal_style.add_modifier(Modifier::BOLD),
-                    ));
-                    rest = &after[end + 2..];
-                } else {
-                    spans.push(Span::styled(rest[b..].to_string(), normal_style));
-                    break;
+                if word_w <= limit {
+                    if !cur_spans.is_empty() {
+                        wrapped.push(Line::from(std::mem::take(&mut cur_spans)));
+                        cur_w = 0;
+                    }
+                    let trimmed = if cur_w == 0 { word.trim_start() } else { word };
+                    let tw = trimmed.width();
+                    push_chunk(&mut cur_spans, trimmed, span.style);
+                    cur_w += tw;
+                    continue;
+                }
+                for g in word.graphemes(true) {
+                    let gw = g.width();
+                    if cur_w > 0 && cur_w + gw > limit {
+                        wrapped.push(Line::from(std::mem::take(&mut cur_spans)));
+                        cur_w = 0;
+                    }
+                    push_chunk(&mut cur_spans, g, span.style);
+                    cur_w += gw;
                 }
             }
-            _ => {
-                spans.push(Span::styled(rest.to_string(), normal_style));
-                break;
-            }
+        }
+
+        if !cur_spans.is_empty() {
+            wrapped.push(Line::from(cur_spans));
         }
     }
 
-    Line::from(spans)
+    wrapped
 }

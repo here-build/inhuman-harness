@@ -691,6 +691,109 @@ impl InjectionProvider for Registry {
     }
 }
 
+/// Build a deterministic `corpus.bin` blob from a raw asset directory containing
+/// `grammars/{index.json,*.json}` and `themes/*.json` plus `arrival.tmLanguage.json`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn build_corpus_from_source(source_root: &Path, arrival_path: &Path) -> Result<Vec<u8>, Error> {
+    let io_err = |err: std::io::Error| Error::Io(err.to_string());
+    let index_bytes = fs::read(source_root.join("grammars").join(INDEX_FILE)).map_err(io_err)?;
+    let mut index: Index = serde_json::from_slice(&index_bytes)
+        .map_err(|err| Error::GrammarParse(format!("index.json: {err}")))?;
+    if index.version != INDEX_VERSION {
+        return Err(Error::GrammarParse(format!(
+            "unsupported index version {}",
+            index.version
+        )));
+    }
+    index.grammars.remove("emacs-lisp");
+    index.grammars.remove("wolfram");
+
+    let arrival_bytes = fs::read(arrival_path).map_err(io_err)?;
+    let mut arrival_meta: GrammarMeta = serde_json::from_slice(&arrival_bytes)
+        .map_err(|err| Error::GrammarParse(format!("arrival.tmLanguage.json: {err}")))?;
+    if !arrival_meta.file_types.iter().any(|ext| ext == "scm") {
+        arrival_meta.file_types.push("scm".to_owned());
+    }
+    index.grammars.insert("scm".to_owned(), arrival_meta);
+
+    let mut grammars = Vec::with_capacity(index.grammars.len());
+    for (name, meta) in index.grammars {
+        let bytes = if name == "scm" {
+            arrival_bytes.clone()
+        } else {
+            fs::read(source_root.join("grammars").join(format!("{name}.json"))).map_err(io_err)?
+        };
+        let g = Grammar::parse(&bytes)?;
+        grammars.push((name, meta, g));
+    }
+
+    let theme_names = [
+        "github-dark",
+        "github-dark-default",
+        "github-light",
+        "github-light-high-contrast",
+    ];
+    let mut themes = Vec::with_capacity(theme_names.len());
+    for name in theme_names {
+        let bytes =
+            fs::read(source_root.join("themes").join(format!("{name}.json"))).map_err(io_err)?;
+        let t = Theme::parse(&bytes)?;
+        themes.push((name.to_owned(), t));
+    }
+
+    Ok(CorpusEncoder::new().build(&mut grammars, &mut themes))
+}
+
+/// Verify that a `corpus.bin` blob decodes cleanly, compiles every grammar root,
+/// and deterministically re-encodes to the exact same byte representation.
+#[cfg(any(not(target_arch = "wasm32"), test))]
+pub fn verify_corpus_blob(blob: &[u8]) -> Result<(usize, usize), Error> {
+    let header = corpus::parse_corpus_header(blob)?;
+    let mut grammars = Vec::with_capacity(header.grammars.len());
+    for (name, meta, slice) in &header.grammars {
+        let g = corpus::decode_grammar(&header.strings, header.payloads, *slice)?;
+        grammars.push((name.clone(), meta.clone(), g));
+    }
+    let mut themes = Vec::with_capacity(header.themes.len());
+    for (name, slice) in &header.themes {
+        let t = corpus::decode_theme(&header.strings, header.payloads, *slice)?;
+        themes.push((name.clone(), t));
+    }
+
+    let reencoded = CorpusEncoder::new().build(&mut grammars, &mut themes);
+    if reencoded != blob {
+        return Err(Error::GrammarParse(format!(
+            "corpus.bin is not canonical (expected {} deterministic bytes, got {})",
+            reencoded.len(),
+            blob.len()
+        )));
+    }
+
+    let registry = Arc::new(RegistryBuilder::without_bundled_assets().build()?);
+    let _ = &registry;
+    let by_scope: HashMap<String, Arc<Grammar>> = grammars
+        .into_iter()
+        .map(|(_, _, g)| (g.scope_name.clone(), Arc::new(g)))
+        .collect();
+    struct MapResolver<'a>(&'a HashMap<String, Arc<Grammar>>);
+    impl GrammarResolver for MapResolver<'_> {
+        fn grammar_by_scope(&self, scope: &str) -> Option<Arc<Grammar>> {
+            self.0.get(scope).cloned()
+        }
+    }
+    let resolver = MapResolver(&by_scope);
+    for (scope, g) in &by_scope {
+        let root = crate::grammar::compile_patterns(g, crate::grammar::ROOT_RULE_ID, g, &resolver)?;
+        if root.is_empty() {
+            return Err(Error::GrammarParse(format!(
+                "grammar scope {scope} produced empty root patterns"
+            )));
+        }
+    }
+
+    Ok((header.grammars.len(), header.themes.len()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -699,69 +802,12 @@ mod tests {
     fn build_or_verify_corpus() {
         if let Ok(src_dir) = std::env::var("IROSASHI_SOURCE_ASSETS") {
             let root = Path::new(&src_dir);
-            let index_bytes = fs::read(root.join("grammars").join("index.json")).unwrap();
-            let mut index: Index = serde_json::from_slice(&index_bytes).unwrap();
-            index.grammars.remove("emacs-lisp");
-            index.grammars.remove("wolfram");
-
-            // Also include Arrival ("scm") so runtime needs zero JSON parsing.
             let arrival_path = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../qd/src/arrival.tmLanguage.json");
-            let arrival_bytes = fs::read(&arrival_path).unwrap();
-            let mut arrival_meta: GrammarMeta = serde_json::from_slice(&arrival_bytes).unwrap();
-            if !arrival_meta.file_types.iter().any(|ext| ext == "scm") {
-                arrival_meta.file_types.push("scm".to_owned());
-            }
-            index.grammars.insert("scm".to_owned(), arrival_meta);
-
-            let mut grammars = Vec::with_capacity(index.grammars.len());
-            for (name, meta) in index.grammars {
-                let bytes = if name == "scm" {
-                    arrival_bytes.clone()
-                } else {
-                    fs::read(root.join("grammars").join(format!("{name}.json"))).unwrap()
-                };
-                let g = Grammar::parse(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
-                grammars.push((name, meta, g));
-            }
-
-            let theme_names = [
-                "github-dark",
-                "github-dark-default",
-                "github-light",
-                "github-light-high-contrast",
-            ];
-            let mut themes = Vec::with_capacity(theme_names.len());
-            for name in theme_names {
-                let bytes = fs::read(root.join("themes").join(format!("{name}.json"))).unwrap();
-                let t = Theme::parse(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
-                themes.push((name.to_owned(), t));
-            }
-
-            let blob = CorpusEncoder::new().build(&mut grammars, &mut themes);
-            let header = corpus::parse_corpus_header(&blob).unwrap();
-            assert_eq!(header.grammars.len(), grammars.len());
-            assert_eq!(header.themes.len(), themes.len());
-            for ((name, orig_meta, orig_g), (dec_name, dec_meta, slice)) in
-                grammars.iter().zip(&header.grammars)
-            {
-                assert_eq!(name, dec_name);
-                assert_eq!(orig_meta, dec_meta);
-                let dec_g =
-                    corpus::decode_grammar(&header.strings, header.payloads, *slice).unwrap();
-                assert_eq!(orig_g, &dec_g, "grammar mismatch for {name}");
-            }
-            for ((name, orig_t), (dec_name, slice)) in themes.iter().zip(&header.themes) {
-                assert_eq!(name, dec_name);
-                let dec_t =
-                    corpus::decode_theme(&header.strings, header.payloads, *slice).unwrap();
-                assert_eq!(orig_t.name, dec_t.name);
-                assert_eq!(orig_t.colors, dec_t.colors);
-                assert_eq!(orig_t.token_colors, dec_t.token_colors);
-                assert_eq!(orig_t.color_table, dec_t.color_table);
-                assert_eq!(orig_t.default_foreground, dec_t.default_foreground);
-                assert_eq!(orig_t.default_background, dec_t.default_background);
-            }
+            let blob = build_corpus_from_source(root, &arrival_path).unwrap();
+            let (g_count, t_count) = verify_corpus_blob(&blob).unwrap();
+            assert!(g_count >= 256);
+            assert_eq!(t_count, 4);
 
             let out_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/corpus.bin");
             fs::write(&out_path, &blob).unwrap();

@@ -961,6 +961,8 @@ impl CorpusEncoder {
         grammars: &mut [(String, GrammarMeta, Grammar)],
         themes: &mut [(String, Theme)],
     ) -> Vec<u8> {
+        grammars.sort_by(|a, b| a.0.cmp(&b.0));
+        themes.sort_by(|a, b| a.0.cmp(&b.0));
         pre_evaluate_corpus(grammars, themes);
         // Pass 1: collect all unique strings, then sort lexicographically for front-coding.
         let _ = self.encode_sections(grammars, themes);

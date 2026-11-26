@@ -7,7 +7,7 @@ fn buffer_text(buf: &RatatuiBuffer) -> String {
     let mut out = String::new();
     for y in buf.area.top()..buf.area.bottom() {
         for x in buf.area.left()..buf.area.right() {
-            out.push_str(buf.get(x, y).symbol());
+            out.push_str(buf.cell((x, y)).map_or(" ", |c| c.symbol()));
         }
         out.push('\n');
     }
@@ -257,7 +257,7 @@ fn paint_replica_renders_ratatui_scene_and_handles_phase_and_flags() {
     assert!(rendered.contains("previous prompt"), "missing rewind pin:\n{rendered}");
     assert!(rendered.contains("hello draft"), "missing composer draft:\n{rendered}");
 
-    let qd_buf = replica.render_ratatui_to_qd(100, 40, 5000.0);
-    assert_eq!(qd_buf.width(), 100);
-    assert_eq!(qd_buf.height(), 40);
+    let qd_buf = replica.render_to_buffer(100, 40, 5000.0);
+    assert_eq!(qd_buf.area.width, 100);
+    assert_eq!(qd_buf.area.height, 40);
 }

@@ -375,32 +375,37 @@ fn test_anchor_active_mapping() {
     assert!(!SearchOptions::NONE.contains(SearchOptions::NOT_BEGIN_STRING));
 }
 
-fn go_grammar() -> serde_json::Value {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/grammars/go.json");
-    let data = std::fs::read(path).expect("assets/grammars/go.json (run sync-assets)");
-    serde_json::from_slice(&data).expect("go.json parses")
+fn go_grammar() -> std::sync::Arc<crate::grammar::Grammar> {
+    crate::registry::Registry::embedded()
+        .expect("embedded corpus")
+        .grammar("go")
+        .expect("embedded go grammar")
 }
 
-fn collect_patterns<'a>(value: &'a serde_json::Value, out: &mut Vec<&'a str>) {
-    match value {
-        serde_json::Value::Object(map) => {
-            for (key, child) in map {
-                match child.as_str() {
-                    Some(pattern) if key == "match" || key == "begin" => out.push(pattern),
-                    _ => collect_patterns(child, out),
-                }
+fn collect_patterns(grammar: &crate::grammar::Grammar, out: &mut Vec<String>) {
+    use crate::grammar::Rule;
+    for rule in &grammar.rules {
+        match rule {
+            Rule::Match { regex, .. } => out.push(regex.source().to_owned()),
+            Rule::BeginEnd { begin, end, .. } => {
+                out.push(begin.source().to_owned());
+                out.push(end.source().to_owned());
             }
+            Rule::BeginWhile { begin, while_, .. } => {
+                out.push(begin.source().to_owned());
+                out.push(while_.source().to_owned());
+            }
+            Rule::Noop | Rule::Include(_) | Rule::Collection { .. } => {}
         }
-        serde_json::Value::Array(items) => items.iter().for_each(|v| collect_patterns(v, out)),
-        _ => {}
     }
 }
 
 #[test]
 fn test_go_grammar_compiles_as_one_set() {
     let grammar = go_grammar();
-    let mut patterns = Vec::new();
-    collect_patterns(&grammar, &mut patterns);
+    let mut owned_patterns = Vec::new();
+    collect_patterns(&grammar, &mut owned_patterns);
+    let patterns: Vec<&str> = owned_patterns.iter().map(String::as_str).collect();
     assert!(
         patterns.len() > 100,
         "collected only {} patterns",
@@ -410,23 +415,36 @@ fn test_go_grammar_compiles_as_one_set() {
     assert_eq!(ps.len(), patterns.len());
     assert!(
         ps.stats().compiles < patterns.len() as u64,
-        "go.json repeats patterns across contexts, so the table dedups them"
+        "go grammar repeats patterns across contexts, so the table dedups them"
     );
 }
 
 #[test]
 fn test_go_grammar_package_offsets() {
+    use crate::grammar::Rule;
     let grammar = go_grammar();
-    let rule = &grammar["repository"]["package_name"]["patterns"][0];
-    let mut patterns = vec![rule["begin"].as_str().expect("package_name begin pattern")];
-    for nested in rule["patterns"].as_array().expect("nested patterns") {
-        if let Some(pattern) = nested["match"].as_str() {
-            patterns.push(pattern);
+    let (begin, patterns) = grammar
+        .rules
+        .iter()
+        .find_map(|rule| match rule {
+            Rule::BeginEnd {
+                begin, patterns, ..
+            } if begin.source().contains("package") && !patterns.is_empty() => {
+                Some((begin, patterns))
+            }
+            _ => None,
+        })
+        .expect("go grammar BeginEnd package rule");
+    let mut pat_list: Vec<String> = vec![begin.source().to_owned()];
+    for nested_id in patterns {
+        if let Rule::Match { regex, .. } = grammar.rule(*nested_id) {
+            pat_list.push(regex.source().to_owned());
         }
     }
+    let pat_refs: Vec<&str> = pat_list.iter().map(String::as_str).collect();
 
     let line = "package main\n";
-    let m = find_some(&patterns, line, 0);
+    let m = find_some(&pat_refs, line, 0);
     assert_eq!(m.index, 0, "the begin pattern wins at position 0");
     assert_eq!(m.captures[0], Some((0, 8)));
     assert_eq!(m.captures[1], Some((0, 7)));
@@ -616,8 +634,9 @@ fn same_source_is_compiled_once() {
 #[test]
 fn every_scan_step_agrees_with_a_fresh_search() {
     let grammar = go_grammar();
-    let mut patterns = Vec::new();
-    collect_patterns(&grammar, &mut patterns);
+    let mut owned_patterns = Vec::new();
+    collect_patterns(&grammar, &mut owned_patterns);
+    let patterns: Vec<&str> = owned_patterns.iter().map(String::as_str).collect();
     let mut cached = set(&patterns);
     let mut fresh = set(&patterns);
     let text =

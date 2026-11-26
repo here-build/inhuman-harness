@@ -1,66 +1,68 @@
-//! Oracle tests for ratatui custom widgets and buffer bridge.
+//! Oracle tests for ratatui custom widgets, TestBackend rendering, and live PaintReplica.
 
+use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::text::Line;
-use ratatui::widgets::{StatefulWidget, Widget};
+use ratatui::style::Modifier;
+use ratatui::widgets::Widget;
+use ratatui::Terminal;
+use unicode_width::UnicodeWidthStr;
 
-use qd::bridge::{
-    emit_ratatui_ansi, qd_to_ratatui_buffer, ratatui_to_qd_buffer, render_stateful_widget_to_qd,
-    render_widget_to_qd,
-};
-use qd::create_buffer;
-use qd::widgets::agents_meter::{AgentsMeterWidget, SubagentStatus};
-use qd::widgets::composer::{AskPromptState, ComposerState, ComposerWidget};
-use qd::widgets::drawer::{DrawerItem, DrawerKind, DrawerState, DrawerWidget};
+use qd::paint_replica::PaintReplica;
+use qd::widgets::composer::ComposerReplicaWidget;
 use qd::widgets::pierre_diff::PierreDiffWidget;
-use qd::widgets::speech::{RecallBlock, SpeechWidget, ThinkingBlock};
-use qd::widgets::statusline::StatuslineWidget;
-use qd::widgets::tape::{TapeRole, TapeState, TapeTurnItem, TapeWidget};
+use qd::widgets::speech::{
+    markdown_lines_with_palette, RecallBlock, SpeechWidget, ThinkingBlock,
+};
+use qd::widgets::statusline::StatuslineReplicaWidget;
 use qd::widgets::toast::{ToastPlacement, ToastWidget};
-use qd::widgets::work_cell::{WorkCellKind, WorkCellState, WorkCellStatus, WorkCellWidget};
+use qd::widgets::work_cell::{ReplicaWorkCellItem, ReplicaWorkCellWidget};
+use qd::widgets::WidgetPalette;
 
 fn buffer_to_lines(buf: &Buffer) -> Vec<String> {
     let mut lines = Vec::new();
     for y in buf.area.top()..buf.area.bottom() {
         let mut line = String::new();
         for x in buf.area.left()..buf.area.right() {
-            line.push_str(buf.get(x, y).symbol());
+            line.push_str(buf.cell((x, y)).map_or(" ", |c| c.symbol()));
         }
         lines.push(line);
     }
     lines
 }
 
-#[test]
-fn test_tape_widget_render_and_sticky_bottom() {
-    let turns = vec![
-        TapeTurnItem::new("t1", TapeRole::User, vec![Line::raw("hello")]),
-        TapeTurnItem::new("t2", TapeRole::Assistant, vec![Line::raw("world")]),
-    ];
+fn display_col(line: &str, needle: &str) -> u16 {
+    let byte_idx = line.find(needle).expect("needle in rendered line");
+    line[..byte_idx].width() as u16
+}
 
-    let widget = TapeWidget::new(turns);
-    let mut state = TapeState::new();
-
-    let area = Rect::new(0, 0, 40, 10);
-    let mut buf = Buffer::empty(area);
-
-    widget.render(area, &mut buf, &mut state);
-
-    let rendered = buffer_to_lines(&buf);
-    assert!(rendered.iter().any(|l| l.contains("User")));
-    assert!(rendered.iter().any(|l| l.contains("hello")));
-    assert!(rendered.iter().any(|l| l.contains("Assistant")));
-    assert!(rendered.iter().any(|l| l.contains("world")));
-    assert!(state.sticky_bottom);
-
-    // Scroll up unpins sticky bottom
-    state.scroll_up(2);
-    assert!(!state.sticky_bottom);
-
-    // Scroll to bottom repins sticky bottom
-    state.scroll_to_bottom();
-    assert!(state.sticky_bottom);
+fn work_cell(
+    id: u32,
+    kind: &str,
+    name: &str,
+    state: &str,
+    receipt_kind: &str,
+    receipt_text: &str,
+) -> ReplicaWorkCellItem {
+    ReplicaWorkCellItem::from_replica_fields(
+        id,
+        kind,
+        name,
+        "",
+        "",
+        "",
+        state,
+        0,
+        false,
+        "",
+        receipt_kind,
+        receipt_text,
+        "",
+        "",
+        "",
+        1,
+        false,
+    )
 }
 
 #[test]
@@ -88,31 +90,6 @@ fn test_speech_widget_with_thinking_and_recall() {
 }
 
 #[test]
-fn test_work_cell_widget_quarter_block_rule_and_badges() {
-    let widget = WorkCellWidget::new(
-        "call_1",
-        WorkCellKind::Tool,
-        "write_file",
-        WorkCellStatus::Success,
-    )
-    .with_input("src/lib.rs")
-    .with_output_lines(vec!["wrote 42 bytes".into()]);
-
-    let mut state = WorkCellState::new(); // expanded by default
-    let area = Rect::new(0, 0, 50, 6);
-    let mut buf = Buffer::empty(area);
-
-    widget.render(area, &mut buf, &mut state);
-
-    let rendered = buffer_to_lines(&buf);
-    // Verified quarter-block rule ▌ and tool details
-    assert!(rendered.iter().any(|l| l.contains("▌") && l.contains("write_file")));
-    assert!(rendered.iter().any(|l| l.contains("done")));
-    assert!(rendered.iter().any(|l| l.contains("src/lib.rs")));
-    assert!(rendered.iter().any(|l| l.contains("wrote 42 bytes")));
-}
-
-#[test]
 fn test_pierre_diff_widget_rendering() {
     let patch = "\
 diff --git a/main.rs b/main.rs
@@ -137,101 +114,35 @@ diff --git a/main.rs b/main.rs
 }
 
 #[test]
-fn test_composer_widget_cursor_and_ask_cover() {
-    let widget = ComposerWidget::new();
-    let mut state = ComposerState::new();
+fn test_pierre_diff_widget_similar_concise_hunks() {
+    let mut old_lines: Vec<String> = (1..=200).map(|i| format!("line {i}")).collect();
+    let mut new_lines = old_lines.clone();
+    old_lines[0] = "first old line".to_string();
+    new_lines[0] = "first new line".to_string();
+    old_lines[199] = "last old line".to_string();
+    new_lines[199] = "last new line".to_string();
 
-    state.insert_char('h');
-    state.insert_char('i');
-    assert_eq!(state.text, "hi");
-    assert_eq!(state.cursor, 2);
+    let old_text = old_lines.join("\n");
+    let new_text = new_lines.join("\n");
+    let widget = PierreDiffWidget::from_old_new("src/big.rs", &old_text, &new_text, 1);
 
-    let area = Rect::new(0, 0, 40, 4);
-    let mut buf = Buffer::empty(area);
-    widget.clone().render(area, &mut buf, &mut state);
+    let h = widget.height();
+    assert!(
+        h < 25,
+        "expected grouped_ops(2) concise hunks (< 25 rows), got {h}"
+    );
 
-    let rendered = buffer_to_lines(&buf);
-    assert!(rendered.iter().any(|l| l.contains("❯ hi")));
-
-    // When ask approval cover is set, it renders approval modal
-    state.ask_approval_cover = Some(AskPromptState::new("Allow shell command?"));
-    let mut ask_buf = Buffer::empty(area);
-    widget.render(area, &mut ask_buf, &mut state);
-
-    let ask_rendered = buffer_to_lines(&ask_buf);
-    assert!(ask_rendered.iter().any(|l| l.contains("Action Approval Required")));
-    assert!(ask_rendered.iter().any(|l| l.contains("Allow shell command?")));
-    assert!(ask_rendered.iter().any(|l| l.contains("[y] Yes")));
-}
-
-#[test]
-fn test_drawer_widget_selection_and_filter() {
-    let items = vec![
-        DrawerItem::new("c1", "Anthropic Claude").with_badge("active").active(true),
-        DrawerItem::new("c2", "OpenAI GPT-4o").with_badge("configured"),
-        DrawerItem::new("c3", "Local Ollama"),
-    ];
-
-    let widget = DrawerWidget::new(DrawerKind::Model, items).width(35);
-    let mut state = DrawerState::new();
-
-    let area = Rect::new(0, 0, 60, 10);
-    let mut buf = Buffer::empty(area);
-    widget.clone().render(area, &mut buf, &mut state);
-
-    let rendered = buffer_to_lines(&buf);
-    assert!(rendered.iter().any(|l| l.contains("Select Model")));
-    assert!(rendered.iter().any(|l| l.contains("› Anthropic Claude")));
-    assert!(rendered.iter().any(|l| l.contains("[active]")));
-
-    // Filtering items
-    state.filter_query = "ollama".to_string();
-    let mut f_buf = Buffer::empty(area);
-    widget.render(area, &mut f_buf, &mut state);
-    let f_rendered = buffer_to_lines(&f_buf);
-    assert!(f_rendered.iter().any(|l| l.contains("Local Ollama")));
-    assert!(!f_rendered.iter().any(|l| l.contains("Claude")));
-}
-
-#[test]
-fn test_statusline_widget() {
-    let widget = StatuslineWidget::new()
-        .cwd("~/projects/harness")
-        .model("claude-3-5-sonnet")
-        .permission_mode("auto")
-        .quota("14.2k tokens")
-        .spinner_phase(3);
-
-    let area = Rect::new(0, 0, 80, 1);
+    let area = Rect::new(0, 0, 60, h);
     let mut buf = Buffer::empty(area);
     widget.render(area, &mut buf);
-
     let rendered = buffer_to_lines(&buf);
-    assert_eq!(rendered.len(), 1);
-    let line = &rendered[0];
-    assert!(line.contains("~/projects/harness"));
-    assert!(line.contains("claude-3-5-sonnet"));
-    assert!(line.contains("[auto]"));
-    assert!(line.contains("14.2k tokens"));
-}
+    let full = rendered.join("\n");
 
-#[test]
-fn test_agents_meter_widget() {
-    let agents = vec![
-        SubagentStatus::new("a1", "code-search").with_steps(5),
-        SubagentStatus::new("a2", "linter").completed(),
-    ];
-    let widget = AgentsMeterWidget::new(agents);
-
-    let area = Rect::new(0, 0, 60, 1);
-    let mut buf = Buffer::empty(area);
-    widget.render(area, &mut buf);
-
-    let rendered = buffer_to_lines(&buf);
-    let line = &rendered[0];
-    assert!(line.contains("Subagents: 1/2 active"));
-    assert!(line.contains("code-search: 5 steps"));
-    assert!(line.contains("linter"));
+    let hunk_headers = rendered.iter().filter(|l| l.contains("@@ ")).count();
+    assert_eq!(hunk_headers, 2, "expected 2 separate hunks:\n{full}");
+    assert!(full.contains("first old line"));
+    assert!(full.contains("last new line"));
+    assert!(!full.contains("line 100"), "unchanged middle lines should be elided");
 }
 
 #[test]
@@ -247,47 +158,329 @@ fn test_toast_widget() {
 }
 
 #[test]
-fn test_buffer_bridge_conversions() {
-    let area = Rect::new(0, 0, 10, 2);
-    let mut r_buf = Buffer::empty(area);
-    r_buf.set_string(0, 0, "hello", ratatui::style::Style::default());
+fn test_terminal_test_backend_and_two_column_mates() {
+    let mut terminal = Terminal::new(TestBackend::new(24, 4)).expect("TestBackend");
+    let mut replica = PaintReplica::new();
+    let init_json = r#"{
+        "kind": "paint_init",
+        "epoch": "e1",
+        "snapshot": {
+            "kind": "root",
+            "children": [
+                {
+                    "kind": "stack",
+                    "children": [
+                        {
+                            "kind": "turn",
+                            "children": [
+                                { "kind": "speech", "voice": "assistant", "text": "⒪ ready" }
+                            ]
+                        }
+                    ]
+                }
+            ]
+        }
+    }"#;
+    replica.apply(init_json.as_bytes()).expect("valid init");
+    terminal
+        .draw(|frame| {
+            replica.render_ratatui(frame.area(), frame.buffer_mut(), 1000.0);
+            PaintReplica::fix_two_column_mates(frame.buffer_mut());
+        })
+        .expect("draw");
+    let buf = terminal.backend().buffer();
+    let row0 = buffer_to_lines(buf).remove(0);
+    assert!(row0.contains("⒪ ready"), "row0: {row0}");
+    let sym_x = display_col(&row0, "⒪");
+    let mate = buf.cell((sym_x + 1, 0)).unwrap();
+    assert_eq!(mate.symbol(), " ");
+}
 
-    // 1. ratatui_to_qd_buffer
-    let qd_buf = ratatui_to_qd_buffer(&r_buf);
-    assert_eq!(qd_buf.width(), 10);
-    assert_eq!(qd_buf.height(), 2);
-    assert_eq!(qd_buf.cells()[0].ch, "h");
+#[test]
+fn test_statusline_replica_cwd_prefix() {
+    let palette = WidgetPalette::default();
+    let widget = StatuslineReplicaWidget::new(
+        "claude · auto",
+        "ctx 12%",
+        "~/projects/harness/src",
+        "~/projects/harness",
+    )
+    .with_palette(palette.clone());
 
-    // 2. qd_to_ratatui_buffer round-trip
-    let r_roundtrip = qd_to_ratatui_buffer(&qd_buf);
-    assert_eq!(r_roundtrip.get(0, 0).symbol(), "h");
-    assert_eq!(r_roundtrip.get(1, 0).symbol(), "e");
+    let area = Rect::new(0, 0, 80, 1);
+    let mut buf = Buffer::empty(area);
+    widget.render(area, &mut buf);
 
-    // 3. render_widget_to_qd
-    let mut direct_qd = create_buffer(20, 1);
-    let status = StatuslineWidget::new().model("test-model");
-    render_widget_to_qd(status, &mut direct_qd);
-    let text: String = direct_qd.cells().iter().map(|c| c.ch.as_str()).collect();
-    assert!(text.contains("test-model"));
+    let line = buffer_to_lines(&buf).remove(0);
+    assert!(line.contains("~/projects/harness/src"), "row: {line}");
+    let root_col = display_col(&line, "~/projects/harness");
+    let tail_col = root_col + "~/projects/harness".width() as u16;
+    let root_cell = buf.cell((root_col, 0)).unwrap();
+    let tail_cell = buf.cell((tail_col, 0)).unwrap();
+    assert!(root_cell.modifier.contains(Modifier::BOLD));
+    assert!(!tail_cell.modifier.contains(Modifier::BOLD));
+    assert_eq!(tail_cell.fg, palette.muted.fg.unwrap());
+}
 
-    // 4. render_stateful_widget_to_qd
-    let mut stateful_qd = create_buffer(30, 2);
-    let cell_widget = WorkCellWidget::new("c1", WorkCellKind::Tool, "fetch", WorkCellStatus::Success);
-    let mut cell_state = WorkCellState::new();
-    render_stateful_widget_to_qd(cell_widget, &mut stateful_qd, &mut cell_state);
-    let cell_text: String = stateful_qd.cells().iter().map(|c| c.ch.as_str()).collect();
-    assert!(cell_text.contains("fetch"));
+#[test]
+fn test_replica_work_cell_states_and_sigils() {
+    let palette = WidgetPalette::default();
 
-    // 5. emit_ratatui_ansi
-    let stats = emit_ratatui_ansi(&r_buf, None, &Default::default());
-    assert!(!stats.ansi.is_empty());
-    assert!(stats.ansi.contains("hello"));
+    let render_header = |state: &str| -> (String, Buffer) {
+        let item = work_cell(1, "tool", "edit_file", state, "none", "");
+        let w = ReplicaWorkCellWidget::new(&item).with_palette(palette.clone());
+        let area = Rect::new(0, 0, 40, 1);
+        let mut buf = Buffer::empty(area);
+        w.render(area, &mut buf);
+        let text = buffer_to_lines(&buf).remove(0);
+        (text, buf)
+    };
+
+    let (fail_line, fail_buf) = render_header("fail");
+    assert!(fail_line.contains("■ edit_file"), "got: {fail_line}");
+    assert!(!fail_line.contains('✓'));
+    let fail_x = display_col(&fail_line, "■");
+    assert_eq!(fail_buf.cell((fail_x, 0)).unwrap().fg, palette.error.fg.unwrap());
+
+    let (ask_line, ask_buf) = render_header("ask");
+    assert!(ask_line.contains("? edit_file"), "got: {ask_line}");
+    let ask_x = display_col(&ask_line, "?");
+    assert_eq!(ask_buf.cell((ask_x, 0)).unwrap().fg, palette.warning.fg.unwrap());
+
+    let (judging_line, judging_buf) = render_header("judging");
+    assert!(judging_line.contains("? edit_file"), "got: {judging_line}");
+    let j_x = display_col(&judging_line, "?");
+    assert_eq!(judging_buf.cell((j_x, 0)).unwrap().fg, palette.running.fg.unwrap());
+
+    let (ok_line, ok_buf) = render_header("ok");
+    assert!(ok_line.contains("✓ edit_file"), "got: {ok_line}");
+    let ok_x = display_col(&ok_line, "✓");
+    assert_eq!(ok_buf.cell((ok_x, 0)).unwrap().fg, palette.success.fg.unwrap());
+}
+
+#[test]
+fn test_replica_work_cell_all_9_receipt_kinds() {
+    let render_kind = |kind: &str, text: &str, old: &str, new: &str| -> (u16, String) {
+        let mut item = work_cell(1, "tool", "check", "ok", kind, text);
+        item.diff_path = "a.rs".to_string();
+        item.diff_old = old.to_string();
+        item.diff_new = new.to_string();
+        let w = ReplicaWorkCellWidget::new(&item).with_max_receipt_lines(4);
+        let h = w.height();
+        let area = Rect::new(0, 0, 60, h.max(1));
+        let mut buf = Buffer::empty(area);
+        w.render(area, &mut buf);
+        (h, buffer_to_lines(&buf).join("\n"))
+    };
+
+    let (none_h, _) = render_kind("none", "ignored", "", "");
+    assert_eq!(none_h, 1);
+
+    let (text_h, text_out) = render_kind("text", "plain output row", "", "");
+    assert!(text_h > 1 && text_out.contains("plain output row"));
+
+    let (md_h, md_out) = render_kind("markdown", "## Title\n- item one", "", "");
+    assert!(md_h > 1 && md_out.contains("Title") && md_out.contains("item one"));
+
+    let (diff_h, diff_out) = render_kind("diff", "", "fn a() {}\n", "fn b() {}\n");
+    assert!(diff_h > 1 && diff_out.contains("diff: a.rs") && diff_out.contains("fn b()"));
+
+    let stream_body = (1..=10).map(|i| format!("stream-{i}")).collect::<Vec<_>>().join("\n");
+    let (stream_h, stream_out) = render_kind("stream", &stream_body, "", "");
+    assert!(stream_h > 1);
+    assert!(stream_out.contains("stream-10"), "stream tail missing:\n{stream_out}");
+    assert!(!stream_out.contains("stream-1\n"));
+
+    let (syn_h, syn_out) = render_kind("syntax", "def hello():\n    return 42\n", "", "");
+    assert!(syn_h > 1 && syn_out.contains("def hello():"));
+
+    let (num_h, num_out) = render_kind("number", "12345", "", "");
+    assert!(num_h > 1 && num_out.contains("12345"));
+
+    let (bool_h, bool_out) = render_kind("boolean", "true", "", "");
+    assert!(bool_h > 1 && bool_out.contains("true"));
+
+    let parts_json = r#"[{"kind":"text","text":"part-alpha"},{"kind":"number","text":"99"},{"kind":"markdown","text":"**bold-part**"}]"#;
+    let (parts_h, parts_out) = render_kind("parts", parts_json, "", "");
+    assert!(parts_h > 1);
+    assert!(parts_out.contains("part-alpha"));
+    assert!(parts_out.contains("99"));
+    assert!(parts_out.contains("bold-part"));
+}
+
+#[test]
+fn test_speech_markdown_pulldown_cmark_features() {
+    let md = "\
+# Heading One
+
+Paragraph with **bold**, *italic*, ~~old~~, and `inline_code`.
+
+- bullet item
+- [x] done task
+1. ordered first
+
+> quoted remark
+
+```rust
+let answer = 42;
+```
+";
+    let lines = markdown_lines_with_palette(md, None, &WidgetPalette::default());
+    let plain: Vec<String> = lines
+        .iter()
+        .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+        .collect();
+    let joined = plain.join("\n");
+
+    assert!(joined.contains("Heading One"), "missing heading:\n{joined}");
+    assert!(joined.contains("bold") && joined.contains("italic") && joined.contains("old"));
+    assert!(joined.contains("inline_code"));
+    assert!(joined.contains("• bullet item"));
+    assert!(joined.contains("[x] done task"));
+    assert!(joined.contains("1. ordered first"));
+    assert!(joined.contains("│ quoted remark"));
+    assert!(joined.contains("let answer = 42;"));
+}
+
+#[test]
+fn test_paint_replica_sticky_bottom_scroll_and_speech_wrap() {
+    let mut replica = PaintReplica::new();
+    let mut children = Vec::new();
+    for i in 1..=20 {
+        children.push(format!(r#"{{"kind":"speech","voice":"user","text":"turn-{i:02}"}}"#));
+    }
+    let init_json = format!(
+        r#"{{"kind":"paint_init","epoch":"e1","snapshot":{{"kind":"root","children":[{{"kind":"stack","children":[{{"kind":"turn","children":[{}]}}]}}]}}}}"#,
+        children.join(",")
+    );
+    replica.apply(init_json.as_bytes()).expect("valid init");
+
+    // Default sticky-bottom tailing (tape_scroll == 0) in a 10-row viewport shows the newest turns.
+    assert_eq!(replica.tape_scroll(), 0);
+    let bot_buf = replica.render_to_buffer(50, 10, 1000.0);
+    let bot_text = buffer_to_lines(&bot_buf).join("\n");
+    assert!(bot_text.contains("turn-20"), "expected latest turn at bottom:\n{bot_text}");
+    assert!(!bot_text.contains("turn-01"), "expected earliest turn scrolled above viewport:\n{bot_text}");
+
+    // Scrolling up reveals the earlier turns.
+    replica.scroll_tape_up(20);
+    let top_buf = replica.render_to_buffer(50, 10, 1000.0);
+    let top_text = buffer_to_lines(&top_buf).join("\n");
+    assert!(top_text.contains("turn-01"), "expected first turn when scrolled up:\n{top_text}");
+    assert!(!top_text.contains("turn-20"), "expected bottom turn outside scrolled viewport:\n{top_text}");
+
+    // Width-aware speech wrapping fits every word without horizontal clipping.
+    let w = SpeechWidget::assistant("alpha beta gamma delta epsilon zeta");
+    assert!(w.height_for_width(18) > 1);
+    let wrap_area = Rect::new(0, 0, 18, w.height_for_width(18));
+    let mut wrap_buf = Buffer::empty(wrap_area);
+    w.render(wrap_area, &mut wrap_buf);
+    let wrap_text = buffer_to_lines(&wrap_buf).join("\n");
+    assert!(wrap_text.contains("zeta"), "wrapped final word missing:\n{wrap_text}");
+}
+
+#[test]
+fn test_composer_replica_stacked_caret_selection_scroll_and_extras() {
+    let palette = WidgetPalette::default();
+    let mut replica = PaintReplica::new();
+    let init_json = r#"{
+        "kind": "paint_init",
+        "epoch": "e1",
+        "snapshot": {
+            "kind": "root",
+            "seat": "rim",
+            "children": [
+                {
+                    "kind": "composer",
+                    "draft": "abc\n",
+                    "cursor": 1,
+                    "interactive": true,
+                    "selectedCommandKey": "/c3",
+                    "scrollOffset": 2,
+                    "stackedBody": "echo one\necho two",
+                    "stackedViewport": 4,
+                    "stackedNumbered": true,
+                    "stackedLang": "bash",
+                    "commandChoices": [
+                        {"key": "/c1", "name": "c1", "annotation": "", "description": "first"},
+                        {"key": "/c2", "name": "c2", "annotation": "", "description": "second"},
+                        {"key": "/c3", "name": "c3", "annotation": "", "description": "third"},
+                        {"key": "/c4", "name": "c4", "annotation": "", "description": "fourth"}
+                    ],
+                    "quotaWindows": [{"remainingPercent": 72}],
+                    "hotkeys": [{"key": "Enter", "action": "send"}]
+                }
+            ]
+        }
+    }"#;
+    replica.apply(init_json.as_bytes()).expect("valid composer init");
+    let r_buf = replica.render_to_buffer(80, 14, 1000.0);
+    let rendered = buffer_to_lines(&r_buf);
+    let full = rendered.join("\n");
+
+    // 1. stackedBody with stackedNumbered renders 1-based numbers and stacked text.
+    assert!(full.contains("1  echo one") || (full.contains("1 ") && full.contains("echo one")), "missing stacked row 1:\n{full}");
+    assert!(full.contains("2 ") && full.contains("echo two"), "missing stacked row 2:\n{full}");
+
+    // 2. Trailing '\n' produces two draft rows and no literal trailing '█' is appended.
+    assert!(!full.contains('█'), "unexpected literal block caret:\n{full}");
+    let draft_y = rendered
+        .iter()
+        .position(|l| l.contains("❯ abc"))
+        .expect("draft first row") as u16;
+    assert!(rendered[draft_y as usize + 1].starts_with("│   "), "trailing newline second row missing:\n{full}");
+    let b_col = display_col(&rendered[draft_y as usize], "b");
+    assert_eq!(r_buf.cell((b_col, draft_y)).unwrap().symbol(), "b");
+    assert_eq!(r_buf.cell((b_col, draft_y)).unwrap().bg, palette.cursor.bg.unwrap());
+
+    // 3. scrollOffset=2 skips c1 and c2, showing c3 & c4.
+    assert!(!full.contains("c1"), "c1 should be scrolled past:\n{full}");
+    assert!(!full.contains("c2"), "c2 should be scrolled past:\n{full}");
+    assert!(full.contains("▸ c3"), "selected c3 missing:\n{full}");
+    assert!(full.contains("c4"), "c4 missing:\n{full}");
+
+    // 4. quotaWindows renders in footer.
+    assert!(full.contains("72%"), "quota window missing:\n{full}");
+
+    // 5. Fallback commandAction renders when commandChoices is empty.
+    let mut act_replica = PaintReplica::new();
+    let act_json = r#"{
+        "kind": "paint_init",
+        "epoch": "e1",
+        "snapshot": {
+            "kind": "root",
+            "seat": "rim",
+            "children": [
+                {
+                    "kind": "composer",
+                    "draft": "/login",
+                    "cursor": 6,
+                    "interactive": true,
+                    "commandAction": {
+                        "displayName": "Authorize OpenAI",
+                        "actions": [{"hotkey": "Enter", "displayName": "open"}],
+                        "href": "https://example.test/auth"
+                    }
+                }
+            ]
+        }
+    }"#;
+    act_replica.apply(act_json.as_bytes()).expect("valid commandAction init");
+    let act_buf = act_replica.render_to_buffer(80, 10, 1000.0);
+    let act_full = buffer_to_lines(&act_buf).join("\n");
+    assert!(act_full.contains("Authorize OpenAI"), "missing commandAction:\n{act_full}");
+    assert!(act_full.contains("[Enter] open"));
+
+    // Verify ComposerReplicaWidget height counts trailing newline.
+    let face = qd::widgets::ComposerReplicaFace {
+        draft: "one\n".to_string(),
+        ..Default::default()
+    };
+    assert_eq!(ComposerReplicaWidget::new(&face).height(), 4);
 }
 
 #[test]
 fn test_paint_replica_render_ratatui_full_scene() {
-    use qd::paint_replica::PaintReplica;
-
     let mut replica = PaintReplica::new();
     let init_json = r#"{
         "kind": "paint_init",
@@ -300,8 +493,8 @@ fn test_paint_replica_render_ratatui_full_scene() {
                     "kind": "statusline",
                     "left": "claude-sonnet-4-5 · auto",
                     "note": "5h 42%",
-                    "cwd": "~/projects/harness",
-                    "cwdRoot": "harness"
+                    "cwd": "~/projects/harness/src",
+                    "cwdRoot": "~/projects/harness"
                 },
                 {
                     "kind": "rewind",
@@ -343,7 +536,7 @@ fn test_paint_replica_render_ratatui_full_scene() {
                                     "name": "Edit",
                                     "object": "src/syntax.rs",
                                     "status": "0.2s",
-                                    "state": "done",
+                                    "state": "ok",
                                     "receiptKind": "diff",
                                     "diffPath": "src/syntax.rs",
                                     "diffOld": "fn old() {}\n",
@@ -385,13 +578,12 @@ fn test_paint_replica_render_ratatui_full_scene() {
     replica
         .apply(init_json.as_bytes())
         .expect("valid paint_init");
-    let qd_buf = replica.render_ratatui_to_qd(90, 28, 10_000.0);
-    let r_buf = qd_to_ratatui_buffer(&qd_buf);
+    let r_buf = replica.render_to_buffer(90, 28, 10_000.0);
     let rendered = buffer_to_lines(&r_buf);
     let full = rendered.join("\n");
 
     assert!(full.contains("claude-sonnet-4-5"), "missing statusline model:\n{full}");
-    assert!(full.contains("harness"), "missing statusline cwdRoot:\n{full}");
+    assert!(full.contains("~/projects/harness/src"), "missing statusline cwd:\n{full}");
     assert!(full.contains("initial setup"), "missing past rewind pin:\n{full}");
     assert!(full.contains("follow-up step"), "missing future rewind pin:\n{full}");
     assert!(full.contains("Refactor the highlighter"), "missing user speech:\n{full}");
@@ -402,87 +594,6 @@ fn test_paint_replica_render_ratatui_full_scene() {
     assert!(full.contains("2 subagents active"), "missing closed agents meter:\n{full}");
     assert!(full.contains("▸ model"), "missing composer command choice:\n{full}");
     assert!(full.contains("Switch active model"), "missing choice description:\n{full}");
-}
-
-#[test]
-fn test_dirty_ratatui_rows_diffing() {
-    use qd::bridge::dirty_ratatui_rows;
-    use ratatui::style::{Color, Modifier, Style};
-
-    let area = Rect::new(0, 0, 10, 3);
-    let mut prev = Buffer::empty(area);
-    prev.set_string(0, 0, "row0", Style::default());
-    prev.set_string(0, 1, "row1", Style::default());
-    prev.set_string(0, 2, "row2", Style::default());
-
-    assert_eq!(dirty_ratatui_rows(None, &prev), vec![0, 1, 2]);
-    assert_eq!(dirty_ratatui_rows(Some(&prev), &prev), Vec::<usize>::new());
-
-    let mut next = prev.clone();
-    next.set_string(0, 1, "row1-mod", Style::default().fg(Color::Red));
-    assert_eq!(dirty_ratatui_rows(Some(&prev), &next), vec![1]);
-
-    let mut mod_only = prev.clone();
-    mod_only
-        .get_mut(0, 2)
-        .set_style(Style::default().add_modifier(Modifier::BOLD));
-    assert_eq!(dirty_ratatui_rows(Some(&prev), &mod_only), vec![2]);
-}
-
-#[test]
-fn test_emit_ratatui_ansi_sync2026_zero_diff_and_wide_glyphs() {
-    use qd::bridge::ratatui_cell_sgr;
-    use qd::EmitAnsiOpts;
-    use ratatui::style::{Color, Modifier, Style};
-
-    let area = Rect::new(0, 0, 4, 1);
-    let mut buf = Buffer::empty(area);
-    buf.set_string(0, 0, "漢a", Style::default());
-
-    // Identical buffers emit 0 bytes
-    let zero_stats = emit_ratatui_ansi(&buf, Some(&buf), &EmitAnsiOpts { sync2026: true, force_full: false });
-    assert_eq!(zero_stats.bytes, 0);
-    assert_eq!(zero_stats.dirty_rows, 0);
-    assert!(zero_stats.ansi.is_empty());
-
-    // sync2026: true wraps output with ?2026h and ?2026l, and wide glyph "漢" has no trailing placeholder space
-    let sync_stats = emit_ratatui_ansi(&buf, None, &EmitAnsiOpts { sync2026: true, force_full: false });
-    assert!(sync_stats.ansi.starts_with("\u{001B}[?2026h"));
-    assert!(sync_stats.ansi.ends_with("\u{001B}[?2026l"));
-    assert_eq!(sync_stats.dirty_rows, 1);
-    assert!(
-        sync_stats.ansi.contains("漢a "),
-        "expected wide glyph without extra continuation space, got: {:?}",
-        sync_stats.ansi
-    );
-    assert!(!sync_stats.ansi.contains("漢 a"));
-
-    // Two-column symbol U+23CE (⏎) emits its space mate
-    let mut ret_buf = Buffer::empty(area);
-    ret_buf.get_mut(0, 0).set_symbol("⏎");
-    ret_buf.get_mut(2, 0).set_symbol(":");
-    let ret_stats = emit_ratatui_ansi(&ret_buf, None, &EmitAnsiOpts::default());
-    assert!(
-        ret_stats.ansi.contains("⏎ : "),
-        "expected two-column symbol space mate, got: {:?}",
-        ret_stats.ansi
-    );
-
-    // Verify ratatui_cell_sgr formatting
-    let default_cell = ratatui::buffer::Cell::default();
-    assert_eq!(ratatui_cell_sgr(&default_cell).as_ref(), "\u{001B}[0m");
-
-    let mut styled_cell = ratatui::buffer::Cell::default();
-    styled_cell.set_style(
-        Style::default()
-            .fg(Color::Rgb(10, 20, 30))
-            .bg(Color::Indexed(42))
-            .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
-    );
-    assert_eq!(
-        ratatui_cell_sgr(&styled_cell).as_ref(),
-        "\u{001B}[0;1;4;38;2;10;20;30;48;5;42m"
-    );
 }
 
 #[test]
@@ -518,5 +629,3 @@ fn test_resolve_ratatui_style_truecolor() {
     assert!(r_style.add_modifier.contains(Modifier::BOLD));
     assert!(r_style.add_modifier.contains(Modifier::ITALIC));
 }
-
-

@@ -32,7 +32,7 @@ struct LineSpan {
 /// JavaScript class.
 static HEREDOC_OPEN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?i)<<\s*(?:'([A-Za-z_][A-Za-z0-9_]*)'|"([A-Za-z_][A-Za-z0-9_]*)"|([A-Za-z_][A-Za-z0-9_]*))"#,
+        r#"(?i)<<(-)?\s*\\?(?:'([A-Za-z_][A-Za-z0-9_]*)'|"([A-Za-z_][A-Za-z0-9_]*)"|([A-Za-z_][A-Za-z0-9_]*))"#,
     )
     .expect("heredoc opener is a valid regex")
 });
@@ -165,10 +165,11 @@ fn match_heredoc(command: &str, lines: &[LineSpan], index: usize) -> Option<Foun
     let header = &lines[index];
     let header_text = line_text(command, header);
     let open = HEREDOC_OPEN.captures(header_text)?;
+    let strip_tabs = open.get(1).is_some();
     let delimiter = open
-        .get(1)
-        .or_else(|| open.get(2))
-        .or_else(|| open.get(3))?
+        .get(2)
+        .or_else(|| open.get(3))
+        .or_else(|| open.get(4))?
         .as_str()
         .to_string();
     let matched = open.get(0)?;
@@ -177,8 +178,8 @@ fn match_heredoc(command: &str, lines: &[LineSpan], index: usize) -> Option<Foun
         return None;
     }
     let lead_end = matched.start();
-    let terminator = find_terminator(command, lines, index + 1, &delimiter)?;
-    let body = body_text(command, lines, index, terminator);
+    let terminator = find_terminator(command, lines, index + 1, &delimiter, strip_tabs)?;
+    let body = body_text(command, lines, index, terminator, strip_tabs);
     Some(Found {
         start: header.end + 1,
         end: terminator.start.saturating_sub(1),
@@ -186,13 +187,24 @@ fn match_heredoc(command: &str, lines: &[LineSpan], index: usize) -> Option<Foun
     })
 }
 
-fn body_text(command: &str, lines: &[LineSpan], header: usize, terminator: &LineSpan) -> String {
+fn body_text(
+    command: &str,
+    lines: &[LineSpan],
+    header: usize,
+    terminator: &LineSpan,
+    strip_tabs: bool,
+) -> String {
     let mut out = String::new();
     for line in lines.iter().skip(header + 1) {
         if line.start == terminator.start {
             break;
         }
-        out.push_str(line_text(command, line));
+        let text = line_text(command, line);
+        out.push_str(if strip_tabs {
+            text.trim_start_matches('\t')
+        } else {
+            text
+        });
         out.push('\n');
     }
     out
@@ -203,11 +215,17 @@ fn find_terminator<'a>(
     lines: &'a [LineSpan],
     from: usize,
     delimiter: &str,
+    strip_tabs: bool,
 ) -> Option<&'a LineSpan> {
-    lines
-        .iter()
-        .skip(from)
-        .find(|line| line_text(command, line).trim_end() == delimiter)
+    lines.iter().skip(from).find(|line| {
+        let text = line_text(command, line);
+        let candidate = if strip_tabs {
+            text.trim_start_matches('\t')
+        } else {
+            text
+        };
+        candidate.trim_end() == delimiter
+    })
 }
 
 fn heredoc_lang(lead: &str, body: &str) -> Option<&'static str> {
@@ -697,6 +715,16 @@ mod tests {
                 "cat >> conf.yaml << EOF\nname: app\nEOF",
                 "name: app",
                 "yaml",
+            ),
+            (
+                "cat > app.py <<- EOF\n\tx = 1\n\tEOF",
+                "\tx = 1",
+                "python",
+            ),
+            (
+                "cat > hook.scm <<\\EOF\n{:key 1}\nEOF",
+                "{:key 1}",
+                "scm",
             ),
             ("echo hi && python -c \"print(2)\"", "print(2)", "python"),
             ("/usr/bin/python -c \"print(3)\"", "print(3)", "python"),

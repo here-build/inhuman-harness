@@ -284,38 +284,47 @@ pub fn resolve_style(style: &StyleIntent, ctx: &ResolveCtx<'_>) -> StyleIntent {
 }
 
 /// Resolve a perceptual [`StyleIntent`] against `theme` and `ctx` directly into a `ratatui::style::Style`.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn resolve_ratatui_style(
     theme: &Theme,
     intent: &StyleIntent,
     ctx: &ResolveCtx<'_>,
 ) -> ratatui::style::Style {
+    use ratatui::style::{Color, Modifier};
+
     let resolve_ctx = ResolveCtx {
         theme,
         depth: ctx.depth,
         region_prominence: ctx.region_prominence,
     };
     let resolved = resolve_style(intent, &resolve_ctx);
-    let qd_style = crate::buffer::Style {
-        bold: resolved.bold,
-        dim: resolved.dim.unwrap_or(false),
-        strike: resolved.strike,
-        italic: resolved.italic,
-        underline: resolved.underline,
-        fg: resolved.fg.map(f64::from),
-        fg_rgb: resolved.fg_rgb.map(|rgb| crate::buffer::Rgb {
-            r: f64::from(rgb.r),
-            g: f64::from(rgb.g),
-            b: f64::from(rgb.b),
-        }),
-        bg: resolved.bg.map(f64::from),
-        bg_rgb: resolved.bg_rgb.map(|rgb| crate::buffer::Rgb {
-            r: f64::from(rgb.r),
-            g: f64::from(rgb.g),
-            b: f64::from(rgb.b),
-        }),
-        ..crate::buffer::Style::default()
-    };
-    crate::bridge::qd_style_to_ratatui(&qd_style)
+    let mut out = ratatui::style::Style::default();
+    if let Some(rgb) = resolved.fg_rgb {
+        out = out.fg(Color::Rgb(rgb.r, rgb.g, rgb.b));
+    } else if let Some(idx) = resolved.fg {
+        out = out.fg(Color::Indexed(idx.min(255) as u8));
+    }
+    if let Some(rgb) = resolved.bg_rgb {
+        out = out.bg(Color::Rgb(rgb.r, rgb.g, rgb.b));
+    } else if let Some(idx) = resolved.bg {
+        out = out.bg(Color::Indexed(idx.min(255) as u8));
+    }
+    if resolved.bold {
+        out = out.add_modifier(Modifier::BOLD);
+    }
+    if resolved.dim == Some(true) {
+        out = out.add_modifier(Modifier::DIM);
+    }
+    if resolved.italic {
+        out = out.add_modifier(Modifier::ITALIC);
+    }
+    if resolved.underline {
+        out = out.add_modifier(Modifier::UNDERLINED);
+    }
+    if resolved.strike {
+        out = out.add_modifier(Modifier::CROSSED_OUT);
+    }
+    out
 }
 
 fn indexed_rgb(index: u16) -> Rgb {

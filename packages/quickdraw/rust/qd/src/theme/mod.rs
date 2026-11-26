@@ -37,9 +37,11 @@ pub use ansi16::{
 pub use ansi256::{ansi256_to_rgb, nearest_ansi256, nearest_ansi256_from_rgb};
 pub use ground::ground_from_rgb;
 pub use lexicon::{BgP, FgP, Oklch, Polarity, Rgb, Role, Tier};
+#[cfg(not(target_arch = "wasm32"))]
+pub use resolver::resolve_ratatui_style;
 pub use resolver::{
-    make_style_resolver, resolve_ratatui_style, resolve_style, ResolveCtx, StyleIntent,
-    StyleResolver, BOLD_AL_COMPENSATION,
+    make_style_resolver, resolve_style, ResolveCtx, StyleIntent, StyleResolver,
+    BOLD_AL_COMPENSATION,
 };
 pub use salience::{
     apparent_lightness, fit_oklch_to_srgb, hex_to_oklch, hex_to_rgb, hk_compensation, hue_factor,

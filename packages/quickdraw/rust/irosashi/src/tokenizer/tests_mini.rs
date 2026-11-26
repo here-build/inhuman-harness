@@ -2,19 +2,244 @@
 //! token stream (a scope appears on a given text, offsets reconstruct the line), not
 //! exact vectors; exactness is checked by the fidelity fixtures.
 
-use std::path::Path;
 use std::sync::Arc;
 
 use crate::grammar::Grammar;
 use crate::token::Token;
 use crate::tokenizer::{Session, TokenizeOptions, split_lines};
 
+fn mini_grammar(name: &str) -> &'static str {
+    match name {
+        "match_only.json" => {
+            r#"{
+              "scopeName": "source.test-match",
+              "patterns": [
+                { "match": "\\b(if|return)\\b", "name": "keyword.control.test" },
+                { "match": "\\b[a-z]+\\b", "name": "variable.other.test" },
+                { "match": "\\b[0-9]+\\b", "name": "constant.numeric.test" }
+              ]
+            }"#
+        }
+        "begin_end.json" => {
+            r#"{
+              "scopeName": "source.test-beginend",
+              "patterns": [
+                {
+                  "name": "string.quoted.double.test",
+                  "begin": "\"",
+                  "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.test" } },
+                  "end": "\"",
+                  "endCaptures": { "0": { "name": "punctuation.definition.string.end.test" } },
+                  "patterns": [
+                    { "match": "\\\\.", "name": "constant.character.escape.test" }
+                  ]
+                },
+                { "match": "[[:alpha:]]+", "name": "variable.other.test" }
+              ]
+            }"#
+        }
+        "begin_end_backref.json" => {
+            r#"{
+              "scopeName": "source.test-backref",
+              "patterns": [
+                {
+                  "name": "string.quoted.test",
+                  "begin": "(['\"])",
+                  "end": "\\1"
+                },
+                { "match": "[a-z]+", "name": "variable.other.test" }
+              ]
+            }"#
+        }
+        "g_anchor.json" => {
+            r#"{
+              "scopeName": "source.test-ganchor",
+              "patterns": [
+                {
+                  "name": "meta.list.test",
+                  "begin": "^(-\\s+)",
+                  "beginCaptures": { "1": { "name": "punctuation.definition.list.test" } },
+                  "end": "$",
+                  "patterns": [
+                    { "match": "\\G\\w+", "name": "entity.name.first-word.test" },
+                    { "match": "\\w+", "name": "variable.other.test" }
+                  ]
+                }
+              ]
+            }"#
+        }
+        "begin_while_eol.json" => {
+            r#"{
+              "scopeName": "source.test-while-eol",
+              "patterns": [
+                {
+                  "name": "meta.block.test",
+                  "begin": ">>>\\n",
+                  "while": "\\G\\.",
+                  "patterns": [
+                    { "match": "\\w+", "name": "inner.word.test" }
+                  ]
+                },
+                { "match": "\\w+", "name": "other.word.test" }
+              ]
+            }"#
+        }
+        "begin_while_no_eol.json" => {
+            r#"{
+              "scopeName": "source.test-while-no-eol",
+              "patterns": [
+                {
+                  "name": "meta.block.test",
+                  "begin": "<<<",
+                  "while": "\\G\\."
+                }
+              ]
+            }"#
+        }
+        "injection_self.json" => {
+            r##"{
+              "scopeName": "source.test-injection",
+              "patterns": [
+                { "match": "\\bif\\b", "name": "keyword.test" },
+                { "match": "\\belse\\b", "name": "keyword.test" }
+              ],
+              "injections": {
+                "source.test-injection": {
+                  "patterns": [
+                    { "match": "#.*$", "name": "comment.line.test" }
+                  ]
+                }
+              }
+            }"##
+        }
+        "injection_begin_end.json" => {
+            r#"{
+              "scopeName": "source.test-injection-be",
+              "patterns": [
+                { "match": "\\b[a-z]+\\b", "name": "word.test" }
+              ],
+              "injections": {
+                "source.test-injection-be": {
+                  "patterns": [
+                    {
+                      "name": "block.injected.test",
+                      "begin": "\\{",
+                      "end": "\\}",
+                      "patterns": [
+                        { "match": "\\b[0-9]+\\b", "name": "number.injected.test" }
+                      ]
+                    }
+                  ]
+                }
+              }
+            }"#
+        }
+        "injection_negation.json" => {
+            r#"{
+              "scopeName": "source.test-negation",
+              "patterns": [
+                { "begin": "//", "end": "$", "name": "comment.line.test" }
+              ],
+              "injections": {
+                "source.test-negation - comment": {
+                  "patterns": [
+                    { "match": "\\b[0-9]+\\b", "name": "injected.number.test" }
+                  ]
+                }
+              }
+            }"#
+        }
+        "injection_priority_left.json" => {
+            r#"{
+              "scopeName": "source.test-priority-left",
+              "patterns": [
+                { "match": "\\babc\\b", "name": "word.test" }
+              ],
+              "injections": {
+                "L:source.test-priority-left": {
+                  "patterns": [
+                    { "match": "\\babc\\b", "name": "injected.word.test" }
+                  ]
+                }
+              }
+            }"#
+        }
+        "injection_priority_right.json" => {
+            r#"{
+              "scopeName": "source.test-priority-right",
+              "patterns": [
+                { "match": "\\babc\\b", "name": "word.test" }
+              ],
+              "injections": {
+                "R:source.test-priority-right": {
+                  "patterns": [
+                    { "match": "\\babc\\b", "name": "injected.word.test" }
+                  ]
+                }
+              }
+            }"#
+        }
+        "injection_order_right_before_plain.json" => {
+            r#"{
+              "scopeName": "source.test-order",
+              "patterns": [
+                { "match": "\\babc\\b", "name": "plain.word.test" }
+              ],
+              "injections": {
+                "R:source.test-order": {
+                  "patterns": [
+                    { "match": "\\babc\\b", "name": "right.word.test" }
+                  ]
+                }
+              }
+            }"#
+        }
+        "injection_star_selector.json" => {
+            r#"{
+              "scopeName": "source.test-star",
+              "patterns": [
+                { "match": "\\babc\\b", "name": "word.test" }
+              ],
+              "injections": {
+                "L:*": {
+                  "patterns": [
+                    { "match": "\\babc\\b", "name": "injected.word.test" }
+                  ]
+                }
+              }
+            }"#
+        }
+        "overlapping_captures.json" => {
+            r#"{
+              "scopeName": "source.test-captures",
+              "patterns": [
+                {
+                  "match": "(fn)\\s+([a-z]+)(\\([^)]*\\))",
+                  "name": "meta.function.test",
+                  "captures": {
+                    "1": { "name": "keyword.function.test" },
+                    "2": { "name": "entity.name.function.test" },
+                    "3": { "name": "meta.parameters.test" }
+                  }
+                },
+                {
+                  "match": "(let)\\s+([a-z]+)\\s*=\\s*([0-9]+)",
+                  "name": "meta.assignment.test",
+                  "captures": {
+                    "1": { "name": "storage.type.test" },
+                    "2": { "name": "variable.name.test" },
+                    "3": { "name": "variable.value.test" }
+                  }
+                }
+              ]
+            }"#
+        }
+        _ => panic!("unknown mini grammar: {name}"),
+    }
+}
+
 fn session(name: &str) -> Session {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("testdata/mini")
-        .join(name);
-    let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    let grammar = Arc::new(Grammar::parse(&bytes).expect("mini grammar parses"));
+    let grammar = Arc::new(Grammar::parse(mini_grammar(name).as_bytes()).expect("mini grammar parses"));
     Session::new(grammar, Arc::new(()))
 }
 

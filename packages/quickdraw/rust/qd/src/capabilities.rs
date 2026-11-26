@@ -194,7 +194,7 @@ pub fn osc52_set(text: &str, select: ClipboardSelect) -> String {
     out.push_str("\u{001B}]52;");
     out.push_str(pc);
     out.push(';');
-    append_base64(&mut out, text.as_bytes());
+    base64::Engine::encode_string(&base64::engine::general_purpose::STANDARD, text.as_bytes(), &mut out);
     out.push('\u{0007}');
     out
 }
@@ -535,37 +535,4 @@ fn scale_channel(hex: &str) -> u8 {
     let rounded = scaled.round();
     let byte = rounded as i64;
     u8::try_from(byte).expect("scaled channel stays inside 0..=255")
-}
-
-fn append_base64(out: &mut String, data: &[u8]) {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut index = 0;
-    while index + 3 <= data.len() {
-        let word = (u32::from(data[index]) << 16)
-            | (u32::from(data[index + 1]) << 8)
-            | u32::from(data[index + 2]);
-        push_b64(out, ALPHABET, word);
-        index += 3;
-    }
-    let rest = &data[index..];
-    if rest.len() == 1 {
-        let word = u32::from(rest[0]) << 16;
-        out.push(ALPHABET[((word >> 18) & 0x3f) as usize] as char);
-        out.push(ALPHABET[((word >> 12) & 0x3f) as usize] as char);
-        out.push('=');
-        out.push('=');
-    } else if rest.len() == 2 {
-        let word = (u32::from(rest[0]) << 16) | (u32::from(rest[1]) << 8);
-        out.push(ALPHABET[((word >> 18) & 0x3f) as usize] as char);
-        out.push(ALPHABET[((word >> 12) & 0x3f) as usize] as char);
-        out.push(ALPHABET[((word >> 6) & 0x3f) as usize] as char);
-        out.push('=');
-    }
-}
-
-fn push_b64(out: &mut String, alphabet: &[u8; 64], word: u32) {
-    out.push(alphabet[((word >> 18) & 0x3f) as usize] as char);
-    out.push(alphabet[((word >> 12) & 0x3f) as usize] as char);
-    out.push(alphabet[((word >> 6) & 0x3f) as usize] as char);
-    out.push(alphabet[(word & 0x3f) as usize] as char);
 }

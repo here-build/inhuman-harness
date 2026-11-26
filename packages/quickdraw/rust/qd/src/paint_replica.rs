@@ -158,6 +158,9 @@ pub struct PaintReplica {
     seq: u64,
     open_tally: Option<OpenTally>,
     polarity: SyntaxPolarity,
+    theme: crate::theme::Theme,
+    depth: crate::theme::ColorDepth,
+    tape_scroll: usize,
     /// Stall copy for the root wait pin. `None` means the label is off.
     phase: Option<String>,
 }
@@ -184,8 +187,46 @@ impl PaintReplica {
             seq: 0,
             open_tally: None,
             polarity: SyntaxPolarity::Dark,
+            theme: crate::theme::default_theme().clone(),
+            depth: crate::theme::ColorDepth::Truecolor,
+            tape_scroll: 0,
             phase: None,
         }
+    }
+
+    pub fn set_ground_rgb(&mut self, rgb: crate::theme::Rgb) {
+        let ground =
+            crate::theme::ground_from_rgb(f64::from(rgb.r), f64::from(rgb.g), f64::from(rgb.b));
+        self.theme = crate::theme::build_theme(&crate::theme::BuildThemeOpts {
+            ground: Some(ground),
+            ground_rgb: Some(rgb),
+            ..crate::theme::BuildThemeOpts::default()
+        });
+        let next_pol = match crate::theme::canvas_polarity(Some(ground)) {
+            crate::theme::CanvasPolarity::Light => SyntaxPolarity::Light,
+            crate::theme::CanvasPolarity::Dark => SyntaxPolarity::Dark,
+        };
+        self.set_syntax_polarity(next_pol);
+    }
+
+    pub fn set_color_depth(&mut self, depth: crate::theme::ColorDepth) {
+        self.depth = depth;
+    }
+
+    pub fn scroll_tape_up(&mut self, lines: usize) {
+        self.tape_scroll = self.tape_scroll.saturating_add(lines);
+    }
+
+    pub fn scroll_tape_down(&mut self, lines: usize) {
+        self.tape_scroll = self.tape_scroll.saturating_sub(lines);
+    }
+
+    pub fn reset_tape_scroll(&mut self) {
+        self.tape_scroll = 0;
+    }
+
+    pub fn tape_scroll(&self) -> usize {
+        self.tape_scroll
     }
 
     pub fn epoch(&self) -> Option<&str> {
@@ -406,6 +447,7 @@ impl PaintReplica {
         self.epoch = Some(epoch);
         self.seq = 0;
         self.open_tally = None;
+        self.tape_scroll = 0;
         Ok(node_ref)
     }
 
@@ -759,14 +801,13 @@ impl PaintReplica {
         now_ms: f64,
     ) {
         use ratatui::layout::Rect as RRect;
-        use ratatui::style::{Color, Modifier, Style as RStyle};
         use ratatui::text::{Line, Span};
         use ratatui::widgets::{Block, BorderType, Borders, Clear, Widget as RWidget};
 
         use crate::widgets::{
             AgentsMeterReplicaWidget, AgentsPeekWidget, AgentsReplicaDrawerWidget,
             ComposerReplicaWidget, ReplicaWorkCellWidget, RewindPinsWidget,
-            StatuslineReplicaWidget, WaitPinWidget,
+            StatuslineReplicaWidget, WaitPinWidget, WidgetPalette,
         };
 
         if area.is_empty() {
@@ -776,6 +817,7 @@ impl PaintReplica {
             return;
         };
 
+        let palette = WidgetPalette::new(&self.theme, self.depth);
         let mut top_y = area.top();
         let mut bot_y = area.bottom();
 
@@ -792,7 +834,9 @@ impl PaintReplica {
                 let cwd_root = self.tail_str(st_id, "cwdRoot");
                 let note = self.tail_str(st_id, "note");
                 let st_rect = RRect::new(area.left(), top_y, area.width, 1);
-                StatuslineReplicaWidget::new(&left, &note, &cwd, &cwd_root).render(st_rect, buf);
+                StatuslineReplicaWidget::new(&left, &note, &cwd, &cwd_root)
+                    .with_palette(palette.clone())
+                    .render(st_rect, buf);
                 top_y = top_y.saturating_add(1);
             }
         }
@@ -801,7 +845,8 @@ impl PaintReplica {
         if self.seat_rim() {
             if let Some(comp_id) = self.child_kind(root, Kind::Composer) {
                 let face = self.extract_composer_replica_face(comp_id);
-                let comp_widget = ComposerReplicaWidget::new(&face);
+                let comp_widget =
+                    ComposerReplicaWidget::new(&face).with_palette(palette.clone());
                 let comp_h = comp_widget.height().min(bot_y.saturating_sub(top_y));
                 if comp_h >= 2 {
                     bot_y = bot_y.saturating_sub(comp_h);
@@ -824,7 +869,9 @@ impl PaintReplica {
                     if !left.is_empty() || !right.is_empty() {
                         bot_y = bot_y.saturating_sub(1);
                         let meter_rect = RRect::new(area.left(), bot_y, area.width, 1);
-                        AgentsMeterReplicaWidget::new(&left, &right).render(meter_rect, buf);
+                        AgentsMeterReplicaWidget::new(&left, &right)
+                            .with_palette(palette.clone())
+                            .render(meter_rect, buf);
                     }
                 }
             }
@@ -834,9 +881,11 @@ impl PaintReplica {
         let has_ask = self.child_kind(root, Kind::Ask).is_some();
         if let Some(ask_id) = self.child_kind(root, Kind::Ask) {
             if let Some(cell) = self.extract_work_cell_item(ask_id, false) {
-                if cell.receipt_kind != "none" && top_y < bot_y {
-                    let w = ReplicaWorkCellWidget::new(&cell);
-                    let h = w.height().min(bot_y.saturating_sub(top_y));
+                if (cell.receipt_kind != "none" || !cell.name.is_empty()) && top_y < bot_y {
+                    let w = ReplicaWorkCellWidget::new(&cell).with_palette(palette.clone());
+                    let h = w
+                        .height_for_width(area.width)
+                        .min(bot_y.saturating_sub(top_y));
                     if h > 0 {
                         bot_y = bot_y.saturating_sub(h);
                         let ask_rect = RRect::new(area.left(), bot_y, area.width, h);
@@ -865,6 +914,7 @@ impl PaintReplica {
                     retry_until_ms,
                     now_ms,
                 )
+                .with_palette(palette.clone())
                 .render(wait_rect, buf);
             }
         }
@@ -873,7 +923,7 @@ impl PaintReplica {
         if let Some(rw_id) = self.child_kind(root, Kind::Rewind) {
             let past = parse_rewind_pins(self.tail_json(rw_id, "past").as_ref());
             if !past.is_empty() && top_y < bot_y {
-                let pw = RewindPinsWidget::new(&past);
+                let pw = RewindPinsWidget::new(&past).with_palette(palette.clone());
                 let ph = pw.height().min(bot_y.saturating_sub(top_y));
                 if ph > 0 {
                     let prect = RRect::new(area.left(), top_y, area.width, ph);
@@ -890,7 +940,7 @@ impl PaintReplica {
             if !at_tip {
                 let future = parse_rewind_pins(self.tail_json(rw_id, "future").as_ref());
                 if !future.is_empty() && top_y < bot_y {
-                    let fw = RewindPinsWidget::new(&future);
+                    let fw = RewindPinsWidget::new(&future).with_palette(palette.clone());
                     let fh = fw.height().min(bot_y.saturating_sub(top_y));
                     if fh > 0 {
                         bot_y = bot_y.saturating_sub(fh);
@@ -907,18 +957,8 @@ impl PaintReplica {
             if self.fresh_home(root) {
                 let mid_y = tape_rect.top() + tape_rect.height / 2;
                 let banner = Line::from(vec![
-                    Span::styled(
-                        " ◈ Harness ",
-                        RStyle::default()
-                            .fg(Color::Rgb(120, 190, 255))
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(
-                        "— ready for your prompt",
-                        RStyle::default()
-                            .fg(Color::Rgb(140, 148, 168))
-                            .add_modifier(Modifier::DIM),
-                    ),
+                    Span::styled(" ◈ Harness ", palette.accent),
+                    Span::styled("— ready for your prompt", palette.whisper),
                 ]);
                 buf.set_line(
                     tape_rect.left().saturating_add(2),
@@ -928,7 +968,7 @@ impl PaintReplica {
                 );
             } else {
                 let container = self.child_kind(root, Kind::Stack).unwrap_or(root);
-                self.render_ratatui_nodes_in_area(container, tape_rect, buf, now_ms);
+                self.render_ratatui_nodes_in_area(container, tape_rect, buf, now_ms, &palette);
             }
         }
 
@@ -947,9 +987,11 @@ impl PaintReplica {
                 let rows = parse_agent_rows(self.tail_json(ag_id, "rows").as_ref());
                 let panel_w = (area.width / 2).max(24).min(area.width);
                 let panel_h = area.height.saturating_sub(2).max(4).min(area.height);
-                let drawer_rect = RRect::new(area.left(), area.top() + 1, panel_w, panel_h);
+                let drawer_rect =
+                    RRect::new(area.left(), area.top() + 1, panel_w, panel_h).intersection(area);
                 Clear.render(drawer_rect, buf);
                 AgentsReplicaDrawerWidget::new(&left, &right, &rows, &focus_key, scroll)
+                    .with_palette(palette.clone())
                     .render(drawer_rect, buf);
 
                 if !focus_key.is_empty() && drawer_rect.right() + 12 < area.right() {
@@ -968,7 +1010,9 @@ impl PaintReplica {
                                 peek_h,
                             );
                             Clear.render(peek_rect, buf);
-                            AgentsPeekWidget::new(focused_row).render(peek_rect, buf);
+                            AgentsPeekWidget::new(focused_row)
+                                .with_palette(palette.clone())
+                                .render(peek_rect, buf);
                         }
                     }
                 }
@@ -994,33 +1038,85 @@ impl PaintReplica {
                     let modal_rect = RRect::new(modal_x, modal_y, modal_w, modal_h);
                     Clear.render(modal_rect, buf);
                     let block = Block::default()
-                        .title(Line::from(Span::styled(
-                            format!(" {title} "),
-                            RStyle::default()
-                                .fg(Color::Rgb(130, 215, 200))
-                                .add_modifier(Modifier::BOLD),
-                        )))
+                        .title(Line::from(Span::styled(format!(" {title} "), palette.accent)))
                         .borders(Borders::ALL)
                         .border_type(BorderType::Rounded)
-                        .border_style(RStyle::default().fg(Color::Rgb(95, 110, 140)))
-                        .style(RStyle::default().bg(Color::Rgb(16, 18, 24)));
+                        .border_style(palette.border)
+                        .style(palette.surface);
                     let inner = block.inner(modal_rect);
                     block.render(modal_rect, buf);
                     if !inner.is_empty() {
-                        self.render_ratatui_nodes_in_area(prev_id, inner, buf, now_ms);
+                        self.render_ratatui_nodes_in_area(prev_id, inner, buf, now_ms, &palette);
                     }
                 }
             }
         }
     }
 
-    /// Render the replicated paint tree through Ratatui custom widgets and convert
-    /// the resulting grid into a [`crate::Buffer`].
-    pub fn render_ratatui_to_qd(&self, cols: u16, rows: u16, now_ms: f64) -> crate::Buffer {
+    pub fn agents_open(&self) -> bool {
+        let Some(root) = self.root else {
+            return false;
+        };
+        self.child_kind(root, Kind::Agents)
+            .is_some_and(|ag_id| self.tail_bool(ag_id, "open", false))
+    }
+
+    pub fn composer_scrollable(&self) -> bool {
+        let Some(root) = self.root else {
+            return false;
+        };
+        let Some(comp_id) = self.child_kind(root, Kind::Composer) else {
+            return false;
+        };
+        let has_choices = matches!(
+            self.tail_json(comp_id, "commandChoices"),
+            Some(Json::Array(items)) if !items.is_empty()
+        );
+        let has_stacked = !self.tail_str(comp_id, "stackedBody").is_empty()
+            && self.tail_i64(comp_id, "stackedViewport", 0) > 0;
+        has_choices || has_stacked
+    }
+
+    /// Render the replicated paint tree through Ratatui custom widgets directly
+    /// into a `ratatui::buffer::Buffer`.
+    pub fn render_to_buffer(
+        &self,
+        cols: u16,
+        rows: u16,
+        now_ms: f64,
+    ) -> ratatui::buffer::Buffer {
         let area = ratatui::layout::Rect::new(0, 0, cols, rows);
         let mut rbuf = ratatui::buffer::Buffer::empty(area);
         self.render_ratatui(area, &mut rbuf, now_ms);
-        crate::bridge::ratatui_to_qd_buffer(&rbuf)
+        Self::fix_two_column_mates(&mut rbuf);
+        rbuf
+    }
+
+    /// Ensures two-column Quickdraw glyphs (`⏎`, `⒪`, `⒲`) occupy two terminal columns
+    /// with a real trailing space mate so Ratatui cell-diffing stays aligned.
+    pub fn fix_two_column_mates(buf: &mut ratatui::buffer::Buffer) {
+        let area = buf.area;
+        for y in area.top()..area.bottom() {
+            let mut x = area.left();
+            while x + 1 < area.right() {
+                let Some(cell) = buf.cell((x, y)) else {
+                    x += 1;
+                    continue;
+                };
+                if crate::measure::is_two_column_symbol(cell.symbol()) {
+                    let style = cell.style();
+                    if let Some(mate) = buf.cell_mut((x + 1, y)) {
+                        if mate.symbol() == " " || mate.symbol().is_empty() {
+                            mate.set_diff_option(Default::default());
+                            mate.set_symbol(" ").set_style(style);
+                        }
+                    }
+                    x += 2;
+                } else {
+                    x += 1;
+                }
+            }
+        }
     }
 
     fn render_ratatui_nodes_in_area(
@@ -1029,16 +1125,72 @@ impl PaintReplica {
         area: ratatui::layout::Rect,
         buf: &mut ratatui::buffer::Buffer,
         now_ms: f64,
+        palette: &crate::widgets::WidgetPalette,
     ) {
+        use ratatui::buffer::Buffer as RBuffer;
         use ratatui::layout::Rect as RRect;
         use ratatui::widgets::Widget as RWidget;
 
         use crate::widgets::{
             CompactBlock, CompactWidget, FailureBlock, FailureWidget, ReplicaRecallWidget,
-            ReplicaThinkingBlock, ReplicaThinkingWidget, ReplicaWorkCellWidget, SpeechWidget,
+            ReplicaThinkingBlock, ReplicaThinkingWidget, ReplicaWorkCellItem,
+            ReplicaWorkCellWidget, SpeechWidget,
         };
 
-        let mut y = area.top();
+        if area.is_empty() {
+            return;
+        }
+
+        enum TapeRenderItem {
+            Speech(SpeechWidget),
+            Thinking(ReplicaThinkingBlock),
+            Recall(String),
+            Compact(CompactBlock),
+            Failure(FailureBlock),
+            WorkCell(ReplicaWorkCellItem),
+        }
+
+        impl TapeRenderItem {
+            fn height(&self, width: u16, palette: &crate::widgets::WidgetPalette) -> u16 {
+                match self {
+                    TapeRenderItem::Speech(w) => w.height_for_width(width),
+                    TapeRenderItem::Thinking(b) => ReplicaThinkingWidget::new(b).height(),
+                    TapeRenderItem::Recall(_)
+                    | TapeRenderItem::Compact(_)
+                    | TapeRenderItem::Failure(_) => 1,
+                    TapeRenderItem::WorkCell(c) => ReplicaWorkCellWidget::new(c)
+                        .with_palette(palette.clone())
+                        .height_for_width(width),
+                }
+            }
+
+            fn render_into(
+                self,
+                rect: RRect,
+                target: &mut RBuffer,
+                palette: &crate::widgets::WidgetPalette,
+            ) {
+                match self {
+                    TapeRenderItem::Speech(w) => w.render(rect, target),
+                    TapeRenderItem::Thinking(b) => ReplicaThinkingWidget::new(&b)
+                        .with_palette(palette.clone())
+                        .render(rect, target),
+                    TapeRenderItem::Recall(t) => ReplicaRecallWidget::new(&t)
+                        .with_palette(palette.clone())
+                        .render(rect, target),
+                    TapeRenderItem::Compact(b) => CompactWidget::new(&b)
+                        .with_palette(palette.clone())
+                        .render(rect, target),
+                    TapeRenderItem::Failure(b) => FailureWidget::new(&b)
+                        .with_palette(palette.clone())
+                        .render(rect, target),
+                    TapeRenderItem::WorkCell(c) => ReplicaWorkCellWidget::new(&c)
+                        .with_palette(palette.clone())
+                        .render(rect, target),
+                }
+            }
+        }
+
         let mut walk_ids = Vec::new();
         for child in self.arena.child_ids(container_id) {
             match self.arena.kind_of(child).ok() {
@@ -1052,10 +1204,10 @@ impl PaintReplica {
             }
         }
 
+        let browsing = self.browsing();
+        let mut items: Vec<(u16, TapeRenderItem)> = Vec::new();
+
         for id in walk_ids {
-            if y >= area.bottom() {
-                break;
-            }
             let Some(kind) = self.arena.kind_of(id).ok() else {
                 continue;
             };
@@ -1072,14 +1224,17 @@ impl PaintReplica {
                         let w = if sp.voice == "user" {
                             SpeechWidget::user(&sp.text)
                                 .with_at_ms(sp.at_ms)
-                                .with_recap(sp.recap || self.browsing(), &sp.annotation, hotkeys)
+                                .with_recap(sp.recap || browsing, &sp.annotation, hotkeys)
+                                .with_palette(palette.clone())
                         } else {
-                            SpeechWidget::assistant(&sp.text).with_at_ms(sp.at_ms)
+                            SpeechWidget::assistant(&sp.text)
+                                .with_at_ms(sp.at_ms)
+                                .with_palette(palette.clone())
                         };
-                        let h = w.height().min(area.bottom().saturating_sub(y));
+                        let item = TapeRenderItem::Speech(w);
+                        let h = item.height(area.width, palette);
                         if h > 0 {
-                            w.render(RRect::new(area.left(), y, area.width, h), buf);
-                            y = y.saturating_add(h);
+                            items.push((h, item));
                         }
                     }
                 }
@@ -1090,35 +1245,26 @@ impl PaintReplica {
                             .collapsed(true)
                             .sealed(true)
                             .with_timing(None, None, None, Some(now_ms));
-                        let w = ReplicaThinkingWidget::new(&block);
-                        let h = w.height().min(area.bottom().saturating_sub(y));
+                        let item = TapeRenderItem::Thinking(block);
+                        let h = item.height(area.width, palette);
                         if h > 0 {
-                            w.render(RRect::new(area.left(), y, area.width, h), buf);
-                            y = y.saturating_add(h);
+                            items.push((h, item));
                         }
                     }
                 }
                 Kind::Recall => {
-                    let text = self.arena.widget_text(id).unwrap_or_default();
-                    ReplicaRecallWidget::new(&text)
-                        .render(RRect::new(area.left(), y, area.width, 1), buf);
-                    y = y.saturating_add(1);
+                    let text = self.arena.widget_text(id).unwrap_or_default().to_string();
+                    items.push((1, TapeRenderItem::Recall(text)));
                 }
                 Kind::Compact => {
-                    let text = self.arena.widget_text(id).unwrap_or_default();
-                    let block = CompactBlock { summary: text };
-                    CompactWidget::new(&block)
-                        .render(RRect::new(area.left(), y, area.width, 1), buf);
-                    y = y.saturating_add(1);
+                    let text = self.arena.widget_text(id).unwrap_or_default().to_string();
+                    items.push((1, TapeRenderItem::Compact(CompactBlock { summary: text })));
                 }
                 Kind::Failure => {
                     if let Some((detail, reason)) =
                         self.arena.data(id).ok().and_then(|d| d.widget.failure())
                     {
-                        let block = FailureBlock::new(detail, reason);
-                        FailureWidget::new(&block)
-                            .render(RRect::new(area.left(), y, area.width, 1), buf);
-                        y = y.saturating_add(1);
+                        items.push((1, TapeRenderItem::Failure(FailureBlock::new(detail, reason))));
                     }
                 }
                 Kind::Completion => {
@@ -1145,17 +1291,12 @@ impl PaintReplica {
                                 .with_timing(started_at, None, duration_ms, Some(now_ms))
                                 .with_model(model)
                                 .with_thought_kind(thought_kind);
-                            let tw = ReplicaThinkingWidget::new(&t_block);
-                            let th = tw.height().min(area.bottom().saturating_sub(y));
-                            if th > 0 {
-                                tw.render(RRect::new(area.left(), y, area.width, th), buf);
-                                y = y.saturating_add(th);
+                            let item = TapeRenderItem::Thinking(t_block);
+                            let h = item.height(area.width, palette);
+                            if h > 0 {
+                                items.push((h, item));
                             }
                         }
-                    }
-
-                    if y >= area.bottom() {
-                        break;
                     }
 
                     if let Some(sp_id) = self.child_kind(id, Kind::Speech) {
@@ -1166,11 +1307,12 @@ impl PaintReplica {
                                 let sw = SpeechWidget::assistant(&sp.text)
                                     .live(live)
                                     .failed(failed)
-                                    .with_at_ms(sp.at_ms);
-                                let sh = sw.height().min(area.bottom().saturating_sub(y));
-                                if sh > 0 {
-                                    sw.render(RRect::new(area.left(), y, area.width, sh), buf);
-                                    y = y.saturating_add(sh);
+                                    .with_at_ms(sp.at_ms)
+                                    .with_palette(palette.clone());
+                                let item = TapeRenderItem::Speech(sw);
+                                let h = item.height(area.width, palette);
+                                if h > 0 {
+                                    items.push((h, item));
                                 }
                             } else if failed {
                                 if let Some(f_id) = self.child_kind(id, Kind::Failure) {
@@ -1179,11 +1321,7 @@ impl PaintReplica {
                                     {
                                         let f_block =
                                             FailureBlock::new(detail, reason).with_at_ms(sp.at_ms);
-                                        FailureWidget::new(&f_block).render(
-                                            RRect::new(area.left(), y, area.width, 1),
-                                            buf,
-                                        );
-                                        y = y.saturating_add(1);
+                                        items.push((1, TapeRenderItem::Failure(f_block)));
                                     }
                                 }
                             }
@@ -1199,16 +1337,60 @@ impl PaintReplica {
                         .is_some_and(|w| w.fuse);
                     if !fused {
                         if let Some(cell) = self.extract_work_cell_item(id, false) {
-                            let w = ReplicaWorkCellWidget::new(&cell);
-                            let h = w.height().min(area.bottom().saturating_sub(y));
+                            let item = TapeRenderItem::WorkCell(cell);
+                            let h = item.height(area.width, palette);
                             if h > 0 {
-                                w.render(RRect::new(area.left(), y, area.width, h), buf);
-                                y = y.saturating_add(h);
+                                items.push((h, item));
                             }
                         }
                     }
                 }
                 _ => {}
+            }
+        }
+
+        let total_height: usize = items.iter().map(|(h, _)| *h as usize).sum();
+        let view_h = area.height as usize;
+        let (view_start, view_end) = if total_height <= view_h {
+            (0usize, total_height)
+        } else {
+            let max_scroll = total_height - view_h;
+            let scroll_up = self.tape_scroll.min(max_scroll);
+            let start = max_scroll - scroll_up;
+            (start, start + view_h)
+        };
+
+        let mut cursor_y = 0usize;
+        for (h, item) in items {
+            let item_top = cursor_y;
+            let item_bottom = item_top + h as usize;
+            cursor_y = item_bottom;
+
+            if item_bottom <= view_start || item_top >= view_end {
+                continue;
+            }
+            let vis_top = item_top.max(view_start);
+            let vis_bottom = item_bottom.min(view_end);
+            let dst_y = area.top() + (vis_top - view_start) as u16;
+            let dst_h = (vis_bottom - vis_top) as u16;
+
+            if vis_top == item_top && vis_bottom == item_bottom {
+                item.render_into(RRect::new(area.left(), dst_y, area.width, dst_h), buf, palette);
+            } else {
+                let mut scratch = RBuffer::empty(RRect::new(0, 0, area.width, h));
+                item.render_into(RRect::new(0, 0, area.width, h), &mut scratch, palette);
+                let clip_top = (vis_top - item_top) as u16;
+                for row_off in 0..dst_h {
+                    let sy = clip_top + row_off;
+                    let dy = dst_y + row_off;
+                    for col in 0..area.width {
+                        if let (Some(src), Some(dst)) =
+                            (scratch.cell((col, sy)), buf.cell_mut((area.left() + col, dy)))
+                        {
+                            *dst = src.clone();
+                        }
+                    }
+                }
             }
         }
     }
@@ -1249,7 +1431,9 @@ impl PaintReplica {
     }
 
     fn extract_composer_replica_face(&self, id: u32) -> crate::widgets::ComposerReplicaFace {
-        use crate::widgets::{ComposerReplicaChoice, ComposerReplicaFace};
+        use crate::widgets::{
+            ComposerReplicaChoice, ComposerReplicaCommandAction, ComposerReplicaFace,
+        };
 
         let Some(data) = self.arena.data(id).ok() else {
             return ComposerReplicaFace::default();
@@ -1261,56 +1445,62 @@ impl PaintReplica {
         let hotkeys = chrome_hotkeys_of(data.tail.get("hotkeys"));
         let stacked_hotkeys = chrome_hotkeys_of(data.tail.get("stackedHotkeys"));
 
-        let stacked_glyphs: Vec<String> = match data.tail.get("stackedGlyphs") {
-            Some(Json::Array(items)) => items
-                .iter()
-                .map(|v| match v {
-                    Json::String(s) => s.clone(),
-                    _ => String::new(),
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
-        let mut stacked_rows = Vec::new();
-        if let Some(Json::Array(rows)) = data.tail.get("stackedBodyRows") {
-            for (idx, row) in rows.iter().enumerate() {
-                let text = match row {
-                    Json::String(s) => s.clone(),
-                    Json::Array(segs) => segs
-                        .iter()
-                        .filter_map(|seg| match seg {
-                            Json::String(s) => Some(s.as_str()),
-                            Json::Object(map) => match map.get("text") {
-                                Some(Json::String(s)) => Some(s.as_str()),
-                                _ => None,
-                            },
-                            _ => None,
-                        })
-                        .collect::<String>(),
-                    _ => String::new(),
-                };
-                let glyph = stacked_glyphs.get(idx).cloned().unwrap_or_default();
-                stacked_rows.push((glyph, text));
-            }
-        }
-
         let mut choices = Vec::new();
         if let Some(Json::Array(items)) = data.tail.get("commandChoices") {
             for item in items {
                 if let Json::Object(map) = item {
-                    let get_s = |k: &str| match map.get(k) {
-                        Some(Json::String(s)) => s.clone(),
-                        _ => String::new(),
-                    };
                     choices.push(ComposerReplicaChoice {
-                        key: get_s("key"),
-                        name: get_s("name"),
-                        annotation: get_s("annotation"),
-                        description: get_s("description"),
+                        key: json_string(map, "key"),
+                        name: json_string(map, "name"),
+                        annotation: json_string(map, "annotation"),
+                        description: json_string(map, "description"),
                     });
                 }
             }
         }
+
+        let command_action = match data.tail.get("commandAction") {
+            Some(Json::Object(map)) => {
+                let display_name = {
+                    let dn = json_string(map, "displayName");
+                    if dn.is_empty() {
+                        json_string(map, "name")
+                    } else {
+                        dn
+                    }
+                };
+                let href = json_string(map, "href");
+                let mut actions = Vec::new();
+                if let Some(Json::Array(list)) = map.get("actions") {
+                    for entry in list {
+                        if let Json::Object(amap) = entry {
+                            let hk = json_string(amap, "hotkey");
+                            let label = {
+                                let dn = json_string(amap, "displayName");
+                                if dn.is_empty() {
+                                    json_string(amap, "name")
+                                } else {
+                                    dn
+                                }
+                            };
+                            if !hk.is_empty() || !label.is_empty() {
+                                actions.push((hk, label));
+                            }
+                        }
+                    }
+                }
+                if display_name.is_empty() && actions.is_empty() && href.is_empty() {
+                    None
+                } else {
+                    Some(ComposerReplicaCommandAction {
+                        display_name,
+                        actions,
+                        href,
+                    })
+                }
+            }
+            _ => None,
+        };
 
         let mut status_items = Vec::new();
         if let Some(Json::Array(items)) = data.tail.get("statusItems") {
@@ -1329,21 +1519,69 @@ impl PaintReplica {
             }
         }
 
+        let mut quota_windows = Vec::new();
+        if let Some(Json::Array(items)) = data.tail.get("quotaWindows") {
+            for item in items {
+                if let Json::Object(map) = item {
+                    if let Some(Json::Number(pct)) = map.get("remainingPercent") {
+                        if pct.is_finite() {
+                            let rem = pct.round().clamp(0.0, 100.0) as u32;
+                            let reset_at = match map.get("resetAt") {
+                                Some(Json::Number(n)) if n.is_finite() => Some(n.trunc() as i64),
+                                _ => None,
+                            };
+                            quota_windows.push((rem, reset_at));
+                        }
+                    }
+                }
+            }
+        }
+
+        let mode = {
+            let m = self.tail_str(id, "mode");
+            if m.is_empty() {
+                "normal".to_string()
+            } else {
+                m
+            }
+        };
+
         ComposerReplicaFace {
             draft: comp.draft.clone(),
+            cursor: comp
+                .cursor
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .map(|v| v.floor() as usize),
+            mark: comp
+                .mark
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .map(|v| v.floor() as usize),
+            mode,
             placeholder: comp.placeholder.clone(),
             annotation: comp.annotation.clone(),
             join_annotation: self.tail_str(id, "joinAnnotation"),
+            error_level: self.tail_str(id, "errorLevel"),
             error_message: self.tail_str(id, "errorMessage"),
             completion: self.tail_str(id, "completion"),
             interactive: comp.interactive,
             read_only: comp.read_only,
+            contour_role: self.tail_str(id, "contourRole"),
+            progress: self.tail_f64(id, "progress"),
+            progress_color: self.tail_str(id, "progressColor"),
+            progress_annotation: self.tail_str(id, "progressAnnotation"),
             hotkeys,
-            stacked_rows,
+            stacked_body: self.tail_str(id, "stackedBody"),
+            stacked_viewport: self.tail_i64(id, "stackedViewport", 0).max(0) as usize,
+            stacked_numbered: self.tail_bool(id, "stackedNumbered", false),
+            stacked_lang: self.tail_str(id, "stackedLang"),
+            stacked_rows: Vec::new(),
             stacked_hotkeys,
+            scroll_offset: self.tail_i64(id, "scrollOffset", 0).max(0) as usize,
             choices,
             selected_command_key: self.tail_str(id, "selectedCommandKey"),
+            command_action,
             status_items,
+            quota_windows,
             context_used: self.tail_f64(id, "contextUsed").unwrap_or(0.0),
             context_limit: self.tail_f64(id, "contextLimit").unwrap_or(0.0),
         }

@@ -10,14 +10,12 @@
 //! scanning it again when the slice does not shrink, so a region that covers
 //! its own input cannot recurse.
 
-use std::collections::{HashMap, VecDeque};
+use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use irosashi::{CodeToTokensOptions, DiagnosticKind, Highlighter, TokensResult};
-
-#[cfg(not(target_arch = "wasm32"))]
-use crate::{Rgb, Style};
+use lru::LruCache;
 
 const DARK: &str = "github-dark";
 const LIGHT: &str = "github-light";
@@ -25,21 +23,15 @@ const LIGHT: &str = "github-light";
 static WARM: AtomicBool = AtomicBool::new(false);
 static POLARITY: AtomicU8 = AtomicU8::new(0);
 static ENGINE: OnceLock<Option<Highlighter>> = OnceLock::new();
-/// Same bound as `highlightCodeSync`. The key is theme, language, and source.
+/// Same bound as `highlightCodeSync`. The key is `(theme, lang, source)`.
 const HIGHLIGHT_CACHE_LIMIT: usize = 128;
-static HIGHLIGHT_CACHE: OnceLock<Mutex<HighlightCache>> = OnceLock::new();
+static HIGHLIGHT_CACHE: OnceLock<Mutex<LruCache<String, Vec<Vec<TokenRun>>>>> = OnceLock::new();
 
-struct HighlightCache {
-    order: VecDeque<String>,
-    map: HashMap<String, Vec<Vec<TokenRun>>>,
-}
-
-fn cache() -> &'static Mutex<HighlightCache> {
+fn cache() -> &'static Mutex<LruCache<String, Vec<Vec<TokenRun>>>> {
     HIGHLIGHT_CACHE.get_or_init(|| {
-        Mutex::new(HighlightCache {
-            order: VecDeque::new(),
-            map: HashMap::new(),
-        })
+        Mutex::new(LruCache::new(
+            NonZeroUsize::new(HIGHLIGHT_CACHE_LIMIT).expect("cache limit is non-zero"),
+        ))
     })
 }
 
@@ -164,32 +156,14 @@ fn theme_name() -> &'static str {
 
 fn cache_get(key: &str) -> Option<Vec<Vec<TokenRun>>> {
     let mut cache = cache().lock().ok()?;
-    let hit = cache.map.get(key).cloned()?;
-    if let Some(index) = cache.order.iter().position(|item| item == key) {
-        if let Some(found) = cache.order.remove(index) {
-            cache.order.push_back(found);
-        }
-    }
-    Some(hit)
+    cache.get(key).cloned()
 }
 
 fn cache_put(key: String, lines: Vec<Vec<TokenRun>>) {
     let Ok(mut cache) = cache().lock() else {
         return;
     };
-    if cache.map.contains_key(&key) {
-        cache.map.insert(key, lines);
-        return;
-    }
-    while cache.order.len() >= HIGHLIGHT_CACHE_LIMIT {
-        if let Some(oldest) = cache.order.pop_front() {
-            cache.map.remove(&oldest);
-        } else {
-            break;
-        }
-    }
-    cache.order.push_back(key.clone());
-    cache.map.insert(key, lines);
+    cache.put(key, lines);
 }
 
 fn can_paint(code: &str, lang: &str) -> bool {
@@ -299,22 +273,6 @@ pub fn lang_for_path(path: &str) -> Option<&'static str> {
     })
 }
 
-/// Write token color onto a paint style. No color leaves `fg_rgb` alone.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn apply_run(style: &mut Style, run: &TokenRun) {
-    if let Some(color) = run.color.as_deref() {
-        if let Some(rgb) = parse_hex(color) {
-            style.fg_rgb = Some(rgb);
-        }
-    }
-    if run.bold {
-        style.bold = true;
-    }
-    if run.italic {
-        style.italic = true;
-    }
-}
-
 fn normalize_lang(lang: &str) -> String {
     match lang {
         "ts" | "tsx" | "typescript" | "mts" | "cts" => "typescript".to_string(),
@@ -350,20 +308,6 @@ fn plain(text: &str) -> TokenRun {
         bold: false,
         italic: false,
     }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn parse_hex(color: &str) -> Option<Rgb> {
-    let hex = color.strip_prefix('#').unwrap_or(color);
-    if hex.len() != 6 {
-        return None;
-    }
-    let value = u32::from_str_radix(hex, 16).ok()?;
-    Some(Rgb {
-        r: f64::from((value >> 16) & 0xff),
-        g: f64::from((value >> 8) & 0xff),
-        b: f64::from(value & 0xff),
-    })
 }
 
 #[cfg(test)]
