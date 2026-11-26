@@ -80,14 +80,65 @@ class NavigationDial {
   };
   readonly projects = new Map([[projectPath, this.projectSnapshot]]);
   project: typeof this.projectSnapshot | null = null;
+  readonly local = null;
+  readonly kernelMeta = { list: [] as unknown[], synced: false, size: 0 };
+  readonly projectRows = { list: [] as unknown[], synced: false, size: 0 };
+  readonly connections = { list: [] as unknown[], synced: false, size: 0 };
+  readonly activeSessions = { list: [] as unknown[], synced: false, size: 0 };
+  readonly recentSessions = { list: [] as unknown[], synced: false, size: 0 };
+  readonly childSessions = { list: [] as unknown[], synced: false, size: 0 };
+  readonly pendingApprovals = { list: [] as unknown[], synced: false, size: 0 };
+  readonly grants = { list: [] as unknown[], synced: false, size: 0 };
+  readonly scmResources = { list: [] as unknown[], synced: false, size: 0 };
+  readonly blobPort = () => null;
+  readonly visualPort = () => null;
   session: ReturnType<typeof sessionSnapshot> | null = null;
-  sessionRpc: { request: ReturnType<typeof vi.fn> } | null = null;
+  attachedSessionId: string | null = null;
   target: RouteTarget = { kind: "kernel" };
   requestedTarget: RouteTarget = { kind: "kernel" };
   attaching = true;
   link: { kind: string } | null = null;
-  readonly request = vi.fn(async () => ({ ok: true }));
-  readonly prepareMint = vi.fn();
+  readonly request = vi.fn<(_method: string, _params: unknown) => Promise<{ ok: boolean }>>(async () => ({
+    ok: true,
+  }));
+  readonly createSession = vi.fn(async (input: unknown) => {
+    await this.request("runtime.sessions.create", input);
+    return { sessionId: "minted-1" };
+  });
+  readonly runtime = {
+    turns: {
+      start: (params: unknown) => this.request("runtime.turns.start", params),
+      continue: (params: unknown) => this.request("runtime.turns.continue", params),
+      cancel: (params: unknown) => this.request("runtime.turns.cancel", params),
+    },
+    policy: {
+      setMode: (params: unknown) => this.request("runtime.policy.setMode", params),
+      setClassMode: (params: unknown) => this.request("runtime.policy.setClassMode", params),
+    },
+    sessions: {
+      patchSettings: (params: unknown) => this.request("runtime.sessions.patchSettings", params),
+    },
+    approvals: {
+      decide: (params: unknown) => this.request("runtime.approvals.decide", params),
+    },
+  };
+  readonly control = {
+    projects: {
+      setClassMode: (params: unknown) => this.request("control.projects.setClassMode", params),
+    },
+    connections: {
+      create: (params: unknown) => this.request("control.connections.create", params),
+      startAuth: (params: unknown) => this.request("control.connections.startAuth", params),
+      delete: (params: unknown) => this.request("control.connections.delete", params),
+    },
+    kernel: {
+      patchConfig: (params: unknown) => this.request("control.kernel.patchConfig", params),
+    },
+  };
+  readonly flow = {
+    submit: (params: unknown) => this.request("flow.submit", params),
+    cancel: (params: unknown) => this.request("flow.cancel", params),
+  };
   readonly look = vi.fn();
   readonly gates = new Map<string, ReturnType<typeof deferred>>();
   private generation = 0;
@@ -97,7 +148,7 @@ class NavigationDial {
       projects: observable,
       project: observable.ref,
       session: observable.ref,
-      sessionRpc: observable.ref,
+      attachedSessionId: observable,
       target: observable.ref,
       requestedTarget: observable.ref,
       attaching: observable,
@@ -111,7 +162,7 @@ class NavigationDial {
       this.requestedTarget = target;
       this.attaching = true;
       this.link = null;
-      this.sessionRpc = null;
+      this.attachedSessionId = null;
     });
     try {
       const sessionId = "sessionId" in target ? target.sessionId : null;
@@ -126,7 +177,7 @@ class NavigationDial {
         // Preserve the exact directory resource across sibling sessions.
         this.project = "path" in target ? (this.projects.get(target.path) ?? this.projectSnapshot) : null;
         this.session = sessionId == null ? null : sessionSnapshot(sessionId);
-        this.sessionRpc = sessionId == null ? null : { request: this.request };
+        this.attachedSessionId = sessionId;
         this.attaching = false;
       });
     } catch {
@@ -315,14 +366,14 @@ describe("live application navigation", () => {
     const navigation = element<HTMLElement>("#navigation-rail");
     expect(toggle.getAttribute("aria-controls")).toBe(navigation.id);
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(navigation.classList).toContain("hidden");
+    expect(navigation.dataset.open).toBeUndefined();
     await click("Browse");
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
-    expect(navigation.classList).not.toContain("hidden");
+    expect(navigation.dataset.open).toBeDefined();
     await open("Session beta");
     await settled();
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(navigation.classList).toContain("hidden");
+    expect(navigation.dataset.open).toBeUndefined();
   });
 
   it("keeps the project parent and shell DOM stable during a deferred sibling attachment and its commit", async () => {
@@ -378,7 +429,7 @@ describe("live application navigation", () => {
       editable: !textarea.disabled,
       sendDisabled: button("Send").disabled,
       stop: container.querySelector('button[aria-label="Stop"]'),
-      port: dial.sessionRpc,
+      port: dial.attachedSessionId,
     }).toEqual({
       editable: true,
       sendDisabled: true,
@@ -531,11 +582,11 @@ describe("live application navigation", () => {
       },
     });
     await mount(dial);
-    expect(dial.prepareMint).not.toHaveBeenCalled();
+    expect(dial.createSession).not.toHaveBeenCalled();
 
     await click("New session in navigation");
     await settled();
-    expect(dial.prepareMint).not.toHaveBeenCalled();
+    expect(dial.createSession).not.toHaveBeenCalled();
     expect(dial.requestedTarget).toEqual({ kind: "project", path: projectPath });
     expect(document.activeElement).toBe(draft());
     expect(element<HTMLButtonElement>(".model-trigger").getAttribute("aria-label")).toBe("Model: GPT 6.1 Sol");
@@ -545,15 +596,18 @@ describe("live application navigation", () => {
     expect(dial.request).not.toHaveBeenCalled();
     const user = userEvent.setup({ document });
     await act(async () => {
-      await user.click(within(container).getByRole("radio", { name: "approve all" }));
+      await user.click(within(container).getByRole("button", { name: /^Permission mode:/ }));
     });
-    expect(within(container).getByRole<HTMLInputElement>("radio", { name: "approve all" }).checked).toBe(true);
+    await act(async () => {
+      await user.click(within(document.body).getByRole("radio", { name: /^yolo/ }));
+    });
+    expect(within(container).getByRole("button", { name: /^Permission mode:/ }).textContent).toBe("yolo");
     expect(dial.request).not.toHaveBeenCalled();
     await typeDraft("hello stage");
 
     await open("Session beta");
     await settled();
-    expect(dial.prepareMint).not.toHaveBeenCalled();
+    expect(dial.createSession).not.toHaveBeenCalled();
     expect(dial.request).not.toHaveBeenCalled();
     expect(transcript().textContent).toContain("Session beta");
 
@@ -563,23 +617,29 @@ describe("live application navigation", () => {
     expect(element<HTMLButtonElement>(".model-trigger").getAttribute("aria-label")).toBe("Model: Grok 4.7");
     await click("Send");
     await settled();
-    expect(dial.prepareMint).toHaveBeenCalledTimes(1);
-    const id = dial.prepareMint.mock.calls[0]?.[0];
-    expect(id).toEqual(expect.any(String));
+    expect(dial.createSession).toHaveBeenCalledTimes(1);
+    const id = "minted-1";
     expect(dial.follow).toHaveBeenCalledWith(
       { kind: "project-session", path: projectPath, sessionId: id },
       expect.any(AbortSignal),
     );
     await act(async () => {
-      await vi.waitFor(() => expect(dial.request).toHaveBeenCalledWith("turn", { prompt: "hello stage" }));
+      await vi.waitFor(() =>
+        expect(dial.request).toHaveBeenCalledWith("runtime.turns.start", { sessionId: id, prompt: "hello stage" }),
+      );
     });
     expect(dial.request.mock.calls).toEqual([
-      ["kv/set", { key: "connection", value: "chatgpt", remember: true }],
-      ["kv/set", { key: "model", value: "grok-4.7", remember: true }],
-      ["policy/set", { policy: "yolo" }],
-      ["turn", { prompt: "hello stage" }],
+      [
+        "runtime.sessions.create",
+        {
+          scope: { kind: "project", projectId: projectPath },
+          settings: { connectionId: "chatgpt", model: "grok-4.7" },
+        },
+      ],
+      ["runtime.policy.setMode", { sessionId: id, mode: "yolo" }],
+      ["runtime.turns.start", { sessionId: id, prompt: "hello stage" }],
     ]);
-    expect(dial.prepareMint).toHaveBeenCalledTimes(1);
+    expect(dial.createSession).toHaveBeenCalledTimes(1);
   });
 });
 

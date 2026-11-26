@@ -25,9 +25,41 @@ const state = vi.hoisted(() => ({ dial: null as unknown }));
 
 class ConnectedDial {
   attaching = false;
+  attachedSessionId: string | null = "fresh";
   link = null;
-  sessionRpc: { request: ReturnType<typeof vi.fn> } | null = { request: vi.fn(async () => ({ ok: true })) };
-  kernelRpc: { request: ReturnType<typeof vi.fn> } | null = { request: vi.fn(async () => ({ ok: true })) };
+  readonly connectionsCreate = vi.fn(async (_input: unknown) => ({
+    status: "done",
+    result: { connectionId: "chatgpt" },
+  }));
+  readonly connectionsStartAuth = vi.fn<(_input: unknown) => Promise<unknown>>(async () => ({
+    status: "done",
+    result: { authenticated: true },
+  }));
+  readonly connectionsDelete = vi.fn<(_input: unknown) => Promise<unknown>>(async () => ({ deleted: true }));
+  readonly flowSubmit = vi.fn<(_input: unknown) => Promise<unknown>>(async () => ({ status: "cancelled" }));
+  readonly flowCancel = vi.fn<(_input: unknown) => Promise<unknown>>(async () => ({ cancelled: true }));
+  readonly control = {
+    connections: {
+      create: this.connectionsCreate,
+      startAuth: this.connectionsStartAuth,
+      delete: this.connectionsDelete,
+    },
+    projects: { setClassMode: vi.fn() },
+    kernel: { patchConfig: vi.fn() },
+  };
+  readonly flow = {
+    submit: this.flowSubmit,
+    cancel: this.flowCancel,
+  };
+  readonly runtime = {
+    turns: { start: vi.fn(), continue: vi.fn(), cancel: vi.fn() },
+    policy: { setMode: vi.fn(), setClassMode: vi.fn() },
+    sessions: { patchSettings: vi.fn() },
+    approvals: { decide: vi.fn() },
+  };
+  readonly project = null;
+  readonly projects = new Map();
+  readonly projectRows = { list: [] as unknown[] };
   kernel = {
     root: {
       approvalAskThrottleMs: 0,
@@ -61,8 +93,8 @@ class ConnectedDial {
   constructor() {
     makeObservable(this, {
       attaching: observable,
-      sessionRpc: observable.ref,
-      kernelRpc: observable.ref,
+      attachedSessionId: observable,
+      link: observable.ref,
       kernel: observable,
       session: observable.ref,
     });
@@ -156,19 +188,20 @@ describe("unauthorized provider recovery in the model picker", () => {
     if (signin == null) throw new Error("no sign-in action");
     expect(signin.textContent).toBe("Sign in again");
     expect(submenu.textContent).toContain("Delete");
-    dial().sessionRpc?.request.mockResolvedValue({
-      form: "ui",
-      pending: "reauth",
-      body: JSON.stringify({ kind: "open-url", url: "https://login.example.test", description: "Sign in" }),
+    dial().connectionsStartAuth.mockResolvedValueOnce({
+      status: "needs_input",
+      flowId: "reauth",
+      expiresAtMs: Date.now() + 60_000,
+      step: { kind: "open-url", url: "https://login.example.test", description: "Sign in" },
     });
     await click(signin);
-    expect(dial().sessionRpc?.request).toHaveBeenCalledWith("connect/login", { id: "chatgpt" });
-    expect(dial().sessionRpc?.request).not.toHaveBeenCalledWith("connect/adopt", expect.anything());
+    expect(dial().connectionsStartAuth).toHaveBeenCalledWith({ connectionId: "chatgpt" });
+    expect(dial().connectionsCreate).not.toHaveBeenCalled();
     const cancel = [...container.querySelectorAll("button")].find((node) => node.textContent === "Cancel");
     if (cancel == null) throw new Error("no cancel");
     await click(cancel);
     expect(option("ChatGPT").textContent).toContain("Please sign in again.");
-    expect(dial().sessionRpc?.request).toHaveBeenCalledWith("ui/resolve", { pending: "reauth", kind: "cancel" });
+    expect(dial().flowCancel).toHaveBeenCalledWith({ flowId: "reauth" });
   });
 
   it("can find an unauthorized provider by provider name and delete it, with retry on failure", async () => {
@@ -194,19 +227,22 @@ describe("unauthorized provider recovery in the model picker", () => {
     });
     const remove = [...submenu.querySelectorAll("button")].find((node) => node.textContent === "Delete");
     if (remove == null) throw new Error("no delete");
-    dial().sessionRpc?.request.mockRejectedValueOnce(new Error("Delete failed"));
     await click(remove);
+    expect(dial().connectionsDelete).not.toHaveBeenCalled();
+    const confirmRemove = [...submenu.querySelectorAll("button")].find((node) => node.textContent === "Confirm delete");
+    if (confirmRemove == null) throw new Error("no confirm delete");
+    dial().connectionsDelete.mockRejectedValueOnce(new Error("Delete failed"));
+    await click(confirmRemove);
     expect(container.querySelector('[role="alert"]')?.textContent).toBe("Delete failed");
-    expect(remove.disabled).toBe(false);
-    dial().sessionRpc?.request.mockImplementation(async (method) => {
-      if (method === "connect/drop")
-        runInAction(() => {
-          delete dial().kernel.root.connections.chatgpt;
-        });
-      return { ok: true };
+    expect(confirmRemove.disabled).toBe(false);
+    dial().connectionsDelete.mockImplementation(async () => {
+      runInAction(() => {
+        delete dial().kernel.root.connections.chatgpt;
+      });
+      return { deleted: true };
     });
-    await click(remove);
-    expect(dial().sessionRpc?.request).toHaveBeenCalledWith("connect/drop", { id: "chatgpt", confirm: true });
+    await click(confirmRemove);
+    expect(dial().connectionsDelete).toHaveBeenCalledWith({ connectionId: "chatgpt" });
     // Only Grok remains, so the picker switches to single-provider direct models view.
     expect(container.querySelectorAll(".model-wire")).toHaveLength(0);
     expect([...container.querySelectorAll('[role="option"]')].map((node) => node.textContent)).toEqual(["Grok 4.7"]);

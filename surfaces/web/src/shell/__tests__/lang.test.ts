@@ -1,7 +1,7 @@
 import { langFromPath, resolveLang } from "@inhuman.tools/harness-ui/blocks/lang";
 import { describe, expect, it } from "vitest";
 
-import { wasmDetectShellEmbeds as detectShellEmbeds, wasmGuessLang as guessLang } from "../syntax-wasm.js";
+import { wasmGuessLang as guessLang } from "../syntax-wasm.js";
 
 describe("language ids", () => {
   it("maps tape aliases onto shiki languages", () => {
@@ -26,18 +26,5 @@ describe("language ids", () => {
     expect(guessLang("#!/usr/bin/env python3\nprint(1)\n")).toBe("python");
     expect(guessLang("interface Box {\n  value: string;\n}\n")).toBe("typescript");
     expect(guessLang("hello there\n")).toBeUndefined();
-  });
-
-  it("finds a heredoc body and inline interpreter code", () => {
-    const heredoc = "cat > hook.scm << EOF\n{:key 1}\nEOF";
-    const regions = detectShellEmbeds(heredoc);
-    expect(regions).toHaveLength(1);
-    expect(heredoc.slice(regions[0]?.start, regions[0]?.end)).toBe("{:key 1}");
-    expect(regions[0]?.lang).toBe("scm");
-
-    const inline = 'python -c "print(1)"';
-    const code = detectShellEmbeds(inline);
-    expect(inline.slice(code[0]?.start, code[0]?.end)).toBe("print(1)");
-    expect(code[0]?.lang).toBe("python");
   });
 });

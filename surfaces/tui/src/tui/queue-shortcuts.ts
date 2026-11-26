@@ -20,9 +20,9 @@ export function busyDraftShortcuts(input: {
   const retry = hk(superChord("Enter", parseSuperKey(input.superKey)), "retry now", HOTKEY_EVENT.retry);
   if (input.draft.trim() !== "") return [hk("Enter", "queue message", HOTKEY_EVENT.queueMessage)];
   if (input.queued > 0) {
-    const steer = hk("Enter", "steer first", HOTKEY_EVENT.steerFirst);
-    const retract = { key: "Esc", action: "retract last queued" };
-    return input.retrying === true ? [steer, retry, retract] : [steer, retract];
+    const steer = hk("Enter", "steer queued", HOTKEY_EVENT.steerQueued);
+    const remove = { key: "Esc", action: "remove last queued" };
+    return input.retrying === true ? [steer, retry, remove] : [steer, remove];
   }
   if (input.retrying === true) return [retry];
   return undefined;

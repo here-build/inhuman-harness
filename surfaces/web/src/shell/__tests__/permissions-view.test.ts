@@ -15,11 +15,11 @@ import {
   explain,
   explainLines,
   expiryText,
-  loadPermissions,
   parseProbe,
+  partitionStoredGrants,
+  permissionsFromState,
   permissionsView,
-  revokeRequest,
-  revokeRow,
+  revokeGrantRow,
   type PermissionsData,
 } from "../permissions-view.js";
 
@@ -111,58 +111,111 @@ describe("permissionsView", () => {
   });
 });
 
-describe("revoke", () => {
-  it("picks the method by kind and names the session for session rows", () => {
-    expect(revokeRequest({ id: "g1", kind: "grant", scope: "project" }, "s1")).toEqual({
-      method: "grant/revoke",
-      params: { id: "g1" },
-    });
-    expect(revokeRequest({ id: "a1", kind: "ack", scope: "session" }, "s1")).toEqual({
-      method: "ack/revoke",
-      params: { id: "a1", sessionId: "s1" },
-    });
-  });
-
-  it("sends it and reports the daemon's answer", async () => {
-    const request = vi.fn(async () => ({ ok: true }));
-    expect(await revokeRow(request, { id: "a1", kind: "ack", scope: "global" }, null)).toBe(true);
-    expect(request).toHaveBeenCalledWith("ack/revoke", { id: "a1" });
-    expect(await revokeRow(async () => ({ ok: false }), { id: "a1", kind: "ack", scope: "global" }, null)).toBe(false);
+describe("revokeGrantRow", () => {
+  it("calls control.grants.revoke and returns whether a grant was revoked", async () => {
+    const revoke = vi.fn(async () => ({ revoked: true }));
+    expect(await revokeGrantRow({ revoke }, "a1")).toBe(true);
+    expect(revoke).toHaveBeenCalledWith({ grantId: "a1" });
+    expect(await revokeGrantRow({ revoke: async () => ({ revoked: false }) }, "a1")).toBe(false);
   });
 });
 
-describe("loadPermissions", () => {
-  it("reads layers from the session and rows from the kernel", async () => {
-    const session = vi.fn(async () => ({ layers: { user: "{}", project: "", session: "" }, warnings: ["w"] }));
-    const kernel = vi.fn(async (method: string) => ({ rows: method === "grant/list" ? [row({})] : [] }));
-    const loaded = await loadPermissions({
-      session,
-      kernel,
-      sessionId: "s1",
-      projectPath: "/p",
+describe("permissionsFromState", () => {
+  it("reads layers from synced roots/rows and partitions grants and acks by scope", () => {
+    const subject = JSON.stringify({ kind: "tool", name: "x" });
+    const loaded = permissionsFromState({
       mode: "manual",
+      kernelAuthorizationJson: JSON.stringify({ auto: { classes: {} } }),
+      session: {
+        sessionId: "s1",
+        path: "/p",
+        authorizationUserJson: "{}",
+        authorizationProjectJson: '{"manual":{}}',
+        authorizationOverlayJson: '{"auto":{}}',
+        agent: { spec: { name: "helper" } },
+      },
+      projectRow: {
+        projectId: "proj-1",
+        workspacePath: "/p",
+        repoAuthorizationJson: "{}",
+        policyWarningsJson: JSON.stringify(["project warning"]),
+      },
+      kernelMeta: { policyWarningsJson: JSON.stringify(["kernel warning"]) },
+      grantRows: [
+        {
+          id: "g-proj",
+          kernelId: "local",
+          kind: "grant",
+          scope: "project",
+          scopeKey: "/p",
+          sessionId: null,
+          subjectJson: subject,
+          label: "tool x",
+          source: "prompt",
+          createdAtMs: NOW,
+          expiresAtMs: null,
+        },
+        {
+          id: "a-sess",
+          kernelId: "local",
+          kind: "ack",
+          scope: "session",
+          scopeKey: "s1",
+          sessionId: "s1",
+          subjectJson: subject,
+          label: "ack x",
+          source: "prompt",
+          createdAtMs: NOW,
+          expiresAtMs: null,
+        },
+        {
+          id: "g-other-session",
+          kernelId: "local",
+          kind: "grant",
+          scope: "session",
+          scopeKey: "s-other",
+          sessionId: "s-other",
+          subjectJson: subject,
+          label: "other session",
+          source: "prompt",
+          createdAtMs: NOW,
+          expiresAtMs: null,
+        },
+      ],
       nowMs: NOW,
     });
-    expect(session).toHaveBeenCalledWith("policy/config-get", {});
-    expect(kernel).toHaveBeenCalledWith("grant/list", { sessionId: "s1", projectPath: "/p" });
-    expect(kernel).toHaveBeenCalledWith("ack/list", { sessionId: "s1", projectPath: "/p" });
-    expect(loaded).toMatchObject({ mode: "manual", warnings: ["w"] });
-    expect(loaded.grants).toHaveLength(1);
+    expect(loaded).toMatchObject({
+      mode: "manual",
+      layers: { user: "{}", project: '{"manual":{}}', session: '{"auto":{}}' },
+      warnings: ["kernel warning", "project warning"],
+    });
+    expect(loaded.grants.map((g) => g.id)).toEqual(["g-proj"]);
+    expect(loaded.acks.map((a) => a.id)).toEqual(["a-sess"]);
   });
 
-  it("degrades to empty with a warning when a call throws", async () => {
-    const loaded = await loadPermissions({
-      session: null,
-      kernel: async () => {
-        throw new Error("down");
-      },
-      sessionId: null,
-      projectPath: null,
-      mode: undefined,
-      nowMs: NOW,
-    });
-    expect(loaded.mode).toBe("auto");
-    expect(loaded.warnings).toEqual(["Grants: down", "Acknowledgements: down"]);
+  it("skips malformed grant JSON rows and falls back to defaults without a session", () => {
+    const partitioned = partitionStoredGrants(
+      [
+        {
+          id: "bad-json",
+          kernelId: "local",
+          kind: "grant",
+          scope: "global",
+          scopeKey: "",
+          sessionId: null,
+          subjectJson: "{not-json",
+          label: "bad",
+          source: "prompt",
+          createdAtMs: NOW,
+          expiresAtMs: null,
+        },
+      ],
+      { sessionId: null, projectId: null, projectPath: null, botName: null },
+    );
+    expect(partitioned).toEqual({ grants: [], acks: [] });
+    const fallback = permissionsFromState({ mode: undefined, grantRows: [], nowMs: NOW });
+    expect(fallback.mode).toBe("auto");
+    expect(fallback.warnings).toEqual([]);
   });
 });
 
@@ -175,19 +228,22 @@ describe("explain", () => {
     expect(parseProbe("  ")).toBeNull();
   });
 
-  it("asks policy/explain and shows outcome, reason and ack", async () => {
+  it("asks runtime.policy.explain and shows outcome, reason and ack", async () => {
     const reply = {
-      outcome: "prompts-you",
+      outcome: "prompts-you" as const,
       reason: "gmail.send_email needs your acknowledgement.",
-      tier: "allow",
+      tier: "allow" as const,
       classes: [],
+      votes: [],
+      grantable: [],
       resolver: null,
       grant: null,
-      ack: { flags: [{ label: "gmail · send_email", why: "emails leave", layer: "user" }], satisfiedBy: null },
+      ack: { flags: [{ label: "gmail · send_email", why: "emails leave", layer: "user" as const }], satisfiedBy: null },
     };
-    const request = vi.fn(async () => reply);
-    const lines = await explain(request, "mcp:gmail/send_email", "auto");
-    expect(request).toHaveBeenCalledWith("policy/explain", {
+    const policyExplain = vi.fn(async () => reply);
+    const lines = await explain({ explain: policyExplain }, "s1", "mcp:gmail/send_email", "auto");
+    expect(policyExplain).toHaveBeenCalledWith({
+      sessionId: "s1",
       probe: { kind: "mcp", server: "gmail", tool: "send_email" },
       mode: "auto",
     });

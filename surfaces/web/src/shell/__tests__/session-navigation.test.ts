@@ -173,9 +173,8 @@ describe("session navigation migration", () => {
     await renderRail("project", go, onMint);
     const row = container.querySelector<HTMLAnchorElement>('a[aria-current="page"]')!;
     expect(row.getAttribute("href")).toBe(sessionHref("/work", "s0"));
-    expect(row.className).toContain("aria-[current=page]:border-selection-marker");
-    expect(row.className).toContain("aria-[current=page]:bg-selected");
-    expect(row.className).toContain("focus-visible:outline-focus");
+    expect(row.classList.contains("rail-session-row")).toBe(true);
+    expect(row.getAttribute("aria-current")).toBe("page");
     expect(row.classList.contains("label")).toBe(false);
     await act(async () => row.focus());
     expect(document.activeElement).toBe(row);
@@ -286,8 +285,8 @@ describe("project tabs and menu", () => {
   }
 
   const trigger = () => within(container).getByRole("button", { name: "precision menu" });
-  const item = (name: string) => within(container).getByRole("menuitem", { name });
-  const popup = () => container.querySelector<HTMLElement>(".gp-native-popover");
+  const item = (name: string) => within(document.body).getByRole("menuitem", { name });
+  const popup = () => document.body.querySelector<HTMLElement>(".gp-native-popover");
   const settleFocus = () =>
     act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 40));
@@ -409,7 +408,7 @@ describe("project tabs and menu", () => {
     writeText.mockRejectedValueOnce(new Error("Permission denied"));
     await act(async () => user.click(trigger()));
     await act(async () => user.click(item("Copy path")));
-    expect(within(container).getByRole("alert").textContent).toContain("Could not copy path");
+    expect(within(document.body).getByRole("alert").textContent).toContain("Could not copy path");
     await act(async () => user.click(item("Copy path")));
     expect(item("Copied")).toBeTruthy();
 

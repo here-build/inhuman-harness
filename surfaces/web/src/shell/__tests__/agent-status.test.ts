@@ -4,6 +4,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { CompletionJob, FailureOutcome } from "@inhuman.tools/harness-model";
 import { Tape } from "@inhuman.tools/harness-transcript";
+import { TranscriptProvider } from "@inhuman.tools/harness-transcript/context";
 import { runInAction } from "mobx";
 import { userEvent, waitFor, within } from "storybook/test";
 import { afterEach, expect, it, vi } from "vitest";
@@ -11,7 +12,6 @@ import { afterEach, expect, it, vi } from "vitest";
 import { agentActivity } from "../../__stories__/scenes.js";
 import { agent, session, speech, worldOf } from "../../__stories__/world.js";
 import { DialProvider, createDialTranscriptHost } from "../../client/context.js";
-import { TranscriptProvider } from "@inhuman.tools/harness-transcript/context";
 import { FilePreviewProvider } from "../file-sidebar.js";
 
 let view: Root | null = null;
@@ -28,9 +28,6 @@ afterEach(async () => {
 
 it("keeps a subagent's phases, retries and failures live in its open dialog", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  vi.spyOn(HTMLDialogElement.prototype, "showModal").mockImplementation(function (this: HTMLDialogElement) {
-    this.open = true;
-  });
   const { parent, worker } = agentActivity();
   const dial = worldOf([parent], { peeks: () => [worker] });
   dispose = () => {
@@ -94,13 +91,6 @@ it("keeps a subagent's phases, retries and failures live in its open dialog", as
 
 it("collapses long delegated briefs on cancelled subagents and waits for close animations before releasing", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  vi.spyOn(HTMLDialogElement.prototype, "showModal").mockImplementation(function (this: HTMLDialogElement) {
-    this.open = true;
-  });
-  vi.spyOn(HTMLDialogElement.prototype, "close").mockImplementation(function (this: HTMLDialogElement) {
-    this.open = false;
-    this.dispatchEvent(new Event("close"));
-  });
   const copied = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
 
   const longPrompt = "Exact delegated instruction.\n".repeat(100);
@@ -172,7 +162,7 @@ it("collapses long delegated briefs on cancelled subagents and waits for close a
 
   await act(async () => note.focus());
   await act(async () => user.keyboard("{Enter}"));
-  const dialog = within(document.body).getByRole("dialog") as HTMLDialogElement;
+  const dialog = within(document.body).getByRole("dialog");
   expect(dialog.dataset.state).toBe("cancelled");
   expect(peek).toHaveBeenCalledTimes(1);
   expect(within(dialog).getByText("Actual agent activity.")).toBeTruthy();
@@ -193,7 +183,7 @@ it("collapses long delegated briefs on cancelled subagents and waits for close a
     finish = resolve;
   });
   Object.defineProperty(dialog, "getAnimations", { value: () => [{ finished }] });
-  await act(async () => dialog.close());
+  await act(async () => user.click(within(dialog).getByRole("button", { name: "Close" })));
   expect(release).not.toHaveBeenCalled();
   expect(document.body.contains(dialog)).toBe(true);
   await act(async () => finish());
@@ -203,9 +193,6 @@ it("collapses long delegated briefs on cancelled subagents and waits for close a
 
 it("renders host-supplied controls inside AgentPeek when TranscriptHost.peek returns controls", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  vi.spyOn(HTMLDialogElement.prototype, "showModal").mockImplementation(function (this: HTMLDialogElement) {
-    this.open = true;
-  });
 
   const worker = session({
     id: "controls-worker",

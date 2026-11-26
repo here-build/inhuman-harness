@@ -5,7 +5,6 @@
 import { CompletionExpectation, CompletionJob } from "@inhuman.tools/harness-model";
 import type { SessionDocument } from "@inhuman.tools/harness-peer";
 
-import { runWorkflow, WORKFLOWS, WorkflowClock, type WorkflowRun } from "./workflow-world.js";
 import {
   agent,
   asking,
@@ -27,6 +26,12 @@ import {
   type GlanceRow,
   type TurnSpec,
 } from "./world.js";
+import {
+  runWorkflow,
+  WORKFLOWS,
+  WorkflowClock,
+  type WorkflowRun,
+} from "../../../../packages/harness-transcript/stories/workflow-world.js";
 
 const TAPE_READ = `import { ToolCallJob } from "@inhuman.tools/harness-model";
 

@@ -15,6 +15,7 @@ export default defineConfig({
         test: {
           name: "logic",
           environment: "node",
+          setupFiles: ["./src/__tests__/setup-happy-dom.ts"],
           testTimeout: 30_000,
           hookTimeout: 30_000,
           include: ["src/**/__tests__/**/*.test.ts"],

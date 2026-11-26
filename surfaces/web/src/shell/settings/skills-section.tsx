@@ -4,61 +4,50 @@ import { Button } from "@inhuman.tools/harness-ui/primitives/button";
 import { TextField } from "@inhuman.tools/harness-ui/primitives/text-field";
 import { observer } from "mobx-react-lite";
 
-import {
-  ask,
-  Empty,
-  failureOf,
-  isSkillList,
-  kernelRequest,
-  Notice,
-  openProject,
-  report,
-  type SkillRow,
-} from "./shared.js";
+import { Empty, isDaemonReady, Notice, openProject, runControl } from "./shared.js";
 import { useDial } from "../../client/context.js";
+import { resolveProjectId, skillsFromScm } from "../project-skills.js";
 
-/** Home and project skills editor and list view. */
+/** Home and project skills editor and list view backed by Electric `scm_resources` and HTTP control RPC. */
 export const Skills = observer(function SkillsView() {
   const dial = useDial();
-  const request = kernelRequest(dial);
+  const ready = isDaemonReady(dial);
   const project = openProject(dial);
-  const [rows, setRows] = useState<readonly SkillRow[]>([]);
+  const rows = skillsFromScm(dial, project);
   const [notice, setNotice] = useState("");
   const [saved, setSaved] = useState(false);
-  const [revision, setRevision] = useState(0);
-  const [draft, setDraft] = useState({ scope: "project" as "project" | "home", name: "", description: "", body: "" });
+  const [draft, setDraft] = useState({
+    scope: (project == null ? "home" : "project") as "project" | "home",
+    name: "",
+    description: "",
+    body: "",
+  });
   useEffect(() => {
-    const port = dial.kernelRpc;
-    if (port == null) return;
-    let live = true;
-    void port.request("skill/list", project == null ? {} : { project }).then(
-      (result) => {
-        if (!live) return undefined;
-        if (isSkillList(result)) setRows(result.skills);
-        else setNotice(failureOf(result));
-        return undefined;
-      },
-      (error: unknown) => report(setNotice, error),
-    );
-    return () => {
-      live = false;
-    };
-  }, [dial.kernelRpc, project, revision]);
+    if (project == null) {
+      setDraft((prev) => (prev.scope === "project" ? { ...prev, scope: "home" } : prev));
+    }
+  }, [project]);
   const save = () => {
+    const effectiveScope = project == null ? "home" : draft.scope;
+    const name = draft.name.trim();
     setSaved(false);
     setNotice("");
-    void ask(request, "skill/write", {
-      scope: draft.scope,
-      ...(draft.scope === "project" && project != null ? { project } : {}),
-      name: draft.name.trim(),
-      description: draft.description,
-      body: draft.body,
+    void runControl(ready, () => {
+      if (effectiveScope === "project" && project != null) {
+        const projectId = resolveProjectId(dial, project) ?? project;
+        return dial.control.projects.skills.upsert({
+          projectId,
+          name,
+          description: draft.description,
+          body: draft.body,
+        });
+      }
+      return dial.control.skills.upsert({ name, description: draft.description, body: draft.body });
     }).then((error) => {
       setNotice(error);
       setSaved(error === "");
       if (error === "") {
-        setDraft({ scope: draft.scope, name: "", description: "", body: "" });
-        setRevision((value) => value + 1);
+        setDraft({ scope: effectiveScope, name: "", description: "", body: "" });
       }
       return undefined;
     });
@@ -87,18 +76,19 @@ export const Skills = observer(function SkillsView() {
               </div>
               <Button
                 variant="secondary"
-                disabled={request == null}
+                disabled={!ready}
                 aria-label={`Remove ${skill.name}`}
                 onClick={() => {
                   setSaved(false);
                   setNotice("");
-                  void ask(request, "skill/remove", {
-                    scope: skill.scope,
-                    ...(skill.scope === "project" && project != null ? { project } : {}),
-                    name: skill.name,
+                  void runControl(ready, () => {
+                    if (skill.scope === "project" && project != null) {
+                      const projectId = resolveProjectId(dial, project) ?? project;
+                      return dial.control.projects.skills.delete({ projectId, name: skill.name });
+                    }
+                    return dial.control.skills.delete({ name: skill.name });
                   }).then((error) => {
                     setNotice(error);
-                    if (error === "") setRevision((value) => value + 1);
                     return undefined;
                   });
                 }}
@@ -113,15 +103,19 @@ export const Skills = observer(function SkillsView() {
         <DropdownSelect
           label="Where"
           className="col-span-full"
-          value={draft.scope}
+          value={project == null ? "home" : draft.scope}
           onChange={(value) => {
             setSaved(false);
-            setDraft({ ...draft, scope: value === "home" ? "home" : "project" });
+            setDraft({ ...draft, scope: value === "home" || project == null ? "home" : "project" });
           }}
-          options={[
-            { id: "project", label: "This project" },
-            { id: "home", label: "Home" },
-          ]}
+          options={
+            project == null
+              ? [{ id: "home", label: "Home" }]
+              : [
+                  { id: "project", label: "This project" },
+                  { id: "home", label: "Home" },
+                ]
+          }
         />
         <TextField
           label="Name"
@@ -146,7 +140,7 @@ export const Skills = observer(function SkillsView() {
           onChange={(value) => setDraft({ ...draft, body: value })}
         />
       </div>
-      <Button variant="secondary" disabled={request == null || draft.name.trim() === ""} onClick={save}>
+      <Button variant="secondary" disabled={!ready || draft.name.trim() === ""} onClick={save}>
         Save skill
       </Button>
       {saved ? (

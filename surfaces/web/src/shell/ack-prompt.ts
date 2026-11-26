@@ -3,6 +3,7 @@
  * this says which of three prompts it is and builds the RPC each button sends. The daemon validates
  * every `store` against its own `ackOptions`, so the options here are offered, never trusted.
  */
+import type { HarnessClient } from "@inhuman.tools/harness-client";
 import { DEFAULT_PROMPT_TTL, type GrantSubject } from "@inhuman.tools/harness-model/session";
 
 export type AckScope = "session" | "project" | "bot" | "global";
@@ -81,48 +82,29 @@ export function choiceByKey(choices: readonly StoreChoice[], key: string): Store
   return choices.find((choice) => choice.key === key) ?? null;
 }
 
-const storeOf = (choice: StoreChoice | null) =>
-  choice == null ? {} : { store: { scope: choice.scope, subject: choice.subject } };
-
-export type AnswerRequest = { readonly method: "ack/answer" | "ask/answer"; readonly params: Record<string, unknown> };
+export type ApprovalDecidePayload = Parameters<HarnessClient["runtime"]["approvals"]["decide"]>[0];
 
 /**
- * What a button sends. An ack-only prompt answers `ack/answer`; Refuse is `accept: false`. A combined
- * prompt answers `ask/answer`, whose allow settles the ack too, and `ackStore` remembers it.
+ * Builds the `runtime.approvals.decide` payload. Both ack-only and combined prompts settle with
+ * `decision: "allow" | "deny"`, attaching `ackGrant` when the user chooses to remember an ack.
  */
-export function answerRequest(input: {
+export function approvalDecisionPayload(input: {
   readonly kind: PromptKind;
   readonly sessionId: string;
-  readonly jobId: string;
+  readonly approvalId: string;
   readonly yes: boolean;
   readonly comment?: string;
   readonly remember?: StoreChoice | null;
-}): AnswerRequest {
+}): ApprovalDecidePayload {
   const note = input.comment?.trim() ?? "";
-  const comment = note === "" ? {} : { comment: note };
-  if (input.kind === "ack") {
-    return {
-      method: "ack/answer",
-      params: {
-        sessionId: input.sessionId,
-        jobId: input.jobId,
-        ackId: input.jobId,
-        accept: input.yes,
-        ...(input.yes ? storeOf(input.remember ?? null) : {}),
-        ...comment,
-      },
-    };
-  }
-  const remembered = input.yes && input.kind === "ask+ack" && input.remember != null;
+  const store = input.remember == null ? undefined : { scope: input.remember.scope, subject: input.remember.subject };
+  const ackGrant = input.yes && (input.kind === "ack" || input.kind === "ask+ack") ? store : undefined;
   return {
-    method: "ask/answer",
-    params: {
-      sessionId: input.sessionId,
-      jobId: input.jobId,
-      allow: input.yes,
-      ...(remembered ? { ackStore: storeOf(input.remember ?? null).store } : {}),
-      ...comment,
-    },
+    sessionId: input.sessionId,
+    approvalId: input.approvalId,
+    decision: input.yes ? "allow" : "deny",
+    ...(note === "" ? {} : { comment: note }),
+    ...(ackGrant === undefined ? {} : { ackGrant }),
   };
 }
 

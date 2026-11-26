@@ -20,6 +20,14 @@ describe("cover", () => {
     expect(seatForAsk({ phase: "draft", leafId: null }, "leaf", false, throttleMs(0)).phase).toBe("cover_armed");
   });
 
+  it("respects custom non-negative kernel approvalAskThrottleMs and falls back when invalid", () => {
+    expect(throttleMs(0)).toBe(0);
+    expect(throttleMs(300)).toBe(300);
+    expect(throttleMs(2500)).toBe(2500);
+    expect(throttleMs(undefined)).toBe(1000);
+    expect(throttleMs(-1)).toBe(1000);
+  });
+
   it("the same leaf does not re-arm", () => {
     const throttled = seatForAsk({ phase: "draft", leafId: null }, "leaf", false, 1000);
     expect(seatForAsk(throttled, "leaf", true, 1000)).toBe(throttled);

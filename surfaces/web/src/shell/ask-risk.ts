@@ -3,6 +3,17 @@
  * destructive. The phrases are the hint; the button is the only color.
  */
 import { workspacePath } from "@inhuman.tools/harness-model/session";
+import {
+  parse,
+  type ArithmeticExpression,
+  type Command,
+  type DoubleQuotedChild,
+  type Node as BashNode,
+  type Redirect,
+  type TestExpression,
+  type Word,
+  type WordPart,
+} from "unbash";
 
 export type AskAct = {
   readonly name: string;
@@ -47,7 +58,7 @@ const RANK: readonly Phrase[] = [
   PHRASE.writeOut,
 ];
 
-const WRAPPERS = new Set(["sudo", "command", "exec", "nohup", "time", "nice"]);
+const WRAPPERS = new Set(["sudo", "env", "command", "exec", "nohup", "time", "nice"]);
 
 type Seen = { readonly sudo: boolean; readonly phrases: readonly Phrase[] };
 
@@ -142,13 +153,249 @@ function walkScript(script: string, depth: number): Seen {
   if (depth > 3) return { sudo: false, phrases: [] };
   let sudo = false;
   const phrases: Phrase[] = [];
-  for (const segment of splitSegments(script)) {
-    if (segment.startsWith("#")) continue;
-    const seen = readCommand(tokenize(segment), depth);
+  const collect = (seen: Seen): void => {
+    if (seen.sudo) sudo = true;
+    phrases.push(...seen.phrases);
+  };
+  const parsed = parse(script);
+  for (const statement of parsed.commands) {
+    collect(walkNode(statement, depth));
+  }
+  return { sudo, phrases };
+}
+
+function walkNode(node: BashNode, depth: number): Seen {
+  let sudo = false;
+  const phrases: Phrase[] = [];
+  const collect = (seen: Seen): void => {
+    if (seen.sudo) sudo = true;
+    phrases.push(...seen.phrases);
+  };
+
+  switch (node.type) {
+    case "Statement":
+      collect(walkNode(node.command, depth));
+      for (const redirect of node.redirects) collect(walkRedirect(redirect, depth));
+      break;
+    case "Command":
+      collect(walkCommand(node, depth));
+      break;
+    case "Pipeline":
+    case "AndOr":
+      for (const child of node.commands) collect(walkNode(child, depth));
+      break;
+    case "CompoundList":
+      for (const statement of node.commands) collect(walkNode(statement, depth));
+      break;
+    case "Subshell":
+    case "BraceGroup":
+      collect(walkNode(node.body, depth));
+      break;
+    case "If":
+      collect(walkNode(node.clause, depth));
+      collect(walkNode(node.then, depth));
+      if (node.else !== undefined) collect(walkNode(node.else, depth));
+      break;
+    case "For":
+    case "Select":
+      for (const item of node.wordlist) collect(walkWord(item, depth));
+      collect(walkNode(node.body, depth));
+      break;
+    case "ArithmeticFor":
+      if (node.initialize !== undefined) collect(walkArithmetic(node.initialize, depth));
+      if (node.test !== undefined) collect(walkArithmetic(node.test, depth));
+      if (node.update !== undefined) collect(walkArithmetic(node.update, depth));
+      collect(walkNode(node.body, depth));
+      break;
+    case "While":
+      collect(walkNode(node.clause, depth));
+      collect(walkNode(node.body, depth));
+      break;
+    case "Function":
+      collect(walkNode(node.body, depth));
+      for (const redirect of node.redirects) collect(walkRedirect(redirect, depth));
+      break;
+    case "Coproc":
+      collect(walkNode(node.body, depth));
+      for (const redirect of node.redirects) collect(walkRedirect(redirect, depth));
+      break;
+    case "Case":
+      collect(walkWord(node.word, depth));
+      for (const item of node.items) collect(walkNode(item.body, depth));
+      break;
+    case "TestCommand":
+      collect(walkTest(node.expression, depth));
+      break;
+    case "ArithmeticCommand":
+      if (node.expression !== undefined) collect(walkArithmetic(node.expression, depth));
+      break;
+  }
+
+  return { sudo, phrases };
+}
+
+function walkCommand(command: Command, depth: number): Seen {
+  let sudo = false;
+  const phrases: Phrase[] = [];
+  const collect = (seen: Seen): void => {
+    if (seen.sudo) sudo = true;
+    phrases.push(...seen.phrases);
+  };
+
+  for (const assignment of command.prefix) {
+    if (assignment.value !== undefined) collect(walkWord(assignment.value, depth));
+    if (assignment.array !== undefined) {
+      for (const entry of assignment.array) collect(walkWord(entry, depth));
+    }
+  }
+  if (command.name !== undefined) collect(walkWord(command.name, depth));
+  for (const arg of command.suffix) collect(walkWord(arg, depth));
+  for (const redirect of command.redirects) collect(walkRedirect(redirect, depth));
+
+  const words = [command.name, ...command.suffix].filter((word): word is Word => word !== undefined);
+  if (words.length > 0) {
+    collect(
+      readCommand(
+        words.map((word) => word.value),
+        depth,
+      ),
+    );
+  }
+  return { sudo, phrases };
+}
+
+function walkRedirect(redirect: Redirect, depth: number): Seen {
+  let sudo = false;
+  const phrases: Phrase[] = [];
+  if (redirect.target !== undefined) {
+    const seen = walkWord(redirect.target, depth);
+    if (seen.sudo) sudo = true;
+    phrases.push(...seen.phrases);
+  }
+  if (redirect.body !== undefined) {
+    const seen = walkWord(redirect.body, depth);
     if (seen.sudo) sudo = true;
     phrases.push(...seen.phrases);
   }
   return { sudo, phrases };
+}
+
+function walkWord(word: Word, depth: number): Seen {
+  if (word.parts === undefined) return { sudo: false, phrases: [] };
+  let sudo = false;
+  const phrases: Phrase[] = [];
+  for (const part of word.parts) {
+    const seen = walkWordPart(part, depth);
+    if (seen.sudo) sudo = true;
+    phrases.push(...seen.phrases);
+  }
+  return { sudo, phrases };
+}
+
+function walkWordPart(part: WordPart | DoubleQuotedChild, depth: number): Seen {
+  let sudo = false;
+  const phrases: Phrase[] = [];
+  const collect = (seen: Seen): void => {
+    if (seen.sudo) sudo = true;
+    phrases.push(...seen.phrases);
+  };
+
+  switch (part.type) {
+    case "DoubleQuoted":
+    case "LocaleString":
+      for (const child of part.parts) collect(walkWordPart(child, depth));
+      break;
+    case "CommandExpansion":
+    case "ProcessSubstitution":
+      if (part.script !== undefined) {
+        for (const statement of part.script.commands) collect(walkNode(statement, depth));
+      }
+      break;
+    case "ArithmeticExpansion":
+      if (part.expression !== undefined) collect(walkArithmetic(part.expression, depth));
+      break;
+    case "ExtendedGlob":
+    case "BraceExpansion":
+      if (part.parts !== undefined) {
+        for (const child of part.parts) collect(walkWordPart(child, depth));
+      }
+      break;
+    case "ParameterExpansion":
+      if (part.operand !== undefined) collect(walkWord(part.operand, depth));
+      if (part.slice !== undefined) {
+        collect(walkWord(part.slice.offset, depth));
+        if (part.slice.length !== undefined) collect(walkWord(part.slice.length, depth));
+      }
+      if (part.replace !== undefined) {
+        collect(walkWord(part.replace.pattern, depth));
+        collect(walkWord(part.replace.replacement, depth));
+      }
+      break;
+    case "AnsiCQuoted":
+    case "Literal":
+    case "SimpleExpansion":
+    case "SingleQuoted":
+      break;
+  }
+
+  return { sudo, phrases };
+}
+
+function walkArithmetic(expr: ArithmeticExpression, depth: number): Seen {
+  switch (expr.type) {
+    case "ArithmeticBinary": {
+      const left = walkArithmetic(expr.left, depth);
+      const right = walkArithmetic(expr.right, depth);
+      return { sudo: left.sudo || right.sudo, phrases: [...left.phrases, ...right.phrases] };
+    }
+    case "ArithmeticUnary":
+      return walkArithmetic(expr.operand, depth);
+    case "ArithmeticTernary": {
+      const test = walkArithmetic(expr.test, depth);
+      const consequent = walkArithmetic(expr.consequent, depth);
+      const alternate = walkArithmetic(expr.alternate, depth);
+      return {
+        sudo: test.sudo || consequent.sudo || alternate.sudo,
+        phrases: [...test.phrases, ...consequent.phrases, ...alternate.phrases],
+      };
+    }
+    case "ArithmeticGroup":
+      return walkArithmetic(expr.expression, depth);
+    case "ArithmeticCommandExpansion": {
+      if (expr.script === undefined) return { sudo: false, phrases: [] };
+      let sudo = false;
+      const phrases: Phrase[] = [];
+      for (const statement of expr.script.commands) {
+        const seen = walkNode(statement, depth);
+        if (seen.sudo) sudo = true;
+        phrases.push(...seen.phrases);
+      }
+      return { sudo, phrases };
+    }
+    case "ArithmeticWord":
+      return { sudo: false, phrases: [] };
+  }
+}
+
+function walkTest(expr: TestExpression, depth: number): Seen {
+  switch (expr.type) {
+    case "TestUnary":
+      return walkWord(expr.operand, depth);
+    case "TestBinary": {
+      const left = walkWord(expr.left, depth);
+      const right = walkWord(expr.right, depth);
+      return { sudo: left.sudo || right.sudo, phrases: [...left.phrases, ...right.phrases] };
+    }
+    case "TestLogical": {
+      const left = walkTest(expr.left, depth);
+      const right = walkTest(expr.right, depth);
+      return { sudo: left.sudo || right.sudo, phrases: [...left.phrases, ...right.phrases] };
+    }
+    case "TestNot":
+      return walkTest(expr.operand, depth);
+    case "TestGroup":
+      return walkTest(expr.expression, depth);
+  }
 }
 
 /** Index access is typed as `string` here, so the length check is what makes absence visible. */
@@ -162,34 +409,51 @@ function readCommand(tokens: readonly string[], depth: number): Seen {
   let i = 0;
   while (i < tokens.length) {
     const raw = tokens[i] ?? "";
-    if (/^[a-z_]\w*=/i.test(raw)) {
-      i += 1;
-      continue;
-    }
     const word = commandName(raw);
     if (WRAPPERS.has(word)) {
       if (word === "sudo") sudo = true;
       i += 1;
-      if (word === "sudo") i = skipFlags(tokens, i, new Set(["-u", "-g", "-C", "--user", "--group"]));
-      else if (word === "nice") i = skipFlags(tokens, i, new Set(["-n", "--adjustment"]));
-      else i = skipFlags(tokens, i, new Set());
+      switch (word) {
+        case "sudo":
+          i = skipFlags(tokens, i, new Set(["-u", "-g", "-C", "--user", "--group"]));
+          break;
+        case "nice":
+          i = skipFlags(tokens, i, new Set(["-n", "--adjustment"]));
+          break;
+        case "env":
+          i = skipFlags(tokens, i, new Set(["-u", "-C", "-S", "--unset", "--chdir", "--split-string"]));
+          while (i < tokens.length && /^[a-z_]\w*=/i.test(tokens[i] ?? "")) i += 1;
+          break;
+        default:
+          i = skipFlags(tokens, i, new Set());
+          break;
+      }
       continue;
     }
     const args = tokens.slice(i + 1);
     phrases.push(...phrasesFor(word, args));
-    const script = tokenAt(args, 1);
-    if (
-      (word === "bash" || word === "sh" || word === "zsh" || word === "dash") &&
-      args[0] === "-c" &&
-      script !== undefined
-    ) {
-      const nested = walkScript(script, depth + 1);
-      if (nested.sudo) sudo = true;
-      phrases.push(...nested.phrases);
+    if (word === "bash" || word === "sh" || word === "zsh" || word === "dash") {
+      const script = nestedShellScript(args);
+      if (script !== undefined) {
+        const nested = walkScript(script, depth + 1);
+        if (nested.sudo) sudo = true;
+        phrases.push(...nested.phrases);
+      }
     }
     break;
   }
   return { sudo, phrases };
+}
+
+function nestedShellScript(args: readonly string[]): string | undefined {
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index] ?? "";
+    if (arg === "--" || !arg.startsWith("-")) return undefined;
+    if (arg === "-c" || (!arg.startsWith("--") && arg.endsWith("c"))) {
+      return tokenAt(args, index + 1);
+    }
+  }
+  return undefined;
 }
 
 /** Flags that take a value consume the next token. `--` ends the flags. */
@@ -215,8 +479,9 @@ function phrasesFor(word: string, args: readonly string[]): readonly Phrase[] {
   if (word === "chmod" && flags.some((arg) => arg === "--recursive" || shortFlag(arg, "R"))) found.push(PHRASE.chmod);
   if (word === "git") {
     const sub = gitSub(flags);
-    if (sub?.name === "push" && sub.rest.some((arg) => arg === "--force" || shortFlag(arg, "f")))
+    if (sub?.name === "push" && sub.rest.some((arg) => arg === "--force" || shortFlag(arg, "f"))) {
       found.push(PHRASE.push);
+    }
     if (sub?.name === "reset" && sub.rest.includes("--hard")) found.push(PHRASE.reset);
     if (sub?.name === "clean" && sub.rest.some((arg) => arg === "--force" || shortFlag(arg, "f"))) {
       found.push(PHRASE.clean);
@@ -252,64 +517,4 @@ function shortFlag(arg: string, letter: string): boolean {
 function commandName(token: string): string {
   const cut = Math.max(token.lastIndexOf("/"), token.lastIndexOf("\\"));
   return (cut === -1 ? token : token.slice(cut + 1)).toLowerCase();
-}
-
-/** `&&`, `|`, and newlines split a script. Quotes keep a nested command whole. */
-function splitSegments(script: string): string[] {
-  const out: string[] = [];
-  let buf = "";
-  let quote: string | null = null;
-  for (let i = 0; i < script.length; i += 1) {
-    const ch = script[i] ?? "";
-    if (quote != null) {
-      buf += ch;
-      if (ch === quote && script[i - 1] !== "\\") quote = null;
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      quote = ch;
-      buf += ch;
-      continue;
-    }
-    const two = script.slice(i, i + 2);
-    if (two === "&&" || two === "||") {
-      out.push(buf);
-      buf = "";
-      i += 1;
-      continue;
-    }
-    if (ch === ";" || ch === "|" || ch === "&" || ch === "\n") {
-      out.push(buf);
-      buf = "";
-      continue;
-    }
-    buf += ch;
-  }
-  out.push(buf);
-  return out.map((part) => part.trim()).filter((part) => part !== "");
-}
-
-function tokenize(segment: string): string[] {
-  const out: string[] = [];
-  let buf = "";
-  let quote: string | null = null;
-  for (const ch of segment) {
-    if (quote != null) {
-      if (ch === quote) quote = null;
-      else buf += ch;
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      quote = ch;
-      continue;
-    }
-    if (ch === " " || ch === "\t") {
-      if (buf !== "") out.push(buf);
-      buf = "";
-      continue;
-    }
-    buf += ch;
-  }
-  if (buf !== "") out.push(buf);
-  return out;
 }

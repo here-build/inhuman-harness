@@ -57,7 +57,7 @@ exports[`approves rendered agent-activity appearance and keyboard focus in Chrom
     "border": [
       "solid",
       "0px",
-      "oklch(0.665 0.005 286)",
+      "oklch(0.68 0.005 286)",
     ],
     "font": [
       ""Source Sans 3", ui-sans-serif, sans-serif",
@@ -67,7 +67,7 @@ exports[`approves rendered agent-activity appearance and keyboard focus in Chrom
     "outline": [
       "solid",
       "2px",
-      "oklab(0.665 0.00137819 -0.00480631)",
+      "oklab(0.68 0.00137819 -0.00480631)",
     ],
   },
   "status": "Waiting to retry3 / 15 unsuccessful foreground attemptsLast model request failedThe model connection timed out. Check the connection, then resume if it stops.Auto unavailableAutomatic approvals are unavailable. Check the configured judge connection and model. The judge service returned HTTP 503.",
@@ -81,7 +81,7 @@ exports[`approves rendered agent-activity-narrow appearance and keyboard focus i
     "border": [
       "solid",
       "0px",
-      "oklch(0.665 0.005 286)",
+      "oklch(0.68 0.005 286)",
     ],
     "font": [
       ""Source Sans 3", ui-sans-serif, sans-serif",
@@ -91,7 +91,7 @@ exports[`approves rendered agent-activity-narrow appearance and keyboard focus i
     "outline": [
       "solid",
       "2px",
-      "oklab(0.665 0.00137819 -0.00480631)",
+      "oklab(0.68 0.00137819 -0.00480631)",
     ],
   },
   "status": "Waiting to retry3 / 15 unsuccessful foreground attemptsLast model request failedThe model connection timed out. Check the connection, then resume if it stops.Auto unavailableAutomatic approvals are unavailable. Check the configured judge connection and model. The judge service returned HTTP 503.",
@@ -124,6 +124,25 @@ exports[`approves rendered approval appearance and keyboard focus in Chromium 1`
 exports[`approves rendered composer appearance and keyboard focus in Chromium 1`] = `
 {
   "actions": [
+    {
+      "background": "rgba(0, 0, 0, 0)",
+      "border": [
+        "solid",
+        "0px",
+        "oklch(0.76 0.005 286)",
+      ],
+      "font": [
+        ""Source Sans 3", ui-sans-serif, sans-serif",
+        "14px",
+        "all-petite-caps",
+      ],
+      "name": "Add image",
+      "outline": [
+        "solid",
+        "2px",
+        "oklab(0.76 0.00137819 -0.00480631)",
+      ],
+    },
     {
       "background": "rgba(0, 0, 0, 0)",
       "border": [
@@ -202,7 +221,7 @@ exports[`approves rendered composer appearance and keyboard focus in Chromium 1`
     },
   ],
   "boundary": {
-    "background": "oklch(0.21 0.005 286)",
+    "background": "oklch(0.215 0.005 286)",
     "border": [
       "solid",
       "1px",
@@ -225,7 +244,7 @@ exports[`approves rendered composer appearance and keyboard focus in Chromium 1`
       "border": [
         "solid",
         "0px",
-        "oklch(0.535 0.005 286)",
+        "oklch(0.575 0.005 286)",
       ],
       "font": [
         ""Source Sans 3", ui-sans-serif, sans-serif",
@@ -266,11 +285,11 @@ exports[`approves rendered design-system appearance and keyboard focus in Chromi
   },
   "colorControlsReady": true,
   "disabled": {
-    "background": "oklch(0.225 0.005 286)",
+    "background": "oklch(0.235 0.005 286)",
     "border": [
       "solid",
       "1px",
-      "oklch(0.31 0.005 286)",
+      "oklch(0.325 0.005 286)",
     ],
     "font": [
       ""Source Sans 3", ui-sans-serif, sans-serif",
@@ -280,7 +299,7 @@ exports[`approves rendered design-system appearance and keyboard focus in Chromi
     "outline": [
       "none",
       "3px",
-      "oklch(0.665 0.005 286)",
+      "oklch(0.68 0.005 286)",
     ],
   },
   "horizontalSelectedTab": {
@@ -369,11 +388,11 @@ exports[`approves rendered design-system-light appearance and keyboard focus in 
   },
   "colorControlsReady": true,
   "disabled": {
-    "background": "oklch(0.967 0.005 286)",
+    "background": "oklch(0.96 0.005 286)",
     "border": [
       "solid",
       "1px",
-      "oklch(0.905 0.005 286)",
+      "oklch(0.9 0.005 286)",
     ],
     "font": [
       ""Source Sans 3", ui-sans-serif, sans-serif",
@@ -383,7 +402,7 @@ exports[`approves rendered design-system-light appearance and keyboard focus in 
     "outline": [
       "none",
       "3px",
-      "oklch(0.52 0.005 286)",
+      "oklch(0.505 0.005 286)",
     ],
   },
   "horizontalSelectedTab": {
@@ -694,11 +713,11 @@ exports[`approves rendered transcript appearance and keyboard focus in Chromium 
     ],
   },
   "note": {
-    "background": "oklch(0.18 0.005 286)",
+    "background": "oklch(0.175 0.005 286)",
     "border": [
       "solid",
       "0px 0px 0px 2px",
-      "oklch(0.665 0.005 286) oklch(0.665 0.005 286) oklch(0.665 0.005 286) oklch(0.8 0.15 80)",
+      "oklch(0.68 0.005 286) oklch(0.68 0.005 286) oklch(0.68 0.005 286) oklch(0.575 0.005 286)",
     ],
     "font": [
       ""Source Sans 3", ui-sans-serif, sans-serif",
@@ -708,7 +727,7 @@ exports[`approves rendered transcript appearance and keyboard focus in Chromium 
     "outline": [
       "solid",
       "2px",
-      "oklab(0.665 0.00137819 -0.00480631)",
+      "oklab(0.68 0.00137819 -0.00480631)",
     ],
   },
 }

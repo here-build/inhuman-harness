@@ -2,24 +2,69 @@
 
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import type { ScmResourceRow } from "@inhuman.tools/harness-contract";
+import { observable, runInAction } from "mobx";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { peekSession, resetNewSessions } from "../new-session.js";
 import { StageComposer } from "../stage-composer.js";
 
-const request = vi.hoisted(() => vi.fn<(method: string, params: unknown) => Promise<unknown>>());
+const createSession = vi.hoisted(() => vi.fn(async (_input: unknown) => ({ sessionId: "minted-1" })));
 const navigate = vi.hoisted(() => vi.fn(async (_target: { href: string }) => undefined));
-const prepareMint = vi.hoisted(() => vi.fn<(id: string) => void>());
-const dial = vi.hoisted(() => ({
-  link: null,
-  kernelRpc: { request },
-  prepareMint,
-  projects: new Map(),
-  project: null,
-  kernel: { root: { connections: {}, drivers: {}, bots: {}, kvs: {}, defaultPermissionMode: "manual" } },
-}));
-vi.mock("../../client/context.js", () => ({ useDial: () => dial }));
+const setMode = vi.hoisted(() => vi.fn(async (_input: unknown) => ({ mode: "auto" })));
+const dialHolder = vi.hoisted(() => ({ current: null as unknown }));
+vi.mock("../../client/context.js", () => ({ useDial: () => dialHolder.current }));
 vi.mock("@tanstack/react-router", () => ({ useRouter: () => ({ navigate }) }));
+
+function makeSkillRow(over: {
+  id: string;
+  name: string;
+  scope: "project" | "kernel";
+  scopeId: string;
+  description: string;
+  reserved?: boolean;
+}): ScmResourceRow {
+  return {
+    id: over.id,
+    kernelId: "local",
+    scope: over.scope,
+    scopeId: over.scopeId,
+    kind: "skill",
+    name: over.name,
+    source: `---\ndescription: ${over.description}\n---\nbody\n`,
+    sha256: "abc",
+    updatedAtMs: 0,
+  };
+}
+
+const dial = {
+  link: null,
+  createSession,
+  runtime: { policy: { setMode } },
+  projects: new Map<
+    string,
+    {
+      readonly root: {
+        readonly projectId?: string;
+        readonly path?: string;
+        readonly commands?: Record<string, unknown>;
+      };
+    }
+  >(),
+  project: null,
+  projectRows: { list: [] as { projectId: string; workspacePath: string }[] },
+  scmResources: observable({ list: [] as ScmResourceRow[] }),
+  kernel: {
+    root: observable({
+      connections: {},
+      drivers: {},
+      kvs: {},
+      commands: {} as Record<string, unknown>,
+      defaultPermissionMode: "manual",
+    }),
+  },
+};
+dialHolder.current = dial;
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -47,20 +92,26 @@ async function press(key: string): Promise<void> {
     field().dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
   });
 }
-const skill = {
-  name: "undo",
-  invoke: "skill:undo",
-  description: "A skill, not the host command",
-  location: "/work/.agents/skills/undo/SKILL.md",
-  scope: "project",
-};
 
 describe("stage skill slash menu", () => {
   beforeEach(() => {
-    request.mockReset().mockResolvedValue({ skills: [skill] });
+    createSession.mockReset().mockResolvedValue({ sessionId: "minted-1" });
+    setMode.mockReset().mockResolvedValue({ mode: "auto" });
     navigate.mockClear();
-    prepareMint.mockClear();
     resetNewSessions();
+    runInAction(() => {
+      dial.kernel.root.commands = { undo: { name: "undo" } };
+      dial.projects.clear();
+      dial.scmResources.list = [
+        makeSkillRow({
+          id: "alpha-undo",
+          name: "undo",
+          scope: "project",
+          scopeId: "/work/alpha",
+          description: "A skill, not the host command",
+        }),
+      ];
+    });
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
@@ -71,64 +122,75 @@ describe("stage skill slash menu", () => {
     resetNewSessions();
   });
 
-  it("loads lazily, completes canonical invoke, then stages literal skill arguments", async () => {
+  it("derives qualified invoke from scm_resources, completes, then stages literal skill arguments", async () => {
     await render();
-    expect(request).not.toHaveBeenCalled();
     await type("/un");
-    expect(request).toHaveBeenCalledWith("skill/list", { project: "/work/alpha" });
-    expect(container.querySelector('[role="option"]')?.textContent).toContain("/skill:undo");
+    expect(document.body.querySelector('[role="option"]')?.textContent).toContain("/skill:undo");
     await press("Enter");
     expect(field().value).toBe("/skill:undo ");
     expect(navigate).not.toHaveBeenCalled();
     await type("/skill:undo explain the change");
     await press("Enter");
+    expect(createSession).toHaveBeenCalledWith({
+      scope: { kind: "project", projectId: "/work/alpha" },
+    });
     expect(navigate).toHaveBeenCalledTimes(1);
-    const id = prepareMint.mock.calls[0]?.[0];
-    expect(id).toBeDefined();
-    expect(peekSession(id)?.prompt).toBe("/skill:undo explain the change");
+    expect(peekSession("minted-1")?.prompt).toBe("/skill:undo explain the change");
   });
 
-  it("ignores an old project's late catalog response", async () => {
-    let finish: (result: unknown) => void = () => undefined;
-    request.mockImplementation((_method, params) => {
-      if ((params as { project: string }).project === "/work/alpha")
-        return new Promise((resolve) => {
-          finish = resolve;
-        });
-      return Promise.resolve({ skills: [{ ...skill, name: "review", invoke: "review" }] });
+  it("filters project skills strictly to the active staged project", async () => {
+    runInAction(() => {
+      dial.scmResources.list.push(
+        makeSkillRow({
+          id: "beta-review",
+          name: "review",
+          scope: "project",
+          scopeId: "/work/beta",
+          description: "Review changes",
+        }),
+      );
+    });
+    await render("/work/alpha");
+    await type("/");
+    expect(document.body.querySelector('[role="listbox"]')?.textContent).toContain("/skill:undo");
+    expect(document.body.querySelector('[role="listbox"]')?.textContent).not.toContain("/review");
+
+    await render("/work/beta");
+    await type("/");
+    expect(document.body.querySelector('[role="listbox"]')?.textContent).toContain("/review");
+    expect(document.body.querySelector('[role="listbox"]')?.textContent).not.toContain("/skill:undo");
+  });
+
+  it("updates skill qualification reactively when scm_resources and command reservations change", async () => {
+    await render();
+    await type("/");
+    expect(document.body.querySelector('[role="option"]')?.textContent).toContain("/skill:undo");
+    await act(async () => {
+      runInAction(() => {
+        dial.scmResources.list = [
+          ...dial.scmResources.list,
+          makeSkillRow({
+            id: "home-undo",
+            name: "undo",
+            scope: "kernel",
+            scopeId: "kernel",
+            description: "Home undo skill",
+          }),
+        ];
+      });
+    });
+    const labels = [...document.body.querySelectorAll('[role="option"]')].map((n) => n.textContent);
+    expect(labels.some((text) => text.includes("/skill:undo"))).toBe(true);
+    expect(labels.some((text) => text.includes("/home:undo"))).toBe(true);
+  });
+
+  it("keeps ordinary message sending usable when no skills match", async () => {
+    runInAction(() => {
+      dial.scmResources.list = [];
     });
     await render();
     await type("/");
-    await render("/work/beta");
-    await type("/");
-    await act(async () => finish({ skills: [skill] }));
-    expect(container.querySelector('[role="listbox"]')?.textContent).toContain("/review");
-    expect(container.querySelector('[role="listbox"]')?.textContent).not.toContain("/skill:undo");
-  });
-
-  it("withholds old skill mappings while a reopened catalog is loading", async () => {
-    await render();
-    await type("/");
-    expect(container.querySelector('[role="option"]')?.textContent).toContain("/skill:undo");
-    await type("ordinary draft");
-    let finish: (result: unknown) => void = () => undefined;
-    request.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          finish = resolve;
-        }),
-    );
-    await type("/");
-    expect(container.querySelector('[role="listbox"]')).toBeNull();
-    await act(async () => finish({ skills: [{ ...skill, invoke: "agents:undo" }] }));
-    expect(container.querySelector('[role="option"]')?.textContent).toContain("/agents:undo");
-  });
-
-  it("keeps ordinary message sending usable when catalog loading fails", async () => {
-    request.mockRejectedValue(new Error("offline"));
-    await render();
-    await type("/");
-    expect(container.querySelector('[role="listbox"]')).toBeNull();
+    expect(document.body.querySelector('[role="listbox"]')).toBeNull();
     await type("ordinary message");
     await press("Enter");
     expect(navigate).toHaveBeenCalledTimes(1);
@@ -141,7 +203,7 @@ describe("stage skill slash menu", () => {
     await press("Enter");
     expect(field().value).toBe("staged draft");
     expect(container.querySelector('[role="status"]')?.textContent).toBe("Navigation failed.");
-    expect(prepareMint).toHaveBeenCalledTimes(1);
-    expect(peekSession(prepareMint.mock.calls[0][0])).toBeNull();
+    expect(createSession).toHaveBeenCalledTimes(1);
+    expect(peekSession("minted-1")).toBeNull();
   });
 });

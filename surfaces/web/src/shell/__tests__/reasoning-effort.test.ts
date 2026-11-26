@@ -28,12 +28,16 @@ type TestSession = {
   };
 };
 
-const request = vi.hoisted(() => vi.fn(async (_method: string, _params: unknown) => ({ ok: true })));
+const patchSettings = vi.hoisted(() => vi.fn(async (_input: unknown) => ({ ok: true })));
+const patchConfig = vi.hoisted(() => vi.fn(async (_input: unknown) => ({ ok: true })));
 const state = vi.hoisted(() => ({
   dial: null as {
+    link: unknown;
+    kernel: { root: Record<string, unknown> } | null;
     session: TestSession | null;
-    sessionRpc: { request: typeof request } | null;
-    kernelRpc: { request: typeof request } | null;
+    attachedSessionId: string | null;
+    runtime: { sessions: { patchSettings: typeof patchSettings } };
+    control: { kernel: { patchConfig: typeof patchConfig } };
   } | null,
 }));
 
@@ -87,11 +91,15 @@ function makeSession(model: string, connection = "openai", head: unknown = null)
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  request.mockClear();
+  patchSettings.mockClear();
+  patchConfig.mockClear();
   state.dial = {
+    link: null,
+    kernel: { root: {} },
     session: makeSession("gpt-5.4", "openai"),
-    sessionRpc: { request },
-    kernelRpc: { request },
+    attachedSessionId: "s-1",
+    runtime: { sessions: { patchSettings } },
+    control: { kernel: { patchConfig } },
   };
   container = document.createElement("div");
   document.body.append(container);
@@ -125,7 +133,7 @@ function trigger() {
 }
 
 function menu() {
-  return within(container).getByRole("menu", { name: /^Reasoning effort/ });
+  return within(document.body).getByRole("menu", { name: /^Reasoning effort/ });
 }
 
 describe("ReasoningEffortPicker", () => {
@@ -142,12 +150,12 @@ describe("ReasoningEffortPicker", () => {
       state.dial!.session = makeSession(model, connection);
       await render(h(ReasoningEffortPicker, { model: { connection, model }, wires: defaultWires }));
       const button = trigger();
-      expect(button.textContent).toBe("effort: default");
+      expect(button.textContent).toBe("default effort");
       expect(button.getAttribute("aria-label")).toBe("Reasoning effort: default");
     }
   });
 
-  it("invokes kv/set with remember: true when selecting an effort and clears to empty string on default", async () => {
+  it("invokes runtime.sessions.patchSettings when selecting an effort and clears to null on default", async () => {
     const sess = makeSession("gpt-5.4", "openai");
     state.dial!.session = sess;
     await render(
@@ -159,7 +167,7 @@ describe("ReasoningEffortPicker", () => {
     );
 
     const button = trigger();
-    expect(button.textContent).toBe("effort: medium");
+    expect(button.textContent).toBe("medium effort");
 
     await interact(() => user.click(button));
     const items = within(menu()).getAllByRole("menuitemradio");
@@ -173,10 +181,9 @@ describe("ReasoningEffortPicker", () => {
     ]);
 
     await interact(() => user.click(within(menu()).getByRole("menuitemradio", { name: "high" })));
-    expect(request).toHaveBeenCalledExactlyOnceWith("kv/set", {
-      key: "reasoningEffort",
-      value: "high",
-      remember: true,
+    expect(patchSettings).toHaveBeenCalledExactlyOnceWith({
+      sessionId: "s-1",
+      reasoningEffort: "high",
     });
 
     await act(async () => {
@@ -184,14 +191,13 @@ describe("ReasoningEffortPicker", () => {
         sess.root.kvs.reasoningEffort = "high";
       });
     });
-    expect(trigger().textContent).toBe("effort: high");
+    expect(trigger().textContent).toBe("high effort");
 
     await interact(() => user.click(trigger()));
     await interact(() => user.click(within(menu()).getByRole("menuitemradio", { name: "default (medium)" })));
-    expect(request).toHaveBeenLastCalledWith("kv/set", {
-      key: "reasoningEffort",
-      value: "",
-      remember: true,
+    expect(patchSettings).toHaveBeenLastCalledWith({
+      sessionId: "s-1",
+      reasoningEffort: null,
     });
   });
 
@@ -249,7 +255,7 @@ describe("ReasoningEffortPicker", () => {
     expect(menu().textContent).not.toContain("drops cache");
   });
 
-  it("supports stage mode and admits staged reasoningEffort to kv/set", async () => {
+  it("supports stage mode and admits staged turns over runtime.turns.start", async () => {
     expect(mintedReasoningEffort({ reasoningEffort: "low" }, { reasoningEffort: "high" })).toBe("high");
     expect(mintedReasoningEffort({ reasoningEffort: "low" }, { reasoningEffort: "" })).toBeNull();
     expect(mintedReasoningEffort({ reasoningEffort: "low" }, {})).toBe("low");
@@ -264,28 +270,17 @@ describe("ReasoningEffortPicker", () => {
         onStage,
       }),
     );
-    expect(trigger().textContent).toBe("effort: low");
+    expect(trigger().textContent).toBe("low effort");
     await interact(() => user.click(trigger()));
     await interact(() => user.click(within(menu()).getByRole("menuitemradio", { name: "xhigh" })));
     expect(onStage).toHaveBeenCalledExactlyOnceWith("xhigh");
-    expect(request).not.toHaveBeenCalled();
+    expect(patchSettings).not.toHaveBeenCalled();
 
-    await admitStagedSession(
-      null,
-      { request },
-      {
-        prompt: "hello",
-        pictures: [],
-        model: null,
-        agent: "",
-        permission: null,
-        reasoningEffort: "xhigh",
-      },
-      [],
-    );
-    expect(request.mock.calls).toEqual([
-      ["kv/set", { key: "reasoningEffort", value: "xhigh", remember: true }],
-      ["turn", { prompt: "hello" }],
-    ]);
+    const start = vi.fn(async (_input: unknown) => ({ turnId: "t-1", queued: false }));
+    await admitStagedSession({ start }, "s-1", {
+      prompt: "hello",
+      pictures: [],
+    });
+    expect(start.mock.calls).toEqual([[{ sessionId: "s-1", prompt: "hello" }]]);
   });
 });

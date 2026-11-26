@@ -6,8 +6,17 @@
       // Assets are relative so one build serves any base. Deep links need the base pinned first.
       // Same test as client/location.ts.
       var m = /^\/m\/[\w-]{1,64}\/app\//.exec(location.pathname);
-      document.write('<base href="' + (m ? m[0] : "/") + '" />');
+      var base = document.createElement("base");
+      base.href = m ? m[0] : "/";
+      document.head.appendChild(base);
+      try {
+        var scheme = localStorage.getItem("inhuman.scheme");
+        if (scheme === "light" || scheme === "dark") {
+          document.documentElement.dataset.scheme = scheme;
+        }
+      } catch {}
     </script>
+    <link rel="preload" href="/src/fonts/source-sans-3.woff2" as="font" type="font/woff2" crossorigin />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>inhuman</title>
   </head>

@@ -10,9 +10,8 @@ import type { DraftPicture } from "../draft-slot.js";
 import { admitStagedSession, peekSession, queueSession, resetNewSessions, stageOf } from "../new-session.js";
 import { StageComposer } from "../stage-composer.js";
 
-const request = vi.hoisted(() =>
-  vi.fn<(method: string, params: unknown) => Promise<unknown>>(async () => ({ ok: true })),
-);
+const turnStart = vi.hoisted(() => vi.fn(async (_input: unknown) => ({ turnId: "t-1", queued: false })));
+const createSession = vi.hoisted(() => vi.fn(async (_input: unknown) => ({ sessionId: "minted-1" })));
 const navigate = vi.hoisted(() => vi.fn(async (_target: { href: string }) => undefined));
 
 vi.mock("@tanstack/react-router", () => ({
@@ -23,14 +22,46 @@ type Running = { uuid: string; cutOff: boolean; approvalHead: null } | null;
 
 class PictureDial {
   attaching = false;
+  attachedSessionId: string | null = "s-1";
   link: unknown = null;
   readonly look = vi.fn();
-  readonly prepareMint = vi.fn();
+  readonly createSession = createSession;
   readonly projects = new Map();
+  readonly projectRows = { list: [] as unknown[] };
   project = null;
   requestedTarget: { kind: "project"; path: string } = { kind: "project", path: "/work/pictures" };
-  kernelRpc = null;
-  sessionRpc: { request: typeof request } | null = { request };
+  readonly runtime = {
+    turns: {
+      start: turnStart,
+      continue: vi.fn(async () => ({ turnId: "t-1" })),
+      cancel: vi.fn(async () => ({ cancelled: true })),
+    },
+    policy: {
+      setMode: vi.fn(async () => ({ mode: "auto" })),
+      setClassMode: vi.fn(async () => ({ ok: true })),
+    },
+    sessions: {
+      patchSettings: vi.fn(async () => ({ ok: true })),
+    },
+    approvals: {
+      decide: vi.fn(async () => ({ settled: true })),
+    },
+  };
+  readonly control = {
+    projects: {
+      setClassMode: vi.fn(async () => ({ ok: true })),
+    },
+    connections: {
+      create: vi.fn(async () => ({ status: "done", result: { connectionId: "c-1" } })),
+    },
+    kernel: {
+      patchConfig: vi.fn(async () => ({ ok: true })),
+    },
+  };
+  readonly flow = {
+    submit: vi.fn(),
+    cancel: vi.fn(),
+  };
   kernel = {
     root: {
       approvalAskThrottleMs: 0,
@@ -76,8 +107,8 @@ class PictureDial {
     };
     makeObservable(this, {
       attaching: observable,
+      attachedSessionId: observable,
       link: observable.ref,
-      sessionRpc: observable.ref,
       kernel: observable,
       session: observable.ref,
       requestedTarget: observable.ref,
@@ -168,15 +199,16 @@ async function pasteImage(type: string): Promise<void> {
 }
 
 function turnCall(): unknown {
-  const call = request.mock.calls.find((entry) => entry[0] === "turn");
-  return call?.[1];
+  return turnStart.mock.calls[0]?.[0];
 }
 
 describe("composer pictures", () => {
   beforeEach(() => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-    request.mockReset();
-    request.mockResolvedValue({ ok: true });
+    turnStart.mockReset();
+    turnStart.mockResolvedValue({ turnId: "t-1", queued: false });
+    createSession.mockReset();
+    createSession.mockResolvedValue({ sessionId: "minted-1" });
     navigate.mockReset();
     navigate.mockResolvedValue(undefined);
     resetNewSessions();
@@ -234,7 +266,7 @@ describe("composer pictures", () => {
     });
     expect(pill.dataset.drop).toBe("over");
     expect(pill.textContent).toContain("Drop here");
-    expect(container.querySelector(".composer-file")?.className).toContain("sr-only");
+    expect(container.querySelector(".composer-file")?.className).toContain("visually-hidden");
     await act(async () => {
       const over = new DragEvent("dragover", { bubbles: true, cancelable: true });
       Object.defineProperty(over, "dataTransfer", { value: data });
@@ -259,8 +291,8 @@ describe("composer pictures", () => {
     await act(async () => {
       button("shot.png · image/png").click();
     });
-    const dialog = container.querySelector("dialog.picture-preview");
-    expect(dialog instanceof HTMLDialogElement && dialog.open).toBe(true);
+    const dialog = document.body.querySelector<HTMLElement>('[role="dialog"].picture-preview');
+    expect(dialog).not.toBeNull();
     expect(dialog?.querySelector("img")?.getAttribute("alt")).toBe("shot.png · image/png");
   });
 
@@ -281,13 +313,14 @@ describe("composer pictures", () => {
       });
     });
     expect(turnCall()).toEqual({
+      sessionId: "s-1",
       prompt: "",
       visuals: [{ mime: "image/gif", bytesBase64: "CQgH" }],
     });
   });
 
   it("keeps the text and the chips when the turn is refused", async () => {
-    request.mockResolvedValue({ ok: false });
+    turnStart.mockRejectedValue(new Error("Turn refused. Your draft is saved."));
     await render(createElement(Composer));
     await typeDraft("look");
     await addFile("shot.png", "image/png");
@@ -324,7 +357,7 @@ describe("composer pictures", () => {
   });
 
   it("carries staged pictures onto the first turn", async () => {
-    queueSession("s-1", { prompt: "", pictures: [chip], model: null, agent: "", permission: null });
+    queueSession("s-1", { prompt: "", pictures: [chip] });
     await render(createElement(Composer));
     await act(async () => {
       await vi.waitFor(() => {
@@ -332,6 +365,7 @@ describe("composer pictures", () => {
       });
     });
     expect(turnCall()).toEqual({
+      sessionId: "s-1",
       prompt: "",
       visuals: [{ mime: "image/png", bytesBase64: "aGVsbG8=", sourcePath: "shot.png" }],
     });
@@ -349,17 +383,36 @@ describe("composer pictures", () => {
       });
     });
     if (navigate.mock.calls.length === 0) throw new Error("href missing");
+    expect(createSession).toHaveBeenCalledWith({
+      scope: { kind: "project", projectId: "/work/pictures" },
+    });
     const hrefValue = navigate.mock.calls[0][0].href;
     const id = decodeURIComponent(hrefValue.slice(hrefValue.lastIndexOf("/") + 1));
     const queued = peekSession(id);
     expect(queued?.prompt).toBe("");
     expect(queued?.pictures[0]).toMatchObject({ mime: "image/webp", sourcePath: "plain.webp" });
-    const rpc = vi.fn<(method: string, params: unknown) => Promise<{ ok: boolean }>>(async () => ({ ok: true }));
+    const start = vi.fn(async (_input: unknown) => ({ turnId: "t-1", queued: false }));
     if (queued == null) throw new Error("queue missing");
-    await admitStagedSession(null, { request: rpc }, queued, []);
-    const sent = rpc.mock.calls.find((call) => call[0] === "turn")?.[1];
-    expect(sent).toMatchObject({ prompt: "", visuals: [{ mime: "image/webp", sourcePath: "plain.webp" }] });
+    await admitStagedSession({ start }, id, queued);
+    const sent = start.mock.calls[0]?.[0];
+    expect(sent).toMatchObject({
+      sessionId: id,
+      prompt: "",
+      visuals: [{ mime: "image/webp", sourcePath: "plain.webp" }],
+    });
     expect(stageOf("/work/pictures").pictures).toEqual([]);
     expect(stageOf("/work/pictures").draft).toBe("");
+  });
+
+  it("opens the hidden file input from an accessible attach button", async () => {
+    await render(createElement(Composer));
+    const input = container.querySelector('input[type="file"]');
+    if (!(input instanceof HTMLInputElement)) throw new TypeError("file input missing");
+    const clickSpy = vi.spyOn(input, "click");
+    const attach = button("Add image");
+    await act(async () => {
+      attach.click();
+    });
+    expect(clickSpy).toHaveBeenCalledTimes(1);
   });
 });

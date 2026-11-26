@@ -1,4 +1,4 @@
-import { diffJson, type WorkflowFrame } from "@inhuman.tools/harness-model/session";
+import { diffJson, parseWorkflowFrame, type WorkflowFrame } from "@inhuman.tools/harness-model/session";
 import { type Feed, foldFrame } from "@inhuman.tools/harness-transcript/workflow/feed";
 import { describe, expect, it } from "vitest";
 
@@ -73,5 +73,15 @@ describe("foldFrame", () => {
     const open = feed(snapshot(1, 1, 1));
     expect(foldFrame(open, patch(1, 2, 1, 1, true))).toMatchObject({ seq: 2, graph: graph(1), done: true });
     expect(foldFrame(null, snapshot(1, 9, 2, true))).toMatchObject({ done: true });
+  });
+
+  it("rejects malformed workflow frames safely via parseWorkflowFrame (#17)", () => {
+    expect(parseWorkflowFrame(snapshot(1, 1, 1))).not.toBeNull();
+    expect(parseWorkflowFrame(null)).toBeNull();
+    expect(parseWorkflowFrame({ kind: "snapshot", gen: "bad", seq: 1, graph: {}, done: false })).toBeNull();
+    expect(
+      parseWorkflowFrame({ kind: "patch", gen: 1, seq: 1, ops: [{ op: "move", path: "/a" }], done: false }),
+    ).toBeNull();
+    expect(parseWorkflowFrame({ kind: "unknown" })).toBeNull();
   });
 });

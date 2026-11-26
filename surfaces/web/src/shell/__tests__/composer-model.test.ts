@@ -28,8 +28,46 @@ type Face = {
 
 class ModelDial {
   attaching = false;
+  attachedSessionId: string | null = "s-alpha";
+  link: unknown = null;
   requestedTarget: { kind: "kernel" } = { kind: "kernel" };
-  sessionRpc: { request: typeof state.request } | null = null;
+  project = null;
+  projects = new Map();
+  projectRows = { list: [] as unknown[] };
+  readonly runtime = {
+    turns: {
+      start: (params: unknown) => state.request("runtime.turns.start", params),
+      continue: (params: unknown) => state.request("runtime.turns.continue", params),
+      cancel: (params: unknown) => state.request("runtime.turns.cancel", params),
+    },
+    policy: {
+      setMode: (params: unknown) => state.request("runtime.policy.setMode", params),
+      setClassMode: (params: unknown) => state.request("runtime.policy.setClassMode", params),
+    },
+    sessions: {
+      patchSettings: (params: unknown) => state.request("runtime.sessions.patchSettings", params),
+    },
+    approvals: {
+      decide: (params: unknown) => state.request("runtime.approvals.decide", params),
+    },
+  };
+  readonly control = {
+    projects: {
+      setClassMode: (params: unknown) => state.request("control.projects.setClassMode", params),
+    },
+    connections: {
+      create: (params: unknown) => state.request("control.connections.create", params),
+      startAuth: (params: unknown) => state.request("control.connections.startAuth", params),
+      delete: (params: unknown) => state.request("control.connections.delete", params),
+    },
+    kernel: {
+      patchConfig: (params: unknown) => state.request("control.kernel.patchConfig", params),
+    },
+  };
+  readonly flow = {
+    submit: (params: unknown) => state.request("flow.submit", params),
+    cancel: (params: unknown) => state.request("flow.cancel", params),
+  };
   kernel: { root: { approvalAskThrottleMs: number; connections: Record<string, Face> } } = {
     root: { approvalAskThrottleMs: 0, connections: {} },
   };
@@ -37,7 +75,6 @@ class ModelDial {
   readonly look = vi.fn();
 
   constructor() {
-    this.sessionRpc = { request: state.request };
     this.kernel = {
       root: {
         approvalAskThrottleMs: 0,
@@ -60,7 +97,8 @@ class ModelDial {
     };
     makeObservable(this, {
       attaching: observable,
-      sessionRpc: observable.ref,
+      attachedSessionId: observable,
+      link: observable.ref,
       kernel: observable,
       session: observable.ref,
     });
@@ -157,7 +195,9 @@ if (!("hidePopover" in HTMLElement.prototype)) {
 beforeEach(() => {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   state.request.mockReset();
-  state.request.mockImplementation(async () => ({ ok: true }));
+  state.request.mockImplementation(async (method) =>
+    method === "runtime.approvals.decide" ? { settled: true } : { ok: true },
+  );
   state.dial = openDial();
   container = document.createElement("div");
   document.body.append(container);
@@ -172,15 +212,21 @@ afterEach(() => {
 });
 
 describe("composer model choice", () => {
-  it("names the permission mode under the model and writes a pick", async () => {
+  it("names the permission mode in the field and writes a pick", async () => {
     await render();
-    const group = within(container).getByRole("radiogroup", { name: "Permission mode" });
-    expect(within(group).getByRole<HTMLInputElement>("radio", { name: "auto" }).checked).toBe(true);
+    const word = within(container).getByRole("button", { name: /^Permission mode:/ });
+    expect(word.textContent).toBe("auto");
+    expect(word.closest(".composer-pill")).not.toBeNull();
     const user = userEvent.setup({ document });
     await act(async () => {
-      await user.click(within(group).getByRole("radio", { name: "manual" }));
+      await user.click(word);
     });
-    expect(state.request).toHaveBeenCalledWith("policy/set", { policy: "manual" });
+    const group = within(document.body).getByRole("radiogroup", { name: "Permission mode" });
+    expect(within(group).getByRole<HTMLInputElement>("radio", { name: /^auto/ }).checked).toBe(true);
+    await act(async () => {
+      await user.click(within(group).getByRole("radio", { name: /^manual/ }));
+    });
+    expect(state.request).toHaveBeenCalledWith("runtime.policy.setMode", { sessionId: "s-alpha", mode: "manual" });
   });
 
   it("sits under the draft and names each wire when more than one is listed", async () => {
@@ -219,15 +265,14 @@ describe("composer model choice", () => {
     ]);
   });
 
-  it("writes connection, then model, and shows the choice when the session echoes it", async () => {
+  it("writes connection and model atomically via runtime.sessions.patchSettings and shows the choice when echoed", async () => {
     await render();
     await pick({ connection: "chatgpt", model: "gpt-6.1-sol" });
     expect(state.request).not.toHaveBeenCalled();
 
     await pick({ connection: "grok", model: "grok-4.7" });
     expect(state.request.mock.calls).toEqual([
-      ["kv/set", { key: "connection", value: "grok", remember: true }],
-      ["kv/set", { key: "model", value: "grok-4.7", remember: true }],
+      ["runtime.sessions.patchSettings", { sessionId: "s-alpha", connectionId: "grok", model: "grok-4.7" }],
     ]);
     expect(shownModel()).toBe("Model: GPT 6.1 Sol");
 
@@ -242,12 +287,14 @@ describe("composer model choice", () => {
     expect(shownModel()).toBe("Model: Grok 4.7");
   });
 
-  it("stops after a refused connection write", async () => {
-    state.request.mockImplementation(async (method: string) => ({ ok: method !== "kv/set" }));
+  it("keeps the current model when patchSettings fails", async () => {
+    state.request.mockRejectedValueOnce(new Error("Could not change the model."));
     await render();
     await pick({ connection: "grok", model: "grok-4.7" });
-    expect(state.request.mock.calls).toEqual([["kv/set", { key: "connection", value: "grok", remember: true }]]);
-    expect(container.textContent).toContain("Model was not changed.");
+    expect(state.request.mock.calls).toEqual([
+      ["runtime.sessions.patchSettings", { sessionId: "s-alpha", connectionId: "grok", model: "grok-4.7" }],
+    ]);
+    expect(container.textContent).toContain("Could not change the model.");
     expect(shownModel()).toBe("Model: GPT 6.1 Sol");
   });
 
@@ -272,7 +319,7 @@ describe("composer model choice", () => {
     expect(container.textContent).not.toContain("Model");
   });
 
-  it("stays available during a running turn and locks while the session port is down", async () => {
+  it("stays available during a running turn and locks while the session is detached", async () => {
     const session = dial().session;
     if (session == null) throw new Error("session missing");
     session.root.findRunningTurn = () => ({ uuid: "turn", approvalHead: null });
@@ -281,7 +328,7 @@ describe("composer model choice", () => {
 
     await act(async () => {
       runInAction(() => {
-        dial().sessionRpc = null;
+        dial().attachedSessionId = null;
       });
     });
     expect(trigger().disabled).toBe(true);
@@ -307,7 +354,10 @@ describe("composer model choice", () => {
       stop.click();
     });
     expect(turn.cancelRequested).toBe(false);
-    expect(state.request).toHaveBeenCalledWith("turn/cancel", { turnId: "pz0s0K8mtrirZ97" });
+    expect(state.request).toHaveBeenCalledWith("runtime.turns.cancel", {
+      sessionId: "s-alpha",
+      turnId: "pz0s0K8mtrirZ97",
+    });
     expect(container.querySelector('button[aria-label="Stop"]')).toBeNull();
   });
 
@@ -333,7 +383,7 @@ describe("composer model choice", () => {
 });
 
 describe("composer approval", () => {
-  it("answers through ask/answer and leaves the leaf to the daemon", async () => {
+  it("answers through runtime.approvals.decide and leaves the leaf to the daemon", async () => {
     const session = dial().session;
     if (session == null) throw new Error("session missing");
     const head = observable({ uuid: "ask-1", humanApprove: null as boolean | null, approvalComment: null });
@@ -343,7 +393,7 @@ describe("composer approval", () => {
       button("Deny").click();
     });
     expect({ calls: state.request.mock.calls, approve: head.humanApprove, comment: head.approvalComment }).toEqual({
-      calls: [["ask/answer", { sessionId: "s-alpha", jobId: "ask-1", allow: false }]],
+      calls: [["runtime.approvals.decide", { sessionId: "s-alpha", approvalId: "ask-1", decision: "deny" }]],
       approve: null,
       comment: null,
     });

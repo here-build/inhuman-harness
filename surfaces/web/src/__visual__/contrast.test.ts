@@ -222,7 +222,7 @@ describe.each(Object.entries(schemes))("%s scheme", (schemeName, s) => {
   });
 
   it("bounds a control with 3:1 against everything around it", () => {
-    for (const bg of ["canvas", "wash", "field"]) {
+    for (const bg of SURFACES) {
       expect(contrast(color(s, "edge"), color(s, bg)), `edge on ${bg}`).toBeGreaterThanOrEqual(3);
     }
     expect(contrast(color(s, "ink"), color(s, "canvas")), "focus ring").toBeGreaterThanOrEqual(3);
@@ -252,7 +252,41 @@ describe("dark elevation", () => {
   it("steps each surface past the lightness JND", () => {
     // OKLCH L is perceptual, so the step is read off the token directly.
     const l = (name: string): number => token(schemes.dark, name)[0];
-    expect(l("wash") - l("canvas")).toBeGreaterThanOrEqual(0.04);
+    expect(l("field") - l("canvas")).toBeGreaterThanOrEqual(0.04);
+    expect(l("wash") - l("canvas")).toBeGreaterThanOrEqual(0.05);
     expect(l("raised") - l("wash")).toBeGreaterThanOrEqual(0.04);
+  });
+});
+
+describe("light elevation", () => {
+  it("separates raised and recessed surfaces from canvas", () => {
+    const l = (name: string): number => token(schemes.light, name)[0];
+    expect(l("raised") - l("canvas")).toBeGreaterThanOrEqual(0.01);
+    expect(l("canvas") - l("wash")).toBeGreaterThanOrEqual(0.02);
+  });
+});
+
+describe("axis scope consumption", () => {
+  it("consumes --axis-* tokens inside axes.css, primitives.css, and compositions.css", () => {
+    const axesCss = readFileSync(
+      fileURLToPath(new URL("../../../../packages/harness-ui/src/styles/axes.css", import.meta.url)),
+      "utf8",
+    );
+    const primitivesCss = readFileSync(
+      fileURLToPath(new URL("../../../../packages/harness-ui/src/styles/primitives.css", import.meta.url)),
+      "utf8",
+    );
+    const compositionsCss = readFileSync(
+      fileURLToPath(new URL("../../../../packages/harness-ui/src/styles/compositions.css", import.meta.url)),
+      "utf8",
+    );
+
+    expect(axesCss).toContain("background-color: var(--axis-surface);");
+    expect(axesCss).toContain("box-shadow: var(--axis-prominence-shadow);");
+    expect(axesCss).toContain("color: var(--axis-emphasis-fg);");
+    expect(primitivesCss).toContain("padding-inline: var(--axis-pad-x");
+    expect(primitivesCss).toContain('@scope ([data-ui="input"])');
+    expect(compositionsCss).toContain("var(--axis-surface");
+    expect(compositionsCss).toContain("var(--axis-surface-rule");
   });
 });

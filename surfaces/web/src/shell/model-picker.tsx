@@ -1,32 +1,29 @@
 import {
   ModelPickerBlock,
   type ModelChoiceItem,
+  type ModelPickerPort,
   type ModelWireItem,
   type ProviderRow,
 } from "@inhuman.tools/harness-ui";
-
-import { parsePark } from "./connect-park.js";
-import type { Request } from "./connect-step.js";
 
 export interface ModelPickerProps {
   readonly wires: readonly ModelWireItem[];
   readonly providers?: readonly ProviderRow[];
   readonly current: ModelChoiceItem;
   readonly disabled: boolean;
-  readonly request: Request | null;
+  readonly port: ModelPickerPort | null;
   readonly onChoose: (choice: ModelChoiceItem) => void;
   readonly onLook: (connections: readonly string[], drivers: readonly string[]) => void;
 }
 
-/** Web adapter connecting OAuth park parsing into ModelPickerBlock. */
-export function ModelPicker({ wires, current, disabled, request, onChoose, onLook }: ModelPickerProps) {
+/** Web adapter connecting HTTP oRPC v2 ports into ModelPickerBlock. */
+export function ModelPicker({ wires, current, disabled, port, onChoose, onLook }: ModelPickerProps) {
   return (
     <ModelPickerBlock
       wires={wires}
       current={current}
       disabled={disabled}
-      request={request}
-      parsePark={parsePark}
+      port={port}
       onChoose={onChoose}
       onLook={onLook}
     />

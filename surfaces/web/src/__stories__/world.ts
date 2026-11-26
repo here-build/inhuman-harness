@@ -8,7 +8,17 @@
  */
 import type { RegionGraph } from "@here.build/arrival-provenance";
 import { ConnectionSpec, DriverSpec } from "@inhuman.tools/expectations";
+import type { HarnessClient, PlaneClient } from "@inhuman.tools/harness-client";
 import { prompt } from "@inhuman.tools/harness-commons";
+import type {
+  ConnectionRow,
+  KernelRow,
+  PendingApprovalRow,
+  ProjectRow,
+  ScmResourceRow,
+  SessionSummaryRow,
+  StoredGrantRow,
+} from "@inhuman.tools/harness-contract";
 import {
   AgentCallJob,
   AgentCallNotification,
@@ -34,13 +44,17 @@ import {
   type SessionUnfinished,
   type TurnChunk,
 } from "@inhuman.tools/harness-model";
-import { resolvedTip } from "@inhuman.tools/harness-model/session";
-import { ProjectDocument } from "@inhuman.tools/harness-peer";
+import { layerConfig, resolvedTip, withClassMode } from "@inhuman.tools/harness-model/session";
+import { ProjectDocument, type BlobAssetPort } from "@inhuman.tools/harness-peer";
 import { turnsOldestFirst } from "@inhuman.tools/harness-transcript/tape-read";
+import type { VisualAssetPort } from "@inhuman.tools/harness-ui";
+import type { FlowResult, FlowStep } from "@inhuman.tools/rpc-core/flow";
+import type { LocalContract } from "@inhuman.tools/rpc-local";
+import { LiveShape } from "@inhuman.tools/scope-plane";
 import { makeObservable, observable, runInAction } from "mobx";
 
-import { serveWorkflow, type WorkflowRun } from "./workflow-world.js";
-import type { Dial, Link } from "../client/dial.js";
+import { serveWorkflow, type WorkflowRun } from "../../../../packages/harness-transcript/stories/workflow-world.js";
+import type { Dial, DialContour, Link } from "../client/dial.js";
 import type { RouteTarget } from "../shell/path.js";
 
 export const PROJECT = "/Users/ada/work/harness";
@@ -583,11 +597,13 @@ export type WorldSpec = {
   readonly link?: Link;
   /** Hold every route in attaching: the frame's pending face. */
   readonly attaching?: boolean;
-  /** The session port answers every write with a refusal. */
+  /** The session/kernel write actions throw a refusal error. */
   readonly refuse?: boolean;
-  /** How `connect/adopt` goes, per provider. */
+  /** How `control.connections.create` / `flow.submit` goes, per provider. */
   readonly connect?: ConnectScripts;
-  /** The kernel replica is up but no RPC port is bound yet: nothing can be written. */
+  /** Simulate server contour (disables `local.*` plane). */
+  readonly contour?: DialContour;
+  /** Simulate local contour unavailable or offline linkless state in stories. */
   readonly portless?: boolean;
   /** Sessions only a peek opens: workers no project lists. */
   readonly peeks?: readonly SessionDocument[];
@@ -597,33 +613,34 @@ export type WorldSpec = {
 
 export type RpcCall = { readonly method: string; readonly params: unknown };
 
+/** Unknown / unmodeled step used to test terminal fallback (`Finish this in the terminal`). */
+export type UnknownFlowStep = { readonly rawStep: Readonly<Record<string, unknown>> };
+
 /**
- * What the daemon answers at one point of a connect flow: a park body (a
- * Scheme string, as the daemon sends it), the connection it made, a refusal,
+ * What the daemon answers at one point of a connect flow: a typed FlowStep
+ * (or raw unrecognized step), the connection it made, a cancellation,
  * an RPC error, silence until cancelled, or any of those after a delay (`next`).
  */
 export type ConnectReply =
-  | string
+  | FlowStep
+  | UnknownFlowStep
   | { readonly done: string; readonly wire?: WireSpec }
   | { readonly refused: true }
   | { readonly fail: string }
   | { readonly hang: true }
   | { readonly after: number; readonly next: ConnectReply };
 
-/** Replies in order: the first answers `connect/adopt`, each next one a `ui/resolve`. Keyed by driver, or `driver:name`. */
+/** Replies in order: the first answers `create`/`startAuth`, each next one `flow.submit`. Keyed by driver or `driver:name`. */
 export type ConnectScripts = Readonly<Partial<Record<string, readonly ConnectReply[]>>>;
-
-type Port = { request: (method: string, params: unknown) => Promise<unknown> };
 
 /**
  * Serves a world to the frame. `follow` commits a route's documents at once.
- * The session port applies what the composer writes to the same models, so a
- * story stays interactive: a picked model lands in `kvs`, a sent message
- * opens a turn, Stop seals it.
+ * The v2 HTTP client handlers apply writes directly to the same reactive models
+ * and Electric LiveShapes so stories stay interactive without a socket.
  */
-function rewindStory(root: SessionRoot, turnId: string): { ok: false } | { ok: true; turnId: string } {
+function rewindStory(root: SessionRoot, turnId: string): { readonly turnId: string } {
   const ceiling = resolvedTip(root.head, root.tip);
-  if (ceiling == null) return { ok: false };
+  if (ceiling == null) throw new Error("Nothing to rewind.");
   let loaded: SessionTurn | null = null;
   let unit: SessionTurn | null = ceiling;
   const seen = new Set<SessionTurn>();
@@ -633,87 +650,822 @@ function rewindStory(root: SessionRoot, turnId: string): { ok: false } | { ok: t
     const tail: unknown = unit.turnTail;
     unit = tail instanceof SessionTurn ? tail : null;
   }
-  if (loaded == null) return { ok: false };
+  if (loaded == null) throw new Error(`Unknown turn ${turnId}.`);
   root.rewindHead(loaded, ceiling);
-  return { ok: true, turnId: loaded.uuid };
+  return { turnId: loaded.uuid };
 }
+
+function storySkillSource(name: string, description: string, body = ""): string {
+  return `---\nname: ${name}\ndescription: ${description}\n---\n${body}`;
+}
+
+type PlaneMethods<T> = {
+  readonly [K in keyof T]: T[K] extends (...args: never[]) => unknown
+    ? (input: Parameters<T[K]>[0]) => ReturnType<T[K]>
+    : PlaneMethods<T[K]>;
+};
 
 export class StoryDial {
   kernel: KernelDocument | null;
   readonly projects = new Map<string, ProjectDocument>();
   project: ProjectDocument | null = null;
   session: SessionDocument | null = null;
-  sessionRpc: Port | null = null;
-  kernelRpc: Port | null = null;
   target: RouteTarget = { kind: "kernel" };
   requestedTarget: RouteTarget = { kind: "kernel" };
   link: Link | null;
   attaching: boolean;
+  readonly contour: DialContour;
+  readonly isRemote = false;
+
+  readonly kernelMeta = new LiveShape<string, KernelRow>((row) => row.id);
+  readonly projectRows = new LiveShape<string, ProjectRow>((row) => row.projectId);
+  readonly connectionRows = new LiveShape<string, ConnectionRow>((row) => row.id);
+  readonly activeSessions = new LiveShape<string, SessionSummaryRow>((row) => row.sessionId);
+  readonly recentSessions = new LiveShape<string, SessionSummaryRow>((row) => row.sessionId);
+  readonly pendingApprovals = new LiveShape<string, PendingApprovalRow>((row) => row.approvalId);
+  readonly grants = new LiveShape<string, StoredGrantRow>((row) => row.id);
+  readonly scmResources = new LiveShape<string, ScmResourceRow>((row) => row.id);
+  readonly childSessions = new Map<string, LiveShape<string, SessionSummaryRow>>();
+
   readonly calls: RpcCall[] = [];
   readonly #sessions = new Map<string, SessionDocument>();
   readonly #peeks = new Map<string, SessionDocument>();
   readonly #holdAttaching: boolean;
   readonly #refuse: boolean;
   readonly #scripts: ConnectScripts;
-  readonly #portless: boolean;
   readonly #workflows: Readonly<Record<string, WorkflowRun>>;
-  readonly #kernelPort: Port = {
-    request: async (method, params) => {
-      this.calls.push({ method, params });
-      if (method === "connect/adopt" || method === "ui/resolve") return this.#connect(null, method, params);
-      return this.#settings(method, params);
-    },
-  };
-  #skills: {
-    name: string;
-    description: string;
-    location: string;
-    invoke: string;
-    scope: "project" | "home";
-  }[] = [
+  /** Active v2 flows keyed by `flowId`. */
+  readonly #flows = new Map<
+    string,
     {
-      name: "review",
-      description: "Look at the diff again",
-      location: `${PROJECT}/.agents/skills/review/SKILL.md`,
-      invoke: "review",
-      scope: "project",
-    },
-    {
-      name: "ponytail",
-      description: "The shortest change that works",
-      location: "/Users/ada/.agents/skills/ponytail/SKILL.md",
-      invoke: "ponytail",
-      scope: "home",
-    },
-  ];
-  /** Parked flows by pending id: where each is in its script, and who waits on a hung reply. */
-  readonly #parks = new Map<string, { script: readonly ConnectReply[]; at: number; release?: () => void }>();
+      readonly kind: "create" | "auth";
+      readonly sessionId: string | null;
+      readonly script: readonly ConnectReply[];
+      at: number;
+      release?: () => void;
+    }
+  >();
 
   constructor(world: WorldSpec) {
     this.kernel = world.kernel;
-    for (const doc of world.projects ?? []) this.projects.set(doc.root.path, doc);
+    this.contour = world.contour ?? "local";
+    for (const doc of world.projects ?? []) {
+      this.projects.set(doc.root.path, doc);
+      this.projectRows.applyDelta({
+        kind: "shape/delta",
+        subscriptionId: this.projectRows.subscriptionId,
+        offset: 1,
+        reset: false,
+        upserts: [
+          {
+            projectId: doc.root.projectId || doc.root.path,
+            kernelId: "local",
+            title: doc.root.title,
+            kind: doc.root.kind,
+            workspacePath: doc.root.path,
+            defaultPermissionMode: doc.root.defaultPermissionMode || "manual",
+            authorizationJson: doc.root.authorizationJson || "{}",
+            repoAuthorizationJson: "",
+            policyWarningsJson: "[]",
+            kvsJson: JSON.stringify(doc.root.kvs ?? {}),
+            lastUsedModelJson: JSON.stringify(doc.root.lastUsedConnectionModel ?? {}),
+            enabledPluginsJson: JSON.stringify(doc.root.enabledPlugins ?? []),
+            pluginConfigsJson: JSON.stringify(doc.root.pluginConfigs ?? {}),
+            botsRosterJson: JSON.stringify(doc.root.botsRoster ?? {}),
+            trusted: doc.root.trusted,
+            contentHash: doc.root.contentHash || null,
+            revision: 1,
+            updatedAtMs: Date.now(),
+          },
+        ],
+        deletes: [],
+      });
+    }
     for (const doc of world.sessions ?? []) this.#sessions.set(doc.root.sessionId, doc);
     for (const doc of world.peeks ?? []) this.#peeks.set(doc.root.sessionId, doc);
-    this.link = world.link ?? null;
+    this.scmResources.applyDelta({
+      kind: "shape/delta",
+      subscriptionId: this.scmResources.subscriptionId,
+      offset: 1,
+      reset: true,
+      upserts: [
+        {
+          id: "skill:project:review",
+          kernelId: "local",
+          scope: "project",
+          scopeId: PROJECT,
+          kind: "skill",
+          name: "review",
+          source: storySkillSource("review", "Look at the diff again"),
+          sha256: "story-review",
+          updatedAtMs: 1,
+        },
+        {
+          id: "skill:kernel:ponytail",
+          kernelId: "local",
+          scope: "kernel",
+          scopeId: "local",
+          kind: "skill",
+          name: "ponytail",
+          source: storySkillSource("ponytail", "The shortest change that works"),
+          sha256: "story-ponytail",
+          updatedAtMs: 1,
+        },
+      ],
+      deletes: [],
+    });
+    this.link = world.link ?? (world.portless ? { kind: "unanswered" } : null);
     this.#holdAttaching = world.attaching === true;
     this.#refuse = world.refuse === true;
     this.#scripts = world.connect ?? {};
-    this.#portless = world.portless === true;
     this.#workflows = world.workflows ?? {};
-    this.kernelRpc = this.#portless ? null : this.#kernelPort;
     this.attaching = this.#holdAttaching;
     makeObservable(this, {
       kernel: observable.ref,
       projects: observable,
       project: observable.ref,
       session: observable.ref,
-      sessionRpc: observable.ref,
-      kernelRpc: observable.ref,
       target: observable.ref,
       requestedTarget: observable.ref,
       link: observable.ref,
       attaching: observable,
     });
+  }
+
+  get attachedSessionId(): string | null {
+    if (this.attaching || this.link != null || this.session == null) return null;
+    return this.session.root.sessionId || this.session.root.uuid || null;
+  }
+
+  readonly #runtimeImpl: PlaneMethods<HarnessClient["runtime"]> = {
+    sessions: {
+      create: async (input) => {
+        this.#record("runtime.sessions.create", input);
+        const sessionId = input.sessionId ?? `story-session-${this.#sessions.size + 1}`;
+        const path = input.scope.kind === "project" ? input.scope.projectId : "";
+        const doc = SessionDocument.create(sessionId, path);
+        runInAction(() => {
+          if (input.title !== undefined) doc.root.manualTitle = input.title;
+          if (input.settings !== undefined) this.#applySessionSettings(doc.root, input.settings);
+          this.#sessions.set(sessionId, doc);
+          if (this.kernel != null) {
+            this.kernel.root.sessions[sessionId] = new SessionOverview({
+              title: doc.root.title,
+              lastPrompt: "",
+              lastMessageAt: Date.now(),
+            });
+          }
+          if (path !== "") {
+            const proj = this.projects.get(path);
+            if (proj != null) proj.root.sessions[sessionId] = "";
+          }
+        });
+        return { sessionId };
+      },
+      rename: async (input) => {
+        this.#record("runtime.sessions.rename", input);
+        const doc = this.#requireSession(input.sessionId);
+        runInAction(() => {
+          doc.root.manualTitle = input.title;
+        });
+        return { title: input.title };
+      },
+      patchSettings: async (input) => {
+        this.#record("runtime.sessions.patchSettings", input);
+        const doc = this.#requireSession(input.sessionId);
+        runInAction(() => {
+          this.#applySessionSettings(doc.root, input);
+        });
+        return { ok: true as const };
+      },
+      compact: async (input) => {
+        this.#record("runtime.sessions.compact", input);
+        return { accepted: true };
+      },
+    },
+    turns: {
+      start: async (input) => {
+        this.#record("runtime.turns.start", input);
+        const doc = this.#requireSession(input.sessionId);
+        const turnId = `turn-${Date.now()}`;
+        runInAction(() => {
+          doc.root.head = turn(
+            { prompt: input.prompt, work: [], live: true },
+            doc.root.head ?? new SessionSystemPrompt(),
+          );
+        });
+        return { turnId };
+      },
+      steer: async (input) => {
+        this.#record("runtime.turns.steer", input);
+        return { ok: true as const };
+      },
+      continue: async (input) => {
+        this.#record("runtime.turns.continue", input);
+        return { ok: true as const };
+      },
+      cancel: async (input) => {
+        this.#record("runtime.turns.cancel", input);
+        const doc = this.#requireSession(input.sessionId);
+        runInAction(() => {
+          if (doc.root.head != null) doc.root.head.reducerExited = true;
+        });
+        return { ok: true as const };
+      },
+      rewind: async (input) => {
+        this.#record("runtime.turns.rewind", input);
+        const doc = this.#requireSession(input.sessionId);
+        return runInAction(() => rewindStory(doc.root, input.turnId));
+      },
+      retry: async (input) => {
+        this.#record("runtime.turns.retry", input);
+        return { turnId: input.turnId };
+      },
+    },
+    queue: {
+      enqueue: async (input) => {
+        this.#record("runtime.queue.enqueue", input);
+        return { itemId: `q-${Date.now()}` };
+      },
+      steer: async (input) => {
+        this.#record("runtime.queue.steer", input);
+        return { promoted: true };
+      },
+      remove: async (input) => {
+        this.#record("runtime.queue.remove", input);
+        return { removed: true };
+      },
+    },
+    approvals: {
+      decide: async (input) => {
+        this.#record("runtime.approvals.decide", input);
+        this.pendingApprovals.applyDelta({
+          kind: "shape/delta",
+          subscriptionId: this.pendingApprovals.subscriptionId,
+          offset: 1,
+          reset: false,
+          upserts: [],
+          deletes: [input.approvalId],
+        });
+        return { settled: true };
+      },
+    },
+    policy: {
+      setMode: async (input) => {
+        this.#record("runtime.policy.setMode", input);
+        const doc = this.#requireSession(input.sessionId);
+        runInAction(() => {
+          doc.root.permissionMode = input.mode;
+          if (this.kernel != null) this.kernel.root.defaultPermissionMode = input.mode;
+        });
+        return { mode: input.mode };
+      },
+      setClassMode: async (input) => {
+        this.#record("runtime.policy.setClassMode", input);
+        const doc = this.#requireSession(input.sessionId);
+        runInAction(() => {
+          const next = withClassMode(layerConfig(doc.root.authorizationOverlayJson), input.classId, input.mode);
+          doc.root.authorizationOverlayJson = Object.keys(next).length === 0 ? "" : JSON.stringify(next);
+        });
+        return { effectiveMode: input.mode };
+      },
+      explain: async (input) => {
+        this.#record("runtime.policy.explain", input);
+        return {
+          tier: "allow",
+          classes: [],
+          votes: [],
+          resolver: null,
+          grant: null,
+          grantable: [],
+          outcome: "runs",
+          ack: null,
+          reason: "",
+        };
+      },
+    },
+    plugins: {
+      invoke: async (input) => {
+        this.#record("runtime.plugins.invoke", input);
+        return { ok: true as const, value: null };
+      },
+    },
+  };
+
+  get runtime(): HarnessClient["runtime"] {
+    return this.#runtimeImpl as unknown as HarnessClient["runtime"];
+  }
+
+  readonly #controlImpl: PlaneMethods<HarnessClient["control"]> = {
+    kernel: {
+      patchConfig: async (input) => {
+        this.#record("control.kernel.patchConfig", input);
+        const root = this.kernel?.root;
+        if (root != null) {
+          runInAction(() => {
+            applyStoryConfig(root, input as Record<string, unknown>);
+          });
+        }
+        return { ok: true as const };
+      },
+    },
+    projects: {
+      create: async (input) => {
+        this.#record("control.projects.create", input);
+        const path = (input.workspacePath ?? input.projectId ?? OTHER_PROJECT).trim();
+        runInAction(() => {
+          if (this.kernel != null) this.kernel.root.projects[path] = "";
+          if (!this.projects.has(path)) this.projects.set(path, project(path, []));
+        });
+        return { projectId: path };
+      },
+      patch: async (input) => {
+        this.#record("control.projects.patch", input);
+        return { ok: true as const };
+      },
+      delete: async (input) => {
+        this.#record("control.projects.delete", input);
+        return { deleted: true };
+      },
+      setClassMode: async (input) => {
+        this.#record("control.projects.setClassMode", input);
+        const proj =
+          this.projects.get(input.projectId) ??
+          (this.project?.root.projectId === input.projectId || this.project?.root.path === input.projectId
+            ? this.project
+            : null);
+        if (proj != null) {
+          runInAction(() => {
+            const next = withClassMode(layerConfig(proj.root.authorizationJson), input.classId, input.mode);
+            proj.root.authorizationJson = Object.keys(next).length === 0 ? "" : JSON.stringify(next);
+          });
+        }
+        return { effectiveMode: input.mode };
+      },
+      skills: {
+        upsert: async (input) => {
+          this.#record("control.projects.skills.upsert", input);
+          const id = `skill:project:${input.projectId}:${input.name}`;
+          this.scmResources.applyDelta({
+            kind: "shape/delta",
+            subscriptionId: this.scmResources.subscriptionId,
+            offset: 1,
+            reset: false,
+            upserts: [
+              {
+                id,
+                kernelId: "local",
+                scope: "project",
+                scopeId: input.projectId,
+                kind: "skill",
+                name: input.name,
+                source: storySkillSource(input.name, input.description ?? "", input.body ?? ""),
+                sha256: `sha-${input.name}`,
+                updatedAtMs: Date.now(),
+              },
+            ],
+            deletes: [],
+          });
+          return { skillId: id };
+        },
+        delete: async (input) => {
+          this.#record("control.projects.skills.delete", input);
+          const match = this.scmResources.list.filter(
+            (r) => r.kind === "skill" && r.scope === "project" && r.name === input.name,
+          );
+          if (match.length > 0) {
+            this.scmResources.applyDelta({
+              kind: "shape/delta",
+              subscriptionId: this.scmResources.subscriptionId,
+              offset: 1,
+              reset: false,
+              upserts: [],
+              deletes: match.map((m) => m.id),
+            });
+          }
+          return { deleted: true };
+        },
+      },
+      bots: {
+        upsert: async (input) => {
+          this.#record("control.projects.bots.upsert", input);
+          runInAction(() => writeStoryBot(this, { ...input, scope: "project", project: input.projectId }));
+          return { botId: input.name };
+        },
+        delete: async (input) => {
+          this.#record("control.projects.bots.delete", input);
+          runInAction(() => removeStoryBot(this, { ...input, scope: "project", project: input.projectId }));
+          return { deleted: true };
+        },
+      },
+      plugins: {
+        invoke: async (input) => {
+          this.#record("control.projects.plugins.invoke", input);
+          return { ok: true as const, value: null };
+        },
+      },
+    },
+    sessions: {
+      eval: async (input) => {
+        this.#record("control.sessions.eval", input);
+        return { ok: true as const, turnId: input.requestId, programId: input.requestId };
+      },
+      cancelEval: async (input) => {
+        this.#record("control.sessions.cancelEval", input);
+        return { cancelled: true };
+      },
+      setResident: async (input) => {
+        this.#record("control.sessions.setResident", input);
+        return { resident: input.resident };
+      },
+      vacuumBlobs: async (input) => {
+        this.#record("control.sessions.vacuumBlobs", input);
+        return {
+          dryRun: input.dryRun ?? false,
+          fileMutates: 0,
+          promptMessages: 0,
+          promptTexts: 0,
+          bytesMoved: 0,
+          imageBytesBefore: 0,
+          imageBytesAfter: 0,
+        };
+      },
+    },
+    connections: {
+      create: async (input) => {
+        this.#record("control.connections.create", input);
+        if (input.source.kind === "mcp") {
+          const endpoint = input.source.input ?? "";
+          const driver = endpoint.startsWith("http") ? "mcp-http" : "mcp-stdio";
+          const script =
+            (input.name ? this.#scripts[`${driver}:${input.name}`] : undefined) ??
+            (endpoint !== "" ? this.#scripts[endpoint] : undefined) ??
+            this.#scripts[driver];
+          if (script != null) {
+            return (await this.#startFlow("create", script)) as FlowResult<{ readonly connectionId: string }>;
+          }
+          const root = this.kernel?.root;
+          let connectionId = "mcp-added";
+          if (root != null) {
+            runInAction(() => {
+              const given = (input.name ?? "").trim();
+              const http = endpoint.startsWith("https://") || endpoint.startsWith("http://");
+              const driverName = http ? "mcp-http" : "mcp-stdio";
+              const driverSpec =
+                root.drivers[driverName] ?? new DriverSpec({ name: driverName, abilityClaim: ["mcp"] });
+              root.drivers[driverName] = driverSpec;
+              const conn = new ConnectionSpec({ driver: driverSpec, name: given === "" ? "Added MCP" : given });
+              conn.configuration = http ? { url: endpoint } : { command: endpoint };
+              connectionId = given === "" ? "mcp-added" : `mcp-copy-${Object.keys(root.connections).length}`;
+              root.connections[connectionId] = conn;
+            });
+          }
+          return { status: "done", result: { connectionId } };
+        }
+        const driver = input.source.driver;
+        const script = (input.name ? this.#scripts[`${driver}:${input.name}`] : undefined) ?? this.#scripts[driver];
+        if (script == null) throw new Error(`no script for ${driver}`);
+        return (await this.#startFlow("create", script)) as FlowResult<{ readonly connectionId: string }>;
+      },
+      patch: async (input) => {
+        this.#record("control.connections.patch", input);
+        const spec = this.kernel?.root.connections[input.connectionId];
+        if (spec != null) {
+          runInAction(() => {
+            if (input.enabled !== undefined) spec.configuration = { ...spec.configuration, enabled: input.enabled };
+            if (input.name !== undefined) spec.name = input.name;
+            if (input.settings !== undefined) spec.configuration = { ...spec.configuration, ...input.settings };
+          });
+        }
+        return { ok: true as const };
+      },
+      delete: async (input) => {
+        this.#record("control.connections.delete", input);
+        const root = this.kernel?.root;
+        if (root != null) {
+          runInAction(() => {
+            delete root.connections[input.connectionId];
+          });
+        }
+        return { deleted: true };
+      },
+      startAuth: async (input) => {
+        this.#record("control.connections.startAuth", input);
+        const script = this.#scripts[input.connectionId];
+        if (script != null) {
+          return (await this.#startFlow("auth", script)) as FlowResult<{ readonly authenticated: true }>;
+        }
+        return { status: "done", result: { authenticated: true } };
+      },
+      logout: async (input) => {
+        this.#record("control.connections.logout", input);
+        return { ok: true as const };
+      },
+      refreshModels: async (input) => {
+        this.#record("control.connections.refreshModels", input);
+        return { probed: true };
+      },
+      refreshAllModels: async () => {
+        this.#record("control.connections.refreshAllModels", {});
+        return { probedIds: [] };
+      },
+    },
+    grants: {
+      create: async (input) => {
+        this.#record("control.grants.create", input);
+        const createdAtMs = Date.now();
+        const grantId = `grant-${createdAtMs}`;
+        const expiresAtMs = input.ttlMs === undefined ? null : createdAtMs + input.ttlMs;
+        const row = {
+          id: grantId,
+          kind: input.kind ?? ("grant" as const),
+          scope: input.scope,
+          scopeKey: input.scopeKey ?? "",
+          subject: input.subject,
+          createdAtMs,
+          expiresAtMs,
+          source: "settings" as const,
+          label: input.subject.kind,
+        };
+        this.grants.applyDelta({
+          kind: "shape/delta",
+          subscriptionId: this.grants.subscriptionId,
+          offset: 1,
+          reset: false,
+          upserts: [
+            {
+              id: grantId,
+              kernelId: "local",
+              kind: row.kind,
+              scope: row.scope,
+              scopeKey: row.scopeKey,
+              sessionId: input.scope === "session" ? (input.scopeKey ?? null) : null,
+              subjectJson: JSON.stringify(input.subject),
+              label: row.label,
+              source: row.source,
+              createdAtMs: row.createdAtMs,
+              expiresAtMs: row.expiresAtMs,
+            },
+          ],
+          deletes: [],
+        });
+        return { ok: true as const, grantId, row };
+      },
+      revoke: async (input) => {
+        this.#record("control.grants.revoke", input);
+        const existed = this.grants.has(input.grantId);
+        if (existed) {
+          this.grants.applyDelta({
+            kind: "shape/delta",
+            subscriptionId: this.grants.subscriptionId,
+            offset: 1,
+            reset: false,
+            upserts: [],
+            deletes: [input.grantId],
+          });
+        }
+        return { revoked: existed };
+      },
+    },
+    plugins: {
+      patch: async (input) => {
+        this.#record("control.plugins.patch", input);
+        const plugin = this.kernel?.root.plugins[input.plugin];
+        if (plugin != null) {
+          runInAction(() => {
+            if (typeof input.enabled === "boolean") plugin.enabled = input.enabled;
+            if (typeof input.foreground === "boolean") Object.assign(plugin, { foreground: input.foreground });
+          });
+        }
+        return { ok: true as const };
+      },
+      invoke: async (input) => {
+        this.#record("control.plugins.invoke", input);
+        return { ok: true as const, value: null };
+      },
+    },
+    skills: {
+      upsert: async (input) => {
+        this.#record("control.skills.upsert", input);
+        const id = `skill:kernel:${input.name}`;
+        this.scmResources.applyDelta({
+          kind: "shape/delta",
+          subscriptionId: this.scmResources.subscriptionId,
+          offset: 1,
+          reset: false,
+          upserts: [
+            {
+              id,
+              kernelId: "local",
+              scope: "kernel",
+              scopeId: "local",
+              kind: "skill",
+              name: input.name,
+              source: storySkillSource(input.name, input.description ?? "", input.body ?? ""),
+              sha256: `sha-${input.name}`,
+              updatedAtMs: Date.now(),
+            },
+          ],
+          deletes: [],
+        });
+        return { skillId: id };
+      },
+      delete: async (input) => {
+        this.#record("control.skills.delete", input);
+        const match = this.scmResources.list.filter(
+          (r) => r.kind === "skill" && r.scope === "kernel" && r.name === input.name,
+        );
+        if (match.length > 0) {
+          this.scmResources.applyDelta({
+            kind: "shape/delta",
+            subscriptionId: this.scmResources.subscriptionId,
+            offset: 1,
+            reset: false,
+            upserts: [],
+            deletes: match.map((m) => m.id),
+          });
+        }
+        return { deleted: true };
+      },
+    },
+    bots: {
+      upsert: async (input) => {
+        this.#record("control.bots.upsert", input);
+        runInAction(() => writeStoryBot(this, { ...input, scope: "home" }));
+        return { botId: input.name };
+      },
+      delete: async (input) => {
+        this.#record("control.bots.delete", input);
+        runInAction(() => removeStoryBot(this, { ...input, scope: "home" }));
+        return { deleted: true };
+      },
+    },
+    registries: {
+      searchMcp: async (input) => {
+        this.#record("control.registries.searchMcp", input);
+        const query = input.query.toLowerCase();
+        const servers = [
+          {
+            name: "dev.sentry/mcp",
+            title: "Sentry",
+            description: "Errors and traces.",
+            install: "https://mcp.sentry.dev/mcp",
+          },
+          {
+            name: "io.github.example/notes",
+            title: "Notes",
+            description: "Project notes.",
+            install: "npx -y notes-mcp",
+          },
+        ].filter((server) => `${server.name} ${server.title} ${server.description}`.toLowerCase().includes(query));
+        return { servers };
+      },
+    },
+  };
+
+  get control(): HarnessClient["control"] {
+    return this.#controlImpl as unknown as HarnessClient["control"];
+  }
+
+  readonly #flowImpl: PlaneMethods<HarnessClient["flow"]> = {
+    submit: async (input) => {
+      this.#record("flow.submit", input);
+      const entry = this.#flows.get(input.flowId);
+      if (entry == null) throw new Error(`unknown flow ${input.flowId}`);
+      entry.at += 1;
+      return await this.#replyFlow(input.flowId, entry);
+    },
+    cancel: async (input) => {
+      this.#record("flow.cancel", input);
+      const entry = this.#flows.get(input.flowId);
+      if (entry == null) return { cancelled: false };
+      entry.release?.();
+      this.#flows.delete(input.flowId);
+      return { cancelled: true };
+    },
+  };
+
+  get flow(): HarnessClient["flow"] {
+    return this.#flowImpl as unknown as HarnessClient["flow"];
+  }
+
+  readonly #localImpl: PlaneMethods<PlaneClient<LocalContract>> = {
+    daemon: {
+      shutdown: async () => {
+        this.#record("local.daemon.shutdown", {});
+        return { pid: 12345 };
+      },
+    },
+    filesystem: {
+      pickDirectory: async () => {
+        this.#record("local.filesystem.pickDirectory", {});
+        return { picked: true, path: OTHER_PROJECT };
+      },
+    },
+    plugins: {
+      install: async (input) => {
+        this.#record("local.plugins.install", input);
+        const spec = input.spec.trim();
+        const root = this.kernel?.root;
+        if (spec === "" || root == null) throw new Error("Package or path is required.");
+        const known: Readonly<Record<string, { readonly name: string; readonly description: string } | undefined>> = {
+          "@inhuman.tools/plugin-tasks": {
+            name: "tasks",
+            description: "Session notebook pages with a frozen exam, and project promotion of an accepted task.",
+          },
+          "@inhuman.tools/plugin-fusion": {
+            name: "fusion",
+            description: "Session planner. One round-end note fuses the plan with a granted memory read.",
+          },
+          "@inhuman.tools/plugin-goal": {
+            name: "goal",
+            description: "Single-session goal. The foreground hook continues it. /goal is a command file.",
+          },
+          "@inhuman.tools/plugin-offload-tingle": {
+            name: "offload-tingle",
+            description: "Cited project memory. Writer commits; scout searches. SQLite is an optional adapter.",
+          },
+        };
+        const seed = known[spec];
+        const tail = spec
+          .split("/")
+          .pop()
+          ?.replace(/^inhuman-plugin-|^plugin-/, "");
+        const pluginName = seed?.name ?? (tail !== undefined && tail !== "" ? tail : spec);
+        runInAction(() => {
+          root.plugins[pluginName] = new InstalledPlugin({
+            pluginName,
+            description: seed?.description ?? "",
+            sourceNpm: spec,
+            sourceVersion: "0.1.0",
+            enabled: true,
+            foreground: true,
+          });
+        });
+        return { plugin: pluginName, npmName: spec };
+      },
+      remove: async (input) => {
+        this.#record("local.plugins.remove", input);
+        const root = this.kernel?.root;
+        if (root != null && input.plugin !== "") {
+          runInAction(() => {
+            delete root.plugins[input.plugin];
+          });
+        }
+        return { removed: true };
+      },
+    },
+    remote: {
+      startLogin: async (input) => {
+        this.#record("local.remote.startLogin", input);
+        const script = this.#scripts.remote;
+        if (script != null) {
+          return (await this.#startFlow("auth", script)) as FlowResult<{
+            readonly email: string;
+            readonly machineId: string;
+          }>;
+        }
+        return { status: "done", result: { email: "ada@example.com", machineId: "mac-1" } };
+      },
+      logout: async () => {
+        this.#record("local.remote.logout", {});
+        return { wasLoggedIn: true };
+      },
+    },
+  };
+
+  get local(): PlaneClient<LocalContract> | null {
+    return this.contour === "local" && !this.isRemote
+      ? (this.#localImpl as unknown as PlaneClient<LocalContract>)
+      : null;
+  }
+
+  assetUrl(sessionId: string, kind: "blobs" | "visuals", id: string): string {
+    return `/assets/sessions/${encodeURIComponent(sessionId)}/${kind}/${encodeURIComponent(id)}`;
+  }
+
+  fetchAsset(_sessionId: string, _kind: "blobs" | "visuals", _id: string): Promise<Response> {
+    return Promise.resolve(new Response("", { status: 404 }));
+  }
+
+  blobPort(): BlobAssetPort {
+    return {
+      sessionId: () => this.session?.root.sessionId ?? this.session?.root.uuid ?? null,
+      loadBlob: async () => null,
+    };
+  }
+
+  visualPort(): VisualAssetPort {
+    return {
+      sessionId: () => this.session?.root.sessionId ?? this.session?.root.uuid ?? null,
+      loadVisual: async () => null,
+    };
+  }
+
+  async createSession(
+    input: Parameters<HarnessClient["runtime"]["sessions"]["create"]>[0],
+  ): Promise<{ readonly sessionId: string }> {
+    return await this.runtime.sessions.create(input);
   }
 
   look(): void {}
@@ -744,8 +1496,6 @@ export class StoryDial {
     else serveWorkflow(run, () => program.toolCalls, onGraph, signal);
   }
 
-  prepareMint(): void {}
-
   async follow(target: RouteTarget): Promise<void> {
     runInAction(() => {
       this.requestedTarget = target;
@@ -756,262 +1506,103 @@ export class StoryDial {
       this.target = target;
       this.project = path == null ? null : (this.projects.get(path) ?? null);
       this.session = opened;
-      this.sessionRpc =
-        opened == null || this.#portless
-          ? null
-          : { request: (method, params) => this.#request(opened, method, params) };
-      this.kernelRpc = this.#portless ? null : this.#kernelPort;
       this.attaching = false;
     });
   }
 
-  async #request(opened: SessionDocument, method: string, params: unknown): Promise<unknown> {
+  #record(method: string, params: unknown): void {
     this.calls.push({ method, params });
-    if (this.#refuse) return { ok: false };
-    if (method === "connect/adopt" || method === "ui/resolve") return this.#connect(opened, method, params);
-    const args = (params ?? {}) as Record<string, unknown>;
-    if (method === "turn/rewind" && typeof args.turnId === "string") return rewindStory(opened.root, args.turnId);
-    runInAction(() => {
-      const root = opened.root;
-      if (method === "kv/set" && typeof args.key === "string" && typeof args.value === "string") {
-        const proposal = { form: "kv-set" as const, key: args.key, value: args.value };
-        if (args.scope === "kernel") this.kernel?.root.applyKvs([proposal]);
-        else if (args.scope === "project") this.project?.root.applyKvs([proposal]);
-        else root.applyKvs([proposal]);
-      }
-      if (method === "turn" && typeof args.prompt === "string") {
-        root.head = turn({ prompt: args.prompt, work: [], live: true }, root.head ?? new SessionSystemPrompt());
-      }
-      if (method === "turn/cancel" && root.head != null) root.head.reducerExited = true;
-      if (method === "policy/set" && (args.policy === "manual" || args.policy === "auto" || args.policy === "yolo")) {
-        root.permissionMode = args.policy;
-        if (this.kernel != null) this.kernel.root.defaultPermissionMode = args.policy;
-      }
-    });
-    return { ok: true };
+    if (this.#refuse) throw new Error("Request refused.");
   }
 
-  /** Settings writes land on the same documents the dialog is reading. */
-  #settings(method: string, params: unknown): unknown {
-    const args = (params ?? {}) as Record<string, unknown>;
-    const root = this.kernel?.root;
-    return runInAction(() => {
-      switch (method) {
-        case "skill/list":
-          return { skills: this.#skills };
-        case "skill/write": {
-          const name = String(args.name);
-          const scope = args.scope === "home" ? "home" : "project";
-          const row = {
-            name,
-            description: typeof args.description === "string" ? args.description : "",
-            location:
-              scope === "home"
-                ? `/Users/ada/.agents/skills/${name}/SKILL.md`
-                : `${PROJECT}/.agents/skills/${name}/SKILL.md`,
-            invoke: name,
-            scope,
-          } as const;
-          this.#skills = [...this.#skills.filter((skill) => skill.name !== name || skill.scope !== scope), row];
-          return row;
-        }
-        case "skill/remove":
-          this.#skills = this.#skills.filter((skill) => !(skill.name === args.name && skill.scope === args.scope));
-          return { ok: true as const };
-        case "plugin/set": {
-          const plugin = root?.plugins[String(args.name)];
-          if (plugin != null) {
-            if (typeof args.enabled === "boolean") plugin.enabled = args.enabled;
-            if (typeof args.foreground === "boolean") Object.assign(plugin, { foreground: args.foreground });
-          }
-          return { ok: true as const };
-        }
-        case "plugin/install": {
-          const spec = typeof args.spec === "string" ? args.spec.trim() : "";
-          if (spec === "" || root == null) return { ok: false as const };
-          const known: Readonly<Record<string, { readonly name: string; readonly description: string } | undefined>> = {
-            "@inhuman.tools/plugin-tasks": {
-              name: "tasks",
-              description: "Session notebook pages with a frozen exam, and project promotion of an accepted task.",
-            },
-            "@inhuman.tools/plugin-fusion": {
-              name: "fusion",
-              description: "Session planner. One round-end note fuses the plan with a granted memory read.",
-            },
-            "@inhuman.tools/plugin-goal": {
-              name: "inhuman-plugin-goal",
-              description: "Single-session goal. The foreground hook continues it. /goal is a command file.",
-            },
-            "@inhuman.tools/plugin-offload-tingle": {
-              name: "offload-tingle",
-              description: "Cited project memory. Writer commits; scout searches. SQLite is an optional adapter.",
-            },
-          };
-          const seed = known[spec];
-          const tail = spec
-            .split("/")
-            .pop()
-            ?.replace(/^inhuman-plugin-|^plugin-/, "");
-          const pluginName = seed?.name ?? (tail !== undefined && tail !== "" ? tail : spec);
-          root.plugins[pluginName] = new InstalledPlugin({
-            pluginName,
-            description: seed?.description ?? "",
-            sourceNpm: spec,
-            sourceVersion: "0.1.0",
-            enabled: true,
-            foreground: true,
-          });
-          return { name: pluginName, npmName: spec };
-        }
-        case "plugin/remove": {
-          const name = typeof args.name === "string" ? args.name : "";
-          if (root != null && name !== "") delete root.plugins[name];
-          return { ok: true as const };
-        }
-        case "config/set":
-          if (root != null) applyStoryConfig(root, args);
-          return { ok: true as const };
-        case "connect/set-enabled": {
-          const spec = root?.connections[String(args.id)];
-          if (spec != null) spec.configuration = { ...spec.configuration, enabled: args.enabled === true };
-          return { ok: true as const };
-        }
-        case "connect/drop":
-          if (root != null) delete root.connections[String(args.id)];
-          return { ok: true as const };
-        case "connect/always-allow": {
-          const spec = root?.connections[String(args.id)];
-          const toolName = typeof args.tool === "string" ? args.tool : "";
-          const existing = Array.isArray(spec?.configuration.alwaysAllow) ? spec.configuration.alwaysAllow : [];
-          if (spec != null && toolName !== "" && !existing.includes(toolName)) {
-            spec.configuration = { ...spec.configuration, alwaysAllow: [...existing, toolName] };
-          }
-          return { ok: true as const };
-        }
-        case "connect/exclude-tool": {
-          const spec = root?.connections[String(args.id)];
-          const toolName = typeof args.tool === "string" ? args.tool : "";
-          const existing = Array.isArray(spec?.configuration.tools) ? spec.configuration.tools : [];
-          const rule = `!${toolName}`;
-          if (spec != null && toolName !== "" && !existing.includes(rule)) {
-            spec.configuration = { ...spec.configuration, tools: [...existing, rule] };
-          }
-          return { ok: true as const };
-        }
-        case "mcp-server/search": {
-          const query = typeof args.query === "string" ? args.query.toLowerCase() : "";
-          const servers = [
-            {
-              name: "dev.sentry/mcp",
-              title: "Sentry",
-              description: "Errors and traces.",
-              install: "https://mcp.sentry.dev/mcp",
-            },
-            {
-              name: "io.github.example/notes",
-              title: "Notes",
-              description: "Project notes.",
-              install: "npx -y notes-mcp",
-            },
-          ].filter((server) => `${server.name} ${server.title} ${server.description}`.toLowerCase().includes(query));
-          return { servers };
-        }
-        case "mcp-server/adopt": {
-          if (root != null) {
-            const given = typeof args.name === "string" ? args.name.trim() : "";
-            const input = typeof args.input === "string" ? args.input : "";
-            const http = input.startsWith("https://") || input.startsWith("http://");
-            const driverName = http ? "mcp-http" : "mcp-stdio";
-            const driver = root.drivers[driverName] ?? new DriverSpec({ name: driverName, abilityClaim: ["mcp"] });
-            root.drivers[driverName] = driver;
-            const connection = new ConnectionSpec({ driver, name: given === "" ? "Added MCP" : given });
-            connection.configuration = http ? { url: input } : { command: input };
-            const id = given === "" ? "mcp-added" : `mcp-copy-${Object.keys(root.connections).length}`;
-            root.connections[id] = connection;
-          }
-          return { id: "mcp-added" };
-        }
-        case "bot/write":
-          writeStoryBot(this, args);
-          return { ok: true as const };
-        case "bot/remove":
-          removeStoryBot(this, args);
-          return { ok: true as const };
-        case "connect/login":
-        case "connect/logout":
-          return { ok: true as const };
-        case "project/pick": {
-          if (root != null) {
-            root.projects[OTHER_PROJECT] = "";
-            if (!this.projects.has(OTHER_PROJECT)) {
-              this.projects.set(OTHER_PROJECT, project(OTHER_PROJECT, []));
-            }
-          }
-          return { ok: true as const, path: OTHER_PROJECT };
-        }
-        default:
-          throw new Error(`no story handler for ${method}`);
-      }
-    });
+  #requireSession(sessionId: string): SessionDocument {
+    const doc = this.#sessions.get(sessionId) ?? (this.session?.root.sessionId === sessionId ? this.session : null);
+    if (doc == null) throw new Error(`unknown session ${sessionId}`);
+    return doc;
   }
 
-  /** The connect flow the stories script. A session's port also points the session at what it connected. */
-  async #connect(opened: SessionDocument | null, method: string, params: unknown): Promise<unknown> {
-    const args = (params ?? {}) as Record<string, unknown>;
-    if (method === "connect/adopt") {
-      const driver = String(args.driver);
-      const script = this.#scripts[`${driver}:${String(args.name)}`] ?? this.#scripts[driver];
-      if (script == null) throw new Error(`no script for ${driver}`);
-      return this.#reply(opened, `p${this.#parks.size + 1}-${this.calls.length}`, { script, at: 0 });
-    }
-    const pending = String(args.pending);
-    const park = this.#parks.get(pending);
-    if (park == null) throw new Error(`unknown pending ${pending}`);
-    if (args.kind === "cancel") {
-      park.release?.();
-      this.#parks.delete(pending);
-      return { ok: false };
-    }
-    park.at += 1;
-    return this.#reply(opened, pending, park);
+  #applySessionSettings(
+    root: SessionRoot,
+    patch: {
+      readonly model?: string | null;
+      readonly connectionId?: string | null;
+      readonly reasoningEffort?: string | null;
+      readonly context?: string | null;
+      readonly mode?: string | null;
+    },
+  ): void {
+    const proposals: Array<
+      | { readonly form: "kv-set"; readonly key: string; readonly value: string }
+      | { readonly form: "kv-clear"; readonly key: string }
+    > = [];
+    const push = (key: string, val: string | null | undefined): void => {
+      if (val === undefined) return;
+      proposals.push(val === null ? { form: "kv-clear", key } : { form: "kv-set", key, value: val });
+    };
+    push("model", patch.model);
+    push("connection", patch.connectionId);
+    push("reasoningEffort", patch.reasoningEffort);
+    push("context", patch.context);
+    push("mode", patch.mode);
+    if (proposals.length > 0) root.applyKvs(proposals);
   }
 
-  async #reply(
-    opened: SessionDocument | null,
-    pending: string,
-    park: { script: readonly ConnectReply[]; at: number; release?: () => void },
-  ): Promise<unknown> {
-    let reply = park.script.at(park.at);
-    while (typeof reply === "object" && "after" in reply) {
+  async #startFlow(kind: "create" | "auth", script: readonly ConnectReply[]): Promise<FlowResult<unknown>> {
+    const flowId = `flow-${this.#flows.size + 1}-${this.calls.length}`;
+    const entry = { kind, sessionId: this.session?.root.sessionId ?? null, script, at: 0 };
+    return await this.#replyFlow(flowId, entry);
+  }
+
+  async #replyFlow(
+    flowId: string,
+    entry: {
+      readonly kind: "create" | "auth";
+      readonly sessionId: string | null;
+      readonly script: readonly ConnectReply[];
+      at: number;
+      release?: () => void;
+    },
+  ): Promise<FlowResult<unknown>> {
+    let reply = entry.script.at(entry.at);
+    while (typeof reply === "object" && reply != null && "after" in reply) {
       const wait: number = reply.after;
       await new Promise((resolve) => setTimeout(resolve, wait));
       reply = reply.next;
     }
     if (reply == null || (typeof reply === "object" && "refused" in reply)) {
-      this.#parks.delete(pending);
-      return { ok: false };
+      this.#flows.delete(flowId);
+      return { status: "cancelled" };
     }
-    if (typeof reply === "string") {
-      this.#parks.set(pending, park);
-      return { form: "ui", pending, body: reply };
+    if (typeof reply === "object" && "fail" in reply) {
+      this.#flows.delete(flowId);
+      throw new Error(reply.fail);
     }
-    if ("fail" in reply) throw new Error(reply.fail);
-    if ("hang" in reply) {
-      this.#parks.set(pending, park);
-      return new Promise((resolve) => {
-        park.release = () => resolve({ ok: false });
+    if (typeof reply === "object" && "hang" in reply) {
+      this.#flows.set(flowId, entry);
+      return await new Promise<FlowResult<unknown>>((resolve) => {
+        entry.release = () => resolve({ status: "cancelled" });
       });
     }
-    this.#parks.delete(pending);
-    const { done, wire } = reply;
-    runInAction(() => {
-      if (wire != null && this.kernel != null) {
-        addWire(this.kernel.root, wire);
-        stampWire(this.kernel, wire);
-      }
-      opened?.root.applyKvs([{ form: "kv-set", key: "connection", value: done }]);
-    });
-    return { id: done };
+    if (typeof reply === "object" && "done" in reply) {
+      this.#flows.delete(flowId);
+      const { done, wire } = reply;
+      runInAction(() => {
+        if (wire != null && this.kernel != null) {
+          addWire(this.kernel.root, wire);
+          stampWire(this.kernel, wire);
+        }
+        if (entry.sessionId != null) {
+          const opened = this.#sessions.get(entry.sessionId);
+          opened?.root.applyKvs([{ form: "kv-set", key: "connection", value: done }]);
+        }
+      });
+      return entry.kind === "auth"
+        ? { status: "done", result: { authenticated: true } }
+        : { status: "done", result: { connectionId: done } };
+    }
+    const step = ("rawStep" in reply ? reply.rawStep : reply) as FlowStep;
+    this.#flows.set(flowId, entry);
+    return { status: "needs_input", flowId, expiresAtMs: Date.now() + 300_000, step };
   }
 
   /** The type the frame asks for; the story dial serves its whole read surface. */
@@ -1021,6 +1612,21 @@ export class StoryDial {
 }
 
 function applyStoryConfig(root: KernelRoot, args: Record<string, unknown>): void {
+  const pushKv = (key: string, val: unknown): void => {
+    if (val === undefined) return;
+    if (val === null) root.applyKvs([{ form: "kv-clear", key }]);
+    else if (typeof val === "string") root.applyKvs([{ form: "kv-set", key, value: val }]);
+    else if (typeof val === "boolean") root.applyKvs([{ form: "kv-set", key, value: val ? "true" : "false" }]);
+  };
+  pushKv("model", args.defaultModel);
+  pushKv("connection", args.defaultConnectionId);
+  pushKv("reasoningEffort", args.defaultReasoningEffort);
+  pushKv("context", args.defaultContext);
+  pushKv("judgeConnection", args.judgeConnectionId);
+  pushKv("judgeModel", args.judgeModel);
+  pushKv("web-search-connection", args.webSearchConnectionId);
+  pushKv("web-extract-connection", args.webExtractConnectionId);
+  pushKv("web.keyless_fallback", args.webKeylessFallback);
   if (typeof args.compact === "string") root.compactStrategy = args.compact;
   if (typeof args.compactKeepTurns === "number") root.compactKeepTurns = args.compactKeepTurns;
   if (typeof args.contextGlowRemaining === "string") root.contextGlowRemaining = args.contextGlowRemaining;

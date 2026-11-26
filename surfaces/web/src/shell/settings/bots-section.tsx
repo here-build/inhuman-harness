@@ -19,24 +19,25 @@ import {
 } from "../bot-mcp.js";
 import {
   asText,
-  ask,
   botsOf,
   Check,
   connectionsOf,
   Empty,
   Group,
-  kernelRequest,
+  isDaemonReady,
   Notice,
   openProject,
+  runControl,
   shownName,
   splitList,
   type BotFace,
 } from "./shared.js";
+import { resolveProjectId } from "../project-skills.js";
 
 /** Home and project custom bots editor and list view. */
 export const Bots = observer(function BotsView() {
   const dial = useDial();
-  const request = kernelRequest(dial);
+  const ready = isDaemonReady(dial);
   const project = openProject(dial);
   const [notice, setNotice] = useState("");
   const [saved, setSaved] = useState(false);
@@ -57,17 +58,28 @@ export const Bots = observer(function BotsView() {
   const save = (draft: BotDraft) => {
     setSaved(false);
     setNotice("");
-    void ask(request, "bot/write", {
-      scope: draft.scope,
-      ...(draft.scope === "project" && project != null ? { project } : {}),
-      name: draft.name.trim(),
+    const name = draft.name.trim();
+    const spec = {
+      name,
       description: draft.description,
       instructions: draft.instructions,
       recipeScope: draft.recipeScope,
       tools: splitList(draft.tools),
       skills: splitList(draft.skills),
       keepAlive: draft.keepAlive,
-      mcp: mcpPayload(draft.mcp),
+      mcp: mcpPayload(draft.mcp).map((grant) => ({
+        server: grant.server,
+        ...(grant.tools === undefined ? {} : { tools: [...grant.tools] }),
+        ...(grant.account === undefined ? {} : { account: grant.account }),
+        ...(grant.session === undefined ? {} : { session: grant.session }),
+      })),
+    };
+    void runControl(ready, () => {
+      if (draft.scope === "project" && project != null) {
+        const projectId = resolveProjectId(dial, project) ?? project;
+        return dial.control.projects.bots.upsert({ projectId, ...spec });
+      }
+      return dial.control.bots.upsert(spec);
     }).then((error) => {
       setNotice(error);
       setSaved(error === "");
@@ -83,7 +95,7 @@ export const Bots = observer(function BotsView() {
         onEdit={(name, bot) => edit(draftFrom(name, bot, "home"))}
         onRemove={(name) => {
           setSaved(false);
-          void ask(request, "bot/remove", { scope: "home", name }).then(setNotice);
+          void runControl(ready, () => dial.control.bots.delete({ name })).then(setNotice);
         }}
       />
       <BotGroup
@@ -93,13 +105,14 @@ export const Bots = observer(function BotsView() {
         onRemove={(name) => {
           if (project == null) return;
           setSaved(false);
-          void ask(request, "bot/remove", { scope: "project", project, name }).then(setNotice);
+          const projectId = resolveProjectId(dial, project) ?? project;
+          void runControl(ready, () => dial.control.projects.bots.delete({ projectId, name })).then(setNotice);
         }}
       />
       {editing == null ? (
         <Button
           variant="secondary"
-          disabled={request == null}
+          disabled={!ready}
           onClick={() =>
             edit({
               scope: project == null ? "home" : "project",

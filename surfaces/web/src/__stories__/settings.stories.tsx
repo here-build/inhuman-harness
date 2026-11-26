@@ -47,7 +47,7 @@ function stage(): Staged {
     enabled: true,
   });
   const goal = new InstalledPlugin({
-    pluginName: "inhuman-plugin-goal",
+    pluginName: "goal",
     description: "Single-session goal. The foreground hook continues it. /goal is a command file.",
     sourceNpm: "@inhuman.tools/plugin-goal",
     sourceVersion: "0.2.0",
@@ -55,7 +55,7 @@ function stage(): Staged {
   });
   Object.assign(goal, { foreground: false });
   goal.problem = "Could not load ./plugin.scm";
-  made.root.plugins["inhuman-plugin-goal"] = goal;
+  made.root.plugins.goal = goal;
   made.root.plugins["offload-tingle"] = new InstalledPlugin({
     pluginName: "offload-tingle",
     description: "Cited project memory. Writer commits; scout searches. SQLite is an optional adapter.",
@@ -85,7 +85,7 @@ function stage(): Staged {
 async function open(canvasElement: HTMLElement, section: string) {
   const canvas = within(canvasElement);
   await userEvent.click(canvas.getByRole("button", { name: "Settings" }));
-  const dialog = within(canvas.getByRole("dialog"));
+  const dialog = within(await canvas.findByRole("dialog"));
   if (section !== "Connections") await userEvent.click(dialog.getByRole("button", { name: section }));
   await expect(canvas.getByRole("dialog", { name: section })).toBeVisible();
   return within(canvas.getByRole("dialog", { name: section }));
@@ -132,8 +132,8 @@ export const Web: Story = {
     await expect(dialog.getByText("Extract provider")).toBeVisible();
     await expect(dialog.getByText("Keyless ring")).toBeVisible();
     await expect(dialog.getAllByText("Web search").length).toBeGreaterThan(0);
-    // No open session in this world: routing reads stay visible, writes wait for a port.
-    await expect(dialog.getByText("Open a session to change routing and fallback.")).toBeVisible();
+    await expect(dialog.queryByText("Open a session to change routing and fallback.")).toBeNull();
+    await expect(dialog.getByRole("checkbox", { name: "Use as fallback" })).toBeEnabled();
   },
 };
 
@@ -151,14 +151,11 @@ export const Mcp: Story = {
     await expect(await dialog.findByRole("button", { name: "Add another Sentry" })).toBeVisible();
     await expect(dialog.getByText("Sentry · Signed in")).toBeVisible();
     await userEvent.clear(search);
-    await expect(dialog.queryByRole("button", { name: "Add another Sentry" })).toBeNull();
-    const sentry = dialog.getByRole("switch", { name: "Sentry, Signed in" });
-    sentry.focus();
-    await userEvent.keyboard("{ArrowRight}");
+    await waitFor(() => expect(dialog.queryByRole("button", { name: "Add another Sentry" })).toBeNull());
     await expect(dialog.getByRole("button", { name: "Log out of Sentry" })).toBeVisible();
-    await userEvent.keyboard("{ArrowLeft}");
-    await expect(dialog.queryByRole("button", { name: "Log out of Sentry" })).toBeNull();
     await userEvent.click(dialog.getByRole("button", { name: "Delete Sentry" }));
+    await expect(dialog.getByRole("button", { name: "Confirm deleting Sentry" })).toBeVisible();
+    await userEvent.click(dialog.getByRole("button", { name: "Confirm deleting Sentry" }));
     await expect(dialog.queryByText("Sentry")).toBeNull();
     await expect(dialog.getByText("No MCP server is connected.")).toBeVisible();
     await userEvent.type(search, "sentry");
@@ -179,17 +176,18 @@ export const Plugins: Story = {
     const dialog = await open(canvasElement, "Plugins");
     await expect(dialog.getByText("tasks")).toBeVisible();
     await expect(dialog.getByText("fusion")).toBeVisible();
-    await expect(dialog.getByText("inhuman-plugin-goal")).toBeVisible();
+    await expect(dialog.getByText("goal", { exact: true })).toBeVisible();
     await expect(dialog.getByText("offload-tingle")).toBeVisible();
     await expect(dialog.getByText("Could not load ./plugin.scm")).toBeVisible();
     await userEvent.click(dialog.getByRole("button", { name: "Remove fusion" }));
+    await userEvent.click(dialog.getByRole("button", { name: "Confirm removing fusion" }));
     await expect(dialog.getByRole("button", { name: "Install fusion" })).toBeVisible();
     await userEvent.click(dialog.getByRole("button", { name: "Install fusion" }));
     await expect(dialog.getByRole("button", { name: "Remove fusion" })).toBeVisible();
   },
 };
 
-/** Project and home skills. The list is what `skill/list` returns. */
+/** Project and home skills. The list is derived reactively from Electric `scm_resources`. */
 export const Skills: Story = {
   args: { stage },
   play: async ({ canvasElement }) => {
@@ -203,6 +201,7 @@ export const Skills: Story = {
 export const Bots: Story = {
   args: { stage: botsStage },
   play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
     const dialog = await open(canvasElement, "Bots");
     await expect(dialog.getByText("scribe")).toBeVisible();
     await expect(dialog.getByText("keeper")).toBeVisible();
@@ -210,14 +209,14 @@ export const Bots: Story = {
     await userEvent.click(dialog.getByRole("button", { name: "Add server" }));
     await expect(dialog.getByText("MCP servers pinned to this project")).toBeVisible();
     await userEvent.click(dialog.getByLabelText("Server", { selector: "button" }));
-    await expect(dialog.getByRole("option", { name: "notes" })).toBeVisible();
-    await expect(dialog.queryByRole("option", { name: "Sentry" })).toBeNull();
+    await expect(canvas.getByRole("option", { name: "notes" })).toBeVisible();
+    await expect(canvas.queryByRole("option", { name: "Sentry" })).toBeNull();
     await userEvent.keyboard("{Escape}");
     await userEvent.click(dialog.getByLabelText("Scope", { selector: "button" }));
-    await userEvent.click(dialog.getByRole("option", { name: "Global" }));
+    await userEvent.click(canvas.getByRole("option", { name: "Global" }));
     await expect(dialog.getByText("Global MCP servers")).toBeVisible();
     await userEvent.click(dialog.getByLabelText("Server", { selector: "button" }));
-    await userEvent.click(dialog.getByRole("option", { name: "Sentry" }));
+    await userEvent.click(canvas.getByRole("option", { name: "Sentry" }));
     await userEvent.type(dialog.getByLabelText("Server tools"), "list_issues");
     await userEvent.type(dialog.getByLabelText("Account"), "desk");
     await userEvent.click(dialog.getByRole("button", { name: "Save bot" }));

@@ -17,6 +17,10 @@
     "src/**/*.ts",
     "src/**/*.tsx",
     ".storybook/*.ts",
-    ".storybook/*.tsx"
+    ".storybook/*.tsx",
+    "../../packages/harness-ui/stories/**/*.ts",
+    "../../packages/harness-ui/stories/**/*.tsx",
+    "../../packages/harness-transcript/stories/**/*.ts",
+    "../../packages/harness-transcript/stories/**/*.tsx"
   ]
 }

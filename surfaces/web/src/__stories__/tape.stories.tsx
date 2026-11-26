@@ -65,7 +65,7 @@ export const Narrow: Story = {
   globals: { viewport: { value: "mobile2", isRotated: false } },
 };
 
-/** Spawned agents beside the tape: one status each, from spawn until the round that took the result in. Two are still out; one asks. */
+/** Spawned agents under the call that sent them: one status each, held to the top while the round scrolls. Two are still out; one asks. */
 export const Agents: Story = {
   args: { stage: sessionStage(agents, { workers: agentWorkers, peeks: agentWorkerTapes }) },
 };
@@ -80,7 +80,7 @@ export const AgentPeek: Story = {
   },
 };
 
-/** On a phone a round's agents follow it inline. */
+/** On a phone the same list reads in the single column. */
 export const AgentsNarrow: Story = {
   args: { stage: sessionStage(agents, { workers: agentWorkers, peeks: agentWorkerTapes }) },
   globals: { viewport: { value: "mobile2", isRotated: false } },

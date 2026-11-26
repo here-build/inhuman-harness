@@ -5,10 +5,13 @@
  * Omnibox winner lives in omnibox-seat.ts, CHANGE ONLY.
  */
 import type { ConnectionSpec, DriverSpec } from "@inhuman.tools/expectations";
-import { isUiForm, type UiForm } from "@inhuman.tools/harness-contract";
+import { DisposableClass } from "@inhuman.tools/harness-commons";
+import { projectScopeId } from "@inhuman.tools/harness-contract";
 import { fail, step, trace } from "@inhuman.tools/harness-diagnostics";
 import {
   type BlobPeek,
+  CLASS_IDS,
+  type ClassId,
   type KernelRoot,
   type PermissionMode,
   CallJob,
@@ -21,6 +24,7 @@ import {
   mcpReadFloorDenies,
   type McpPersistScope,
   parseCompactTrigger,
+  parseGrantRows,
   parseSuperKey,
   PERMISSION_MODES,
   MCPToolJob,
@@ -30,6 +34,7 @@ import {
   previousPin,
   futurePins,
   pastPins,
+  reasoningEffortOf,
   resolvedTip,
   reactChunks,
   tapeCompletion,
@@ -43,11 +48,13 @@ import {
   skillMatchesVerb,
   type SessionUnit,
   ToolCallJob,
+  type UserVisualIdentity,
 } from "@inhuman.tools/harness-model";
 import { createBlobCache } from "@inhuman.tools/harness-peer";
 import {
   type AgentDrawerRow,
   type Client,
+  type PlaneClient,
   flattenAgentDrawer,
   hostAskEscalateSessionId,
   mentionedAgentCall,
@@ -68,8 +75,9 @@ import {
   mcpConfirmViewport,
 } from "@inhuman.tools/harness-sdk/text";
 import { CLASSES } from "@inhuman.tools/policy/floor";
+import type { FlowAnswer, FlowResult, FlowStep } from "@inhuman.tools/rpc-core";
+import { localContract } from "@inhuman.tools/rpc-local";
 import { action, comparer, computed, type IReactionDisposer, observable, reaction, runInAction, when } from "mobx";
-import invariant from "tiny-invariant";
 
 import {
   ackAnnotation,
@@ -109,6 +117,7 @@ import {
   type SubmitCommand,
   type SubmitPart,
 } from "./input-primitives.js";
+import { grantsForSession, openTuiLanes, skillsFromScmRows, type TuiLanes } from "./lanes.js";
 import {
   omniboxSeat,
   omniboxStackPanel,
@@ -129,19 +138,22 @@ import {
 } from "./paint-controller.js";
 import type { RootPaintInstance } from "./paint-dom.js";
 import type { PaintDownMessage } from "./paint-transport.js";
-import {
-  parseProbe,
-  permissionsSurface,
-  permissionsView,
-  type ExplainOutcome,
-  type PermissionsInput,
-} from "./permissions-view.js";
+import { parseProbe, permissionsSurface, permissionsView, type PermissionsInput } from "./permissions-view.js";
 import { fileReadWiden, type FileReadWiden } from "./read-widen.js";
 import { rewindNeighborSlots } from "./rewind-chrome.js";
 import { cwdParts } from "./statusline-path.js";
 import { waitPhrase } from "./wait-phrase.js";
 import { askPinFace, askPinWorthPainting } from "./work-cells.js";
-import { evalUiSurface, type UiEvalConfig, UiNode } from "../interpreter/uiCapability.js";
+import {
+  evalUiSurface,
+  SURFACE_RESOLVE_OP,
+  surfaceConfirm,
+  surfaceInput,
+  surfaceNotice,
+  surfaceOpenUrl,
+  type UiEvalConfig,
+  UiNode,
+} from "../interpreter/uiCapability.js";
 
 /** Mash after cancel must not peel into history. Tea-local; the turn must also be idle. */
 const REWIND_GRACE_MS = 1000;
@@ -173,7 +185,7 @@ export function bootComposerDraft(
   return "/connect";
 }
 
-export class Tea implements Disposable {
+export class Tea extends DisposableClass {
   @observable accessor draft: DraftState = { draft: "", cursor: 0, mark: null };
   /** Last honest submit. Parts and command stay apart; the string draft is typing only. */
   @observable accessor submission: { parts: readonly SubmitPart[]; command: SubmitCommand | null } | null = null;
@@ -183,10 +195,10 @@ export class Tea implements Disposable {
   @observable accessor cols = 80;
   @observable accessor rows = 24;
   @observable accessor #busy = false;
-  @observable accessor #callback: { pending: string; surface: UiNode } | undefined = undefined;
+  @observable accessor #callback: { surface: UiNode } | undefined = undefined;
   @observable accessor #focus: UiNode | undefined = undefined;
   @observable accessor #oauthWaiting = false;
-  /** Overlay action fired; ui/resolve (or the next park) has not landed yet. */
+  /** Overlay action fired; `surface/resolve` (or the next flow step) has not landed yet. */
   @observable accessor #processing = false;
   @observable accessor #coverDraft: DraftState = { draft: "", cursor: 0, mark: null };
   @observable.ref accessor #coverThrottle: {
@@ -206,16 +218,19 @@ export class Tea implements Disposable {
   @observable accessor #agentsPreview: string | null = null;
   @observable.ref accessor #peekDoc: SessionDocument | null = null;
   @observable.ref accessor #askDoc: SessionDocument | null = null;
-  /** Turns this client asked the daemon to cancel; only `turn/cancel` writes `cancelRequested`. */
+  /** Turns this client asked the daemon to cancel; only `turns.cancel` writes `cancelRequested`. */
   readonly #cancelAsked = observable.set<SessionTurn>([], { deep: false });
   #askedPolicy: (typeof PERMISSION_MODES)[number] | null = null;
-  /** Local tape selection. Null follows `head`. Enter commits via `turn/rewind`. */
+  /** Local tape selection. Null follows `head`. Enter commits via `turns.rewind`. */
   @observable.ref accessor #viewPin: SessionTurn | null = null;
   /** Double-Esc on empty. Arrows move the view; Esc / Enter leave. */
   @observable accessor #historyNav = false;
   @observable.ref accessor #restoredDraft: { turnId: string; prompt: string } | null = null;
+  #restoredVisuals: { readonly mime: string; readonly bytesBase64: string; readonly sourcePath?: string }[] = [];
   #rewindPending = false;
   #askBindGen = 0;
+  readonly #local: PlaneClient<typeof localContract>;
+  readonly #lanes: TuiLanes;
   readonly #paint: PaintController;
   /** Blob text the document names, fetched on demand. Peeks are MobX reads: a landing repaints what peeked. */
   readonly #blobs: BlobPeek;
@@ -227,8 +242,8 @@ export class Tea implements Disposable {
   #resolveWaiter: ((value: Record<string, unknown>) => void) | undefined;
   #savedDraft: DraftState | undefined;
   #agentsParked: DraftState | undefined;
-  /** The pending whose `opened` answer is in flight; Esc sends it a cancel. */
-  #waitingPending: string | undefined;
+  /** Active `flowId` whose `opened` answer is in flight; Esc calls `flow.cancel`. */
+  #waitingFlowId: string | undefined;
   #coverTimer: ReturnType<typeof setTimeout> | undefined;
   #rewindGraceUntil = 0;
   readonly #open: (url: string) => void;
@@ -247,6 +262,7 @@ export class Tea implements Disposable {
     readonly post: (batch: readonly PaintDownMessage[]) => void,
     options: { cols?: number; rows?: number; draft?: string } & TeaDeps = {},
   ) {
+    super();
     this.cols = options.cols ?? 80;
     this.rows = options.rows ?? 24;
     this.#open = options.open ?? openExternalUrl;
@@ -258,10 +274,19 @@ export class Tea implements Disposable {
     if (options.draft != null && options.draft !== "") {
       this.draft = { draft: options.draft, cursor: options.draft.length, mark: null };
     }
+    this.#local = this.client.createPlaneClient(localContract);
+    this.#lanes = openTuiLanes(this.client);
     // A landing is a write keyed by hash, so only what peeked that blob re-runs: the same path a document change takes.
     const landed = observable.map<string, number>([], { deep: false });
     const blobCache = createBlobCache(
-      (method, params) => this.client.request(method, params),
+      {
+        sessionId: () => this.client.sessionId,
+        loadBlob: async (sessionId, sha256) => {
+          const res = await this.client.fetchAsset(sessionId, "blobs", sha256);
+          if (!res.ok) return null;
+          return new Uint8Array(await res.arrayBuffer());
+        },
+      },
       (sha256) => runInAction(() => landed.set(sha256, (landed.get(sha256) ?? 0) + 1)),
     );
     this.#blobs = {
@@ -552,10 +577,12 @@ export class Tea implements Disposable {
     }
     try {
       await this.client.watchAsk(id);
-    } catch {
-      // TODO: swallowed — glance says awaiting, so no cover mounts until the
-      // ask interns. Same shape as watchPeek. Surface or log, do not silently
-      // retry (the ask still lives on the host queue).
+    } catch (error) {
+      if (gen !== this.#askBindGen) return;
+      fail("watchAsk", error);
+      if (this.#callback === undefined) {
+        void this.#showNotice(`ask stream failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
       return;
     }
     if (gen !== this.#askBindGen) return;
@@ -1140,6 +1167,24 @@ export class Tea implements Disposable {
           : "Mode, grants, acknowledgements; explain a call",
       aliases: permissions?.aliases,
     });
+    const cmdSkills = this.client.kernelRoot.commands.skills;
+    byVerb.set("skills", {
+      name: "skills",
+      description:
+        cmdSkills?.description !== undefined && cmdSkills.description !== ""
+          ? cmdSkills.description
+          : "List, write, or remove home/project skills",
+      aliases: cmdSkills?.aliases,
+    });
+    const cmdBots = this.client.kernelRoot.commands.bots;
+    byVerb.set("bots", {
+      name: "bots",
+      description:
+        cmdBots?.description !== undefined && cmdBots.description !== ""
+          ? cmdBots.description
+          : "List, write, or remove home/project bots",
+      aliases: cmdBots?.aliases,
+    });
     const skillEscape = new Set<string>();
     for (const skill of this.client.sessionRoot.skills) {
       const verb = skill.invoke === "" ? skill.name : skill.invoke;
@@ -1306,6 +1351,11 @@ export class Tea implements Disposable {
     return this.#quotaWindows ?? [];
   }
 
+  /** Live Electric lane subscriptions held by this Tea instance. */
+  get lanes(): TuiLanes {
+    return this.#lanes;
+  }
+
   /** Parked confirm / oauth surface. Null when the composer owns the draft. */
   get callbackSurface(): UiNode | null {
     return this.#callback?.surface ?? null;
@@ -1344,17 +1394,20 @@ export class Tea implements Disposable {
     return {
       kernel: this.client.kernelRoot,
       session: this.client.sessionRoot,
-      rpc: (method: string, params?: unknown) => this.#commandRpc(method, params),
+      ...(this.#lanes.connections.synced ? { connectionRows: this.#lanes.connections.list } : {}),
+      invokePlugin: (plugin: string, pluginAction: string, input?: Record<string, unknown>) =>
+        this.#commandPluginRead(plugin, pluginAction, input),
       ...extra,
     };
   }
 
-  #commandRpc(method: string, params?: unknown): unknown {
-    const key = `${method}:${JSON.stringify(params ?? null)}`;
+  #commandPluginRead(plugin: string, pluginAction: string, input: Record<string, unknown> = {}): unknown {
+    const key = `${plugin}:${pluginAction}:${JSON.stringify(input)}`;
     const cached = this.#pluginReplies.get(key);
     if (!this.#pluginFetches.has(key)) {
       this.#pluginFetches.add(key);
-      void Promise.resolve(this.client.request(method, params))
+      void this.client.runtime.plugins
+        .invoke({ sessionId: this.client.sessionId, plugin, action: pluginAction, input })
         .then((reply) => {
           runInAction(() => {
             this.#pluginReplies.set(key, reply);
@@ -1542,22 +1595,29 @@ export class Tea implements Disposable {
     const honest = this.submission;
     const joined = honest !== null && honest.parts.length > 0 ? promptFromParts(honest.parts) : null;
     const prompt = joined === null ? typed : joined.text;
-    const visuals = joined?.visuals ?? [];
+    const visuals = [...this.#restoredVisuals, ...(joined?.visuals ?? [])];
     if (prompt.trim() === "" && visuals.length === 0) return false;
-    const params: Record<string, unknown> = { prompt };
-    if (kind !== undefined) params.kind = kind;
-    if (visuals.length > 0) params.visuals = visuals;
     trace("harness:turn", `submit chars=${prompt.trim().length}`);
-    this.#fire([new UiNode("turn", "", [], "ok", "", undefined, [], [], [], "turn", params)], true);
+    if (kind === "queue") {
+      this.#fire(
+        [new UiNode("queue.enqueue", "", [], "ok", "", undefined, [], [], [], "queue.enqueue", { prompt })],
+        true,
+      );
+    } else {
+      const params: Record<string, unknown> = { prompt };
+      if (visuals.length > 0) params.visuals = visuals;
+      this.#fire([new UiNode("turns.start", "", [], "ok", "", undefined, [], [], [], "turns.start", params)], true);
+    }
     this.submission = null;
+    this.#restoredVisuals = [];
     return true;
   }
 
   #fire(leaves: readonly UiNode[] | undefined, dismiss = false): void {
     if (leaves === undefined || leaves.length === 0) return;
     if (this.#resolveWaiter !== undefined) {
-      const leaf = leaves.find((item) => item.op === "ui/resolve") ?? leaves[0];
-      if (leaf?.op === "ui/resolve") {
+      const leaf = leaves.find((item) => item.op === SURFACE_RESOLVE_OP) ?? leaves[0];
+      if (leaf?.op === SURFACE_RESOLVE_OP) {
         this.#completeCallback(fillParams(jsonParams(leaf.params), this.#remainder));
       }
       return;
@@ -1566,8 +1626,9 @@ export class Tea implements Disposable {
     void this.#run(leaves, dismiss);
   }
 
-  /** One named RPC at a time. A `{ form: "ui" }` result parks in the omnibox. */
+  /** Run typed oRPC v2 leaves sequentially; interactive FlowResults and prompts park in the omnibox. */
   async #run(leaves: readonly UiNode[], dismiss = false): Promise<void> {
+    const initialRemainder = this.#callback === undefined ? this.#remainder : "";
     const saved = dismiss ? { draft: this.draft.draft, cursor: this.draft.cursor, mark: this.draft.mark } : null;
     runInAction(() => {
       if (dismiss) {
@@ -1582,41 +1643,9 @@ export class Tea implements Disposable {
     try {
       for (const leaf of leaves) {
         if (leaf.op == null) continue;
-        const params = fillParams(jsonParams(leaf.params), this.#remainder);
-        let log = `tea ${leaf.op}`;
-        if (leaf.op === "kv/set" || leaf.op === "kv/clear") {
-          const key = typeof params.key === "string" ? params.key : "";
-          if (key !== "") {
-            const scope = params.scope === "kernel" || params.scope === "project" ? params.scope : "session";
-            if (leaf.op === "kv/clear") {
-              log += ` ${scope} ${key}`;
-            } else {
-              const value = typeof params.value === "string" ? params.value : "";
-              log += ` ${scope} ${key}=${value}`;
-            }
-          }
-        }
-        step(log);
-        let result: unknown = await this.client.request(leaf.op, params);
-        while (isUiForm(result)) {
-          result = await this.#awaitCallback(result);
-        }
-        const refused = refusalOf(result);
-        if (refused !== undefined) throw new Error(refused);
-        if (leaf.op === "connect/adopt") {
-          const value = typeof result === "object" && result !== null ? (result as { id?: unknown }).id : undefined;
-          const id = typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
-          if (id !== undefined) {
-            const connection = { key: "connection", value: id };
-            step(`tea kv/set session connection=${id}`);
-            await this.client.request("kv/set", connection);
-            runInAction(() => {
-              this.#savedDraft = undefined;
-              this.draft = { draft: "/model", cursor: 6, mark: null };
-              this.#resetSelection();
-            });
-          }
-        }
+        const params = fillParams(jsonParams(leaf.params), initialRemainder);
+        step(`tea ${leaf.op}`);
+        await this.#dispatchAction(leaf.op, params);
       }
       const kvs = this.client.sessionRoot.kvs;
       step(`tea replica model=${kvs.model ?? ""} connection=${kvs.connection ?? ""}`);
@@ -1638,29 +1667,239 @@ export class Tea implements Disposable {
     }
   }
 
-  async #showNotice(message: string): Promise<void> {
-    const surface = new UiNode(
-      message,
-      "",
-      [],
-      "ok",
-      "",
-      undefined,
-      [new UiNode("Dismiss", "", [], "ok", "", undefined, [], [], [], "ui/resolve", { pending: "", kind: "dismiss" })],
-      [new UiNode("Dismiss", "", [], "ok", "", "escape", [], [], [], "ui/resolve", { pending: "", kind: "dismiss" })],
-      [],
-      null,
-      {},
-    );
-    await this.#parkSurface(surface);
+  #projectId(): string {
+    const fromRoot = nonempty(this.client.projectRoot.projectId);
+    if (fromRoot !== "") return fromRoot;
+    const path = nonempty(this.client.sessionRoot.path);
+    if (path === "") return "";
+    const fromLane = this.#lanes.projects.list.find((row) => row.workspacePath === path)?.projectId;
+    return fromLane !== undefined && fromLane !== "" ? fromLane : projectScopeId(path);
   }
 
-  /** Park a surface in the omnibox until one of its `ui/resolve` leaves fires; the draft comes back after. */
+  #projectKeys(): ReadonlySet<string> {
+    return new Set([nonempty(this.client.sessionRoot.path), this.#projectId()].filter((item) => item !== ""));
+  }
+
+  async #dispatchAction(op: string, params: Record<string, unknown>): Promise<void> {
+    switch (op) {
+      case "turns.start": {
+        const prompt = stringParam(params.prompt);
+        const visuals = Array.isArray(params.visuals)
+          ? (params.visuals as { mime: string; bytesBase64: string; sourcePath?: string }[])
+          : undefined;
+        await this.client.startTurn(prompt, visuals && visuals.length > 0 ? { visuals } : undefined);
+        return;
+      }
+      case "turns.steer": {
+        const turnId = stringParam(params.turnId);
+        const prompt = stringParam(params.prompt);
+        if (turnId !== "") await this.client.steerTurn(turnId, prompt);
+        return;
+      }
+      case "turns.continue": {
+        const turnId = stringParam(params.turnId);
+        if (turnId !== "") await this.client.continueTurn(turnId);
+        return;
+      }
+      case "turns.retry": {
+        const turnId = stringParam(params.turnId);
+        if (turnId !== "") await this.client.retryTurn(turnId);
+        return;
+      }
+      case "turns.cancel": {
+        const turnId = stringParam(params.turnId);
+        if (turnId !== "") await this.client.cancelTurn(turnId);
+        return;
+      }
+      case "queue.enqueue": {
+        const prompt = stringParam(params.prompt);
+        await this.client.enqueuePrompt(prompt);
+        return;
+      }
+      case "queue.steer": {
+        const itemId = stringParam(params.itemId);
+        const targetTurnId = stringParam(params.targetTurnId);
+        if (itemId !== "" && targetTurnId !== "") await this.client.steerQueued(itemId, targetTurnId);
+        return;
+      }
+      case "queue.remove": {
+        const itemId = stringParam(params.itemId);
+        if (itemId !== "") await this.client.removeQueued(itemId);
+        return;
+      }
+      case "sessions.compact": {
+        const focus = stringParam(params.focus);
+        const upToTurnId = nonempty(stringParam(params.upToTurnId));
+        const res = await this.client.runtime.sessions.compact({
+          sessionId: this.client.sessionId,
+          ...(focus === "" ? {} : { focus }),
+          ...(upToTurnId === "" ? {} : { upToTurnId }),
+        });
+        if (!res.accepted && res.reason !== undefined) throw new Error(res.reason);
+        return;
+      }
+      case "sessions.rename": {
+        const title = stringParam(params.title);
+        await this.client.runtime.sessions.rename({
+          sessionId: this.client.sessionId,
+          title,
+        });
+        return;
+      }
+      case "sessions.patchSettings": {
+        const patch = buildSessionSettingsPatch(params);
+        await this.client.patchSettings(patch);
+        return;
+      }
+      case "kernel.patchConfig": {
+        await this.client.control.kernel.patchConfig(buildKernelConfigPatch(params));
+        return;
+      }
+      case "projects.patch": {
+        const projectId = this.#projectId();
+        if (projectId === "") throw new Error("project scope unavailable without a project path");
+        await this.client.control.projects.patch({
+          projectId,
+          ...buildProjectSettingsPatch(params),
+        });
+        return;
+      }
+      case "connections.create": {
+        const source = parseConnectionCreateSource(params);
+        const name = nonempty(stringParam(params.name));
+        const settings = isRecord(params.settings) ? params.settings : undefined;
+        const secrets = isStringRecord(params.secrets) ? params.secrets : undefined;
+        const initial = await this.client.control.connections.create({
+          source,
+          ...(name === "" ? {} : { name }),
+          ...(settings === undefined ? {} : { settings }),
+          ...(secrets === undefined ? {} : { secrets }),
+        });
+        const done = await this.#driveFlow(initial);
+        if (done !== null && done.connectionId !== "" && source.kind === "driver") {
+          step(`tea sessions.patchSettings connectionId=${done.connectionId}`);
+          await this.client.patchSettings({ connectionId: done.connectionId });
+          runInAction(() => {
+            this.#savedDraft = undefined;
+            this.draft = { draft: "/model", cursor: 6, mark: null };
+            this.#resetSelection();
+          });
+        }
+        return;
+      }
+      case "connections.delete": {
+        const connectionId = nonempty(stringParam(params.connectionId ?? params.id));
+        if (connectionId === "") return;
+        const confirmed = await this.#confirmOverlay({
+          title: `Remove connection ${connectionId}?`,
+        });
+        if (!confirmed) return;
+        await this.client.control.connections.delete({ connectionId });
+        return;
+      }
+      case "connections.startAuth": {
+        const connectionId = nonempty(stringParam(params.connectionId ?? params.id));
+        if (connectionId === "") return;
+        const initial = await this.client.control.connections.startAuth({ connectionId });
+        await this.#driveFlow(initial);
+        return;
+      }
+      case "connections.logout": {
+        const connectionId = nonempty(stringParam(params.connectionId ?? params.id));
+        if (connectionId === "") return;
+        await this.client.control.connections.logout({ connectionId });
+        return;
+      }
+      case "plugins.patch": {
+        const plugin = nonempty(stringParam(params.plugin ?? params.name));
+        if (plugin === "") return;
+        const enabled = typeof params.enabled === "boolean" ? params.enabled : undefined;
+        const foreground = typeof params.foreground === "boolean" ? params.foreground : undefined;
+        await this.client.control.plugins.patch({
+          plugin,
+          ...(enabled === undefined ? {} : { enabled }),
+          ...(foreground === undefined ? {} : { foreground }),
+        });
+        return;
+      }
+      case "plugins.install": {
+        let spec = nonempty(stringParam(params.spec));
+        if (spec === "") {
+          const entered = await this.#promptInputOverlay({
+            name: "Install plugin",
+            description: "Package name, local path, or file: URL",
+          });
+          if (entered === null || entered.trim() === "") return;
+          spec = entered.trim();
+        }
+        await this.#local.plugins.install({ spec });
+        return;
+      }
+      case "plugins.remove": {
+        const plugin = nonempty(stringParam(params.plugin ?? params.name));
+        if (plugin === "") return;
+        const confirmed = await this.#confirmOverlay({
+          title: `Remove plugin ${plugin}?`,
+        });
+        if (!confirmed) return;
+        await this.#local.plugins.remove({ plugin });
+        return;
+      }
+      case "plugins.invoke": {
+        const plugin = nonempty(stringParam(params.plugin));
+        const pluginAction = nonempty(stringParam(params.action ?? params.method));
+        if (plugin === "" || pluginAction === "") return;
+        const input = buildPluginInvokeInput(params);
+        const res = await this.client.runtime.plugins.invoke({
+          sessionId: this.client.sessionId,
+          plugin,
+          action: pluginAction,
+          input,
+        });
+        if (!res.ok) throw new Error(res.error);
+        return;
+      }
+      case "remote.startLogin": {
+        const machineName = nonempty(stringParam(params.machineName));
+        const initial = await this.#local.remote.startLogin(machineName === "" ? {} : { machineName });
+        await this.#driveFlow(initial);
+        return;
+      }
+      case "remote.logout": {
+        await this.#local.remote.logout({});
+        return;
+      }
+      default:
+        throw new Error(`unsupported TUI action: ${op}`);
+    }
+  }
+
+  async #confirmOverlay(input: { readonly title: string; readonly description?: string }): Promise<boolean> {
+    const answer = await this.#parkSurface(surfaceConfirm(input));
+    return answer.kind === "accept";
+  }
+
+  async #promptInputOverlay(input: {
+    readonly name: string;
+    readonly description?: string;
+    readonly secret?: boolean;
+  }): Promise<string | null> {
+    const answer = await this.#parkSurface(surfaceInput(input));
+    if (answer.kind !== "text") return null;
+    return typeof answer.input === "string" ? answer.input : "";
+  }
+
+  async #showNotice(message: string): Promise<void> {
+    await this.#parkSurface(surfaceNotice({ message }));
+  }
+
+  /** Park a surface in the omnibox until one of its `surface/resolve` leaves fires; the draft comes back after. */
   async #parkSurface(surface: UiNode): Promise<Record<string, unknown>> {
     const saved = { ...this.draft };
     this.#savedDraft = saved;
     runInAction(() => {
-      this.#callback = { pending: "", surface };
+      this.#callback = { surface };
+      this.#processing = false;
       this.#focus = undefined;
       this.draft = { draft: "", cursor: 0, mark: null };
       this.#resetSelection();
@@ -1681,56 +1920,17 @@ export class Tea implements Disposable {
     }
   }
 
-  /** `/permissions [probe]`: the view, then Enter on a stored row revokes it and the view reloads. */
-  async #showPermissions(probe: string): Promise<void> {
-    const root = this.client.sessionRoot;
-    let explain: PermissionsInput["explain"];
-    const parsed = parseProbe(probe);
-    for (;;) {
-      if (parsed !== null) {
-        explain = await this.client.request("policy/explain", { probe: parsed }).then(
-          (outcome) => ({ probe, outcome: outcome as ExplainOutcome }),
-          (error: unknown) => ({
-            probe,
-            outcome: null,
-            error: error instanceof Error ? error.message : String(error),
-          }),
-        );
-      }
-      const listing = { sessionId: root.sessionId, projectPath: root.path };
-      const rows = async (method: "grant/list" | "ack/list"): Promise<GrantRow[]> =>
-        this.client.request(method, listing).then(
-          (out) => (out as { rows: GrantRow[] }).rows,
-          (error: unknown) => {
-            fail(method, error);
-            return [];
-          },
-        );
-      const view = permissionsView({
-        mode: root.permissionMode,
-        layers: layersOf({
-          user: root.authorizationUserJson,
-          project: root.authorizationProjectJson,
-          session: root.authorizationOverlayJson,
-        }),
-        grants: await rows("grant/list"),
-        acks: await rows("ack/list"),
-        nowMs: this.#now(),
-        ...(explain === undefined ? {} : { explain }),
-      });
-      const answer = await this.#parkSurface(permissionsSurface(view));
-      const picked =
-        answer.kind === "revoke" && typeof answer.index === "number" ? view.revocable[answer.index] : undefined;
-      if (picked === undefined) return;
-      await this.client
-        .request(picked.revoke.method, picked.revoke.params)
-        .catch((error) => fail(picked.revoke.method, error));
+  async #driveFlow<T>(initial: FlowResult<T>): Promise<T | null> {
+    let current: FlowResult<unknown> = initial;
+    while (current.status === "needs_input") {
+      current = await this.#submitFlowStep(current.flowId, current.step);
     }
+    if (current.status === "cancelled") return null;
+    return current.result as T;
   }
 
-  async #awaitCallback(form: UiForm): Promise<unknown> {
-    const surface = evalUiSurface(form.body, this.#commandConfig({ pending: form.pending }));
-    invariant(surface instanceof UiNode, "ui form body did not eval to a UiNode");
+  async #submitFlowStep(flowId: string, flowStep: FlowStep): Promise<FlowResult<unknown>> {
+    const surface = surfaceForFlowStep(flowStep);
     const saved = this.#savedDraft ?? {
       draft: this.draft.draft,
       cursor: this.draft.cursor,
@@ -1738,7 +1938,7 @@ export class Tea implements Disposable {
     };
     this.#savedDraft = saved;
     runInAction(() => {
-      this.#callback = { pending: form.pending, surface };
+      this.#callback = { surface };
       this.#processing = false;
       this.#focus = undefined;
       this.draft = { draft: "", cursor: 0, mark: null };
@@ -1748,26 +1948,38 @@ export class Tea implements Disposable {
     const answerPromise = new Promise<Record<string, unknown>>((resolve) => {
       this.#resolveWaiter = resolve;
     });
-    const url = urlFrom(surface);
-    // No field to type in (Nous): the link opens now and Enter means "continue".
-    if (url !== undefined && !hasInputHole(surface)) this.#openUrl(url);
+    const url = flowStep.kind === "open-url" ? flowStep.url : undefined;
+    if (url !== undefined && flowStep.kind === "open-url" && flowStep.input === undefined) {
+      this.#openUrl(url);
+    }
     try {
-      let answer = await answerPromise;
-      step(`oauth resolve keys=${Object.keys(answer).sort().join(",")}`);
-      // An empty field on a link park is "open it": the daemon owns the callback and waits for it.
-      if (url !== undefined && answer.kind === "text" && answer.input === "") {
+      const rawAnswer = await answerPromise;
+      step(`flow step=${flowStep.kind} keys=${Object.keys(rawAnswer).sort().join(",")}`);
+      if (rawAnswer.kind === "cancel" || rawAnswer.kind === "dismiss") {
+        await this.client.flow.cancel({ flowId }).catch(() => undefined);
+        return { status: "cancelled" };
+      }
+      let answer: FlowAnswer;
+      if (url !== undefined && rawAnswer.kind === "text" && rawAnswer.input === "") {
         this.#openUrl(url);
         answer = { kind: "opened", url };
+      } else if (rawAnswer.kind === "opened") {
+        answer = { kind: "opened", url: typeof rawAnswer.url === "string" ? rawAnswer.url : (url ?? "") };
+      } else if (rawAnswer.kind === "text") {
+        answer = { kind: "text", input: typeof rawAnswer.input === "string" ? rawAnswer.input : "" };
+      } else {
+        answer = { kind: "dismiss" };
       }
       if (answer.kind === "opened") {
-        this.#waitingPending = form.pending;
+        this.#waitingFlowId = flowId;
         runInAction(() => {
           this.#oauthWaiting = true;
+          this.#processing = false;
         });
       }
-      return await this.client.request("ui/resolve", { pending: form.pending, ...answer });
+      return await this.client.flow.submit({ flowId, answer });
     } finally {
-      this.#waitingPending = undefined;
+      this.#waitingFlowId = undefined;
       this.#resolveWaiter = undefined;
       runInAction(() => {
         this.#oauthWaiting = false;
@@ -1776,6 +1988,351 @@ export class Tea implements Disposable {
         Object.assign(this.draft, this.#savedDraft ?? saved);
         this.#savedDraft = undefined;
       });
+    }
+  }
+
+  /** `/permissions [probe]`: the view, then Enter on a stored row revokes it and the view reloads. */
+  async #showPermissions(probe: string): Promise<void> {
+    const root = this.client.sessionRoot;
+    let explain: PermissionsInput["explain"];
+    const parsed = parseProbe(probe);
+    for (;;) {
+      if (parsed !== null) {
+        explain = await this.client.runtime.policy.explain({ sessionId: root.sessionId, probe: parsed }).then(
+          (outcome) => ({ probe, outcome }),
+          (error: unknown) => ({
+            probe,
+            outcome: null,
+            error: error instanceof Error ? error.message : String(error),
+          }),
+        );
+      }
+      const nowMs = this.#now();
+      const projectKeys = this.#projectKeys();
+      let grants: GrantRow[];
+      let acks: GrantRow[];
+      if (this.#lanes.grants.synced) {
+        grants = grantsForSession(this.#lanes.grants.list, {
+          sessionId: root.sessionId,
+          projectKeys,
+          kind: "grant",
+          nowMs,
+        });
+        acks = grantsForSession(this.#lanes.grants.list, {
+          sessionId: root.sessionId,
+          projectKeys,
+          kind: "ack",
+          nowMs,
+        });
+      } else {
+        const combined = [
+          ...parseGrantRows(root.grantsJson),
+          ...parseGrantRows(this.client.kernelRoot.grantsJson),
+        ].filter((row) => row.expiresAtMs === null || row.expiresAtMs > nowMs);
+        grants = combined.filter((row) => row.kind !== "ack");
+        acks = combined.filter((row) => row.kind === "ack");
+      }
+      const view = permissionsView({
+        mode: root.permissionMode,
+        layers: layersOf({
+          user: root.authorizationUserJson,
+          project: root.authorizationProjectJson,
+          session: root.authorizationOverlayJson,
+        }),
+        grants,
+        acks,
+        nowMs,
+        ...(explain === undefined ? {} : { explain }),
+      });
+      const answer = await this.#parkSurface(permissionsSurface(view));
+      const picked =
+        answer.kind === "revoke" && typeof answer.index === "number" ? view.revocable[answer.index] : undefined;
+      if (picked === undefined) return;
+      await this.client.control.grants
+        .revoke({ grantId: picked.revoke.grantId })
+        .catch((error) => fail("grants.revoke", error));
+    }
+  }
+
+  /** `/permissions [mode <mode> | class <id> <mode> [scope] | <probe>]`. */
+  async #handlePermissionsCommand(raw: string): Promise<void> {
+    const trimmed = raw.trim();
+    const modeMatch = /^mode(?:\s+(.*))?$/i.exec(trimmed);
+    if (modeMatch !== null) {
+      const modeArg = (modeMatch[1] ?? "").trim().toLowerCase();
+      const mode = findPermissionMode(modeArg);
+      if (mode === null) {
+        await this.#showNotice(`usage: /permissions mode <${PERMISSION_MODES.join("|")}>`);
+        return;
+      }
+      try {
+        await this.client.runtime.policy.setMode({ sessionId: this.client.sessionId, mode });
+        await this.#showNotice(`permissions mode: ${mode}`);
+      } catch (error) {
+        fail("policy.setMode", error);
+        await this.#showNotice(error instanceof Error ? error.message : String(error));
+      }
+      return;
+    }
+    const classMatch = /^class(?:\s+(.*))?$/i.exec(trimmed);
+    if (classMatch !== null) {
+      const tokens = (classMatch[1] ?? "").trim().split(/\s+/).filter(Boolean);
+      const [classArg, modeArg, scopeArg, ...extra] = tokens;
+      const classId = classArg === undefined ? null : findClassId(classArg);
+      const parsedMode = parseClassModeArg(modeArg);
+      const parsedScope = (scopeArg ?? "session").toLowerCase();
+      const scope = parsedScope === "session" || parsedScope === "project" ? parsedScope : null;
+      if (extra.length > 0 || classId === null || parsedMode === undefined || scope === null) {
+        await this.#showNotice(
+          `usage: /permissions class <${CLASS_IDS.join("|")}> <manual|auto|always|clear> [session|project]`,
+        );
+        return;
+      }
+      try {
+        const out =
+          scope === "session"
+            ? await this.client.runtime.policy.setClassMode({
+                sessionId: this.client.sessionId,
+                classId,
+                mode: parsedMode,
+              })
+            : await this.client.control.projects.setClassMode({
+                projectId: this.#projectId(),
+                classId,
+                mode: parsedMode,
+              });
+        await this.#showNotice(`class ${classId} (${scope}): ${out.effectiveMode ?? "cleared"}`);
+      } catch (error) {
+        fail("policy.setClassMode", error);
+        await this.#showNotice(error instanceof Error ? error.message : String(error));
+      }
+      return;
+    }
+    await this.#showPermissions(trimmed);
+  }
+
+  /** `/skills [list | write [home|project] <name> | <desc> | <body> | remove [home|project] <name>]`. */
+  async #handleSkillsCommand(raw: string): Promise<void> {
+    const trimmed = raw.trim();
+    const project = this.client.sessionRoot.path.trim();
+    const defaultScope: CatalogScope = project === "" ? "home" : "project";
+    if (trimmed === "" || /^list$/i.test(trimmed)) {
+      await this.#browseSkills(project);
+      return;
+    }
+    const writeMatch = /^write(?:\s+(.*))?$/i.exec(trimmed);
+    if (writeMatch !== null) {
+      const parsed = parseScopedWrite(writeMatch[1] ?? "", defaultScope);
+      if (!parsed.ok) {
+        await this.#showNotice("usage: /skills write [home|project] <name> | <description> | <body>");
+        return;
+      }
+      if (parsed.scope === "project" && project === "") {
+        await this.#showNotice("project scope unavailable without a project path");
+        return;
+      }
+      try {
+        if (parsed.scope === "home") {
+          await this.client.control.skills.upsert({
+            name: parsed.name,
+            description: parsed.description,
+            body: parsed.body,
+          });
+        } else {
+          await this.client.control.projects.skills.upsert({
+            projectId: this.#projectId(),
+            name: parsed.name,
+            description: parsed.description,
+            body: parsed.body,
+          });
+        }
+        await this.#showNotice(`saved skill ${parsed.name} (${parsed.scope})`);
+      } catch (error) {
+        fail("skills.upsert", error);
+        await this.#showNotice(error instanceof Error ? error.message : String(error));
+      }
+      return;
+    }
+    const removeMatch = /^(?:remove|rm)(?:\s+(.*))?$/i.exec(trimmed);
+    if (removeMatch !== null) {
+      const parsed = parseScopedRemove(removeMatch[1] ?? "", defaultScope);
+      if (!parsed.ok) {
+        await this.#showNotice("usage: /skills remove [home|project] <name>");
+        return;
+      }
+      if (parsed.scope === "project" && project === "") {
+        await this.#showNotice("project scope unavailable without a project path");
+        return;
+      }
+      try {
+        if (parsed.scope === "home") {
+          await this.client.control.skills.delete({ name: parsed.name });
+        } else {
+          await this.client.control.projects.skills.delete({
+            projectId: this.#projectId(),
+            name: parsed.name,
+          });
+        }
+        await this.#showNotice(`removed skill ${parsed.name} (${parsed.scope})`);
+      } catch (error) {
+        fail("skills.delete", error);
+        await this.#showNotice(error instanceof Error ? error.message : String(error));
+      }
+      return;
+    }
+    await this.#showNotice("usage: /skills [list | write [home|project] <name> | [desc |] <body> | remove <name>]");
+  }
+
+  async #browseSkills(project: string): Promise<void> {
+    for (;;) {
+      const items: readonly { readonly scope: CatalogScope; readonly name: string; readonly description: string }[] =
+        this.#lanes.scmResources.synced
+          ? skillsFromScmRows(this.#lanes.scmResources.list, this.#projectKeys())
+          : this.client.sessionRoot.skills.flatMap((skill) => {
+              if (skill.name === "") return [];
+              const inProject =
+                project !== "" && (skill.location === project || skill.location.startsWith(`${project}/`));
+              const scope: CatalogScope = inProject ? "project" : "home";
+              return [{ scope, name: skill.name, description: skill.description }];
+            });
+      const surface = catalogManageSurface(
+        "Skills",
+        items.length === 0
+          ? "No skills found. Use /skills write [home|project] <name> | <desc> | <body>."
+          : `${items.length} skill${items.length === 1 ? "" : "s"}. Select a row and press Enter to remove.`,
+        items,
+      );
+      const answer = await this.#parkSurface(surface);
+      if (answer.kind !== "remove" || typeof answer.name !== "string") return;
+      const scope: CatalogScope = answer.scope === "home" ? "home" : "project";
+      try {
+        if (scope === "home") {
+          await this.client.control.skills.delete({ name: answer.name });
+        } else {
+          const projectId = project === "" ? "" : this.#projectId();
+          await this.client.control.projects.skills.delete({ projectId, name: answer.name });
+        }
+      } catch (error) {
+        fail("skills.delete", error);
+        await this.#showNotice(error instanceof Error ? error.message : String(error));
+        return;
+      }
+    }
+  }
+
+  /** `/bots [list | write [home|project] <name> | <desc> | <instructions> | remove [home|project] <name>]`. */
+  async #handleBotsCommand(raw: string): Promise<void> {
+    const trimmed = raw.trim();
+    const project = this.client.sessionRoot.path.trim();
+    const defaultScope: CatalogScope = project === "" ? "home" : "project";
+    if (trimmed === "" || /^list$/i.test(trimmed)) {
+      await this.#browseBots(project);
+      return;
+    }
+    const writeMatch = /^write(?:\s+(.*))?$/i.exec(trimmed);
+    if (writeMatch !== null) {
+      const parsed = parseScopedWrite(writeMatch[1] ?? "", defaultScope);
+      if (!parsed.ok) {
+        await this.#showNotice("usage: /bots write [home|project] <name> | <description> | <instructions>");
+        return;
+      }
+      if (parsed.scope === "project" && project === "") {
+        await this.#showNotice("project scope unavailable without a project path");
+        return;
+      }
+      try {
+        const body = {
+          name: parsed.name,
+          description: parsed.description,
+          instructions: parsed.body,
+          recipeScope: "session" as const,
+          tools: [],
+          skills: [],
+          keepAlive: false,
+        };
+        if (parsed.scope === "home") {
+          await this.client.control.bots.upsert(body);
+        } else {
+          await this.client.control.projects.bots.upsert({
+            projectId: this.#projectId(),
+            ...body,
+          });
+        }
+        await this.#showNotice(`saved bot ${parsed.name} (${parsed.scope})`);
+      } catch (error) {
+        fail("bots.upsert", error);
+        await this.#showNotice(error instanceof Error ? error.message : String(error));
+      }
+      return;
+    }
+    const removeMatch = /^(?:remove|rm)(?:\s+(.*))?$/i.exec(trimmed);
+    if (removeMatch !== null) {
+      const parsed = parseScopedRemove(removeMatch[1] ?? "", defaultScope);
+      if (!parsed.ok) {
+        await this.#showNotice("usage: /bots remove [home|project] <name>");
+        return;
+      }
+      if (parsed.scope === "project" && project === "") {
+        await this.#showNotice("project scope unavailable without a project path");
+        return;
+      }
+      try {
+        if (parsed.scope === "home") {
+          await this.client.control.bots.delete({ name: parsed.name });
+        } else {
+          await this.client.control.projects.bots.delete({
+            projectId: this.#projectId(),
+            name: parsed.name,
+          });
+        }
+        await this.#showNotice(`removed bot ${parsed.name} (${parsed.scope})`);
+      } catch (error) {
+        fail("bots.delete", error);
+        await this.#showNotice(error instanceof Error ? error.message : String(error));
+      }
+      return;
+    }
+    await this.#showNotice(
+      "usage: /bots [list | write [home|project] <name> | [desc |] <instructions> | remove <name>]",
+    );
+  }
+
+  async #browseBots(project: string): Promise<void> {
+    for (;;) {
+      const items = [
+        ...Object.values(this.client.kernelRoot.bots).map((spec) => ({
+          scope: "home" as const,
+          name: spec.name !== "" ? spec.name : spec.id,
+          description: spec.description,
+        })),
+        ...Object.values(this.client.projectRoot.bots).map((spec) => ({
+          scope: "project" as const,
+          name: spec.name !== "" ? spec.name : spec.id,
+          description: spec.description,
+        })),
+      ].filter((item) => item.name !== "");
+      const surface = catalogManageSurface(
+        "Bots",
+        items.length === 0
+          ? "No bots found. Use /bots write [home|project] <name> | <desc> | <instructions>."
+          : `${items.length} bot${items.length === 1 ? "" : "s"}. Select a row and press Enter to remove.`,
+        items,
+      );
+      const answer = await this.#parkSurface(surface);
+      if (answer.kind !== "remove" || typeof answer.name !== "string") return;
+      const scope: CatalogScope = answer.scope === "home" ? "home" : "project";
+      try {
+        if (scope === "home") {
+          await this.client.control.bots.delete({ name: answer.name });
+        } else {
+          const projectId = project === "" ? "" : this.#projectId();
+          await this.client.control.projects.bots.delete({ projectId, name: answer.name });
+        }
+      } catch (error) {
+        fail("bots.delete", error);
+        await this.#showNotice(error instanceof Error ? error.message : String(error));
+        return;
+      }
     }
   }
 
@@ -1790,13 +2347,13 @@ export class Tea implements Disposable {
     this.#open(url);
   }
 
-  /** Esc on "Waiting for the browser…": abort the daemon's wait; the `opened` request then settles. */
+  /** Esc on "Waiting for the browser…": abort the active flow; the in-flight submit settles. */
   #cancelWaiting(): void {
-    const pending = this.#waitingPending;
-    if (pending === undefined) return;
-    this.#waitingPending = undefined;
-    this.client.request("ui/resolve", { pending, kind: "cancel" }).catch((error: unknown) => {
-      fail("oauth cancel", error);
+    const flowId = this.#waitingFlowId;
+    if (flowId === undefined) return;
+    this.#waitingFlowId = undefined;
+    this.client.flow.cancel({ flowId }).catch((error: unknown) => {
+      fail("flow.cancel", error);
     });
   }
 
@@ -1978,18 +2535,25 @@ export class Tea implements Disposable {
         if (this.#processing) return true;
         this.#answerAsk(false, { persist: "always" });
         return true;
-      case HOTKEY_EVENT.retry:
+      case HOTKEY_EVENT.retry: {
         if (this.#processing || this.#oauthWaiting) return true;
-        this.#fire([new UiNode("turn/retry", "", [], "ok", "", undefined, [], [], [], "turn/retry", {})], true);
+        const head = this.client.sessionRoot.head;
+        if (head instanceof SessionTurn) {
+          this.#fire(
+            [new UiNode("turns.retry", "", [], "ok", "", undefined, [], [], [], "turns.retry", { turnId: head.uuid })],
+            true,
+          );
+        }
         return true;
+      }
       case HOTKEY_EVENT.queueMessage: {
         if (this.#processing || this.#oauthWaiting) return true;
         if (!this.#submitTurn("queue")) return true;
         return true;
       }
-      case HOTKEY_EVENT.steerFirst:
+      case HOTKEY_EVENT.steerQueued:
         if (this.#processing || this.#oauthWaiting) return true;
-        this.#queueMove("queue/steer-first", this.client.sessionRoot.promptQueue[0]);
+        this.#queueSteer(this.client.sessionRoot.promptQueue[0]);
         return true;
       case HOTKEY_EVENT.continue: {
         if (this.#processing || this.#oauthWaiting) return true;
@@ -1997,9 +2561,8 @@ export class Tea implements Disposable {
         if (head instanceof SessionTurn && head.lastTurnIncomplete && isAtTip(head, this.client.sessionRoot.tip)) {
           this.#fire(
             [
-              new UiNode("turn", "", [], "ok", "", undefined, [], [], [], "turn", {
-                prompt: "",
-                kind: "continue",
+              new UiNode("turns.continue", "", [], "ok", "", undefined, [], [], [], "turns.continue", {
+                turnId: head.uuid,
               }),
             ],
             true,
@@ -2044,6 +2607,10 @@ export class Tea implements Disposable {
     if (leaf === null || leaf.humanApprove !== null) return;
     const comment = this.#coverDraft.draft.trim();
     const desk = this.client.sessionRoot;
+    const own = desk.findRunningTurn()?.approvalHead === leaf;
+    const targetSessionId = own ? desk.sessionId : (this.#askDoc?.root.sessionId ?? desk.sessionId);
+    const pendingRow = this.client.pendingApprovals.list.find((row) => row.approvalId === leaf.uuid);
+    const approvalId = pendingRow?.approvalId ?? leaf.uuid;
     const ack = this.#ackPrompt;
     let combinedAckStore: { scope: AckScope; subject: GrantSubject } | undefined;
     if (ack !== null) {
@@ -2056,70 +2623,88 @@ export class Tea implements Disposable {
             : opts.remember !== undefined && picked !== undefined
               ? { scope: opts.remember, subject: picked.subject }
               : undefined;
-      const own = desk.findRunningTurn()?.approvalHead === leaf;
-      const sessionId = own ? desk.sessionId : (this.#askDoc?.root.sessionId ?? desk.sessionId);
       if (ack.variant === "ack") {
         // Allowed by policy; only the acknowledgement is asked.
         void this.client
-          .request("ack/answer", {
-            sessionId,
-            jobId: leaf.uuid,
-            ackId: leaf.uuid,
-            accept: allow,
-            ...(ackStore === undefined ? {} : { store: ackStore }),
+          .decideApproval({
+            sessionId: targetSessionId,
+            approvalId,
+            decision: allow ? "allow" : "deny",
+            ...(ackStore === undefined ? {} : { ackGrant: ackStore }),
             ...(comment === "" ? {} : { comment }),
           })
-          .catch((error) => fail("ack/answer", error));
+          .catch((error) => fail("approvals.decide", error));
         this.#drainAsk = true;
         this.#askHold = true;
         this.#coverDraft = { draft: "", cursor: 0, mark: null };
         this.#stepCoverThrottle();
         return;
       }
-      // A combined prompt: the human yes settles both; remembering the flag rides as `ackStore`.
+      // A combined prompt: the human yes settles both; remembering the flag rides as `ackGrant`.
       combinedAckStore = ackStore;
     }
-    // A kernel-wide "never this tool" is a kernel RPC; everything on the session is the daemon's answer.
+    // A kernel-wide "never this tool" patches connection excludedTools; everything on the session goes via approvals.decide.
     if (
       opts.persist === "always" &&
       comment === "" &&
       !allow &&
       leaf instanceof MCPToolJob &&
       mcpReadFloorDenies(leaf.serverToolName)
-    )
-      this.#persistGlobal(leaf, false);
+    ) {
+      this.#persistExcludedTool(leaf);
+    }
     const subject = leaf.grantOptions[0]?.subject;
-    const store =
+    const grantStore =
       allow && comment === "" && opts.remember !== undefined && subject !== undefined
         ? { scope: opts.remember, subject }
         : undefined;
-    const own = desk.findRunningTurn()?.approvalHead === leaf;
     void this.client
-      .request("ask/answer", {
-        sessionId: own ? desk.sessionId : (this.#askDoc?.root.sessionId ?? desk.sessionId),
-        jobId: leaf.uuid,
-        allow,
+      .decideApproval({
+        sessionId: targetSessionId,
+        approvalId,
+        decision: allow ? "allow" : "deny",
         ...(comment === "" ? {} : { comment }),
-        ...(opts.widen === undefined || opts.widen === "" ? {} : { widen: opts.widen }),
-        ...(store === undefined ? {} : { store }),
-        ...(combinedAckStore === undefined ? {} : { ackStore: combinedAckStore }),
-        ...(opts.persist === undefined || allow ? {} : { persist: opts.persist }),
+        ...(opts.widen === undefined || opts.widen === "" ? {} : { widenPath: opts.widen }),
+        ...(grantStore === undefined ? {} : { grant: grantStore }),
+        ...(combinedAckStore === undefined ? {} : { ackGrant: combinedAckStore }),
+        ...(opts.persist === undefined || allow ? {} : { hideMcpTool: opts.persist }),
       })
-      .catch((error) => fail("ask/answer", error));
+      .catch((error) => fail("approvals.decide", error));
     this.#drainAsk = true;
     this.#askHold = true;
     this.#coverDraft = { draft: "", cursor: 0, mark: null };
     this.#stepCoverThrottle();
   }
 
-  #setResident(resident: boolean): Promise<unknown> {
-    return this.client.request("resident/set", { resident }).catch((error) => fail("resident/set", error));
+  #setResident(resident: boolean): Promise<{ readonly ok: true } | { readonly ok: false; readonly message: string }> {
+    return this.client.control.sessions.setResident({ sessionId: this.client.sessionId, resident }).then(
+      () => ({ ok: true }) as const,
+      (error: unknown) => {
+        fail("sessions.setResident", error);
+        return { ok: false, message: error instanceof Error ? error.message : String(error) } as const;
+      },
+    );
   }
 
   /** The daemon moves the row; a local shift would merge with its turn-close drain. */
-  #queueMove(op: "queue/steer-first" | "queue/retract-last", row: { readonly uuid: string } | undefined): void {
+  #queueSteer(row: { readonly uuid: string } | undefined): void {
+    const running = this.client.sessionRoot.findRunningTurn();
+    if (row == null || running == null) return;
+    this.#fire([
+      new UiNode("queue.steer", "", [], "ok", "", undefined, [], [], [], "queue.steer", {
+        itemId: row.uuid,
+        targetTurnId: running.uuid,
+      }),
+    ]);
+  }
+
+  #queueRemove(row: { readonly uuid: string } | undefined): void {
     if (row == null) return;
-    this.#fire([new UiNode(op, "", [], "ok", "", undefined, [], [], [], op, { id: row.uuid })]);
+    this.#fire([
+      new UiNode("queue.remove", "", [], "ok", "", undefined, [], [], [], "queue.remove", {
+        itemId: row.uuid,
+      }),
+    ]);
   }
 
   /** Paint the cancel before the daemon stamps it; the turn's flag stays the daemon's to write. */
@@ -2138,7 +2723,7 @@ export class Tea implements Disposable {
     this.#rewindGraceUntil = this.#now() + REWIND_GRACE_MS;
     this.#fire(
       [
-        new UiNode("turn/cancel", "", [], "ok", "", undefined, [], [], [], "turn/cancel", {
+        new UiNode("turns.cancel", "", [], "ok", "", undefined, [], [], [], "turns.cancel", {
           turnId: turn.uuid,
         }),
       ],
@@ -2174,7 +2759,7 @@ export class Tea implements Disposable {
     }
     // see omnibox-seat.ts, CHANGE ONLY.
     if (this.client.sessionRoot.promptQueue.length > 0 && !this.#drainAsk && !this.#askHold) {
-      this.#queueMove("queue/retract-last", this.client.sessionRoot.promptQueue.at(-1));
+      this.#queueRemove(this.client.sessionRoot.promptQueue.at(-1));
       this.escClearArmed = false;
       return true;
     }
@@ -2251,10 +2836,6 @@ export class Tea implements Disposable {
     if (this.#rewindPending) return;
     const target = this.#viewTurn();
     if (target == null) return;
-    if (target.visuals.length > 0) {
-      void this.#showNotice("pictures on this turn can be edited in the web or mobile app");
-      return;
-    }
     const head = this.client.sessionRoot.head;
     const tip = resolvedTip(head, this.client.sessionRoot.tip);
     // The selected message is what the operator is about to resend, so it
@@ -2263,35 +2844,85 @@ export class Tea implements Disposable {
     // those (`not-a-pin`). Nothing before the first message is a prefill.
     const before = previousPin(target);
     const ceiling = target === head && isAtTip(head, tip);
-    if (before == null || (ceiling && target.prompt.trim() === "")) {
+    if (before == null || (ceiling && target.prompt.trim() === "" && target.visuals.length === 0)) {
       // First message, or a promptless ceiling: there is no pin to cut to.
       // Prefilling "" and closing navigation lets the same Enter fall through
-      // into `kind: "continue"`. A real first-message prompt is the resend.
-      const prefill = ceiling && target.prompt.trim() === "" ? "" : target.prompt;
+      // into `kind: "continue"`. A real first-message prompt or picture turn is the resend.
+      const prefill = ceiling && target.prompt.trim() === "" && target.visuals.length === 0 ? "" : target.prompt;
+      if (target.visuals.length > 0) {
+        void this.#prefillHistoryWithVisuals(target.uuid, prefill, target.visuals);
+        return;
+      }
+      this.#restoredVisuals = [];
       this.#restoredDraft = prefill === "" ? null : { turnId: target.uuid, prompt: prefill };
       Object.assign(this.draft, { draft: prefill, cursor: prefill.length, mark: null });
       this.#resetSelection();
       this.#leaveHistory();
       return;
     }
-    void this.#requestRewind(before.uuid, target.prompt);
+    void this.#requestRewind(before.uuid, target.prompt, target.visuals);
   }
 
-  async #requestRewind(turnId: string, draft: string): Promise<void> {
+  async #loadTurnVisuals(
+    visuals: readonly UserVisualIdentity[],
+  ): Promise<{ readonly mime: string; readonly bytesBase64: string; readonly sourcePath?: string }[] | null> {
+    const loaded: { readonly mime: string; readonly bytesBase64: string; readonly sourcePath?: string }[] = [];
+    for (const visual of visuals) {
+      try {
+        const res = await this.client.fetchAsset(this.client.sessionId, "visuals", visual.id);
+        if (!res.ok) {
+          await this.#showNotice(`could not restore picture ${visual.id} (${res.status})`);
+          return null;
+        }
+        const bytes = new Uint8Array(await res.arrayBuffer());
+        const headerMime = res.headers.get("content-type")?.split(";")[0]?.trim() ?? "";
+        const mime = visual.mime || headerMime || "application/octet-stream";
+        loaded.push({
+          mime,
+          bytesBase64: Buffer.from(bytes).toString("base64"),
+          ...(visual.sourcePath != null && visual.sourcePath !== "" ? { sourcePath: visual.sourcePath } : {}),
+        });
+      } catch (error) {
+        fail("assets.visual", error);
+        await this.#showNotice(error instanceof Error ? error.message : String(error));
+        return null;
+      }
+    }
+    return loaded;
+  }
+
+  async #prefillHistoryWithVisuals(
+    turnId: string,
+    prefill: string,
+    visuals: readonly UserVisualIdentity[],
+  ): Promise<void> {
     if (this.#rewindPending) return;
     this.#rewindPending = true;
     try {
-      const result = await this.client.request("turn/rewind", { turnId });
-      if (
-        typeof result === "object" &&
-        result !== null &&
-        "ok" in result &&
-        (result as { ok?: unknown }).ok === false
-      ) {
-        await this.#showNotice("nothing to rewind");
-        return;
-      }
+      const restored = await this.#loadTurnVisuals(visuals);
+      if (restored === null) return;
       runInAction(() => {
+        this.#restoredVisuals = restored;
+        this.#restoredDraft = prefill === "" ? null : { turnId, prompt: prefill };
+        Object.assign(this.draft, { draft: prefill, cursor: prefill.length, mark: null });
+        this.#resetSelection();
+        this.#leaveHistory();
+      });
+    } finally {
+      this.#rewindPending = false;
+    }
+  }
+
+  async #requestRewind(turnId: string, draft: string, visuals: readonly UserVisualIdentity[] = []): Promise<void> {
+    if (this.#rewindPending) return;
+    this.#rewindPending = true;
+    try {
+      // Load attached picture bytes before `turns.rewind` removes the turn.
+      const restoredVisuals = visuals.length > 0 ? await this.#loadTurnVisuals(visuals) : [];
+      if (restoredVisuals === null) return;
+      await this.client.rewindTurn(turnId);
+      runInAction(() => {
+        this.#restoredVisuals = restoredVisuals;
         this.#restoredDraft = draft === "" ? null : { turnId, prompt: draft };
         Object.assign(this.draft, { draft, cursor: draft.length, mark: null });
         this.#resetSelection();
@@ -2313,6 +2944,7 @@ export class Tea implements Disposable {
       otherSessionSeatCount(this.client.kernelDoc.awareness, this.client.sessionId) === 0
         ? this.client.sessionRoot.findRunningTurn()
         : null;
+    this.#restoredVisuals = [];
     Object.assign(this.draft, { draft: "", cursor: 0, mark: null });
     this.#resetSelection();
     if (this.#replaceSession === undefined) return;
@@ -2326,18 +2958,22 @@ export class Tea implements Disposable {
     this.#processing = true;
     this.#askCancel(running);
     void this.client
-      .request("turn/cancel", { turnId: running.uuid })
-      .catch((error) => fail("turn/cancel", error))
+      .cancelTurn(running.uuid)
+      .catch((error) => fail("turns.cancel", error))
       .finally(() => {
         this.#processing = false;
         fire();
       });
   }
 
-  #persistGlobal(leaf: MCPToolJob, allow: boolean): void {
-    const method = allow ? "connect/always-allow" : "connect/exclude-tool";
-    void this.client.request(method, { id: leaf.connectionKey, tool: leaf.serverToolName }).catch((error) => {
-      fail(method, error);
+  #persistExcludedTool(leaf: MCPToolJob): void {
+    const existing = existingExcludedTools(
+      this.#lanes.connections.get(leaf.connectionKey)?.settingsJson,
+      this.client.kernelRoot.connections[leaf.connectionKey]?.configuration,
+    );
+    const excludedTools = existing.includes(leaf.serverToolName) ? existing : [...existing, leaf.serverToolName];
+    void this.client.control.connections.patch({ connectionId: leaf.connectionKey, excludedTools }).catch((error) => {
+      fail("connections.patch", error);
     });
   }
 
@@ -2354,10 +2990,10 @@ export class Tea implements Disposable {
       const next = ids[(ids.indexOf(current) + 1) % ids.length]!;
       // The daemon writes the mode; cycle from what was asked until the replica shows it.
       this.#askedPolicy = next;
-      void this.client
-        .request("policy/set", { policy: next })
+      void this.client.runtime.policy
+        .setMode({ sessionId: this.client.sessionId, mode: next })
         .catch((error) => {
-          fail("policy/set", error);
+          fail("policy.setMode", error);
         })
         .finally(() => {
           if (this.#askedPolicy === next) this.#askedPolicy = null;
@@ -2422,7 +3058,21 @@ export class Tea implements Disposable {
       if (verb === "compact") {
         const focus = this.#remainder;
         this.#fire(
-          [new UiNode("compact", "", [], "ok", "", undefined, [], [], [], "compact", focus === "" ? {} : { focus })],
+          [
+            new UiNode(
+              "sessions.compact",
+              "",
+              [],
+              "ok",
+              "",
+              undefined,
+              [],
+              [],
+              [],
+              "sessions.compact",
+              focus === "" ? {} : { focus },
+            ),
+          ],
           true,
         );
         return true;
@@ -2431,7 +3081,7 @@ export class Tea implements Disposable {
         const rest = this.#remainder;
         this.#fire(
           [
-            new UiNode("rename", "", [], "ok", "", undefined, [], [], [], "rename", {
+            new UiNode("sessions.rename", "", [], "ok", "", undefined, [], [], [], "sessions.rename", {
               title: rest === "--auto" ? "" : rest,
             }),
           ],
@@ -2453,7 +3103,7 @@ export class Tea implements Disposable {
       }
       if (seat.input === "queue") {
         if (this.#submitTurn("queue")) return true;
-        this.#queueMove("queue/steer-first", this.client.sessionRoot.promptQueue[0]);
+        this.#queueSteer(this.client.sessionRoot.promptQueue[0]);
         return true;
       }
       if (this.#submitTurn()) return true;
@@ -2462,9 +3112,8 @@ export class Tea implements Disposable {
       if (head instanceof SessionTurn && head.lastTurnIncomplete) {
         this.#fire(
           [
-            new UiNode("turn", "", [], "ok", "", undefined, [], [], [], "turn", {
-              prompt: "",
-              kind: "continue",
+            new UiNode("turns.continue", "", [], "ok", "", undefined, [], [], [], "turns.continue", {
+              turnId: head.uuid,
             }),
           ],
           true,
@@ -2535,12 +3184,24 @@ export class Tea implements Disposable {
       return;
     }
     if (verb === "agentic") {
-      const rest = this.#remainder.trim().toLowerCase();
-      const flag = rest === "true" ? true : rest === "false" ? false : null;
-      if (flag === null) return;
-      void this.#setResident(flag);
+      const arg = this.#remainder.trim().toLowerCase();
+      const flag =
+        arg === ""
+          ? !this.client.sessionRoot.agent.spec.resident
+          : arg === "true" || arg === "on"
+            ? true
+            : arg === "false" || arg === "off"
+              ? false
+              : null;
       Object.assign(this.draft, { draft: "", cursor: 0, mark: null });
       this.#resetSelection();
+      if (flag === null) {
+        void this.#showNotice("usage: /agentic [on|off|true|false]");
+        return;
+      }
+      void this.#setResident(flag).then((res) =>
+        this.#showNotice(res.ok ? `agentic mode ${flag ? "on" : "off"}` : res.message),
+      );
       return;
     }
     if (verb === "background") {
@@ -2556,10 +3217,26 @@ export class Tea implements Disposable {
     }
     if (verb === "permissions") {
       if (this.#callback !== undefined) return;
-      const probe = this.#remainder.trim();
+      const arg = this.#remainder.trim();
       Object.assign(this.draft, { draft: "", cursor: 0, mark: null });
       this.#resetSelection();
-      void this.#showPermissions(probe);
+      void this.#handlePermissionsCommand(arg);
+      return;
+    }
+    if (verb === "skills") {
+      if (this.#callback !== undefined) return;
+      const arg = this.#remainder.trim();
+      Object.assign(this.draft, { draft: "", cursor: 0, mark: null });
+      this.#resetSelection();
+      void this.#handleSkillsCommand(arg);
+      return;
+    }
+    if (verb === "bots") {
+      if (this.#callback !== undefined) return;
+      const arg = this.#remainder.trim();
+      Object.assign(this.draft, { draft: "", cursor: 0, mark: null });
+      this.#resetSelection();
+      void this.#handleBotsCommand(arg);
     }
   }
 
@@ -2612,12 +3289,16 @@ export class Tea implements Disposable {
     const out = new Set<ConnectionSpec | DriverSpec>();
     for (const node of rows) {
       for (const leaf of node.action) {
-        const spec =
-          leaf.op === "kv/set" && leaf.params.key === "connection"
-            ? connections[paramString(leaf.params.value)]
-            : leaf.op === "connect/adopt"
-              ? drivers[paramString(leaf.params.driver)]
-              : undefined;
+        let spec: ConnectionSpec | DriverSpec | undefined;
+        if (leaf.op === "sessions.patchSettings" && typeof leaf.params.connectionId === "string") {
+          spec = connections[leaf.params.connectionId];
+        } else if (
+          leaf.op === "connections.create" &&
+          isRecord(leaf.params.source) &&
+          leaf.params.source.kind === "driver"
+        ) {
+          spec = drivers[paramString(leaf.params.source.driver)];
+        }
         if (spec === undefined) continue;
         out.add(spec);
         break;
@@ -2626,7 +3307,7 @@ export class Tea implements Disposable {
     return [...out];
   }
 
-  [Symbol.dispose](): void {
+  protected override dispose(): void {
     if (this.#coverTimer !== undefined) {
       clearTimeout(this.#coverTimer);
       this.#coverTimer = undefined;
@@ -2637,9 +3318,231 @@ export class Tea implements Disposable {
     this.client.setComputedAttentionFocus(() => null);
     this.#cancelWaiting();
     this.#completeCallback({ kind: "cancel" });
+    this.#lanes[Symbol.dispose]();
     for (const dispose of this.#disposers.splice(0)) dispose();
     this.#paint[Symbol.dispose]();
   }
+}
+
+function surfaceForFlowStep(stepData: FlowStep): UiNode {
+  switch (stepData.kind) {
+    case "input":
+      return surfaceInput({
+        name: stepData.title,
+        description: stepData.description,
+        secret: stepData.secret,
+      });
+    case "open-url": {
+      const descParts = [stepData.description ?? ""];
+      if (stepData.code !== undefined && stepData.code.trim() !== "") {
+        descParts.push(`Code: ${stepData.code.trim()}`);
+      }
+      return surfaceOpenUrl({
+        url: stepData.url,
+        name: stepData.title ?? "Continue",
+        description: descParts.filter((part) => part !== "").join("\n"),
+        input: stepData.input === "password" ? "secret" : stepData.input,
+      });
+    }
+  }
+}
+
+function stringParam(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isStringRecord(value: unknown): value is Record<string, string> {
+  if (!isRecord(value)) return false;
+  return Object.values(value).every((entry) => typeof entry === "string");
+}
+
+function buildSessionSettingsPatch(params: Record<string, unknown>): {
+  model?: string | null;
+  connectionId?: string | null;
+  reasoningEffort?: NonNullable<ReturnType<typeof reasoningEffortOf>> | null;
+  context?: string | null;
+  mode?: string | null;
+  disabledMcpConnections?: Record<string, boolean>;
+} {
+  const patch: {
+    model?: string | null;
+    connectionId?: string | null;
+    reasoningEffort?: NonNullable<ReturnType<typeof reasoningEffortOf>> | null;
+    context?: string | null;
+    mode?: string | null;
+    disabledMcpConnections?: Record<string, boolean>;
+  } = {};
+  if (params.model !== undefined) {
+    patch.model = params.model === null || params.model === "" ? null : stringParam(params.model);
+  }
+  if (params.connectionId !== undefined) {
+    patch.connectionId =
+      params.connectionId === null || params.connectionId === "" ? null : stringParam(params.connectionId);
+  }
+  if (params.reasoningEffort !== undefined) {
+    if (params.reasoningEffort === null || params.reasoningEffort === "") {
+      patch.reasoningEffort = null;
+    } else {
+      const parsed = reasoningEffortOf(params.reasoningEffort);
+      if (parsed === null) throw new Error(`invalid reasoning effort: ${String(params.reasoningEffort)}`);
+      patch.reasoningEffort = parsed;
+    }
+  }
+  if (params.context !== undefined) {
+    patch.context = params.context === null || params.context === "" ? null : stringParam(params.context);
+  }
+  if (params.mode !== undefined) {
+    patch.mode = params.mode === null || params.mode === "" ? null : stringParam(params.mode);
+  }
+  if (isRecord(params.disabledMcpConnections)) {
+    const out: Record<string, boolean> = {};
+    for (const [key, value] of Object.entries(params.disabledMcpConnections)) {
+      if (typeof value === "boolean") out[key] = value;
+    }
+    if (Object.keys(out).length > 0) patch.disabledMcpConnections = out;
+  }
+  return patch;
+}
+
+function buildKernelConfigPatch(params: Record<string, unknown>): {
+  defaultModel?: string | null;
+  defaultConnectionId?: string | null;
+  defaultReasoningEffort?: NonNullable<ReturnType<typeof reasoningEffortOf>> | null;
+  defaultContext?: string | null;
+} {
+  const patch: {
+    defaultModel?: string | null;
+    defaultConnectionId?: string | null;
+    defaultReasoningEffort?: NonNullable<ReturnType<typeof reasoningEffortOf>> | null;
+    defaultContext?: string | null;
+  } = {};
+  if (params.defaultModel !== undefined) {
+    patch.defaultModel =
+      params.defaultModel === null || params.defaultModel === "" ? null : stringParam(params.defaultModel);
+  }
+  if (params.defaultConnectionId !== undefined) {
+    patch.defaultConnectionId =
+      params.defaultConnectionId === null || params.defaultConnectionId === ""
+        ? null
+        : stringParam(params.defaultConnectionId);
+  }
+  if (params.defaultReasoningEffort !== undefined) {
+    if (params.defaultReasoningEffort === null || params.defaultReasoningEffort === "") {
+      patch.defaultReasoningEffort = null;
+    } else {
+      const parsed = reasoningEffortOf(params.defaultReasoningEffort);
+      if (parsed === null) throw new Error(`invalid reasoning effort: ${String(params.defaultReasoningEffort)}`);
+      patch.defaultReasoningEffort = parsed;
+    }
+  }
+  if (params.defaultContext !== undefined) {
+    patch.defaultContext =
+      params.defaultContext === null || params.defaultContext === "" ? null : stringParam(params.defaultContext);
+  }
+  return patch;
+}
+
+function buildProjectSettingsPatch(params: Record<string, unknown>): {
+  defaultModel?: string | null;
+  defaultConnectionId?: string | null;
+  defaultReasoningEffort?: NonNullable<ReturnType<typeof reasoningEffortOf>> | null;
+  defaultContext?: string | null;
+} {
+  const mapped: Record<string, unknown> = {
+    ...(params.defaultModel !== undefined
+      ? { defaultModel: params.defaultModel }
+      : params.model !== undefined
+        ? { defaultModel: params.model }
+        : {}),
+    ...(params.defaultConnectionId !== undefined
+      ? { defaultConnectionId: params.defaultConnectionId }
+      : params.connectionId !== undefined
+        ? { defaultConnectionId: params.connectionId }
+        : {}),
+    ...(params.defaultReasoningEffort !== undefined
+      ? { defaultReasoningEffort: params.defaultReasoningEffort }
+      : params.reasoningEffort !== undefined
+        ? { defaultReasoningEffort: params.reasoningEffort }
+        : {}),
+    ...(params.defaultContext !== undefined
+      ? { defaultContext: params.defaultContext }
+      : params.context !== undefined
+        ? { defaultContext: params.context }
+        : {}),
+  };
+  return buildKernelConfigPatch(mapped);
+}
+
+function parseConnectionCreateSource(
+  params: Record<string, unknown>,
+): { readonly kind: "driver"; readonly driver: string } | { readonly kind: "mcp"; readonly input?: string } {
+  if (isRecord(params.source)) {
+    if (params.source.kind === "mcp") {
+      const input = nonempty(stringParam(params.source.input ?? params.input));
+      return input === "" ? { kind: "mcp" } : { kind: "mcp", input };
+    }
+    if (params.source.kind === "driver") {
+      return { kind: "driver", driver: nonempty(stringParam(params.source.driver ?? params.driver)) };
+    }
+  }
+  if (typeof params.driver === "string" && params.driver.trim() !== "") {
+    return { kind: "driver", driver: params.driver.trim() };
+  }
+  const input = nonempty(stringParam(params.input));
+  return input === "" ? { kind: "mcp" } : { kind: "mcp", input };
+}
+
+function buildPluginInvokeInput(params: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (typeof params.args === "string" && params.args.trim() !== "") {
+    try {
+      const parsed: unknown = JSON.parse(params.args);
+      if (isRecord(parsed)) Object.assign(out, parsed);
+    } catch {
+      /* ignore malformed static args */
+    }
+  } else if (isRecord(params.args)) {
+    Object.assign(out, params.args);
+  }
+  if (isRecord(params.input)) {
+    Object.assign(out, params.input);
+  } else if (typeof params.field === "string" && params.field !== "" && typeof params.input === "string") {
+    out[params.field] = params.input;
+  }
+  return out;
+}
+
+function existingExcludedTools(settingsJson: string | undefined, configuration: unknown): string[] {
+  let toolsRaw: unknown;
+  if (settingsJson !== undefined && settingsJson.trim() !== "") {
+    try {
+      const parsed: unknown = JSON.parse(settingsJson);
+      if (isRecord(parsed)) toolsRaw = parsed.tools;
+    } catch {
+      /* fallback below */
+    }
+  }
+  if (toolsRaw === undefined && isRecord(configuration)) {
+    toolsRaw = configuration.tools;
+  }
+  const rules = Array.isArray(toolsRaw)
+    ? toolsRaw.filter((item): item is string => typeof item === "string")
+    : typeof toolsRaw === "string"
+      ? toolsRaw.split(/[\s,]+/)
+      : [];
+  const excludes: string[] = [];
+  for (const rule of rules) {
+    const trimmed = rule.trim();
+    if (trimmed.startsWith("!") && trimmed.length > 1) {
+      const name = trimmed.slice(1).trim();
+      if (name !== "" && !excludes.includes(name)) excludes.push(name);
+    }
+  }
+  return excludes;
 }
 
 function primaryDisplayName(node: UiNode): string | undefined {
@@ -2681,13 +3584,6 @@ function urlFrom(node: UiNode): string | undefined {
   return undefined;
 }
 
-/** `{ ok: false, error }` is how a host verb such as `plugin/method` refuses without throwing. */
-function refusalOf(result: unknown): string | undefined {
-  if (result === null || typeof result !== "object") return undefined;
-  const record = result as { ok?: unknown; error?: unknown };
-  return record.ok === false && typeof record.error === "string" ? record.error : undefined;
-}
-
 /** A scheme-built param is a bare string, a boxed `{ __string__ }`, or a spec with an `id`. */
 function paramString(value: unknown): string {
   if (typeof value === "string") return value;
@@ -2708,6 +3604,19 @@ function fillParams(params: Record<string, unknown>, remainder: string): Record<
   }
   if (Object.prototype.hasOwnProperty.call(params, "spec") && (params.spec === undefined || params.spec === "")) {
     next = { ...next, spec: remainder };
+  }
+  if (Object.prototype.hasOwnProperty.call(params, "model") && params.model === "") {
+    next = { ...next, model: remainder };
+  }
+  if (Object.prototype.hasOwnProperty.call(params, "reasoningEffort") && params.reasoningEffort === "") {
+    next = { ...next, reasoningEffort: remainder };
+  }
+  if (
+    isRecord(params.source) &&
+    params.source.kind === "mcp" &&
+    (params.source.input === undefined || params.source.input === "")
+  ) {
+    next = { ...next, source: { ...params.source, input: remainder } };
   }
   return next;
 }
@@ -2921,4 +3830,127 @@ function isRetrying(turn: SessionTurn | null, now: number): boolean {
     return typeof retryUntilMs === "number" && retryUntilMs > now;
   }
   return false;
+}
+
+type CatalogScope = "home" | "project";
+
+function findPermissionMode(raw: string): PermissionMode | null {
+  for (const mode of PERMISSION_MODES) {
+    if (mode === raw) return mode;
+  }
+  return null;
+}
+
+function findClassId(raw: string): ClassId | null {
+  for (const id of CLASS_IDS) {
+    if (id === raw) return id;
+  }
+  return null;
+}
+
+function parseClassModeArg(raw: string | undefined): "manual" | "auto" | "always" | null | undefined {
+  const norm = raw?.toLowerCase();
+  if (norm === "manual" || norm === "auto" || norm === "always") return norm;
+  if (norm === "clear" || norm === "null") return null;
+  return undefined;
+}
+
+function splitScopedToken(
+  raw: string,
+  defaultScope: CatalogScope,
+): { readonly scope: CatalogScope; readonly rest: string } {
+  const trimmed = raw.trim();
+  const sp = trimmed.search(/\s/);
+  const first = sp === -1 ? trimmed : trimmed.slice(0, sp);
+  const norm = first.toLowerCase();
+  if (norm === "home" || norm === "--home" || norm === "project" || norm === "--project") {
+    return {
+      scope: norm.endsWith("home") ? "home" : "project",
+      rest: sp === -1 ? "" : trimmed.slice(sp).trim(),
+    };
+  }
+  return { scope: defaultScope, rest: trimmed };
+}
+
+function parseScopedWrite(
+  raw: string,
+  defaultScope: CatalogScope,
+):
+  | {
+      readonly ok: true;
+      readonly scope: CatalogScope;
+      readonly name: string;
+      readonly description: string;
+      readonly body: string;
+    }
+  | { readonly ok: false } {
+  const { scope, rest } = splitScopedToken(raw, defaultScope);
+  if (rest === "") return { ok: false };
+  if (rest.includes("|")) {
+    const parts = rest.split("|");
+    const name = parts[0]!.trim();
+    if (name === "" || /\s/.test(name)) return { ok: false };
+    if (parts.length === 2) {
+      return { ok: true, scope, name, description: "", body: parts[1]!.trim() };
+    }
+    if (parts.length === 3) {
+      return { ok: true, scope, name, description: parts[1]!.trim(), body: parts[2]!.trim() };
+    }
+    return { ok: false };
+  }
+  const sp = rest.search(/\s/);
+  if (sp === -1) return { ok: false };
+  const name = rest.slice(0, sp);
+  const body = rest.slice(sp).trim();
+  if (body === "") return { ok: false };
+  return { ok: true, scope, name, description: "", body };
+}
+
+function parseScopedRemove(
+  raw: string,
+  defaultScope: CatalogScope,
+): { readonly ok: true; readonly scope: CatalogScope; readonly name: string } | { readonly ok: false } {
+  const { scope, rest } = splitScopedToken(raw, defaultScope);
+  if (rest === "" || /\s/.test(rest)) return { ok: false };
+  return { ok: true, scope, name: rest };
+}
+
+function catalogManageSurface(
+  title: string,
+  summary: string,
+  items: readonly { readonly scope: CatalogScope; readonly name: string; readonly description: string }[],
+): UiNode {
+  const resolve = (label: string, params: Record<string, unknown>, hotkey?: string): UiNode =>
+    new UiNode(label, "", [], "ok", "", hotkey, [], [], [], SURFACE_RESOLVE_OP, params);
+  const close = resolve("Close", { kind: "dismiss" });
+  const rows = items.map(
+    (item) =>
+      new UiNode(
+        `${item.name} [${item.scope}]`,
+        item.description,
+        [],
+        "ok",
+        "",
+        undefined,
+        [resolve("Remove", { kind: "remove", scope: item.scope, name: item.name })],
+        [],
+        [],
+        null,
+        {},
+      ),
+  );
+  const closeRow = new UiNode("Close", "", [], "ok", "", undefined, [close], [], [], null, {});
+  return new UiNode(
+    title,
+    summary,
+    [],
+    "ok",
+    "",
+    undefined,
+    [close],
+    [resolve("Close", { kind: "dismiss" }, "escape")],
+    [closeRow, ...rows],
+    null,
+    {},
+  );
 }

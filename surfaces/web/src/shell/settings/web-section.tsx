@@ -1,32 +1,29 @@
 import { useEffect, useId, useState } from "react";
+import type { ConnectInitialFlow } from "@inhuman.tools/harness-ui";
 import { DropdownSelect } from "@inhuman.tools/harness-ui/primitives/anchored";
 import { Button } from "@inhuman.tools/harness-ui/primitives/button";
 import { Checkbox } from "@inhuman.tools/harness-ui/primitives/checkbox";
 import { observer } from "mobx-react-lite";
 
 import {
-  ask,
   ConnectionRow,
   connectionsOf,
   Empty,
-  failureOf,
   Group,
   isWeb,
   isWebOnly,
   listedConnections,
   Notice,
-  ParkFollow,
-  parkOf,
   report,
+  runControl,
   shownName,
   statusLabel,
   Success,
   useConnectionRun,
   useLiveToggle,
   type Conn,
-  type Park,
 } from "./shared.js";
-import { useDial } from "../../client/context.js";
+import { ConnectStep } from "../connect-step.js";
 
 /** Kernel KV keys the daemon's web pick reads (server/drivers/web-search/types.ts). */
 const SEARCH_PIN = "web-search-connection";
@@ -45,27 +42,38 @@ type DriverFace = {
 
 /** Web search and page extract: who serves each ability, and the providers behind them. */
 export const Web = observer(function WebView() {
-  const dial = useDial();
   const noticeId = useId();
-  const { request, notice, setNotice, success, run, reconnect, flow } = useConnectionRun();
+  const { dial, ready, flowPort, notice, setNotice, success, run, reconnect, flow } = useConnectionRun();
   const [adding, setAdding] = useState(false);
   const [adopting, setAdopting] = useState("");
-  const [park, setPark] = useState<Park | null>(null);
-  const sessionPort = dial.sessionRpc;
+  const [activeFlow, setActiveFlow] = useState<{
+    readonly driver: string;
+    readonly flow: ConnectInitialFlow;
+  } | null>(null);
   const kvs = dial.kernel?.root.kvs ?? {};
   const rows = listedConnections(dial);
   const webRows = rows.filter(([, spec]) => isWeb(spec));
   const keyed = webRows.filter(([id, spec]) => isWebOnly(spec) && id !== KEYLESS_ID && id !== NOUS_ID);
   const nous = rows.find(([id]) => id === NOUS_ID);
-  const writeKv = (key: string, value: string): Promise<string> => {
-    if (sessionPort == null) return Promise.resolve("Open a session to change web routing.");
-    return ask((method, params) => sessionPort.request(method, params), "kv/set", { key, value, scope: "kernel" });
-  };
-  const search = usePin(SEARCH_PIN, (kvs[SEARCH_PIN] ?? "").trim(), writeKv);
-  const extract = usePin(EXTRACT_PIN, (kvs[EXTRACT_PIN] ?? "").trim(), writeKv);
-  const fallback = useLiveToggle(kvs[KEYLESS_FALLBACK] !== "false", (next) =>
-    writeKv(KEYLESS_FALLBACK, next ? "true" : "false"),
-  );
+  const search = usePin((kvs[SEARCH_PIN] ?? "").trim(), async (next) => {
+    const err = await runControl(ready, () =>
+      dial.control.kernel.patchConfig({ webSearchConnectionId: next === "" ? null : next }),
+    );
+    if (err !== "") setNotice(err);
+    return err;
+  });
+  const extract = usePin((kvs[EXTRACT_PIN] ?? "").trim(), async (next) => {
+    const err = await runControl(ready, () =>
+      dial.control.kernel.patchConfig({ webExtractConnectionId: next === "" ? null : next }),
+    );
+    if (err !== "") setNotice(err);
+    return err;
+  });
+  const fallback = useLiveToggle(kvs[KEYLESS_FALLBACK] !== "false", async (next) => {
+    const err = await runControl(ready, () => dial.control.kernel.patchConfig({ webKeylessFallback: next }));
+    if (err !== "") setNotice(err);
+    return err;
+  });
   const searchOthers = webRows.filter(
     ([id, spec]) => id !== KEYLESS_ID && spec.driver?.abilityClaim?.includes("web-search"),
   );
@@ -89,20 +97,28 @@ export const Web = observer(function WebView() {
     return () => dial.look([], []);
   }, [dial, addableNames]);
   const adopt = (driver: string) => {
-    if (request == null || adopting !== "") return;
+    if (!ready || adopting !== "") return;
     setNotice("");
     setAdopting(driver);
-    void request("connect/adopt", { driver }).then(
+    void dial.control.connections.create({ source: { kind: "driver", driver } }).then(
       (result) => {
         setAdopting("");
-        const next = parkOf(result);
-        if (next != null) {
-          setPark(next);
+        if (result.status === "needs_input") {
+          setActiveFlow({
+            driver,
+            flow: {
+              flowId: result.flowId,
+              step: result.step,
+              ...(result.expiresAtMs === undefined ? {} : { expiresAtMs: result.expiresAtMs }),
+            },
+          });
           return undefined;
         }
-        const failure = failureOf(result);
-        setNotice(failure);
-        if (failure === "") setAdding(false);
+        if (result.status === "cancelled") {
+          setNotice("Cancelled.");
+          return undefined;
+        }
+        setAdding(false);
         return undefined;
       },
       (error: unknown) => {
@@ -112,17 +128,19 @@ export const Web = observer(function WebView() {
     );
   };
   if (flow != null) return flow;
-  if (park != null && request != null) {
+  if (activeFlow != null && flowPort != null) {
     return (
-      <ParkFollow
-        park={park}
-        request={request}
-        onPark={setPark}
+      <ConnectStep
+        key={activeFlow.flow.flowId}
+        start={{ driver: activeFlow.driver, name: activeFlow.driver }}
+        port={flowPort}
+        initialFlow={activeFlow.flow}
+        submitLabel="Continue"
         onDone={() => {
-          setPark(null);
+          setActiveFlow(null);
           setAdding(false);
         }}
-        onCancel={() => setPark(null)}
+        onCancel={() => setActiveFlow(null)}
       />
     );
   }
@@ -130,32 +148,19 @@ export const Web = observer(function WebView() {
     <>
       <Notice id={noticeId} message={notice} />
       <Success message={success} />
-      {sessionPort == null ? <Empty>Open a session to change routing and fallback.</Empty> : null}
       <Group title="Search">
-        <PinSelect
-          label="Search provider"
-          pin={search}
-          ability="web-search"
-          rows={webRows}
-          disabled={sessionPort == null}
-        />
+        <PinSelect label="Search provider" pin={search} ability="web-search" rows={webRows} disabled={!ready} />
         <p className="text-sm text-muted">{AUTO_POLICY}</p>
       </Group>
       <Group title="Page extract">
-        <PinSelect
-          label="Extract provider"
-          pin={extract}
-          ability="web-extract"
-          rows={webRows}
-          disabled={sessionPort == null}
-        />
+        <PinSelect label="Extract provider" pin={extract} ability="web-extract" rows={webRows} disabled={!ready} />
         <p className="text-sm text-muted">{AUTO_POLICY}</p>
       </Group>
       <Group title="Providers">
         <div className="settings-actions">
           <Button
             variant="secondary"
-            disabled={request == null}
+            disabled={!ready}
             aria-expanded={adding}
             onClick={() => setAdding((open) => !open)}
           >
@@ -170,7 +175,7 @@ export const Web = observer(function WebView() {
                 key={key}
                 variant="ghost"
                 className="settings-row items-start text-start [font-variant-caps:normal] tracking-normal"
-                disabled={request == null || adopting !== ""}
+                disabled={!ready || adopting !== ""}
                 onClick={() => adopt(name)}
               >
                 <span className="text-sm font-strong">{name}</span>
@@ -185,8 +190,12 @@ export const Web = observer(function WebView() {
               key={id}
               id={id}
               spec={spec}
-              disabled={request == null}
-              onRun={run}
+              disabled={!ready}
+              onPatchEnabled={(connectionId, enabled) =>
+                run(() => dial.control.connections.patch({ connectionId, enabled }))
+              }
+              onLogout={(connectionId) => run(() => dial.control.connections.logout({ connectionId }))}
+              onDelete={(connectionId) => run(() => dial.control.connections.delete({ connectionId }))}
               onReconnect={reconnect}
             />
           ))}
@@ -199,7 +208,7 @@ export const Web = observer(function WebView() {
                   Free public tiers — Exa, Parallel, Firecrawl, Keenable, Tavily. No API key.
                 </div>
               </div>
-              <Checkbox isSelected={fallback.checked} isDisabled={sessionPort == null} onChange={fallback.toggle}>
+              <Checkbox isSelected={fallback.checked} isDisabled={!ready} onChange={fallback.toggle}>
                 Use as fallback
               </Checkbox>
             </div>
@@ -216,7 +225,7 @@ export const Web = observer(function WebView() {
 });
 
 /** The select moves immediately; the kernel KV replaces it when the write lands. */
-function usePin(key: string, live: string, write: (key: string, value: string) => Promise<string>) {
+function usePin(live: string, write: (value: string) => Promise<string>) {
   const [override, setOverride] = useState<string | null>(null);
   useEffect(() => {
     if (override !== null && override === live) setOverride(null);
@@ -226,7 +235,7 @@ function usePin(key: string, live: string, write: (key: string, value: string) =
     value,
     choose: (next: string) => {
       setOverride(next);
-      void write(key, next).then((error) => {
+      void write(next).then((error) => {
         if (error !== "") setOverride(null);
         return undefined;
       });

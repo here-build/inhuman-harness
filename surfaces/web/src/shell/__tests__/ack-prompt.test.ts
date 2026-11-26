@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { AckBlock } from "@inhuman.tools/harness-ui";
 import { describe, expect, it } from "vitest";
 
-import { ackCopy, answerRequest, choiceByKey, promptKind, storeChoices, ttlText } from "../ack-prompt.js";
+import { ackCopy, approvalDecisionPayload, choiceByKey, promptKind, storeChoices, ttlText } from "../ack-prompt.js";
 
 const SEND = { kind: "mcp", server: "gmail", tool: "send_email" } as const;
 const ANY = { kind: "mcp", server: "gmail" } as const;
@@ -50,50 +50,55 @@ describe("storeChoices", () => {
   });
 });
 
-describe("answerRequest", () => {
-  const base = { sessionId: "s1", jobId: "j1" };
+describe("approvalDecisionPayload", () => {
+  const base = { sessionId: "s1", approvalId: "j1" };
   const remember = storeChoices(options, { bot: false })[1]!;
 
-  it("acknowledges an ack-only prompt over ack/answer", () => {
-    expect(answerRequest({ ...base, kind: "ack", yes: true })).toEqual({
-      method: "ack/answer",
-      params: { sessionId: "s1", jobId: "j1", ackId: "j1", accept: true },
+  it("acknowledges an ack-only prompt over runtime.approvals.decide", () => {
+    expect(approvalDecisionPayload({ ...base, kind: "ack", yes: true })).toEqual({
+      sessionId: "s1",
+      approvalId: "j1",
+      decision: "allow",
     });
   });
 
   it("refuses with a comment and never stores", () => {
-    expect(answerRequest({ ...base, kind: "ack", yes: false, comment: " not now ", remember })).toEqual({
-      method: "ack/answer",
-      params: { sessionId: "s1", jobId: "j1", ackId: "j1", accept: false, comment: "not now" },
+    expect(approvalDecisionPayload({ ...base, kind: "ack", yes: false, comment: " not now ", remember })).toEqual({
+      sessionId: "s1",
+      approvalId: "j1",
+      decision: "deny",
+      comment: "not now",
     });
   });
 
   it("remembers an acknowledgement with scope and subject", () => {
-    expect(answerRequest({ ...base, kind: "ack", yes: true, remember }).params).toEqual({
+    expect(approvalDecisionPayload({ ...base, kind: "ack", yes: true, remember })).toEqual({
       sessionId: "s1",
-      jobId: "j1",
-      ackId: "j1",
-      accept: true,
-      store: { scope: "project", subject: SEND },
+      approvalId: "j1",
+      decision: "allow",
+      ackGrant: { scope: "project", subject: SEND },
     });
   });
 
-  it("answers a combined prompt over ask/answer, remembering the ack as ackStore", () => {
-    expect(answerRequest({ ...base, kind: "ask+ack", yes: true, remember })).toEqual({
-      method: "ask/answer",
-      params: { sessionId: "s1", jobId: "j1", allow: true, ackStore: { scope: "project", subject: SEND } },
-    });
-    expect(answerRequest({ ...base, kind: "ask+ack", yes: false, remember }).params).toEqual({
+  it("answers a combined prompt with ackGrant only when allowing", () => {
+    expect(approvalDecisionPayload({ ...base, kind: "ask+ack", yes: true, remember })).toEqual({
       sessionId: "s1",
-      jobId: "j1",
-      allow: false,
+      approvalId: "j1",
+      decision: "allow",
+      ackGrant: { scope: "project", subject: SEND },
+    });
+    expect(approvalDecisionPayload({ ...base, kind: "ask+ack", yes: false, remember })).toEqual({
+      sessionId: "s1",
+      approvalId: "j1",
+      decision: "deny",
     });
   });
 
-  it("keeps the plain ask exactly as before", () => {
-    expect(answerRequest({ ...base, kind: "ask", yes: true, remember })).toEqual({
-      method: "ask/answer",
-      params: { sessionId: "s1", jobId: "j1", allow: true },
+  it("keeps the plain ask without ackGrant", () => {
+    expect(approvalDecisionPayload({ ...base, kind: "ask", yes: true, remember })).toEqual({
+      sessionId: "s1",
+      approvalId: "j1",
+      decision: "allow",
     });
   });
 });

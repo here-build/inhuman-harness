@@ -2,8 +2,6 @@
 
 @import "tailwindcss";
 @import "@inhuman.tools/harness-ui/styles.css";
-@source "../../../packages/harness-ui/src";
-@source "../../../packages/harness-transcript/src";
 
 /*
  * Graphic Precision foundations; docs/brand/design-system.md is the source.
@@ -26,9 +24,8 @@
   --text-sm--line-height: 1.25rem;
   --text-base: 1rem;
   --text-base--line-height: 1.5rem;
-  --text-lg: 1.25rem;
-  --text-lg--line-height: 1.625rem;
-  /* Keep the existing xl reader/utility as an alias for section headings. */
+  --text-lg: 1.125rem;
+  --text-lg--line-height: 1.5rem;
   --text-xl: 1.25rem;
   --text-xl--line-height: 1.625rem;
   --text-2xl: 1.75rem;
@@ -155,12 +152,7 @@ body {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-    scroll-behavior: auto !important;
+  html {
+    scroll-behavior: auto;
   }
 }

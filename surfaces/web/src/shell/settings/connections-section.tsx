@@ -1,10 +1,13 @@
 import { useEffect, useId, useState } from "react";
 import {
+  ConfirmDeleteButton,
   ReconnectDoorBlock,
   SettingsFactList,
   type SettingsFactItem,
   providerRows,
-  type ConnectStart,
+  type ConnectFlowPort,
+  type ConnectInitialFlow,
+  type ConnectStepStart,
   accountWindowLines,
   wireAccount,
 } from "@inhuman.tools/harness-ui";
@@ -14,38 +17,39 @@ import { TextField } from "@inhuman.tools/harness-ui/primitives/text-field";
 import { observer } from "mobx-react-lite";
 
 import { useDial } from "../../client/context.js";
-import { ConnectStep, connectPort } from "../connect-step.js";
+import { ConnectStep, createConnectFlowPort } from "../connect-step.js";
 import {
   asText,
   ConnectionRow,
   Empty,
-  failureOf,
+  Group,
+  isDaemonReady,
   isMcp,
   isRecord,
   isWebOnly,
   listedConnections,
   Notice,
-  ParkFollow,
-  parkOf,
   report,
+  runControl,
   shownName,
   statusLabel,
   Success,
   useConnectionRun,
   useLiveToggle,
   type Conn,
-  type Park,
 } from "./shared.js";
 
 /** Combined view of all configured model providers and MCP servers. */
 export const AllConnections = observer(function AllConnectionsView() {
-  const dial = useDial();
   const noticeId = useId();
-  const { request, notice, setNotice, success, run, reconnect, flow } = useConnectionRun();
+  const { dial, ready, flowPort, notice, setNotice, success, run, reconnect, flow } = useConnectionRun();
   const [adding, setAdding] = useState<"" | "pick" | "model" | "mcp">("");
   const [endpoint, setEndpoint] = useState("");
   const [adopting, setAdopting] = useState(false);
-  const [park, setPark] = useState<Park | null>(null);
+  const [activeFlow, setActiveFlow] = useState<{
+    readonly input: string;
+    readonly flow: ConnectInitialFlow;
+  } | null>(null);
   const rows = listedConnections(dial).filter(([, spec]) => !isWebOnly(spec));
   const closeAdd = () => {
     setAdding("");
@@ -53,35 +57,46 @@ export const AllConnections = observer(function AllConnectionsView() {
   };
   if (flow != null) return flow;
   if (adding === "model") return <AddModel onDone={closeAdd} />;
-  if (park != null && request != null) {
+  if (activeFlow != null && flowPort != null) {
     return (
-      <ParkFollow
-        park={park}
-        request={request}
-        onPark={setPark}
+      <ConnectStep
+        key={activeFlow.flow.flowId}
+        start={{ driver: "mcp-http", name: "", mcpInput: activeFlow.input }}
+        port={flowPort}
+        initialFlow={activeFlow.flow}
+        submitLabel="Continue"
         onDone={() => {
-          setPark(null);
+          setActiveFlow(null);
           closeAdd();
         }}
-        onCancel={() => setPark(null)}
+        onCancel={() => setActiveFlow(null)}
       />
     );
   }
   const adoptMcp = () => {
-    if (request == null || adopting || endpoint.trim() === "") return;
+    if (!ready || adopting || endpoint.trim() === "") return;
+    const input = endpoint.trim();
     setNotice("");
     setAdopting(true);
-    void request("mcp-server/adopt", { input: endpoint.trim() }).then(
+    void dial.control.connections.create({ source: { kind: "mcp", input } }).then(
       (result) => {
         setAdopting(false);
-        const next = parkOf(result);
-        if (next != null) {
-          setPark(next);
+        if (result.status === "needs_input") {
+          setActiveFlow({
+            input,
+            flow: {
+              flowId: result.flowId,
+              step: result.step,
+              ...(result.expiresAtMs === undefined ? {} : { expiresAtMs: result.expiresAtMs }),
+            },
+          });
           return undefined;
         }
-        const failure = failureOf(result);
-        setNotice(failure);
-        if (failure === "") closeAdd();
+        if (result.status === "cancelled") {
+          setNotice("Cancelled.");
+          return undefined;
+        }
+        closeAdd();
         return undefined;
       },
       (error: unknown) => {
@@ -97,7 +112,7 @@ export const AllConnections = observer(function AllConnectionsView() {
       <div className="settings-actions">
         <Button
           variant="secondary"
-          disabled={request == null}
+          disabled={!ready}
           aria-expanded={adding !== ""}
           onClick={() => setAdding((open) => (open === "" ? "pick" : ""))}
         >
@@ -139,10 +154,143 @@ export const AllConnections = observer(function AllConnectionsView() {
       </p>
       <div className="settings-list">
         {rows.map(([id, spec]) => (
-          <ConnectionCard key={id} id={id} spec={spec} disabled={request == null} onRun={run} onReconnect={reconnect} />
+          <ConnectionCard
+            key={id}
+            id={id}
+            spec={spec}
+            disabled={!ready}
+            onPatchEnabled={(connectionId, enabled) =>
+              run(() => dial.control.connections.patch({ connectionId, enabled }))
+            }
+            onLogout={(connectionId) => run(() => dial.control.connections.logout({ connectionId }))}
+            onDelete={(connectionId) => run(() => dial.control.connections.delete({ connectionId }))}
+            onReconnect={reconnect}
+          />
         ))}
       </div>
+      <RemoteAccess />
     </>
+  );
+});
+
+type ParsedRemoteStatus = {
+  readonly loggedIn?: boolean;
+  readonly email?: string;
+  readonly machineName?: string;
+  readonly connected?: boolean;
+  readonly lastError?: string;
+};
+
+const RemoteAccess = observer(function RemoteAccessView() {
+  const dial = useDial();
+  const ready = isDaemonReady(dial);
+  const localPlane = dial.local;
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [loginFlow, setLoginFlow] = useState<ConnectInitialFlow | null>(null);
+  if (localPlane == null) return null;
+
+  let status: ParsedRemoteStatus = {};
+  const raw = dial.kernelMeta?.list[0]?.remoteStatusJson;
+  if (raw != null && raw !== "") {
+    try {
+      status = JSON.parse(raw) as ParsedRemoteStatus;
+    } catch {
+      status = {};
+    }
+  }
+
+  const remotePort: ConnectFlowPort = {
+    startCreate: async () => {
+      const res = await localPlane.remote.startLogin({});
+      if (res.status !== "done") return res;
+      return { status: "done", result: { connectionId: res.result.machineId, authenticated: true } };
+    },
+    startAuth: async () => ({ status: "done", result: { authenticated: true } }),
+    submitFlow: (flowId, answer) => dial.flow.submit({ flowId, answer }),
+    cancelFlow: (flowId) => dial.flow.cancel({ flowId }),
+  };
+
+  if (loginFlow != null) {
+    return (
+      <Group title="Remote access">
+        <ConnectStep
+          key={loginFlow.flowId}
+          start={{ driver: "remote", name: "Remote access" }}
+          port={remotePort}
+          initialFlow={loginFlow}
+          submitLabel="Continue"
+          onDone={() => {
+            setLoginFlow(null);
+            setNotice("");
+          }}
+          onCancel={() => setLoginFlow(null)}
+        />
+      </Group>
+    );
+  }
+
+  return (
+    <Group title="Remote access">
+      <Notice message={notice} />
+      <div className="settings-row">
+        <div className="settings-row-main">
+          <div className="settings-grow">
+            <p className="text-sm font-strong">
+              {status.loggedIn ? shownName(status.email ?? status.machineName, "Remote relay") : "Remote relay"}
+            </p>
+            <p className="text-sm text-muted">
+              {status.loggedIn
+                ? `${shownName(status.machineName, "Machine")} · ${status.connected ? "Connected" : "Disconnected"}`
+                : "Not signed in"}
+            </p>
+            {status.lastError ? <p className="text-sm text-danger">{status.lastError}</p> : null}
+          </div>
+          {status.loggedIn ? (
+            <Button
+              variant="ghost"
+              disabled={!ready || busy}
+              onClick={() => {
+                setBusy(true);
+                setNotice("");
+                void runControl(ready, () => localPlane.remote.logout({}))
+                  .then(setNotice)
+                  .finally(() => setBusy(false));
+              }}
+            >
+              Sign out
+            </Button>
+          ) : (
+            <Button
+              variant="secondary"
+              disabled={!ready || busy}
+              onClick={() => {
+                setBusy(true);
+                setNotice("");
+                void localPlane.remote
+                  .startLogin({})
+                  .then((res) => {
+                    if (res.status === "needs_input") {
+                      setLoginFlow({
+                        flowId: res.flowId,
+                        step: res.step,
+                        ...(res.expiresAtMs === undefined ? {} : { expiresAtMs: res.expiresAtMs }),
+                      });
+                    } else if (res.status === "cancelled") {
+                      setNotice("Remote sign-in was cancelled.");
+                    }
+                    return undefined;
+                  })
+                  .catch((error: unknown) => report(setNotice, error))
+                  .finally(() => setBusy(false));
+              }}
+            >
+              Sign in
+            </Button>
+          )}
+        </div>
+      </div>
+    </Group>
   );
 });
 
@@ -150,27 +298,28 @@ function ConnectionCard({
   id,
   spec,
   disabled,
-  onRun,
+  onPatchEnabled,
+  onLogout,
+  onDelete,
   onReconnect,
 }: {
   readonly id: string;
   readonly spec: Conn;
   readonly disabled: boolean;
-  readonly onRun: (method: string, params: unknown) => Promise<string>;
+  readonly onPatchEnabled: (id: string, enabled: boolean) => Promise<string>;
+  readonly onLogout: (id: string) => Promise<string>;
+  readonly onDelete: (id: string) => Promise<string>;
   readonly onReconnect: (id: string, name: string) => Promise<void>;
 }) {
   const driver = shownName(spec.driver?.name, "unknown");
   const account = wireAccount(spec, driver);
   const name = shownName(spec.name, id);
   const configuration = spec.configuration ?? {};
-  const enabled = useLiveToggle(configuration.enabled !== false, (next) =>
-    onRun("connect/set-enabled", { id, enabled: next }),
-  );
+  const enabled = useLiveToggle(configuration.enabled !== false, (next) => onPatchEnabled(id, next));
   const [busy, setBusy] = useState(false);
-  const [removing, setRemoving] = useState(false);
-  const act = (method: string, params: unknown) => {
+  const act = (fn: () => Promise<string>) => {
     setBusy(true);
-    void onRun(method, params).then(() => setBusy(false));
+    void fn().then(() => setBusy(false));
   };
   const status = !enabled.checked ? "Disabled" : account.needsAuth ? "Needs auth" : statusLabel(spec.readyState);
   const live = spec.live ?? {};
@@ -230,38 +379,18 @@ function ConnectionCard({
       <SettingsFactList facts={factItems} />
       <div className="settings-actions">
         {httpMcp && !account.failed ? (
-          <Button variant="ghost" disabled={disabled || busy} onClick={() => act("connect/logout", { id })}>
+          <Button variant="ghost" disabled={disabled || busy} onClick={() => act(() => onLogout(id))}>
             Log out
           </Button>
         ) : null}
-        {removing ? (
-          <>
-            <Button
-              variant="danger"
-              disabled={disabled || busy}
-              aria-label={`Confirm removing ${name}`}
-              onClick={() => {
-                setRemoving(false);
-                act("connect/drop", { id, confirm: true });
-              }}
-            >
-              Remove {name} and its secrets
-            </Button>
-            <Button variant="ghost" onClick={() => setRemoving(false)}>
-              Cancel
-            </Button>
-          </>
-        ) : (
-          <Button
-            variant="ghost"
-            className="text-danger"
-            disabled={disabled || busy}
-            aria-label={`Remove ${name}`}
-            onClick={() => setRemoving(true)}
-          >
-            Remove
-          </Button>
-        )}
+        <ConfirmDeleteButton
+          label="Remove"
+          ariaLabel={`Remove ${name}`}
+          confirmLabel={`Remove ${name} and its secrets`}
+          confirmAriaLabel={`Confirm removing ${name}`}
+          disabled={disabled || busy}
+          onConfirm={() => act(() => onDelete(id))}
+        />
       </div>
     </div>
   );
@@ -269,8 +398,7 @@ function ConnectionCard({
 
 /** Completion model provider connections management view. */
 export const Connections = observer(function ConnectionsView() {
-  const dial = useDial();
-  const { request, notice, success, run, reconnect, flow } = useConnectionRun();
+  const { dial, ready, notice, success, run, reconnect, flow } = useConnectionRun();
   const [adding, setAdding] = useState(false);
   const models = listedConnections(dial).filter(([, spec]) => !isMcp(spec) && !isWebOnly(spec));
   if (flow != null) return flow;
@@ -280,7 +408,7 @@ export const Connections = observer(function ConnectionsView() {
       <Notice message={notice} />
       <Success message={success} />
       <div className="settings-actions">
-        <Button variant="secondary" disabled={request == null} onClick={() => setAdding(true)}>
+        <Button variant="secondary" disabled={!ready} onClick={() => setAdding(true)}>
           Add a model
         </Button>
       </div>
@@ -289,7 +417,18 @@ export const Connections = observer(function ConnectionsView() {
       </p>
       <div className="settings-list">
         {models.map(([id, spec]) => (
-          <ConnectionRow key={id} id={id} spec={spec} disabled={request == null} onRun={run} onReconnect={reconnect} />
+          <ConnectionRow
+            key={id}
+            id={id}
+            spec={spec}
+            disabled={!ready}
+            onPatchEnabled={(connectionId, enabled) =>
+              run(() => dial.control.connections.patch({ connectionId, enabled }))
+            }
+            onLogout={(connectionId) => run(() => dial.control.connections.logout({ connectionId }))}
+            onDelete={(connectionId) => run(() => dial.control.connections.delete({ connectionId }))}
+            onReconnect={reconnect}
+          />
         ))}
       </div>
     </>
@@ -298,16 +437,16 @@ export const Connections = observer(function ConnectionsView() {
 
 const AddModel = observer(function AddModelView({ onDone }: { readonly onDone: () => void }) {
   const dial = useDial();
-  const request = connectPort(dial);
-  const [start, setStart] = useState<ConnectStart | null>(null);
+  const port = createConnectFlowPort(dial);
+  const [start, setStart] = useState<ConnectStepStart | null>(null);
   const rows = providerRows(dial.kernel?.root.drivers, dial.kernel?.root.connections);
   const drivers = rows.map((row) => row.driver).join("\0");
   useEffect(() => {
     dial.look([], drivers === "" ? [] : [...new Set(drivers.split("\0"))]);
     return () => dial.look([], []);
   }, [dial, drivers]);
-  if (start != null && request != null) {
-    return <ConnectStep start={start} request={request} onDone={onDone} onCancel={() => setStart(null)} />;
+  if (start != null && port != null) {
+    return <ConnectStep start={start} port={port} onDone={onDone} onCancel={() => setStart(null)} />;
   }
   return (
     <div className="settings-list">
@@ -320,7 +459,7 @@ const AddModel = observer(function AddModelView({ onDone }: { readonly onDone: (
           key={row.key}
           variant="ghost"
           className="settings-row items-start text-start [font-variant-caps:normal] tracking-normal"
-          disabled={row.start == null || request == null}
+          disabled={row.start == null || port == null}
           onClick={() => {
             if (row.start != null) setStart(row.start);
           }}

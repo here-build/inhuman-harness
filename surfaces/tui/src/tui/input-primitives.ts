@@ -4,6 +4,8 @@
  * TypeScript Quickdraw runtime.
  */
 
+import stringWidth from "string-width";
+
 // ── Chrome Hotkeys & Status Rail ─────────────────────────────────────────────
 
 export type ChromeHotkey = {
@@ -606,31 +608,13 @@ export function keyEventToDraftOp(key: {
 
 // ── Visual Soft-Wrap Motion ──────────────────────────────────────────────────
 
-function clusterWidth(cluster: string): number {
+export function clusterWidth(cluster: string): number {
   if (cluster.length === 0) return 0;
   const cp = cluster.codePointAt(0) ?? 0;
-  if (cp < 0x20 || (cp >= 0x7f && cp < 0xa0)) return 0;
-  if (
-    cp === 0x23_ce ||
-    cp === 0x24_aa ||
-    cp === 0x24_b2 ||
-    (cp >= 0x11_00 &&
-      (cp <= 0x11_5f ||
-        cp === 0x23_29 ||
-        cp === 0x23_2a ||
-        (cp >= 0x2e_80 && cp <= 0xa4_cf && cp !== 0x30_3f) ||
-        (cp >= 0xac_00 && cp <= 0xd7_a3) ||
-        (cp >= 0xf9_00 && cp <= 0xfa_ff) ||
-        (cp >= 0xfe_10 && cp <= 0xfe_19) ||
-        (cp >= 0xfe_30 && cp <= 0xfe_6f) ||
-        (cp >= 0xff_00 && cp <= 0xff_60) ||
-        (cp >= 0xff_e0 && cp <= 0xff_e6) ||
-        (cp >= 0x1_f3_00 && cp <= 0x1_fa_ff) ||
-        (cp >= 0x2_00_00 && cp <= 0x3_ff_fd)))
-  ) {
-    return 2;
-  }
-  return 1;
+  // Preserve Quickdraw's 2-column glyph width for enter (⏎), open-circle-o (⒪),
+  // and open-circle-w (⒲) keycap markers regardless of font/Unicode EAW.
+  if (cp === 0x23_ce || cp === 0x24_aa || cp === 0x24_b2) return 2;
+  return stringWidth(cluster);
 }
 
 function textDisplayWidth(text: string): number {

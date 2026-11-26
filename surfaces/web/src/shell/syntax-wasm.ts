@@ -1,10 +1,5 @@
 import type { ColorScheme, HighlightLine } from "@inhuman.tools/harness-ui/blocks/syntax";
-
-export type EmbedRegion = {
-  readonly start: number;
-  readonly end: number;
-  readonly lang: string;
-};
+import { observable, runInAction } from "mobx";
 
 export type DiffTokenRun = {
   readonly text: string;
@@ -39,7 +34,6 @@ type SyntaxWasmExports = {
     pathLen: number,
   ): number;
   qd_guess_lang(codePtr: number, codeLen: number): number;
-  qd_detect_embeds(cmdPtr: number, cmdLen: number): number;
 };
 
 const CACHE_NAME = "inhuman-syntax-wasm-v1";
@@ -49,6 +43,31 @@ const decoder = new TextDecoder();
 
 let liveExports: SyntaxWasmExports | null = null;
 let loadingPromise: Promise<SyntaxWasmExports | null> | null = null;
+let skipNodeSync = false;
+const syntaxWasmReady = observable.box(false, { name: "syntaxWasmReady" });
+
+function activateExports(exports: SyntaxWasmExports): SyntaxWasmExports {
+  liveExports = exports;
+  if (!syntaxWasmReady.get()) {
+    runInAction(() => {
+      syntaxWasmReady.set(true);
+    });
+  }
+  return exports;
+}
+
+export function isSyntaxWasmReady(): boolean {
+  return syntaxWasmReady.get();
+}
+
+export function resetSyntaxWasmForTesting(options?: { readonly skipNodeSync?: boolean }): void {
+  liveExports = null;
+  loadingPromise = null;
+  skipNodeSync = options?.skipNodeSync ?? false;
+  runInAction(() => {
+    syntaxWasmReady.set(false);
+  });
+}
 
 function isSyntaxWasmExports(exports: WebAssembly.Exports): exports is SyntaxWasmExports {
   return (
@@ -59,14 +78,13 @@ function isSyntaxWasmExports(exports: WebAssembly.Exports): exports is SyntaxWas
     typeof exports.qd_result_len === "function" &&
     typeof exports.qd_highlight_lines === "function" &&
     typeof exports.qd_highlight_diff === "function" &&
-    typeof exports.qd_guess_lang === "function" &&
-    typeof exports.qd_detect_embeds === "function"
+    typeof exports.qd_guess_lang === "function"
   );
 }
 
 function syncExports(): SyntaxWasmExports | null {
   if (liveExports !== null) return liveExports;
-  if (typeof process !== "undefined" && typeof process.getBuiltinModule === "function") {
+  if (!skipNodeSync && typeof process !== "undefined" && typeof process.getBuiltinModule === "function") {
     try {
       const fs = process.getBuiltinModule("node:fs");
       const nodeUrl = new URL(["syntax", "wasm"].join("."), import.meta.url);
@@ -74,8 +92,7 @@ function syncExports(): SyntaxWasmExports | null {
       const mod = new WebAssembly.Module(bytes);
       const instance = new WebAssembly.Instance(mod, {});
       if (isSyntaxWasmExports(instance.exports)) {
-        liveExports = instance.exports;
-        return liveExports;
+        return activateExports(instance.exports);
       }
     } catch {
       return null;
@@ -104,7 +121,12 @@ async function fetchCachedWasm(url: URL): Promise<Response> {
   return fetch(href);
 }
 
+function currentLiveExports(): SyntaxWasmExports | null {
+  return liveExports;
+}
+
 async function instantiateBrowserWasm(url: URL): Promise<SyntaxWasmExports | null> {
+  if (liveExports !== null) return liveExports;
   try {
     const response = await fetchCachedWasm(url);
     if (!response.ok) return null;
@@ -123,9 +145,10 @@ async function instantiateBrowserWasm(url: URL): Promise<SyntaxWasmExports | nul
       const instantiated = await WebAssembly.instantiate(bytes, {});
       instance = instantiated.instance;
     }
+    const existing = currentLiveExports();
+    if (existing !== null) return existing;
     if (!isSyntaxWasmExports(instance.exports)) return null;
-    liveExports = instance.exports;
-    return liveExports;
+    return activateExports(instance.exports);
   } catch {
     return null;
   }
@@ -134,15 +157,42 @@ async function instantiateBrowserWasm(url: URL): Promise<SyntaxWasmExports | nul
 export function ensureSyntaxWasm(): Promise<SyntaxWasmExports | null> {
   const loaded = syncExports();
   if (loaded !== null) return Promise.resolve(loaded);
-  loadingPromise ??= instantiateBrowserWasm(wasmUrl).catch(() => {
-    loadingPromise = null;
-    return null;
-  });
+  loadingPromise ??= instantiateBrowserWasm(wasmUrl).then(
+    (exports) => {
+      if (exports === null) loadingPromise = null;
+      return exports;
+    },
+    () => {
+      loadingPromise = null;
+      return null;
+    },
+  );
   return loadingPromise;
 }
 
+export async function initSyntaxWasm(
+  source?: WebAssembly.Module | ArrayBuffer | ArrayBufferView<ArrayBuffer>,
+): Promise<SyntaxWasmExports | null> {
+  if (source === undefined) return ensureSyntaxWasm();
+  try {
+    let instance: WebAssembly.Instance;
+    if (source instanceof WebAssembly.Module) {
+      instance = await WebAssembly.instantiate(source, {});
+    } else {
+      const instantiated = await WebAssembly.instantiate(source, {});
+      instance = instantiated.instance;
+    }
+    if (!isSyntaxWasmExports(instance.exports)) return null;
+    loadingPromise = null;
+    return activateExports(instance.exports);
+  } catch {
+    return null;
+  }
+}
+
 if (
-  typeof window !== "undefined" &&
+  typeof WebAssembly !== "undefined" &&
+  typeof fetch === "function" &&
   (typeof process === "undefined" || typeof process.getBuiltinModule !== "function")
 ) {
   void ensureSyntaxWasm();
@@ -171,29 +221,18 @@ function readResultUtf8(wasm: SyntaxWasmExports): string {
 export function wasmGuessLang(code: string): string | undefined {
   if (code.length === 0) return undefined;
   const wasm = syncExports();
-  if (wasm === null) return undefined;
+  const ready = syntaxWasmReady.get();
+  if (!ready || wasm === null) {
+    if (typeof WebAssembly !== "undefined" && typeof fetch === "function") {
+      void ensureSyntaxWasm();
+    }
+    return undefined;
+  }
   const span = writeUtf8(wasm, code);
   try {
     wasm.qd_guess_lang(span[0], span[1]);
     const out = readResultUtf8(wasm);
     return out === "" ? undefined : out;
-  } finally {
-    freeUtf8(wasm, span);
-  }
-}
-
-export function wasmDetectShellEmbeds(command: string): EmbedRegion[] {
-  if (command.length === 0) return [];
-  const wasm = syncExports();
-  if (wasm === null) return [];
-  const span = writeUtf8(wasm, command);
-  try {
-    wasm.qd_detect_embeds(span[0], span[1]);
-    const json = readResultUtf8(wasm);
-    if (json === "") return [];
-    return JSON.parse(json) as EmbedRegion[];
-  } catch {
-    return [];
   } finally {
     freeUtf8(wasm, span);
   }

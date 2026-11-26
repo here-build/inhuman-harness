@@ -60,6 +60,9 @@ describe("ask risk", () => {
     expect(phrase("sudo ls")).toBe("This runs as root.");
     expect(phrase("sudo rm -rf /tmp/out")).toBe("This deletes files.");
     expect(phrase("bash -c 'rm -rf dist'")).toBe("This deletes files.");
+    expect(phrase("bash -lc 'rm -rf dist'")).toBe("This deletes files.");
+    expect(phrase("(rm -rf dist)")).toBe("This deletes files.");
+    expect(phrase('echo "$(rm -rf /)"')).toBe("This deletes files.");
     expect(phrase("pnpm test")).toBe("");
   });
 

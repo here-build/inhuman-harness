@@ -42,18 +42,33 @@ const state = vi.hoisted(() => ({ dial: null as unknown }));
 
 class SplashDial {
   attaching = false;
-  link = null;
-  sessionRpc: { request: ReturnType<typeof vi.fn> } | null = null;
-  kernelRpc: { request: ReturnType<typeof vi.fn> } | null = { request: vi.fn(async () => ({ ok: false })) };
-  kernel = { root: { drivers: drivers() as Record<string, unknown>, connections: {} } };
+  link: unknown = null;
+  readonly connectionsCreate = vi.fn<(_input: unknown) => Promise<unknown>>(async () => ({ status: "cancelled" }));
+  readonly connectionsStartAuth = vi.fn<(_input: unknown) => Promise<unknown>>(async () => ({ status: "cancelled" }));
+  readonly connectionsDelete = vi.fn<(_input: unknown) => Promise<unknown>>(async () => ({ deleted: true }));
+  readonly flowSubmit = vi.fn<(_input: unknown) => Promise<unknown>>(async () => ({ status: "cancelled" }));
+  readonly flowCancel = vi.fn<(_input: unknown) => Promise<unknown>>(async () => ({ cancelled: true }));
+  readonly control = {
+    connections: {
+      create: this.connectionsCreate,
+      startAuth: this.connectionsStartAuth,
+      delete: this.connectionsDelete,
+    },
+  };
+  readonly flow = {
+    submit: this.flowSubmit,
+    cancel: this.flowCancel,
+  };
+  kernel: { root: { drivers: Record<string, unknown>; connections: Record<string, unknown> } } | null = observable({
+    root: { drivers: drivers() as Record<string, unknown>, connections: {} },
+  });
   readonly look = vi.fn();
 
   constructor() {
     makeObservable(this, {
       attaching: observable,
-      sessionRpc: observable.ref,
-      kernelRpc: observable.ref,
-      kernel: observable,
+      link: observable.ref,
+      kernel: observable.ref,
     });
   }
 }
@@ -112,7 +127,9 @@ afterEach(() => {
 
 describe("first-run splash", () => {
   it("does not bypass disabled providers by submitting a single search result", async () => {
-    dial().kernelRpc = null;
+    runInAction(() => {
+      dial().link = { kind: "unanswered" };
+    });
     await render();
     await type(search()!, "Groq");
     expect(tile("Groq").disabled).toBe(true);
@@ -155,7 +172,7 @@ describe("first-run splash", () => {
 
     await act(async () => {
       runInAction(() => {
-        dial().kernel.root.drivers = drivers([
+        dial().kernel!.root.drivers = drivers([
           offer("Ollama", "http://127.0.0.1:11434/v1", true, "Local OpenAI-compat :11434"),
         ]);
       });
@@ -188,8 +205,8 @@ describe("first-run splash", () => {
     await act(async () => {
       field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
     });
-    expect(dial().kernelRpc?.request).toHaveBeenCalledWith("connect/adopt", {
-      driver: "openai-compat",
+    expect(dial().connectionsCreate).toHaveBeenCalledWith({
+      source: { kind: "driver", driver: "openai-compat" },
       name: "Groq",
       settings: { baseUrl: "https://api.groq.com/openai/v1" },
     });
@@ -206,18 +223,17 @@ describe("first-run splash", () => {
     );
   });
 
-  it("runs the flow in place of the grid, on the kernel port, and returns focus on cancel", async () => {
-    dial().kernelRpc = {
-      request: vi.fn(async (method: string) =>
-        method === "connect/adopt"
-          ? { form: "ui", pending: "p1", body: JSON.stringify({ kind: "input", name: "API key", secret: true }) }
-          : { ok: false },
-      ),
-    };
+  it("runs the Flow step in place of the grid on the control plane, and returns focus on cancel", async () => {
+    dial().connectionsCreate.mockResolvedValueOnce({
+      status: "needs_input",
+      flowId: "p1",
+      expiresAtMs: Date.now() + 60_000,
+      step: { kind: "input", title: "API key", secret: true },
+    });
     await render();
     await click(tile("Groq"));
-    expect(dial().kernelRpc?.request).toHaveBeenCalledWith("connect/adopt", {
-      driver: "openai-compat",
+    expect(dial().connectionsCreate).toHaveBeenCalledWith({
+      source: { kind: "driver", driver: "openai-compat" },
       name: "Groq",
       settings: { baseUrl: "https://api.groq.com/openai/v1" },
     });
@@ -228,27 +244,35 @@ describe("first-run splash", () => {
     const cancel = [...container.querySelectorAll("button")].find((node) => node.textContent === "Cancel");
     if (cancel == null) throw new Error("no cancel");
     await click(cancel);
+    expect(dial().flowCancel).toHaveBeenCalledWith({ flowId: "p1" });
     expect(container.querySelector(".connect-step")).toBeNull();
     expect(document.activeElement).toBe(tile("Groq"));
   });
 
-  it("uses the session's port where a session is open", async () => {
-    dial().sessionRpc = { request: vi.fn(async () => ({ ok: false })) };
-    await render();
-    await click(tile("Groq"));
-    expect(dial().sessionRpc?.request).toHaveBeenCalledWith("connect/adopt", expect.objectContaining({ name: "Groq" }));
-    expect(dial().kernelRpc?.request).not.toHaveBeenCalled();
-  });
-
-  it("disables the tiles where no port can carry a flow", async () => {
-    dial().kernelRpc = null;
+  it("disables the tiles when link is present or kernel is absent", async () => {
+    await act(async () => {
+      runInAction(() => {
+        dial().link = { kind: "reconnecting" };
+      });
+    });
     await render();
     expect(tile("ChatGPT").disabled).toBe(true);
     expect(tile("Groq").disabled).toBe(true);
+
+    await act(async () => {
+      runInAction(() => {
+        dial().link = null;
+        dial().kernel = null;
+      });
+    });
+    expect(container.querySelector("button.tile")).toBeNull();
   });
 
   it("says it is connected while the kernel catches up", async () => {
-    dial().kernelRpc = { request: vi.fn(async () => ({ id: "chatgpt" })) };
+    dial().connectionsCreate.mockResolvedValueOnce({
+      status: "done",
+      result: { connectionId: "chatgpt" },
+    });
     await render();
     await click(tile("ChatGPT"));
     await act(async () => {

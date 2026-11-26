@@ -5,12 +5,11 @@
  * `:action` (a list of named leaves, in order) and pass composer text as
  * `:input`. The list is the sequence; Tea walks it.
  *
- * Callback chunks (`harness/confirm`, `harness/input`, `harness/open-url`,
- * `harness/notice`) are sugar over the same node. They bake `ui/resolve`
- * leaves with `pending`.
+ * Local overlay surfaces (`surfaceNotice`, `surfaceConfirm`, `surfaceInput`,
+ * `surfaceOpenUrl`) bake `surface/resolve` leaves resolved inside the TUI.
  */
 import type { ConnectionSpec, DriverSpec } from "@inhuman.tools/expectations";
-import { parseUiDefinition, type UiDefinition } from "@inhuman.tools/harness-contract";
+import type { ConnectionRow } from "@inhuman.tools/harness-contract";
 import {
   formatReasoningEffortLabel,
   type KernelRoot,
@@ -22,16 +21,84 @@ import {
   type SessionRoot,
   willEffortSwitchDropCache,
 } from "@inhuman.tools/harness-model";
+import { z } from "zod";
+
+export const SURFACE_RESOLVE_OP = "surface/resolve";
 
 export type UiHealth = "ok" | "degraded" | "failed";
-export type RpcCall = (method: string, params?: unknown) => unknown;
+export type PluginReadCall = (plugin: string, action: string, input?: Record<string, unknown>) => unknown;
 
 export type UiEvalConfig = {
   readonly kernel?: KernelRoot;
   readonly session?: SessionRoot;
-  readonly pending?: string;
-  readonly rpc?: RpcCall;
+  readonly connectionRows?: readonly ConnectionRow[];
+  readonly invokePlugin?: PluginReadCall;
 };
+
+export type UiCommandDef =
+  | {
+      readonly kind: "choice";
+      readonly context?: "connect" | "model" | "effort" | "mcp" | "plugins" | "goal" | "plan";
+      readonly name?: string;
+      readonly description?: string;
+      readonly annotation?: string;
+      readonly alias?: readonly string[];
+      readonly healthStatus?: UiHealth;
+      readonly healthAnnotation?: string;
+      readonly hotkey?: string;
+      readonly action?: readonly UiCommandDef[];
+      readonly alternateActions?: readonly UiCommandDef[];
+      readonly choices?: readonly UiCommandDef[];
+      readonly secret?: boolean;
+    }
+  | {
+      readonly kind: "action";
+      readonly op: string;
+      readonly name?: string;
+      readonly description?: string;
+      readonly hotkey?: string;
+      readonly alias?: readonly string[];
+      readonly params?: Readonly<Record<string, unknown>>;
+    };
+
+const uiCommandDefSchema: z.ZodType<UiCommandDef> = z.lazy(() =>
+  z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("choice"),
+      context: z.enum(["connect", "model", "effort", "mcp", "plugins", "goal", "plan"]).optional(),
+      name: z.string().optional(),
+      description: z.string().optional(),
+      annotation: z.string().optional(),
+      alias: z.array(z.string()).optional(),
+      healthStatus: z.enum(["ok", "degraded", "failed"]).optional(),
+      healthAnnotation: z.string().optional(),
+      hotkey: z.string().optional(),
+      action: z.array(uiCommandDefSchema).optional(),
+      alternateActions: z.array(uiCommandDefSchema).optional(),
+      choices: z.array(uiCommandDefSchema).optional(),
+      secret: z.boolean().optional(),
+    }),
+    z.object({
+      kind: z.literal("action"),
+      op: z.string(),
+      name: z.string().optional(),
+      description: z.string().optional(),
+      hotkey: z.string().optional(),
+      alias: z.array(z.string()).optional(),
+      params: z.record(z.string(), z.unknown()).optional(),
+    }),
+  ]),
+);
+
+function parseUiCommandDef(source: string): UiCommandDef | null {
+  try {
+    const parsedJson: unknown = JSON.parse(source);
+    const result = uiCommandDefSchema.safeParse(parsedJson);
+    return result.success ? result.data : null;
+  } catch {
+    return null;
+  }
+}
 
 export class UiNode {
   constructor(
@@ -107,12 +174,11 @@ export function uiAction(op: string, input: UiActionInput = {}): UiNode {
   );
 }
 
-function resolveLeaf(name: string, pending: string, params: Record<string, unknown>, hotkey?: string): UiNode {
-  return new UiNode(name, "", [], "ok", "", hotkey, [], [], [], "ui/resolve", { pending, ...params });
+function surfaceResolveLeaf(name: string, params: Record<string, unknown>, hotkey?: string): UiNode {
+  return new UiNode(name, "", [], "ok", "", hotkey, [], [], [], SURFACE_RESOLVE_OP, params);
 }
 
-export function uiConfirm(
-  pending: string,
+export function surfaceConfirm(
   input: { readonly title?: string; readonly name?: string; readonly description?: string } = {},
 ): UiNode {
   const title = input.name ?? input.title ?? "Confirm";
@@ -123,16 +189,15 @@ export function uiConfirm(
     "ok",
     "",
     undefined,
-    [resolveLeaf("Confirm", pending, { kind: "accept" })],
-    [resolveLeaf("Cancel", pending, { kind: "cancel" }, "escape")],
+    [surfaceResolveLeaf("Confirm", { kind: "accept" })],
+    [surfaceResolveLeaf("Cancel", { kind: "cancel" }, "escape")],
     [],
     null,
     {},
   );
 }
 
-export function uiInput(
-  pending: string,
+export function surfaceInput(
   input: { readonly name?: string; readonly description?: string; readonly secret?: boolean } = {},
 ): UiNode {
   const name = input.name ?? "Input";
@@ -143,8 +208,8 @@ export function uiInput(
     "ok",
     "",
     undefined,
-    [resolveLeaf(name, pending, { kind: "text", input: "" })],
-    [resolveLeaf("Cancel", pending, { kind: "cancel" }, "escape")],
+    [surfaceResolveLeaf(name, { kind: "text", input: "" })],
+    [surfaceResolveLeaf("Cancel", { kind: "cancel" }, "escape")],
     [],
     null,
     {},
@@ -152,15 +217,12 @@ export function uiInput(
   );
 }
 
-export function uiOpenUrl(
-  pending: string,
-  input: {
-    readonly url: string;
-    readonly name?: string;
-    readonly description?: string;
-    readonly input?: "text" | "password";
-  },
-): UiNode {
+export function surfaceOpenUrl(input: {
+  readonly url: string;
+  readonly name?: string;
+  readonly description?: string;
+  readonly input?: "text" | "secret";
+}): UiNode {
   const wantsInput = input.input !== undefined;
   return new UiNode(
     input.name ?? "Continue",
@@ -169,17 +231,16 @@ export function uiOpenUrl(
     "ok",
     "",
     undefined,
-    [resolveLeaf("Continue", pending, wantsInput ? { kind: "text", input: "" } : { kind: "opened", url: input.url })],
-    [resolveLeaf("Cancel", pending, { kind: "cancel" }, "escape")],
+    [surfaceResolveLeaf("Continue", wantsInput ? { kind: "text", input: "" } : { kind: "opened", url: input.url })],
+    [surfaceResolveLeaf("Cancel", { kind: "cancel" }, "escape")],
     [],
     null,
     { url: input.url },
-    input.input === "password",
+    input.input === "secret",
   );
 }
 
-export function uiNotice(
-  pending: string,
+export function surfaceNotice(
   input: { readonly message?: string; readonly name?: string; readonly description?: string } = {},
 ): UiNode {
   const message = input.message ?? "";
@@ -192,8 +253,8 @@ export function uiNotice(
     "ok",
     "",
     undefined,
-    [resolveLeaf("Dismiss", pending, { kind: "dismiss" })],
-    [resolveLeaf("Dismiss", pending, { kind: "dismiss" }, "escape")],
+    [surfaceResolveLeaf("Dismiss", { kind: "dismiss" })],
+    [surfaceResolveLeaf("Dismiss", { kind: "dismiss" }, "escape")],
     [],
     null,
     {},
@@ -261,8 +322,38 @@ function driverCan(d: DriverSpec | null | undefined): readonly string[] {
   return d ? asList(d.abilityClaim).filter((item): item is string => typeof item === "string") : [];
 }
 
-function modelsOf(c: ConnectionSpec): readonly string[] {
+function parseJsonValue(raw: string): unknown {
+  if (raw.trim() === "") return undefined;
+  try {
+    return JSON.parse(raw) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
+function rowMapOf(rows?: readonly ConnectionRow[]): ReadonlyMap<string, ConnectionRow> {
+  const map = new Map<string, ConnectionRow>();
+  if (rows === undefined) return map;
+  for (const row of rows) map.set(row.connectionId, row);
+  return map;
+}
+
+function modelsOf(c: ConnectionSpec, row?: ConnectionRow): readonly string[] {
+  if (row !== undefined) {
+    const parsed = parseJsonValue(row.modelsJson);
+    if (Array.isArray(parsed)) return parsed.filter((item): item is string => typeof item === "string");
+  }
   return asList(liveOf(c).models).filter((item): item is string => typeof item === "string");
+}
+
+function modelCapabilitiesOf(c: ConnectionSpec, row?: ConnectionRow): Record<string, unknown> {
+  if (row !== undefined) {
+    const parsed = parseJsonValue(row.modelCapabilitiesJson);
+    if (parsed !== undefined && typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  }
+  return asDict(liveOf(c).modelCapabilities);
 }
 
 function extractVersion(s: string): string {
@@ -457,8 +548,20 @@ function connectionTitle(c: ConnectionSpec): string {
   return c.name && c.name !== "" ? c.name : c.id;
 }
 
-function needsAuth(c: ConnectionSpec): boolean {
-  return text(liveOf(c).auth) === "needs-auth";
+function needsAuth(c: ConnectionSpec, row?: ConnectionRow): boolean {
+  return row?.status === "needs-auth" || text(liveOf(c).auth) === "needs-auth";
+}
+
+function connectionFailed(c: ConnectionSpec, row?: ConnectionRow): boolean {
+  return row?.status === "failed" || c.issue === "failed";
+}
+
+function connectionError(c: ConnectionSpec, row?: ConnectionRow): string {
+  const rowErr = text(row?.error).trim();
+  if (rowErr !== "") return rowErr;
+  const modelsErr = text(row?.modelsError).trim();
+  if (modelsErr !== "") return modelsErr;
+  return text(c.error);
 }
 
 function authLine(s: string): boolean {
@@ -472,22 +575,29 @@ function lastUsedModel(c: ConnectionSpec, kernel: KernelRoot, session?: SessionR
   return kernel.lastUsedConnectionModel[c.id] ?? "";
 }
 
-export function connectChoices(kernel: KernelRoot, session?: SessionRoot): readonly UiNode[] {
+export function connectChoices(
+  kernel: KernelRoot,
+  session?: SessionRoot,
+  connectionRows?: readonly ConnectionRow[],
+): readonly UiNode[] {
+  const rowsById = rowMapOf(connectionRows);
   const promptDrivers = Object.values(kernel.drivers).filter((d) => d.abilityClaim.includes("completion"));
   const connections = Object.values(kernel.connections);
   const usedConnections = connections.filter((c) => driverCan(c.driver).includes("completion"));
   const usedDrivers = new Set(usedConnections.map((c) => c.driver).filter((d): d is DriverSpec => Boolean(d)));
 
   const connectionNode = (c: ConnectionSpec): UiNode => {
-    const err = text(c.error);
+    const row = rowsById.get(c.id);
+    const err = connectionError(c, row);
     const live = liveOf(c);
-    const failed = c.issue === "failed" && err !== "";
+    const isFailed = connectionFailed(c, row) && err !== "";
+    const authNeeded = needsAuth(c, row);
     const description =
-      failed && authLine(err)
+      isFailed && authLine(err)
         ? "The key was refused. Reconnect."
-        : failed
+        : isFailed
           ? err
-          : needsAuth(c)
+          : authNeeded
             ? "needs auth — reconnect"
             : oidcWho(live) !== ""
               ? oidcWho(live)
@@ -497,13 +607,17 @@ export function connectChoices(kernel: KernelRoot, session?: SessionRoot): reado
                   ? planCaption(connectionTitle(c), asDict(live.identity))
                   : "";
     const annotation =
-      c.issue === "failed" || needsAuth(c) ? "" : live.account ? paintAccountAnnotation(live.account) : "";
-    const health: UiHealth = c.issue === "failed" ? "failed" : needsAuth(c) ? "degraded" : "ok";
+      connectionFailed(c, row) || authNeeded ? "" : live.account ? paintAccountAnnotation(live.account) : "";
+    const health: UiHealth = connectionFailed(c, row) ? "failed" : authNeeded ? "degraded" : "ok";
     const last = lastUsedModel(c, kernel, session);
-    const pick = last === "" ? bestModel(modelsOf(c)) : last;
+    const pick = last === "" ? bestModel(modelsOf(c, row)) : last;
     const action: UiNode[] = [
-      uiAction("kv/set", { params: { key: "connection", value: c.id, remember: "1" } }),
-      ...(pick === "" ? [] : [uiAction("kv/set", { params: { key: "model", value: pick, remember: "1" } })]),
+      uiAction("sessions.patchSettings", {
+        params: {
+          connectionId: c.id,
+          ...(pick === "" ? {} : { model: pick }),
+        },
+      }),
     ];
     return uiChoice({
       name: connectionTitle(c),
@@ -513,10 +627,10 @@ export function connectChoices(kernel: KernelRoot, session?: SessionRoot): reado
       healthAnnotation: err,
       action,
       alternateActions: [
-        uiAction("connect/drop", {
+        uiAction("connections.delete", {
           name: "Remove connection",
           hotkey: "control-x",
-          params: { id: c.id },
+          params: { connectionId: c.id },
         }),
       ],
     });
@@ -544,9 +658,9 @@ export function connectChoices(kernel: KernelRoot, session?: SessionRoot): reado
         name,
         description,
         action: [
-          uiAction("connect/adopt", {
+          uiAction("connections.create", {
             params: {
-              driver: d.name,
+              source: { kind: "driver", driver: d.name },
               name,
               settings: asDict(o.settings),
             },
@@ -575,8 +689,8 @@ export function connectChoices(kernel: KernelRoot, session?: SessionRoot): reado
         name,
         description,
         action: [
-          uiAction("connect/adopt", {
-            params: { driver: name, name },
+          uiAction("connections.create", {
+            params: { source: { kind: "driver", driver: name }, name },
           }),
         ],
       });
@@ -587,44 +701,60 @@ export function connectChoices(kernel: KernelRoot, session?: SessionRoot): reado
   return [...usedConnections.map(connectionNode), ...offerRows, ...unusedDrivers.map(unusedDriverNode)];
 }
 
-export function buildConnectSurface(kernel: KernelRoot, session?: SessionRoot): UiNode {
-  return uiChoice({ choices: connectChoices(kernel, session) });
+export function buildConnectSurface(
+  kernel: KernelRoot,
+  session?: SessionRoot,
+  connectionRows?: readonly ConnectionRow[],
+): UiNode {
+  return uiChoice({ choices: connectChoices(kernel, session, connectionRows) });
 }
 
-export function modelChoices(kernel: KernelRoot, session?: SessionRoot): readonly UiNode[] {
+export function modelChoices(
+  kernel: KernelRoot,
+  session?: SessionRoot,
+  connectionRows?: readonly ConnectionRow[],
+): readonly UiNode[] {
+  const rowsById = rowMapOf(connectionRows);
   const connections = Object.values(kernel.connections).filter((c) => driverCan(c.driver).includes("completion"));
   const ordered = [
-    ...connections.filter((c) => modelsOf(c).length < 20),
-    ...connections.filter((c) => modelsOf(c).length >= 20),
+    ...connections.filter((c) => modelsOf(c, rowsById.get(c.id)).length < 20),
+    ...connections.filter((c) => modelsOf(c, rowsById.get(c.id)).length >= 20),
   ];
   const activeModel = session?.kvs.model ?? "";
   return ordered.flatMap((c) =>
-    modelsOf(c).map((mid) =>
+    modelsOf(c, rowsById.get(c.id)).map((mid) =>
       uiChoice({
         name: mid,
         description: mid === activeModel ? `${c.id} · current` : c.id,
-        action: [
-          uiAction("kv/set", { params: { key: "connection", value: c.id, remember: "1" } }),
-          uiAction("kv/set", { params: { key: "model", value: mid, remember: "1" } }),
-        ],
+        action: [uiAction("sessions.patchSettings", { params: { connectionId: c.id, model: mid } })],
       }),
     ),
   );
 }
 
-export function buildModelSurface(kernel: KernelRoot, session?: SessionRoot): UiNode {
+export function buildModelSurface(
+  kernel: KernelRoot,
+  session?: SessionRoot,
+  connectionRows?: readonly ConnectionRow[],
+): UiNode {
   return uiChoice({
-    action: [uiAction("kv/set", { name: "Set model", params: { key: "model", value: "", remember: "1" } })],
-    choices: modelChoices(kernel, session),
+    action: [uiAction("sessions.patchSettings", { name: "Set model", params: { model: "" } })],
+    choices: modelChoices(kernel, session, connectionRows),
   });
 }
 
-export function effortChoices(kernel: KernelRoot, session?: SessionRoot): readonly UiNode[] {
+export function effortChoices(
+  kernel: KernelRoot,
+  session?: SessionRoot,
+  connectionRows?: readonly ConnectionRow[],
+): readonly UiNode[] {
+  const rowsById = rowMapOf(connectionRows);
   const connectionId = text(session?.kvs.connection ?? kernel.kvs.connection).trim();
   const model = text(session?.kvs.model ?? kernel.kvs.model).trim();
   const conn = connectionId === "" ? undefined : kernel.connections[connectionId];
+  const row = connectionId === "" ? undefined : rowsById.get(connectionId);
   const baseUrl = conn ? connectionUrl(conn) : "";
-  const capRaw = conn && model !== "" ? asDict(liveOf(conn).modelCapabilities)[model] : undefined;
+  const capRaw = conn && model !== "" ? modelCapabilitiesOf(conn, row)[model] : undefined;
   const cap = asDict(capRaw);
   const rawEfforts = Array.isArray(cap.reasoningEfforts)
     ? cap.reasoningEfforts
@@ -666,41 +796,52 @@ export function effortChoices(kernel: KernelRoot, session?: SessionRoot): readon
       description: descParts.join(" · "),
       annotation: statusTags.join(" · "),
       action: [
-        uiAction("kv/set", {
-          params: { key: "reasoningEffort", value: effort, remember: "1" },
+        uiAction("sessions.patchSettings", {
+          params: { reasoningEffort: effort === "" ? null : effort },
         }),
       ],
     });
   });
 }
 
-export function buildEffortSurface(kernel: KernelRoot, session?: SessionRoot): UiNode {
+export function buildEffortSurface(
+  kernel: KernelRoot,
+  session?: SessionRoot,
+  connectionRows?: readonly ConnectionRow[],
+): UiNode {
   return uiChoice({
     action: [
-      uiAction("kv/set", {
+      uiAction("sessions.patchSettings", {
         name: "Set reasoning effort",
-        params: { key: "reasoningEffort", value: "", remember: "1" },
+        params: { reasoningEffort: "" },
       }),
     ],
-    choices: effortChoices(kernel, session),
+    choices: effortChoices(kernel, session, connectionRows),
   });
 }
 
-export function mcpConnectionChoices(kernel: KernelRoot, session?: SessionRoot): readonly UiNode[] {
+export function mcpConnectionChoices(
+  kernel: KernelRoot,
+  session?: SessionRoot,
+  connectionRows?: readonly ConnectionRow[],
+): readonly UiNode[] {
+  const rowsById = rowMapOf(connectionRows);
   const connections = Object.values(kernel.connections).filter((c) => driverCan(c.driver).includes("mcp"));
   return connections.map((c) => {
+    const row = rowsById.get(c.id);
     const live = liveOf(c);
     const tools = live.tools;
-    const n = tools == null ? 0 : asList(tools).length;
+    const n = row !== undefined ? row.toolCount : tools == null ? 0 : asList(tools).length;
     const sessionDisabledKey = `mcp-disabled:${c.id}`;
     const sessionDisabled = (session?.kvs[sessionDisabledKey] ?? "") !== "";
-    const kernelDisabled = asDict(c.configuration).enabled === false;
-    const authNeeded = needsAuth(c);
-    const health: UiHealth =
-      c.issue === "failed" ? "failed" : authNeeded || (text(c.readyState) === "ready" && n === 0) ? "degraded" : "ok";
-    const err = text(c.error);
+    const kernelDisabled = row !== undefined ? !row.enabled : asDict(c.configuration).enabled === false;
+    const authNeeded = needsAuth(c, row);
+    const isFailed = connectionFailed(c, row);
+    const ready = row !== undefined ? row.status === "ready" : text(c.readyState) === "ready";
+    const health: UiHealth = isFailed ? "failed" : authNeeded || (ready && n === 0) ? "degraded" : "ok";
+    const err = connectionError(c, row);
     const description =
-      c.issue === "failed" && err !== ""
+      isFailed && err !== ""
         ? err
         : authNeeded
           ? "needs auth"
@@ -708,30 +849,27 @@ export function mcpConnectionChoices(kernel: KernelRoot, session?: SessionRoot):
             ? "disabled (this session)"
             : kernelDisabled
               ? "disabled"
-              : text(c.readyState) === "ready" && n === 0
+              : ready && n === 0
                 ? "ready · 0 tools"
                 : "";
     const annotation =
-      n === 0 || c.issue === "failed" || authNeeded || sessionDisabled || kernelDisabled
-        ? ""
-        : n === 1
-          ? "1 tool"
-          : `${n} tools`;
-    const disableAction = sessionDisabled
-      ? uiAction("kv/clear", { name: "Enable this session", params: { key: sessionDisabledKey } })
-      : uiAction("kv/set", { name: "Disable this session", params: { key: sessionDisabledKey, value: "1" } });
+      n === 0 || isFailed || authNeeded || sessionDisabled || kernelDisabled ? "" : n === 1 ? "1 tool" : `${n} tools`;
+    const disableAction = uiAction("sessions.patchSettings", {
+      name: sessionDisabled ? "Enable this session" : "Disable this session",
+      params: { disabledMcpConnections: { [c.id]: !sessionDisabled } },
+    });
     const alternateActions: UiNode[] = [
       disableAction,
       ...(authNeeded
         ? [
-            uiAction("connect/login", { name: "Authenticate", params: { id: c.id } }),
-            uiAction("connect/logout", { name: "Clear auth", params: { id: c.id } }),
+            uiAction("connections.startAuth", { name: "Authenticate", params: { connectionId: c.id } }),
+            uiAction("connections.logout", { name: "Clear auth", params: { connectionId: c.id } }),
           ]
         : []),
-      uiAction("connect/drop", {
+      uiAction("connections.delete", {
         name: "Remove connection",
         hotkey: "control-x",
-        params: { id: c.id },
+        params: { connectionId: c.id },
       }),
     ];
     return uiChoice({
@@ -745,16 +883,26 @@ export function mcpConnectionChoices(kernel: KernelRoot, session?: SessionRoot):
   });
 }
 
-export function buildMcpSurface(kernel: KernelRoot, session?: SessionRoot): UiNode {
+export function buildMcpSurface(
+  kernel: KernelRoot,
+  session?: SessionRoot,
+  connectionRows?: readonly ConnectionRow[],
+): UiNode {
   const addRow = uiChoice({
     name: "Add MCP",
     description: "Paste an https:// URL or a stdio command",
-    action: [uiAction("mcp-server/adopt", { name: "Add MCP" })],
+    action: [uiAction("connections.create", { name: "Add MCP", params: { source: { kind: "mcp" } } })],
   });
   return uiChoice({
-    action: [uiAction("mcp-server/adopt", { name: "Add MCP", params: { input: "" } })],
-    alternateActions: [uiAction("mcp-server/adopt", { name: "Add MCP", hotkey: "control-n", params: { input: "" } })],
-    choices: [...mcpConnectionChoices(kernel, session), addRow],
+    action: [uiAction("connections.create", { name: "Add MCP", params: { source: { kind: "mcp", input: "" } } })],
+    alternateActions: [
+      uiAction("connections.create", {
+        name: "Add MCP",
+        hotkey: "control-n",
+        params: { source: { kind: "mcp", input: "" } },
+      }),
+    ],
+    choices: [...mcpConnectionChoices(kernel, session, connectionRows), addRow],
   });
 }
 
@@ -772,7 +920,7 @@ export const DEFAULT_PLUGIN_CATALOG = [
     description: "Session planner. One round-end note fuses the plan with a granted memory read.",
   },
   {
-    pluginName: "inhuman-plugin-goal",
+    pluginName: "goal",
     npmName: "@inhuman.tools/plugin-goal",
     alias: ["goal", "goals"],
     description: "Single-session goal. The foreground hook continues it. /goal is a command file.",
@@ -807,19 +955,19 @@ export function pluginChoices(kernel: KernelRoot): readonly UiNode[] {
         : plugin.description.trim() !== ""
           ? plugin.description.trim()
           : (seed?.description ?? plugin.sourceNpm.trim());
-    const toggleEnabled = uiAction("plugin/set", {
+    const toggleEnabled = uiAction("plugins.patch", {
       name: plugin.enabled ? "Disable plugin" : "Enable plugin",
-      params: { name, enabled: !plugin.enabled },
+      params: { plugin: name, enabled: !plugin.enabled },
     });
-    const toggleForeground = uiAction("plugin/set", {
+    const toggleForeground = uiAction("plugins.patch", {
       name: plugin.foreground ? "Disable foreground" : "Enable foreground",
       hotkey: "control-f",
-      params: { name, foreground: !plugin.foreground },
+      params: { plugin: name, foreground: !plugin.foreground },
     });
-    const removePlugin = uiAction("plugin/remove", {
+    const removePlugin = uiAction("plugins.remove", {
       name: "Remove plugin",
       hotkey: "control-x",
-      params: { name, confirm: false },
+      params: { plugin: name },
     });
     return uiChoice({
       name,
@@ -842,7 +990,7 @@ export function pluginChoices(kernel: KernelRoot): readonly UiNode[] {
         description: seed.description,
         healthStatus: "degraded",
         action: [
-          uiAction("plugin/install", {
+          uiAction("plugins.install", {
             name: "Install plugin",
             params: { spec: seed.npmName },
           }),
@@ -857,12 +1005,12 @@ export function buildPluginsSurface(kernel: KernelRoot): UiNode {
   const installRow = uiChoice({
     name: "Install plugin",
     description: "Install an npm package, path, or file: URL",
-    action: [uiAction("plugin/install", { name: "Install plugin" })],
+    action: [uiAction("plugins.install", { name: "Install plugin" })],
   });
   return uiChoice({
-    action: [uiAction("plugin/install", { name: "Install plugin", params: { spec: "" } })],
+    action: [uiAction("plugins.install", { name: "Install plugin", params: { spec: "" } })],
     alternateActions: [
-      uiAction("plugin/install", { name: "Install plugin", hotkey: "control-n", params: { spec: "" } }),
+      uiAction("plugins.install", { name: "Install plugin", hotkey: "control-n", params: { spec: "" } }),
     ],
     choices: [...pluginChoices(kernel), installRow],
   });
@@ -870,7 +1018,7 @@ export function buildPluginsSurface(kernel: KernelRoot): UiNode {
 
 export function buildCompactSurface(): UiNode {
   return uiChoice({
-    action: [uiAction("compact", { params: { focus: "" } })],
+    action: [uiAction("sessions.compact", { params: { focus: "" } })],
   });
 }
 
@@ -914,33 +1062,200 @@ function applyPluginStatusChoice(choices: readonly UiNode[], description: string
   );
 }
 
+function normalizeKvSettingAction(
+  op: "kv/set" | "kv/clear",
+  rawParams: Readonly<Record<string, unknown>>,
+): { readonly op: string; readonly params: Record<string, unknown> } {
+  const key = text(rawParams.key).trim();
+  const clear = op === "kv/clear";
+  const value = typeof rawParams.value === "string" ? rawParams.value : "";
+  const scope = rawParams.scope === "kernel" || rawParams.scope === "project" ? rawParams.scope : "session";
+
+  if (scope === "kernel") {
+    const patch: Record<string, unknown> = {};
+    switch (key) {
+      case "model":
+        patch.defaultModel = clear || value === "" ? null : value;
+        break;
+      case "connection":
+        patch.defaultConnectionId = clear || value === "" ? null : value;
+        break;
+      case "reasoningEffort":
+        patch.defaultReasoningEffort = clear || value === "" ? null : value;
+        break;
+      case "context":
+        patch.defaultContext = clear || value === "" ? null : value;
+        break;
+      default:
+        break;
+    }
+    return { op: "kernel.patchConfig", params: patch };
+  }
+
+  if (scope === "project") {
+    const patch: Record<string, unknown> = {};
+    switch (key) {
+      case "model":
+        patch.model = clear || value === "" ? null : value;
+        break;
+      case "connection":
+        patch.connectionId = clear || value === "" ? null : value;
+        break;
+      case "reasoningEffort":
+        patch.reasoningEffort = clear || value === "" ? null : value;
+        break;
+      case "context":
+        patch.context = clear || value === "" ? null : value;
+        break;
+      case "mode":
+        patch.mode = clear || value === "" ? null : value;
+        break;
+      default:
+        break;
+    }
+    return { op: "projects.patch", params: patch };
+  }
+
+  const patch: Record<string, unknown> = {};
+  switch (key) {
+    case "connection":
+      patch.connectionId = clear ? null : value;
+      break;
+    case "model":
+      patch.model = clear ? null : value;
+      break;
+    case "reasoningEffort":
+      patch.reasoningEffort = clear ? null : value;
+      break;
+    case "context":
+      patch.context = clear ? null : value;
+      break;
+    case "mode":
+      patch.mode = clear ? null : value;
+      break;
+    default:
+      if (key.startsWith("mcp-disabled:")) {
+        const connectionId = key.slice("mcp-disabled:".length);
+        if (connectionId !== "") patch.disabledMcpConnections = { [connectionId]: !clear };
+      }
+      break;
+  }
+  return { op: "sessions.patchSettings", params: patch };
+}
+
+function normalizeCommandAction(def: Extract<UiCommandDef, { kind: "action" }>): UiNode {
+  const rawParams = def.params ?? {};
+  const meta: Omit<UiActionInput, "params"> = {
+    name: def.name ?? def.op,
+    description: def.description,
+    hotkey: def.hotkey,
+    alias: def.alias,
+  };
+  switch (def.op) {
+    case "kv/set":
+    case "kv/clear": {
+      const normalized = normalizeKvSettingAction(def.op, rawParams);
+      return uiAction(normalized.op, { ...meta, params: normalized.params });
+    }
+    case "plugin/method":
+      return uiAction("plugins.invoke", {
+        ...meta,
+        params: {
+          plugin: rawParams.plugin,
+          action: rawParams.method,
+          ...(rawParams.args === undefined ? {} : { args: rawParams.args }),
+          ...(rawParams.field === undefined ? {} : { field: rawParams.field }),
+          ...(rawParams.input === undefined ? {} : { input: rawParams.input }),
+        },
+      });
+    case "compact":
+      return uiAction("sessions.compact", { ...meta, params: rawParams });
+    case "connect/adopt":
+      return uiAction("connections.create", {
+        ...meta,
+        params: {
+          source: { kind: "driver", driver: text(rawParams.driver) },
+          ...(rawParams.name === undefined ? {} : { name: rawParams.name }),
+          ...(rawParams.settings === undefined ? {} : { settings: rawParams.settings }),
+        },
+      });
+    case "connect/drop":
+      return uiAction("connections.delete", {
+        ...meta,
+        params: { connectionId: text(rawParams.id) },
+      });
+    case "connect/login":
+      return uiAction("connections.startAuth", {
+        ...meta,
+        params: { connectionId: text(rawParams.id) },
+      });
+    case "connect/logout":
+      return uiAction("connections.logout", {
+        ...meta,
+        params: { connectionId: text(rawParams.id) },
+      });
+    case "mcp-server/adopt":
+      return uiAction("connections.create", {
+        ...meta,
+        params: {
+          source: {
+            kind: "mcp",
+            ...(typeof rawParams.input === "string" ? { input: rawParams.input } : {}),
+          },
+          ...(rawParams.name === undefined ? {} : { name: rawParams.name }),
+          ...(rawParams.settings === undefined ? {} : { settings: rawParams.settings }),
+        },
+      });
+    case "plugin/install":
+      return uiAction("plugins.install", { ...meta, params: rawParams });
+    case "plugin/set":
+      return uiAction("plugins.patch", {
+        ...meta,
+        params: {
+          plugin: text(rawParams.name ?? rawParams.plugin),
+          ...(rawParams.enabled === undefined ? {} : { enabled: rawParams.enabled }),
+          ...(rawParams.foreground === undefined ? {} : { foreground: rawParams.foreground }),
+        },
+      });
+    case "plugin/remove":
+      return uiAction("plugins.remove", {
+        ...meta,
+        params: { plugin: text(rawParams.name ?? rawParams.plugin) },
+      });
+    default:
+      return uiAction(def.op, { ...meta, params: rawParams });
+  }
+}
+
 // ---------------------------------------------------------------------------
-// Static JSON UI reader (no Scheme interpreter)
+// Static JSON command reader (no Scheme interpreter)
 // ---------------------------------------------------------------------------
 
-export function evalUiDef(def: UiDefinition, config: UiEvalConfig = {}, effortContext = false): UiNode {
+export function evalUiDef(def: UiCommandDef, config: UiEvalConfig = {}): UiNode {
   switch (def.kind) {
     case "choice": {
       let choices: readonly UiNode[] = (def.choices ?? []).map((item) => evalUiDef(item, config));
       let action: readonly UiNode[] = (def.action ?? []).map((item) => evalUiDef(item, config));
-      const context: string | undefined = effortContext ? "effort" : def.context;
+      const context = def.context;
       if (context === "connect" && config.kernel !== undefined) {
-        choices = [...connectChoices(config.kernel, config.session), ...choices];
+        choices = [...connectChoices(config.kernel, config.session, config.connectionRows), ...choices];
       } else if (context === "model" && config.kernel !== undefined) {
-        choices = [...modelChoices(config.kernel, config.session), ...choices];
+        const surface = buildModelSurface(config.kernel, config.session, config.connectionRows);
+        choices = [...surface.choices, ...choices];
+        if (action.length === 0) action = surface.action;
       } else if (context === "effort" && config.kernel !== undefined) {
-        const surface = buildEffortSurface(config.kernel, config.session);
+        const surface = buildEffortSurface(config.kernel, config.session, config.connectionRows);
         choices = [...surface.choices, ...choices];
         if (action.length === 0) action = surface.action;
       } else if (context === "mcp" && config.kernel !== undefined) {
-        choices = [...mcpConnectionChoices(config.kernel, config.session), ...choices];
+        choices = [...mcpConnectionChoices(config.kernel, config.session, config.connectionRows), ...choices];
       } else if (context === "plugins" && config.kernel !== undefined) {
         choices = [...pluginChoices(config.kernel), ...choices];
       } else if (context === "goal") {
-        const reply = config.rpc?.("plugin/method", { plugin: "inhuman-plugin-goal", method: "get" });
+        const reply = config.invokePlugin?.("goal", "get", {});
         choices = applyPluginStatusChoice(choices, goalStatusLine(reply));
       } else if (context === "plan") {
-        const reply = config.rpc?.("plugin/method", { plugin: "fusion", method: "get" });
+        const reply = config.invokePlugin?.("fusion", "get", {});
         choices = applyPluginStatusChoice(choices, planStatusLine(reply));
       }
       return uiChoice({
@@ -958,77 +1273,30 @@ export function evalUiDef(def: UiDefinition, config: UiEvalConfig = {}, effortCo
       });
     }
     case "action":
-      return uiAction(def.op, {
-        name: def.name ?? def.op,
-        description: def.description,
-        hotkey: def.hotkey,
-        alias: def.alias,
-        params: def.params,
-      });
-    case "confirm":
-      return uiConfirm(config.pending ?? "", {
-        title: def.title ?? "Confirm",
-        name: def.name,
-        description: def.description,
-      });
-    case "input":
-      return uiInput(config.pending ?? "", {
-        name: def.name ?? "Input",
-        description: def.description,
-        secret: def.secret,
-      });
-    case "open-url":
-      return uiOpenUrl(config.pending ?? "", {
-        url: def.url,
-        name: def.name ?? "Continue",
-        description: def.description,
-        input: def.input,
-      });
-    case "notice":
-      return uiNotice(config.pending ?? "", {
-        message: def.message,
-        name: def.name,
-        description: def.description,
-      });
+      return normalizeCommandAction(def);
   }
-}
-
-function parseUiDefinitionCompat(
-  source: string,
-): { readonly def: UiDefinition; readonly effortContext: boolean } | null {
-  const direct = parseUiDefinition(source);
-  if (direct !== null) return { def: direct, effortContext: false };
-  if (!source.includes("effort")) return null;
-  const adapted = source
-    .replaceAll(/("context"\s*:\s*)"effort"/g, '$1"model"')
-    .replaceAll(/(:context\s+)"effort"/g, '$1"model"');
-  if (adapted === source) return null;
-  const fallback = parseUiDefinition(adapted);
-  if (fallback?.kind !== "choice" || fallback.context !== "model") return null;
-  return { def: fallback, effortContext: true };
 }
 
 export function evalUiSurface(source: string, config: UiEvalConfig = {}): UiNode | undefined {
-  const parsed = parseUiDefinitionCompat(source);
-  if (parsed === null) return undefined;
-  return evalUiDef(parsed.def, config, parsed.effortContext);
+  const def = parseUiCommandDef(source);
+  if (def === null) return undefined;
+  return evalUiDef(def, config);
 }
 
 export async function evalUiSurfaceAsync(source: string, config: UiEvalConfig = {}): Promise<UiNode | undefined> {
-  const parsed = parseUiDefinitionCompat(source);
-  if (parsed === null) return undefined;
-  const { def, effortContext } = parsed;
-  if (config.rpc !== undefined && def.kind === "choice" && (def.context === "goal" || def.context === "plan")) {
-    const plugin = def.context === "goal" ? "inhuman-plugin-goal" : "fusion";
-    const reply = await config.rpc("plugin/method", { plugin, method: "get" });
-    return evalUiDef(
-      def,
-      {
-        ...config,
-        rpc: () => reply,
-      },
-      effortContext,
-    );
+  const def = parseUiCommandDef(source);
+  if (def === null) return undefined;
+  if (
+    config.invokePlugin !== undefined &&
+    def.kind === "choice" &&
+    (def.context === "goal" || def.context === "plan")
+  ) {
+    const plugin = def.context === "goal" ? "goal" : "fusion";
+    const reply = await config.invokePlugin(plugin, "get", {});
+    return evalUiDef(def, {
+      ...config,
+      invokePlugin: () => reply,
+    });
   }
-  return evalUiDef(def, config, effortContext);
+  return evalUiDef(def, config);
 }

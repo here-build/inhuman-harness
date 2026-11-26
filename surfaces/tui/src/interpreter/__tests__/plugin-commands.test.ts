@@ -15,8 +15,8 @@ const DEFAULTS = fileURLToPath(
 async function surface(path: string, reply: unknown): Promise<{ node: UiNode; reads: unknown[] }> {
   const reads: unknown[] = [];
   const node = evalUiSurface(readFileSync(PLUGINS + path, "utf8"), {
-    rpc: (method: string, params: unknown) => {
-      reads.push({ method, params });
+    invokePlugin: (plugin: string, action: string, input?: Record<string, unknown>) => {
+      reads.push({ plugin, action, input });
       return reply;
     },
   });
@@ -41,18 +41,13 @@ test("/goal sets from the composer text, shows status, and clears through the pl
     value: { text: "ship it", status: "active", loops: 3 },
   });
   expect({ reads, ...leaves(node) }).toEqual({
-    reads: [
-      {
-        method: "plugin/method",
-        params: { plugin: "inhuman-plugin-goal", method: "get" },
-      },
-    ],
+    reads: [{ plugin: "goal", action: "get", input: {} }],
     action: [
       {
-        op: "plugin/method",
+        op: "plugins.invoke",
         params: {
-          plugin: "inhuman-plugin-goal",
-          method: "set",
+          plugin: "goal",
+          action: "set",
           args: '{"loops": 32}',
           field: "text",
           input: "",
@@ -63,15 +58,20 @@ test("/goal sets from the composer text, shows status, and clears through the pl
       {
         name: "status",
         description: "active · 3 loops left · ship it",
-        action: [],
+        action: [
+          {
+            op: "plugins.invoke",
+            params: { plugin: "goal", action: "get" },
+          },
+        ],
       },
       {
         name: "clear",
         description: "Drop the session goal",
         action: [
           {
-            op: "plugin/method",
-            params: { plugin: "inhuman-plugin-goal", method: "clear" },
+            op: "plugins.invoke",
+            params: { plugin: "goal", action: "clear" },
           },
         ],
       },
@@ -87,10 +87,10 @@ test("/plan opens from the composer text; a failed status read still renders", a
   expect(leaves(node)).toEqual({
     action: [
       {
-        op: "plugin/method",
+        op: "plugins.invoke",
         params: {
           plugin: "fusion",
-          method: "open",
+          action: "open",
           args: '{"steps": 8}',
           field: "text",
           input: "",
@@ -101,15 +101,20 @@ test("/plan opens from the composer text; a failed status read still renders", a
       {
         name: "status",
         description: "plugin fusion is not enabled",
-        action: [],
+        action: [
+          {
+            op: "plugins.invoke",
+            params: { plugin: "fusion", action: "get" },
+          },
+        ],
       },
       {
         name: "clear",
         description: "Drop the session plan",
         action: [
           {
-            op: "plugin/method",
-            params: { plugin: "fusion", method: "clear" },
+            op: "plugins.invoke",
+            params: { plugin: "fusion", action: "clear" },
           },
         ],
       },
@@ -154,26 +159,26 @@ test("/plugins lists installed plugins with toggle/foreground/remove actions and
       })),
     })),
   }).toEqual({
-    action: [{ op: "plugin/install", params: { spec: "" } }],
+    action: [{ op: "plugins.install", params: { spec: "" } }],
     choices: [
       {
         name: "tasks",
         aliases: ["todos"],
         annotation: "0.2.0",
         health: "ok",
-        action: [{ op: "plugin/set", name: "Disable plugin", params: { name: "tasks", enabled: false } }],
+        action: [{ op: "plugins.patch", name: "Disable plugin", params: { plugin: "tasks", enabled: false } }],
         alts: [
           {
-            op: "plugin/set",
+            op: "plugins.patch",
             name: "Disable foreground",
             hotkey: "control-f",
-            params: { name: "tasks", foreground: false },
+            params: { plugin: "tasks", foreground: false },
           },
           {
-            op: "plugin/remove",
+            op: "plugins.remove",
             name: "Remove plugin",
             hotkey: "control-x",
-            params: { name: "tasks", confirm: false },
+            params: { plugin: "tasks" },
           },
         ],
       },
@@ -182,28 +187,28 @@ test("/plugins lists installed plugins with toggle/foreground/remove actions and
         aliases: ["plan"],
         annotation: "0.0.1 · disabled",
         health: "degraded",
-        action: [{ op: "plugin/set", name: "Enable plugin", params: { name: "fusion", enabled: true } }],
+        action: [{ op: "plugins.patch", name: "Enable plugin", params: { plugin: "fusion", enabled: true } }],
         alts: [
           {
-            op: "plugin/set",
+            op: "plugins.patch",
             name: "Enable foreground",
             hotkey: "control-f",
-            params: { name: "fusion", foreground: true },
+            params: { plugin: "fusion", foreground: true },
           },
           {
-            op: "plugin/remove",
+            op: "plugins.remove",
             name: "Remove plugin",
             hotkey: "control-x",
-            params: { name: "fusion", confirm: false },
+            params: { plugin: "fusion" },
           },
         ],
       },
       {
-        name: "inhuman-plugin-goal",
+        name: "goal",
         aliases: ["goal", "goals"],
         annotation: "not installed",
         health: "degraded",
-        action: [{ op: "plugin/install", name: "Install plugin", params: { spec: "@inhuman.tools/plugin-goal" } }],
+        action: [{ op: "plugins.install", name: "Install plugin", params: { spec: "@inhuman.tools/plugin-goal" } }],
         alts: [],
       },
       {
@@ -212,7 +217,7 @@ test("/plugins lists installed plugins with toggle/foreground/remove actions and
         annotation: "not installed",
         health: "degraded",
         action: [
-          { op: "plugin/install", name: "Install plugin", params: { spec: "@inhuman.tools/plugin-offload-tingle" } },
+          { op: "plugins.install", name: "Install plugin", params: { spec: "@inhuman.tools/plugin-offload-tingle" } },
         ],
         alts: [],
       },
@@ -221,7 +226,7 @@ test("/plugins lists installed plugins with toggle/foreground/remove actions and
         aliases: [],
         annotation: "",
         health: "ok",
-        action: [{ op: "plugin/install", name: "Install plugin", params: {} }],
+        action: [{ op: "plugins.install", name: "Install plugin", params: {} }],
         alts: [],
       },
     ],
@@ -255,10 +260,10 @@ test("/effort builds model-filtered effort choices and annotates current and cac
     name: c.name,
     description: c.description,
     annotation: c.annotation,
-    value: c.action[0]?.params.value,
+    value: c.action[0]?.params.reasoningEffort,
   }));
   expect(coldChoices).toEqual([
-    { name: "default", description: "default (high)", annotation: "", value: "" },
+    { name: "default", description: "default (high)", annotation: "", value: null },
     { name: "low", description: "", annotation: "", value: "low" },
     { name: "medium", description: "current", annotation: "current", value: "medium" },
     { name: "high", description: "", annotation: "", value: "high" },
@@ -272,18 +277,18 @@ test("/effort builds model-filtered effort choices and annotates current and cac
       name: c.name,
       description: c.description,
       annotation: c.annotation,
-      value: c.action[0]?.params.value,
+      value: c.action[0]?.params.reasoningEffort,
     })),
   }).toEqual({
     action: [
       {
-        op: "kv/set",
+        op: "sessions.patchSettings",
         name: "Set reasoning effort",
-        params: { key: "reasoningEffort", value: "", remember: "1" },
+        params: { reasoningEffort: "" },
       },
     ],
     choices: [
-      { name: "default", description: "default (high) · drops cache", annotation: "drops cache", value: "" },
+      { name: "default", description: "default (high) · drops cache", annotation: "drops cache", value: null },
       { name: "low", description: "drops cache", annotation: "drops cache", value: "low" },
       { name: "medium", description: "current", annotation: "current", value: "medium" },
       { name: "high", description: "drops cache", annotation: "drops cache", value: "high" },

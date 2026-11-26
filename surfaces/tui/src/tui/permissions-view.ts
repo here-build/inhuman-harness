@@ -22,7 +22,7 @@ import {
 } from "@inhuman.tools/harness-model";
 import { CLASSES } from "@inhuman.tools/policy/floor";
 
-import { UiNode } from "../interpreter/uiCapability.js";
+import { SURFACE_RESOLVE_OP, UiNode } from "../interpreter/uiCapability.js";
 
 /** The cluster a class lives in, for the table lookup (everything not named is a shell class). */
 const CLUSTER_OF: Readonly<Partial<Record<ClassId, AuthCluster>>> = {
@@ -51,15 +51,15 @@ export type PermissionsInput = {
   readonly grants: readonly GrantRow[];
   readonly acks: readonly GrantRow[];
   readonly nowMs: number;
-  /** `/permissions <probe>`: the typed probe and what `policy/explain` said (or why it could not). */
+  /** `/permissions <probe>`: the typed probe and what `policy.explain` said (or why it could not). */
   readonly explain?: { readonly probe: string; readonly outcome: ExplainOutcome | null; readonly error?: string };
-  /** Problems the layers have (from `policy/config-get`). */
+  /** Problems the layers have. */
   readonly warnings?: readonly string[];
 };
 
 export type Revoke = {
-  readonly method: "grant/revoke" | "ack/revoke";
-  readonly params: { readonly id: string };
+  readonly kind: "grant" | "ack";
+  readonly grantId: string;
 };
 
 export type PermissionsRevocable = { readonly label: string; readonly detail: string; readonly revoke: Revoke };
@@ -153,7 +153,7 @@ export function permissionsView(input: PermissionsInput): PermissionsView {
     revocable.push({
       label: row.label,
       detail: `grant · ${row.scope} · ${expiryText(row, nowMs)}`,
-      revoke: { method: "grant/revoke", params: { id: row.id } },
+      revoke: { kind: "grant", grantId: row.id },
     });
   }
 
@@ -172,7 +172,7 @@ export function permissionsView(input: PermissionsInput): PermissionsView {
     revocable.push({
       label: row.label,
       detail: `acknowledgement · ${row.scope} · ${expiryText(row, nowMs)}`,
-      revoke: { method: "ack/revoke", params: { id: row.id } },
+      revoke: { kind: "ack", grantId: row.id },
     });
   }
 
@@ -224,7 +224,7 @@ export function parseProbe(text: string): Probe | null {
 }
 
 function leaf(name: string, params: Record<string, unknown>, hotkey?: string): UiNode {
-  return new UiNode(name, "", [], "ok", "", hotkey, [], [], [], "ui/resolve", { pending: "", ...params });
+  return new UiNode(name, "", [], "ok", "", hotkey, [], [], [], SURFACE_RESOLVE_OP, params);
 }
 
 /**

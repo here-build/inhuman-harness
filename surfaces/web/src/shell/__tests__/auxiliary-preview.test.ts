@@ -47,6 +47,8 @@ describe("auxiliary transcript previews", () => {
               thought: "Long reasoning with a [link](https://example.com).\n\n".repeat(30),
             },
             { kind: "round", id: "second-round" },
+            // A progress mark breaks the reasoning run, keeping two separate notes to hover between.
+            { kind: "progress", id: "second-mark", title: "Second stretch", description: "", items: [] },
             { kind: "speech", id: "second-answer", text: "Another answer", thought: "Short reasoning" },
           ]),
           onOpen: () => undefined,
@@ -112,6 +114,7 @@ describe("auxiliary transcript previews", () => {
     expect(popup.style.getPropertyValue("--rt-y")).not.toBe("");
     expect(popup.textContent).toBe(content?.textContent);
     expect(note.querySelector(".auxiliary-content")).toBe(content);
+    // One thought in the clamped source and its mirror in the open popup.
     expect(note.querySelectorAll(".tape-thought")).toHaveLength(2);
     expect(container.querySelector(".assistant-body")?.textContent).toBe("The main answer");
     await hover(false);
@@ -367,21 +370,27 @@ describe("specialized transcript controls", () => {
       label: "Locked.ts",
     });
 
-    vi.useFakeTimers();
     await pointer(readFailure, true);
     expect(openPopovers.has(readTip)).toBe(true);
     await pointer(readFailure, false);
-    await interact(() => vi.advanceTimersByTime(119));
+    expect(openPopovers.has(readTip)).toBe(false);
+
+    await interact(() => user.click(readFailure));
     expect(openPopovers.has(readTip)).toBe(true);
-    await pointer(readTip, true);
-    await interact(() => vi.advanceTimersByTime(120));
+    await pointer(readFailure, false);
     expect(openPopovers.has(readTip)).toBe(true);
-    await pointer(readTip, false);
-    await interact(() => vi.advanceTimersByTime(120));
+    await interact(() => {
+      document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    });
+    expect(openPopovers.has(readTip)).toBe(false);
+
+    await interact(() => user.click(readFailure));
+    expect(openPopovers.has(readTip)).toBe(true);
+    await interact(() => user.click(readFailure));
     expect(openPopovers.has(readTip)).toBe(false);
   });
 
-  it("remembers manual reasoning disclosure choices across ResizeObserver width transitions", async () => {
+  it("folds reasoning to a strip on a narrow tape, opens it in a dialog, and lays it out again when wide", async () => {
     const observations: { target: Element; resize: (entries: ResizeObserverEntry[]) => void }[] = [];
     vi.stubGlobal(
       "ResizeObserver",
@@ -397,44 +406,27 @@ describe("specialized transcript controls", () => {
     container.classList.add("tape");
     await mountSpecialized();
 
-    const reasoning = button("Reasoning");
-    const panel = document.querySelector<HTMLElement>(`[id="${reasoning.getAttribute("aria-controls")}"]`)!;
     const observer = observations.find((entry) => entry.target === container)!;
     const resize = (width: number) =>
       interact(() => observer.resize([{ contentRect: { width } } as ResizeObserverEntry]));
+    const reasoning = () => button("Reasoning");
 
-    const initialExpanded = reasoning.getAttribute("aria-expanded");
+    const initialExpanded = reasoning().getAttribute("aria-expanded");
     await resize(600);
-    const collapsedNarrow = reasoning.getAttribute("aria-expanded");
-    await interact(() => {
-      reasoning.focus();
-      return user.keyboard("{Enter}");
-    });
-    const pinnedOpenNarrow = reasoning.getAttribute("aria-expanded");
+    const strip = reasoning();
+    const narrowIsStrip = strip.classList.contains("thoughts-strip-hit");
+    await interact(() => user.click(strip));
+    const dialog = within(document.body).getByRole("dialog", { name: "Reasoning" });
+    const dialogText = dialog.textContent ?? "";
+    await interact(() => user.click(within(dialog).getByRole("button", { name: "Close" })));
     await resize(1200);
-    const widePanelHidden = panel.getAttribute("aria-hidden");
-    await resize(600);
-    const rememberedOpenNarrow = reasoning.getAttribute("aria-expanded");
+    const wideExpanded = reasoning().getAttribute("aria-expanded");
 
-    await interact(() => user.keyboard(" "));
-    await resize(1200);
-    await resize(600);
-    const rememberedClosedNarrow = reasoning.getAttribute("aria-expanded");
-
-    expect({
-      initialExpanded,
-      collapsedNarrow,
-      pinnedOpenNarrow,
-      widePanelHidden,
-      rememberedOpenNarrow,
-      rememberedClosedNarrow,
-    }).toEqual({
+    expect({ initialExpanded, narrowIsStrip, wideExpanded }).toEqual({
       initialExpanded: "true",
-      collapsedNarrow: "false",
-      pinnedOpenNarrow: "true",
-      widePanelHidden: "false",
-      rememberedOpenNarrow: "true",
-      rememberedClosedNarrow: "false",
+      narrowIsStrip: true,
+      wideExpanded: "true",
     });
+    expect(dialogText.length).toBeGreaterThan("Reasoning".length);
   });
 });

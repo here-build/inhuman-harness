@@ -20,6 +20,7 @@ import {
 import { observer } from "mobx-react-lite";
 
 import { clusterOf, layersFrom } from "./permissions-view.js";
+import { resolveProjectId } from "./project-skills.js";
 import { useDial } from "../client/context.js";
 
 type Mode = PermissionModeValue;
@@ -29,10 +30,33 @@ function isClassId(id: string): id is ClassId {
   return Object.hasOwn(CLASS_LABELS, id);
 }
 
+/** A mode plus class rules applied together. Rules go to the scope the panel is set to. */
+const PRESETS: readonly {
+  readonly id: string;
+  readonly label: string;
+  readonly hint: string;
+  readonly mode: Mode;
+  readonly classes: Readonly<Partial<Record<ClassId, ClassMode>>>;
+}[] = [
+  {
+    id: "auto-edit",
+    label: "Auto, edit files freely",
+    hint: "workspace writes always",
+    mode: "auto",
+    classes: { "workspace-write": "always" },
+  },
+  {
+    id: "auto-offline",
+    label: "Auto, offline",
+    hint: "network, installs, remote ask",
+    mode: "auto",
+    classes: { "network-egress": "manual", "package-install": "manual", "remote-write": "manual", publish: "manual" },
+  },
+];
+
 /**
- * The permission modes share one text row; Auto's sprocket opens per-class rules.
- * Absent mode reads as auto. `yolo` is the mode the row calls approve all.
- * A staged pick stays local: it is not the kernel default.
+ * The permission mode is one coloured word; pressing it opens modes, presets and per-class rules.
+ * Absent mode reads as auto. A staged pick stays local: it is not the kernel default.
  */
 export const PermissionMode = observer(function PermissionModeView({
   staged = null,
@@ -46,59 +70,74 @@ export const PermissionMode = observer(function PermissionModeView({
   const dial = useDial();
   const [open, setOpen] = useState(false);
   const [scope, setScope] = useState<OverrideScope>("session");
-  const [projectOverlay, setProjectOverlay] = useState("");
 
   const mode = onStage == null ? modeOf(dial) : (staged ?? seed ?? "manual");
   const problem =
     mode === "auto" ? autoModeProblem(onStage == null ? dial.session?.root : undefined, dial.kernel?.root) : null;
-  const modePort = dial.sessionRpc ?? dial.kernelRpc;
-  const showAdjust = onStage == null && dial.sessionRpc != null;
+  const sessionId = dial.attachedSessionId;
+  const sessionPath = dial.session?.root.path ?? "";
+  const canWrite =
+    onStage == null && dial.link == null && (dial.session != null ? sessionId != null : dial.kernel != null);
+  const showAdjust = onStage == null && dial.session != null && sessionId != null;
+
+  const projectOverlay =
+    (sessionPath !== ""
+      ? ((dial.project?.root.path === sessionPath
+          ? dial.project.root.authorizationJson
+          : dial.projects.get(sessionPath)?.root.authorizationJson) ??
+        dial.projectRows?.list.find((row) => row.workspacePath === sessionPath || row.projectId === sessionPath)
+          ?.authorizationJson)
+      : undefined) ?? "";
 
   const setMode = (policy: Mode): void => {
     if (onStage != null) {
       onStage(policy);
       return;
     }
-    if (modePort == null) return;
+    if (dial.link != null) return;
     // A session stores the choice and the last-used default. No session: the kernel default alone.
-    const method = dial.sessionRpc == null ? "config/set" : "policy/set";
-    const params = dial.sessionRpc == null ? { defaultPermissionMode: policy } : { policy };
-    void (async () => {
-      try {
-        await modePort.request(method, params);
-      } catch {
-        // RPC errors surface through the session/kernel link state.
-      }
-    })();
-  };
-
-  const rpc = dial.sessionRpc;
-  const refreshProject = (): void => {
-    if (rpc == null) return;
-    void (async () => {
-      try {
-        const result = await rpc.request("policy/config-get", {});
-        setProjectOverlay(readProjectOverlay(result));
-      } catch {
-        // Policy snapshot stays on the last known overlay when the request fails.
-      }
-    })();
+    if (dial.session != null) {
+      if (sessionId == null) return;
+      void dial.runtime.policy.setMode({ sessionId, mode: policy }).catch(() => undefined);
+      return;
+    }
+    if (dial.kernel != null) {
+      void dial.control.kernel.patchConfig({ defaultPermissionMode: policy }).catch(() => undefined);
+    }
   };
 
   const setClass = (id: ClassId, next: ClassMode | null): void => {
-    if (rpc == null) return;
-    void (async () => {
-      try {
-        await rpc.request("policy/class-mode", { class: id, mode: next, scope });
-        refreshProject();
-      } catch {
-        // Failed override requests keep the previous policy unchanged.
-      }
-    })();
+    if (sessionId == null || dial.link != null) return;
+    if (scope === "project") {
+      const projectId = resolveProjectId(dial, sessionPath) ?? sessionPath;
+      if (projectId === "") return;
+      void dial.control.projects.setClassMode({ projectId, classId: id, mode: next }).catch(() => undefined);
+      return;
+    }
+    void dial.runtime.policy.setClassMode({ sessionId, classId: id, mode: next }).catch(() => undefined);
   };
 
   const rows = showAdjust ? overridesOf(dial.session?.root, mode, projectOverlay) : [];
   const customCount = rows.filter((row) => row.session !== null || row.project !== null).length;
+  const presets = showAdjust
+    ? PRESETS.map((preset) => ({
+        id: preset.id,
+        label: preset.label,
+        hint: preset.hint,
+        active:
+          mode === preset.mode &&
+          Object.entries(preset.classes).every(([id, want]) => rows.find((row) => row.id === id)?.effective === want),
+      }))
+    : [];
+  const applyPreset = (presetId: string): void => {
+    const preset = PRESETS.find((candidate) => candidate.id === presetId);
+    if (preset == null) return;
+    setMode(preset.mode);
+    for (const [id, next] of Object.entries(preset.classes)) {
+      if (isClassId(id)) setClass(id, next);
+    }
+    setOpen(false);
+  };
   const groups: PermissionClassGroupView[] = showAdjust
     ? CLASS_GROUPS.map((group) => ({
         title: group.title,
@@ -120,18 +159,17 @@ export const PermissionMode = observer(function PermissionModeView({
   return (
     <PermissionModeControl
       mode={mode}
-      disabled={onStage == null && modePort == null}
+      disabled={onStage == null && !canWrite}
       problem={problem}
       showAdjust={showAdjust}
       adjustOpen={open}
       customCount={customCount}
       scope={scope}
       groups={groups}
+      presets={presets}
+      onPresetSelect={applyPreset}
       onModeChange={setMode}
-      onAdjustOpenChange={(nextOpen) => {
-        if (nextOpen && !open) refreshProject();
-        setOpen(nextOpen);
-      }}
+      onAdjustOpenChange={setOpen}
       onScopeChange={setScope}
       onClassModeChange={(classId, next) => {
         if (isClassId(classId)) setClass(classId, next);
@@ -142,13 +180,6 @@ export const PermissionMode = observer(function PermissionModeView({
     />
   );
 });
-
-function readProjectOverlay(result: unknown): string {
-  if (typeof result !== "object" || result === null || !("layers" in result)) return "";
-  const layers: unknown = result.layers;
-  if (typeof layers !== "object" || layers === null || !("projectOverlay" in layers)) return "";
-  return typeof layers.projectOverlay === "string" ? layers.projectOverlay : "";
-}
 
 type OverrideRow = {
   readonly id: ClassId;

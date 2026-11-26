@@ -1,10 +1,11 @@
 import { useState } from "react";
+import { ConfirmDeleteButton } from "@inhuman.tools/harness-ui";
 import { Button } from "@inhuman.tools/harness-ui/primitives/button";
 import { Checkbox } from "@inhuman.tools/harness-ui/primitives/checkbox";
 import { TextField } from "@inhuman.tools/harness-ui/primitives/text-field";
 import { observer } from "mobx-react-lite";
 
-import { ask, Empty, kernelRequest, Notice, pluginsOf } from "./shared.js";
+import { Empty, isDaemonReady, Notice, pluginsOf, runControl } from "./shared.js";
 import { useDial } from "../../client/context.js";
 
 const DEFAULT_PLUGINS = [
@@ -19,7 +20,7 @@ const DEFAULT_PLUGINS = [
     description: "Session planner. One round-end note fuses the plan with a granted memory read.",
   },
   {
-    name: "inhuman-plugin-goal",
+    name: "goal",
     npmName: "@inhuman.tools/plugin-goal",
     description: "Single-session goal. The foreground hook continues it. /goal is a command file.",
   },
@@ -33,7 +34,8 @@ const DEFAULT_PLUGINS = [
 /** Installed and bundled plugins management view. */
 export const Plugins = observer(function PluginsView() {
   const dial = useDial();
-  const request = kernelRequest(dial);
+  const ready = isDaemonReady(dial);
+  const localPlane = dial.local;
   const [notice, setNotice] = useState("");
   const [spec, setSpec] = useState("");
   const [busy, setBusy] = useState(false);
@@ -43,16 +45,26 @@ export const Plugins = observer(function PluginsView() {
   const missingDefaults = DEFAULT_PLUGINS.filter(
     (seed) => !installedNames.has(seed.name) && !installedNpm.has(seed.npmName),
   );
-  const run = (name: string, patch: { enabled?: boolean; foreground?: boolean }) => {
+  const run = (plugin: string, patch: { enabled?: boolean; foreground?: boolean }) => {
     setNotice("");
-    void ask(request, "plugin/set", { name, ...patch }).then(setNotice);
+    void runControl(ready, () => dial.control.plugins.patch({ plugin, ...patch })).then(setNotice);
   };
   const install = (targetSpec: string, clearDraft = false) => {
-    const trimmed = targetSpec.trim();
-    if (trimmed === "") return;
+    let trimmed = targetSpec.trim();
+    if (trimmed === "" && typeof window !== "undefined" && typeof window.prompt === "function") {
+      trimmed = (window.prompt("Plugin package or local path:") ?? "").trim();
+    }
+    if (trimmed === "") {
+      setNotice("Enter a plugin package or path to install.");
+      return;
+    }
+    if (localPlane == null) {
+      setNotice("Plugin installation is only available on the local daemon.");
+      return;
+    }
     setNotice("");
     setBusy(true);
-    void ask(request, "plugin/install", { spec: trimmed })
+    void runControl(ready, () => localPlane.plugins.install({ spec: trimmed }))
       .then((error) => {
         setNotice(error);
         if (error === "" && clearDraft) setSpec("");
@@ -60,16 +72,23 @@ export const Plugins = observer(function PluginsView() {
       })
       .finally(() => setBusy(false));
   };
-  const remove = (name: string) => {
+  const remove = (plugin: string) => {
+    if (localPlane == null) {
+      setNotice("Plugin removal is only available on the local daemon.");
+      return Promise.resolve();
+    }
     setNotice("");
     setBusy(true);
-    void ask(request, "plugin/remove", { name })
+    return runControl(ready, () => localPlane.plugins.remove({ plugin }))
       .then(setNotice)
       .finally(() => setBusy(false));
   };
   return (
     <>
       <Notice message={notice} />
+      {localPlane == null ? (
+        <p className="text-sm text-muted">Installing and removing plugins is available locally only.</p>
+      ) : null}
       {plugins.length === 0 ? <Empty>No plugin is installed.</Empty> : null}
       <div className="settings-list">
         {plugins.map((plugin) => {
@@ -93,7 +112,7 @@ export const Plugins = observer(function PluginsView() {
               </div>
               <Checkbox
                 isSelected={plugin.enabled !== false}
-                isDisabled={request == null || name === "" || busy}
+                isDisabled={!ready || name === "" || busy}
                 aria-label={`${name} enabled`}
                 onChange={(enabled) => run(name, { enabled })}
               >
@@ -101,20 +120,20 @@ export const Plugins = observer(function PluginsView() {
               </Checkbox>
               <Checkbox
                 isSelected={plugin.foreground !== false}
-                isDisabled={request == null || name === "" || busy}
+                isDisabled={!ready || name === "" || busy}
                 aria-label={`${name} foreground bot`}
                 onChange={(foreground) => run(name, { foreground })}
               >
                 Foreground bot
               </Checkbox>
-              <Button
-                variant="secondary"
-                disabled={request == null || name === "" || busy}
-                aria-label={`Remove ${name}`}
-                onClick={() => remove(name)}
-              >
-                Remove
-              </Button>
+              <ConfirmDeleteButton
+                label="Remove"
+                ariaLabel={`Remove ${name}`}
+                confirmLabel="Confirm"
+                confirmAriaLabel={`Confirm removing ${name}`}
+                disabled={!ready || localPlane == null || name === "" || busy}
+                onConfirm={() => remove(name)}
+              />
             </article>
           );
         })}
@@ -132,7 +151,7 @@ export const Plugins = observer(function PluginsView() {
               </div>
               <Button
                 variant="secondary"
-                disabled={request == null || busy}
+                disabled={!ready || localPlane == null || busy}
                 aria-label={`Install ${seed.name}`}
                 onClick={() => install(seed.npmName)}
               >
@@ -152,11 +171,7 @@ export const Plugins = observer(function PluginsView() {
           onChange={setSpec}
         />
       </div>
-      <Button
-        variant="secondary"
-        disabled={request == null || busy || spec.trim() === ""}
-        onClick={() => install(spec, true)}
-      >
+      <Button variant="secondary" disabled={!ready || localPlane == null || busy} onClick={() => install(spec, true)}>
         Install plugin
       </Button>
     </>

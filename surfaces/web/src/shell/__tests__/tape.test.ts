@@ -173,6 +173,50 @@ describe("Tape", () => {
     expect(html).toMatch(/<button[^>]*disabled=""[^>]*class="[^"]*read-path"[^>]*>docs\/<\/button>/);
   });
 
+  it("keeps an even look gap across rounds of consecutive reads", () => {
+    const reads = (id: string, path: string) => ({
+      kind: "reads" as const,
+      id,
+      items: [{ id: `${id}-a`, verb: "read" as const, path, label: path, outcome: "ok" as const }],
+    });
+    const html = renderCells([
+      { kind: "round", id: "r1" },
+      reads("l1", "src/a.ts"),
+      { kind: "round", id: "r2" },
+      reads("l2", "src/b.ts"),
+      { kind: "round", id: "r3" },
+      { kind: "tool", id: "t1", summary: "shell ls", outcome: "ok", body: { kind: "empty" } },
+      { kind: "round", id: "r4" },
+      reads("l3", "src/c.ts"),
+    ]);
+    const slots = [...html.matchAll(/<div class="beat-slot"([^>]*)>/g)].map((match) => match[1]);
+    // r2 joins the run from r1; the non-look round r3 breaks it, so r4 starts fresh.
+    expect(slots[0]).not.toContain("data-reads-run");
+    expect(slots[1]).toContain('data-reads-run="flat"');
+    expect(slots[2]).not.toContain("data-reads-run");
+    expect(slots[3]).not.toContain("data-reads-run");
+  });
+
+  it("continues a look run through a reasoning-only round in the body lane, not the fold", () => {
+    const reads = (id: string, path: string) => ({
+      kind: "reads" as const,
+      id,
+      items: [{ id: `${id}-a`, verb: "read" as const, path, label: path, outcome: "ok" as const }],
+    });
+    const html = renderCells([
+      { kind: "round", id: "r1" },
+      reads("l1", "src/a.ts"),
+      { kind: "round", id: "r2" },
+      { kind: "speech", id: "think", text: "", thought: "pondering" },
+      { kind: "round", id: "r3" },
+      reads("l2", "src/b.ts"),
+    ]);
+    const slots = [...html.matchAll(/<div class="beat-slot"([^>]*)>/g)].map((match) => match[1]);
+    // r2 has only reasoning (an empty body): the wide lane stays adjacent, but the
+    // fold puts the reasoning disclosure between the blocks, so it is lane-only.
+    expect(slots[2]).toContain('data-reads-run="lane"');
+  });
+
   it("labels roles and preserves exact tool identity in shared disclosures", () => {
     const html = renderCells([
       { kind: "user", id: "user", text: "keep\nthese lines" },
@@ -443,7 +487,9 @@ describe("Tape", () => {
     ]);
     expect(
       [
-        ...html.matchAll(/<aside class="model-note side-note"><span>([^<]*)<\/span><span class="text-muted">([^<]*)</g),
+        ...html.matchAll(
+          /<aside class="model-note side-note"><span>([^<]*)<\/span><span class="model-note-wire">([^<]*)</g,
+        ),
       ].map((match) => [match[1], match[2]]),
     ).toEqual([
       ["Grok 4.7", "grok"],
@@ -488,11 +534,15 @@ describe("Tape", () => {
     ]);
     const html = renderCells(cells);
     expect(html).toContain('<div class="beat-body"></div>');
-    expect(html.match(/class="annotation-slot side-right"/g)).toHaveLength(2);
+    // Directly adjacent reasoning rounds glue into one slot and one block.
+    expect(html.match(/class="annotation-slot side-right"/g)).toHaveLength(1);
     expect(html.match(/aria-label="Assistant message"/g)).toHaveLength(1);
     expect(html.match(/class="beat"/g)).toHaveLength(2);
-    // Each thought is rendered once; side notes never reserve body height.
-    expect(html.match(/class="tape-thought"/g)).toHaveLength(3);
+    // Each thought is rendered once inside the single glued block; side notes never reserve body height.
+    expect(html.match(/class="tape-thought"/g)).toHaveLength(1);
+    expect(html.match(/First reasoning\./g)).toHaveLength(1);
+    expect(html.match(/More reasoning\./g)).toHaveLength(1);
+    expect(html.match(/Final reasoning\./g)).toHaveLength(1);
     expect(html).not.toContain("inert");
   });
 
@@ -507,21 +557,86 @@ describe("Tape", () => {
       { kind: "progress", id: "title-three", title: "Last title", description: "", items: [] },
       { kind: "speech", id: "answer-three", thought: "", text: "Last answer" },
     ]);
-    expect(html.match(/class="side-pane side-left"/g)).toHaveLength(1);
+    expect(html.match(/class="side-pane side-left"/g)).toBeNull();
     expect(html.match(/class="side-pane side-right"/g)).toHaveLength(1);
-    expect(html).toContain('class="annotation-slot side-left" data-beat-row="1" data-end-row="3" style="--beat-row:1"');
     expect(html).toContain(
-      'class="annotation-slot side-right" data-beat-row="1" data-end-row="2" style="--beat-row:1"',
+      'class="annotation-slot side-right" data-kind="progress" data-beat-row="1" data-end-row="3" style="--beat-row:1"',
     );
+    // The two adjacent reasoning rounds share one slot anchored at the run's first
+    // round; it holds to the tape end because no later thought follows it. The
+    // folded strip spans the same rounds through --end-row (the tape's end here).
     expect(html).toContain(
-      'class="annotation-slot side-right" data-beat-row="2" data-prev-row="1" style="--beat-row:2"',
+      'class="annotation-slot side-right" data-kind="thoughts" data-beat-row="1" style="--beat-row:1;--end-row:3"',
     );
+    expect(html.match(/data-kind="thoughts"/g)).toHaveLength(1);
     expect(html).toContain(
-      'class="annotation-slot side-left" data-beat-row="3" data-prev-row="1" style="--beat-row:3"',
+      'class="annotation-slot side-right" data-kind="progress" data-beat-row="3" data-prev-row="1" style="--beat-row:3"',
     );
     expect(html.match(/First title/g)).toHaveLength(1);
     expect(html.match(/First thought/g)).toHaveLength(1);
     expect(html).not.toContain("side-anchor");
+  });
+
+  it("rests answered agents under the call that sent them, one list per run", () => {
+    const agentCell = (id: string) => ({
+      kind: "agent" as const,
+      id,
+      sessionId: `worker-${id}`,
+      spec: "explore",
+      message: "Map the repo",
+      background: true,
+      outcome: "ok" as const,
+    });
+    const html = renderCells([
+      { kind: "round", id: "one", model: "grok-4.7", connection: "grok" },
+      { kind: "tool", id: "call", summary: "scheme_repl", outcome: "ok", body: { kind: "empty" } },
+      agentCell("a"),
+      agentCell("b"),
+      { kind: "speech", id: "said", text: "Both are back.", thought: "" },
+      agentCell("c"),
+      // Background agents rest in the record only once their answers are claimed.
+      { kind: "settle", id: "answers", calls: ["a", "b", "c"] },
+    ]);
+    // Two lists: the pair the program sent, and the lone later spawn — not one per agent.
+    expect(html.match(/class="agent-list"/g)).toHaveLength(2);
+    expect(html.match(/class="[^"]*\bagent-note\b/g)).toHaveLength(3);
+    // The list reads after its call, before the words that followed, not in a window dock.
+    expect(html.indexOf("agent-list")).toBeGreaterThan(html.indexOf("scheme_repl"));
+    expect(html.indexOf("agent-list")).toBeLessThan(html.indexOf("Both are back."));
+    // Nothing is out: no deck, no flight — the notes are the record itself.
+    expect(html).not.toContain("agent-deck");
+    expect(html).not.toContain("beat-flight");
+    expect(html).not.toContain("sonner");
+    expect(html).not.toContain("agent-dock");
+  });
+
+  it("pins agents still out in one deck from their spawn until the last answer", () => {
+    const agentCell = (id: string, live: boolean) => ({
+      kind: "agent" as const,
+      id,
+      sessionId: `worker-${id}`,
+      spec: "explore",
+      message: "Map the repo",
+      background: true,
+      outcome: live ? ("live" as const) : ("ok" as const),
+    });
+    const html = renderCells([
+      { kind: "round", id: "one", model: "grok-4.7", connection: "grok" },
+      { kind: "tool", id: "call", summary: "scheme_repl", outcome: "ok", body: { kind: "empty" } },
+      agentCell("a", true),
+      agentCell("b", true),
+      { kind: "speech", id: "said", text: "Both are out.", thought: "" },
+      agentCell("c", false),
+    ]);
+    // One sticky deck holds both live notes; the flight contains it from the spawn on.
+    expect(html.match(/class="agent-deck"/g)).toHaveLength(1);
+    expect(html.match(/class="beat-flight"/g)).toHaveLength(1);
+    expect(html.indexOf("agent-deck")).toBeGreaterThan(html.indexOf("scheme_repl"));
+    // The answered agent rests in the record under its own place, not in the deck.
+    const deckStart = html.indexOf("agent-deck");
+    const deckEnd = html.indexOf("beat-body", deckStart);
+    expect(html.slice(deckStart, deckEnd)).not.toContain("worker-c");
+    expect(html.match(/class="[^"]*\bagent-note\b/g)).toHaveLength(3);
   });
 
   it("puts a failed first connect where the loader was, with its one action", () => {

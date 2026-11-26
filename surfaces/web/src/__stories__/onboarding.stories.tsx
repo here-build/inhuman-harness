@@ -1,5 +1,5 @@
-import { encodeUiDefinition } from "@inhuman.tools/harness-contract";
 import { connectError } from "@inhuman.tools/harness-ui";
+import type { FlowStep } from "@inhuman.tools/rpc-core/flow";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { userEvent, waitFor, within } from "storybook/test";
 
@@ -17,7 +17,7 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 /*
- * The daemon's parks, as its drivers send them: a JSON `UiDefinition`.
+ * The daemon's flow steps, as its drivers send them: typed `FlowStep`s.
  * Authorize links are each provider's real endpoint with the callback the
  * daemon injects; the PKCE values are fixed, so Open reaches the real sign-in
  * page, and the story's own script finishes the flow.
@@ -36,13 +36,12 @@ const OIDC = (clientId: string, scope: string) => ({
   state: "story-state",
 });
 const REDIRECT_PASTE = "Browser on another machine? Paste the address it ended on";
-const OPEN = (url: string, hint: string, paste = "") =>
-  encodeUiDefinition({
-    kind: "open-url",
-    url,
-    description: hint,
-    ...(paste === "" ? {} : { name: paste, input: "password" }),
-  });
+const OPEN = (url: string, description: string, paste = ""): FlowStep => ({
+  kind: "open-url",
+  url,
+  description,
+  ...(paste === "" ? {} : { title: paste, input: "password" as const }),
+});
 const CHATGPT_SIGN_IN = OPEN(
   authorize("https://auth.openai.com/oauth/authorize", {
     ...OIDC("app_EMoamEEZ73f0CkXaXp7hrann", "openid profile email offline_access"),
@@ -71,15 +70,23 @@ const OPENROUTER_SIGN_IN = OPEN(
   "Authorize OpenRouter in the browser",
   "Or paste an OpenRouter key",
 );
-const KEY = (what: string) =>
-  encodeUiDefinition({ kind: "input", name: "API key", description: `${what} API key`, secret: true });
-const URL_FIELD = encodeUiDefinition({ kind: "input", name: "Base URL", description: "OpenAI-compatible endpoint" });
-const OPTIONAL_KEY = encodeUiDefinition({
+const KEY = (what: string): FlowStep => ({
   kind: "input",
-  name: "API key",
-  description: "Optional. Empty to skip.",
+  title: "API key",
+  description: `${what} API key`,
   secret: true,
 });
+const URL_FIELD: FlowStep = {
+  kind: "input",
+  title: "Base URL",
+  description: "OpenAI-compatible endpoint",
+};
+const OPTIONAL_KEY: FlowStep = {
+  kind: "input",
+  title: "API key",
+  description: "Optional. Empty to skip.",
+  secret: true,
+};
 
 const chatgpt = WIRES.find((wire) => wire.id === "chatgpt");
 if (chatgpt == null) throw new Error("the fixture lists no ChatGPT wire");
@@ -90,14 +97,7 @@ const scripts: ConnectScripts = {
   "openai-compat:Groq": [KEY("Groq"), { done: "chatgpt", wire: chatgpt }],
   "openai-compat:OpenAI-compatible": [URL_FIELD, OPTIONAL_KEY, { done: "chatgpt", wire: chatgpt }],
   "openai-compat:DeepSeek": [{ fail: "connect ECONNREFUSED 127.0.0.1:7788" }],
-  "openai-compat:Mistral": [
-    encodeUiDefinition({
-      kind: "confirm",
-      title: "Replace Mistral",
-      description: "A Mistral connection exists. Replace it?",
-    }),
-  ],
-  "openai-compat:Together": [encodeUiDefinition({ kind: "notice", message: "Together needs a terminal step" })],
+  "openai-compat:Together": [{ rawStep: { kind: "notice", message: "Together needs a terminal step" } }],
   // Answers, but the kernel never lists the connection: the page holds on its landing line.
   "openai-compat:Cerebras": [KEY("Cerebras"), { done: "cerebras" }],
   // The daemon never answers the first call.
@@ -244,15 +244,6 @@ export const Failed: Story = {
     await root(canvasElement).findByText(copy.summary);
     await userEvent.click(await root(canvasElement).findByText("Details"));
     await root(canvasElement).findByText(copy.detail ?? "");
-  },
-};
-
-/** A question the page can answer: accept or cancel. */
-export const Confirm: Story = {
-  args: { stage: world() },
-  play: async ({ canvasElement }) => {
-    await connect(canvasElement, "Mistral");
-    await root(canvasElement).findByRole("button", { name: "Accept" });
   },
 };
 

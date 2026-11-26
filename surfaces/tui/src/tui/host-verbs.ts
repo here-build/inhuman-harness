@@ -12,6 +12,8 @@ export const HOST_VERBS = [
   "rewind",
   "undo",
   "permissions",
+  "skills",
+  "bots",
 ] as const;
 
 export function isHostVerb(verb: string): verb is (typeof HOST_VERBS)[number] {

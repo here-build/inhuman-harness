@@ -47,11 +47,11 @@ try {
       ? await Client.restore(boot.kernel, boot.sessionId)
       : await Client.start(boot.kernel, boot.path, phase);
   if ((boot.connection ?? "") !== "" || (boot.model ?? "") !== "") phase(SPINNER_PHASE.applyingModel);
-  await applyResolvedAgent((method, params) => client.request(method, params), {
+  await applyResolvedAgent(client, {
     connection: boot.connection ?? "",
     model: boot.model,
   });
-  await stampTermContinue((method, params) => client.kernelRequest(method, params), process.env, client.sessionRoot);
+  await stampTermContinue(boot.kernel, process.env, client.sessionRoot);
   const { cols, rows } = tuiBootGeometry(boot, pending);
   step(`worker tea ${client.sessionId} ${cols}x${rows}`);
   const draft = bootComposerDraft(boot.draft, Object.values(client.kernelRoot.connections));

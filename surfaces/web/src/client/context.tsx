@@ -1,11 +1,12 @@
 import { createContext, useContext, useEffect, useMemo, type ReactNode } from "react";
 import { bindBlobCache } from "@inhuman.tools/harness-transcript/blob-cache";
 import { type TranscriptHost, TranscriptProvider } from "@inhuman.tools/harness-transcript/context";
+import { createPrettyToolCallFormatter } from "@inhuman.tools/harness-transcript/pretty-tool";
 import { registerLanguageGuesser } from "@inhuman.tools/harness-transcript/tool-receipt";
 import { SyntaxHighlightProvider } from "@inhuman.tools/harness-ui";
 
 import type { Dial } from "./dial.js";
-import { canEditMessages, editMessage } from "../shell/edit-message.js";
+import { canEditInline, canEditMessages, commitEdit, editMessage } from "../shell/edit-message.js";
 import { wasmSyntaxHighlighter } from "../shell/highlight.js";
 import { LinkNotice } from "../shell/link-notice.js";
 import { wasmGuessLang } from "../shell/syntax-wasm.js";
@@ -14,8 +15,23 @@ registerLanguageGuesser(wasmGuessLang);
 
 const DialContext = createContext<Dial | null>(null);
 
+type WorkflowSource = {
+  workflow?(
+    sessionId: string,
+    jobUuid: string,
+    onFrame: (
+      graph: Parameters<NonNullable<TranscriptHost["workflow"]>>[2] extends (g: infer G, d: boolean) => void
+        ? G
+        : never,
+      done: boolean,
+    ) => void,
+    signal: AbortSignal,
+  ): void;
+};
+
 /** Adapts a reference {@link Dial} controller into a {@link TranscriptHost} for `@inhuman.tools/harness-transcript`. */
 export function createDialTranscriptHost(dial: Dial): TranscriptHost {
+  const maybeWorkflow = (dial as WorkflowSource).workflow;
   return {
     get session() {
       return dial.session;
@@ -38,28 +54,28 @@ export function createDialTranscriptHost(dial: Dial): TranscriptHost {
     get projects() {
       return dial.projects;
     },
-    get sessionRpc() {
-      return dial.sessionRpc;
+    get visuals() {
+      return dial.visualPort();
     },
     peek: (sessionId, signal) => dial.peek(sessionId, signal),
-    workflow: (sessionId, jobUuid, onFrame, signal) => dial.workflow(sessionId, jobUuid, onFrame, signal),
+    ...(typeof maybeWorkflow === "function"
+      ? {
+          workflow: (sessionId, jobUuid, onFrame, signal) =>
+            maybeWorkflow.call(dial, sessionId, jobUuid, onFrame, signal),
+        }
+      : {}),
     canEditMessages: () => canEditMessages(dial),
+    canEditMessagesInline: () => canEditInline(dial),
     editMessage: (turn) => editMessage(dial, turn),
+    commitMessageEdit: (turn, prompt) => commitEdit(dial, turn, prompt),
+    formatToolCall: createPrettyToolCallFormatter(() => dial.kernel?.root ?? null),
     renderLinkNotice: () => <LinkNotice />,
   };
 }
 
 export function DialProvider({ children, dial }: { readonly children: ReactNode; readonly dial: Dial }) {
-  // The tape reads blob text through this cache; it asks the daemon on the session that is open now.
-  useEffect(
-    () =>
-      bindBlobCache(async (method, params) => {
-        const port = dial.sessionRpc;
-        if (port === null) throw new Error("blobs: no session is open");
-        return port.request(method, params);
-      }),
-    [dial],
-  );
+  // The tape reads blob text over HTTP `/assets/sessions/:sessionId/blobs/:sha256` from the active session.
+  useEffect(() => bindBlobCache(dial.blobPort()), [dial]);
   const host = useMemo(() => createDialTranscriptHost(dial), [dial]);
   return (
     <DialContext.Provider value={dial}>

@@ -91,6 +91,8 @@ it("mounts Pierre's real shadow DOM with both sides of an edit", async () => {
       expect(shadow?.querySelector('[data-line="46"]')).not.toBeNull();
       expect(shadow?.querySelector("span[style*='--diffs-token-light:']")).not.toBeNull();
       expect(shadow?.textContent).toContain("--diffs-font-family: var(--font-mono, 'Monaspace Krypton', monospace)");
+      expect(shadow?.textContent).toContain("--diffs-font-size: var(--text-sm, 0.875rem)");
+      expect(shadow?.textContent).not.toContain("--diffs-font-size: 14px");
       expect(shadow?.textContent).not.toContain("JetBrains Mono");
     });
     expect(container.querySelector("details")).toBeNull();

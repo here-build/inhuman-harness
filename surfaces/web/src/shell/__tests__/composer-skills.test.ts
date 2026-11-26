@@ -35,6 +35,8 @@ class SkillDial {
   link = null;
   readonly look = vi.fn();
   project = null;
+  projects = new Map();
+  projectRows = { list: [] as unknown[] };
   requestedTarget = { kind: "project", path: "/work" };
   kernel = {
     root: {
@@ -46,9 +48,42 @@ class SkillDial {
       defaultPermissionMode: "manual",
     },
   };
-  sessionRpc = { request };
+  readonly runtime = {
+    turns: {
+      start: (params: unknown) => request("runtime.turns.start", params),
+      continue: (params: unknown) => request("runtime.turns.continue", params),
+      cancel: (params: unknown) => request("runtime.turns.cancel", params),
+    },
+    policy: {
+      setMode: (params: unknown) => request("runtime.policy.setMode", params),
+      setClassMode: (params: unknown) => request("runtime.policy.setClassMode", params),
+    },
+    sessions: {
+      patchSettings: (params: unknown) => request("runtime.sessions.patchSettings", params),
+    },
+    approvals: {
+      decide: (params: unknown) => request("runtime.approvals.decide", params),
+    },
+  };
+  readonly control = {
+    projects: { setClassMode: (params: unknown) => request("control.projects.setClassMode", params) },
+    connections: {
+      create: (params: unknown) => request("control.connections.create", params),
+      startAuth: (params: unknown) => request("control.connections.startAuth", params),
+      delete: (params: unknown) => request("control.connections.delete", params),
+    },
+    kernel: { patchConfig: (params: unknown) => request("control.kernel.patchConfig", params) },
+  };
+  readonly flow = {
+    submit: (params: unknown) => request("flow.submit", params),
+    cancel: (params: unknown) => request("flow.cancel", params),
+  };
   running: Running = null;
   session = this.room("one", skills);
+
+  get attachedSessionId(): string | null {
+    return this.session?.root.sessionId ?? null;
+  }
 
   room(id: string, rows: readonly SkillSlashRow[]) {
     return {
@@ -93,9 +128,9 @@ function field(): HTMLTextAreaElement {
   if (!(node instanceof HTMLTextAreaElement)) throw new TypeError("draft missing");
   return node;
 }
-const menu = () => container.querySelector('[role="listbox"][aria-label="Skills"]');
-const options = () => [...container.querySelectorAll('[role="listbox"] [role="option"]')];
-const selected = () => container.querySelector('[role="option"][aria-selected="true"]');
+const menu = () => document.body.querySelector('[role="listbox"][aria-label="Skills"]');
+const options = () => [...document.body.querySelectorAll('[role="listbox"] [role="option"]')];
+const selected = () => document.body.querySelector('[role="option"][aria-selected="true"]');
 
 async function type(value: string): Promise<void> {
   await act(async () => {
@@ -162,7 +197,9 @@ describe("session composer skill interactions", () => {
     await type("/skill:undo explain the change");
     expect(menu()).toBeNull();
     await press("Enter");
-    expect(request.mock.calls).toEqual([["turn", { prompt: "/skill:undo explain the change" }]]);
+    expect(request.mock.calls).toEqual([
+      ["runtime.turns.start", { sessionId: "one", prompt: "/skill:undo explain the change" }],
+    ]);
     expect(field().value).toBe("");
   });
 

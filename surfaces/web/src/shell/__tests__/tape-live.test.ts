@@ -99,40 +99,40 @@ describe("tape projection", () => {
     const actions: object[] = [{ type: "set", text: "Ship the sidebar", loops: 1 }];
     await act(async () => {
       runInAction(() => {
-        root.writePluginLog("inhuman-plugin-goal:state", JSON.stringify(actions));
+        root.writePluginLog("goal:state", JSON.stringify(actions));
       });
     });
-    expect(container.querySelector(".side-left .progress-items")?.textContent).toContain("Ship the sidebar");
+    expect(container.querySelector(".side-right .progress-items")?.textContent).toContain("Ship the sidebar");
 
     actions.push({ type: "tick" });
     await act(async () => {
       runInAction(() => {
-        root.writePluginLog("inhuman-plugin-goal:state", JSON.stringify(actions));
+        root.writePluginLog("goal:state", JSON.stringify(actions));
       });
     });
-    expect(container.querySelector(".side-left .progress-items")?.textContent).toMatch(/exhausted|limit reached/i);
+    expect(container.querySelector(".side-right .progress-items")?.textContent).toMatch(/exhausted|limit reached/i);
     expect(container.textContent).toContain("Working");
 
     await act(async () => {
       runInAction(() => {
-        root.writePluginLog("inhuman-plugin-goal:state", "[]");
+        root.writePluginLog("goal:state", "[]");
       });
     });
-    expect(container.querySelector(".side-left .progress-items")?.textContent ?? "").not.toContain("Ship the sidebar");
+    expect(container.querySelector(".side-right .progress-items")?.textContent ?? "").not.toContain("Ship the sidebar");
   });
 
   it("gives a status-only round a body anchor before any completion", async () => {
     const turn = new SessionTurn({ turnTail: new SessionSystemPrompt(), queue: [], doneWork: [] });
     const root = new SessionRoot({ sessionId: "s", path: "/tmp/web" });
     root.head = turn;
-    root.writePluginLog("inhuman-plugin-goal:state", JSON.stringify([{ type: "set", text: "Early goal", loops: 2 }]));
+    root.writePluginLog("goal:state", JSON.stringify([{ type: "set", text: "Early goal", loops: 2 }]));
     const booted = SessionDocument.bootstrap(root);
     release = () => booted.destroy();
     state.dial.session = { root };
     await act(async () => {
       view.render(createElement(FilePreviewProvider, { resetKey: "s" }, createElement(Tape)));
     });
-    expect(container.querySelector(".side-left .progress-items")?.textContent).toContain("Early goal");
+    expect(container.querySelector(".side-right .progress-items")?.textContent).toContain("Early goal");
     expect(container.querySelector<HTMLElement>(".timeline-main .beat")?.dataset.beatRow).toBe("1");
   });
 

@@ -24,7 +24,7 @@ export const HOTKEY_EVENT = {
   ackPrev: "ack-prev",
   retry: "retry",
   queueMessage: "queue-message",
-  steerFirst: "steer-first",
+  steerQueued: "steer-queued",
   continue: "continue",
   clear: "clear",
   cancelTurn: "cancel-turn",

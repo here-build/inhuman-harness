@@ -1,72 +1,80 @@
 import { useId, useState } from "react";
-import { RegistrySearchBlock as RegistrySearch } from "@inhuman.tools/harness-ui";
+import { RegistrySearchBlock as RegistrySearch, type ConnectInitialFlow } from "@inhuman.tools/harness-ui";
 import { Button } from "@inhuman.tools/harness-ui/primitives/button";
 import { TextField } from "@inhuman.tools/harness-ui/primitives/text-field";
 import { observer } from "mobx-react-lite";
 
-import {
-  ConnectionRow,
-  failureOf,
-  isMcp,
-  listedConnections,
-  Notice,
-  ParkFollow,
-  parkOf,
-  report,
-  Success,
-  useConnectionRun,
-  type Park,
-} from "./shared.js";
-import { useDial } from "../../client/context.js";
+import { ConnectionRow, isMcp, listedConnections, Notice, report, Success, useConnectionRun } from "./shared.js";
+import { ConnectStep } from "../connect-step.js";
 
 /** MCP server connections and official-registry search view. */
 export const McpServers = observer(function McpView() {
-  const dial = useDial();
   const noticeId = useId();
-  const { request, notice, setNotice, success, run, reconnect, flow } = useConnectionRun();
+  const { dial, ready, flowPort, notice, setNotice, success, run, reconnect, flow } = useConnectionRun();
   const [adding, setAdding] = useState(false);
   const [adopting, setAdopting] = useState(false);
-  const [park, setPark] = useState<Park | null>(null);
+  const [activeFlow, setActiveFlow] = useState<{
+    readonly flow: ConnectInitialFlow;
+    readonly name: string;
+    readonly input: string;
+  } | null>(null);
   const [endpoint, setEndpoint] = useState("");
   const servers = listedConnections(dial).filter(([, spec]) => isMcp(spec));
   const adopt = (body: { readonly name?: string; readonly input: string }, closeForm: boolean) => {
-    if (request == null || adopting) return;
+    if (!ready || adopting) return;
     setNotice("");
     setAdopting(true);
-    void request("mcp-server/adopt", body).then(
-      (result) => {
-        setAdopting(false);
-        const next = parkOf(result);
-        if (next != null) {
-          setPark(next);
+    void dial.control.connections
+      .create({
+        source: { kind: "mcp", input: body.input },
+        ...(body.name === undefined ? {} : { name: body.name }),
+      })
+      .then(
+        (result) => {
+          setAdopting(false);
+          if (result.status === "needs_input") {
+            setActiveFlow({
+              name: body.name ?? "",
+              input: body.input,
+              flow: {
+                flowId: result.flowId,
+                step: result.step,
+                ...(result.expiresAtMs === undefined ? {} : { expiresAtMs: result.expiresAtMs }),
+              },
+            });
+            return undefined;
+          }
+          if (result.status === "cancelled") {
+            setNotice("Cancelled.");
+            return undefined;
+          }
+          if (closeForm) {
+            setAdding(false);
+            setEndpoint("");
+          }
           return undefined;
-        }
-        if (closeForm) {
-          setAdding(false);
-          setEndpoint("");
-        }
-        setNotice(failureOf(result));
-        return undefined;
-      },
-      (error: unknown) => {
-        setAdopting(false);
-        return report(setNotice, error);
-      },
-    );
+        },
+        (error: unknown) => {
+          setAdopting(false);
+          return report(setNotice, error);
+        },
+      );
   };
   if (flow != null) return flow;
-  if (park != null && request != null) {
+  if (activeFlow != null && flowPort != null) {
     return (
-      <ParkFollow
-        park={park}
-        request={request}
-        onPark={setPark}
+      <ConnectStep
+        key={activeFlow.flow.flowId}
+        start={{ driver: "mcp-http", name: activeFlow.name, mcpInput: activeFlow.input }}
+        port={flowPort}
+        initialFlow={activeFlow.flow}
+        submitLabel="Continue"
         onDone={() => {
-          setPark(null);
+          setActiveFlow(null);
           setAdding(false);
           setEndpoint("");
         }}
-        onCancel={() => setPark(null)}
+        onCancel={() => setActiveFlow(null)}
       />
     );
   }
@@ -76,14 +84,14 @@ export const McpServers = observer(function McpView() {
       <Success message={success} />
       <RegistrySearch
         noticeId={notice === "" ? undefined : noticeId}
-        request={request}
+        searchMcp={ready ? (input) => dial.control.registries.searchMcp(input) : null}
         rows={servers}
-        disabled={request == null || adopting}
+        disabled={!ready || adopting}
         onNotice={setNotice}
         onAdopt={(hit) => adopt({ name: hit.title, input: hit.install }, false)}
       />
       <div className="settings-actions">
-        <Button variant="secondary" disabled={request == null} onClick={() => setAdding((open) => !open)}>
+        <Button variant="secondary" disabled={!ready} onClick={() => setAdding((open) => !open)}>
           Add MCP
         </Button>
       </div>
@@ -118,8 +126,12 @@ export const McpServers = observer(function McpView() {
             id={id}
             spec={spec}
             mcp
-            disabled={request == null}
-            onRun={run}
+            disabled={!ready}
+            onPatchEnabled={(connectionId, enabled) =>
+              run(() => dial.control.connections.patch({ connectionId, enabled }))
+            }
+            onLogout={(connectionId) => run(() => dial.control.connections.logout({ connectionId }))}
+            onDelete={(connectionId) => run(() => dial.control.connections.delete({ connectionId }))}
             onReconnect={reconnect}
           />
         ))}

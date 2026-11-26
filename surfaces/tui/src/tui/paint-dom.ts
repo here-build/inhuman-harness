@@ -132,7 +132,7 @@ const WorkCellPaint = types
     diffNew: types.optional(types.string, ""),
     diffPath: types.optional(types.string, ""),
     diffLineStart: types.optional(types.number, 0),
-    /** see tape-spans.ts preamble, CHANGE ONLY. */
+    /** Compact hides tools whose fuse stamp is set (`hideFloorTools`). */
     fuse: types.optional(types.boolean, false),
     /** Wait pin: epoch ms when this occupancy row first appeared. Write-once. */
     startedAt: types.optional(types.maybeNull(types.number), null),

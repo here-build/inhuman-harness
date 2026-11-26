@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { sessionMintPermissionMode, type ReasoningEffort } from "@inhuman.tools/harness-model";
 import { StageComposerBlock, adoptPictureFiles, clipboardImageFiles, useSkillSlash } from "@inhuman.tools/harness-ui";
+import type { SessionSettingsPatch } from "@inhuman.tools/rpc-core/schemas";
 import { useRouter } from "@tanstack/react-router";
 import { observer } from "mobx-react-lite";
 
-import { connectPort } from "./connect-step.js";
+import { createModelPickerPort } from "./connect-step.js";
 import { cloneDraftPicture } from "./draft-slot.js";
 import { LinkNotice } from "./link-notice.js";
 import { completionWires, naturalName, type ModelChoice } from "./model-choice.js";
@@ -20,7 +21,7 @@ import {
 } from "./new-session.js";
 import { sessionHref } from "./path.js";
 import { PermissionMode } from "./permission-mode.js";
-import { useProjectSkills } from "./project-skills.js";
+import { resolveProjectId, useProjectSkills } from "./project-skills.js";
 import { ReasoningEffortPicker } from "./reasoning-effort.js";
 import { useDial } from "../client/context.js";
 
@@ -101,31 +102,42 @@ export const StageComposer = observer(function StageComposerView({ path }: { rea
     const prompt = stage.draft;
     const pictures = stage.pictures.map(cloneDraftPicture);
     const revision = stage.revision;
-    const id = crypto.randomUUID();
-    queueSession(id, {
-      prompt,
-      pictures,
-      model: stage.model,
-      agent: "",
-      permission: stage.permission,
-      reasoningEffort: stage.reasoningEffort,
-    });
+    const projectId = resolveProjectId(dial, path) ?? path;
+    const settings: SessionSettingsPatch = {
+      ...(stage.model == null ? {} : { connectionId: stage.model.connection, model: stage.model.model }),
+      ...(stage.reasoningEffort == null
+        ? {}
+        : { reasoningEffort: stage.reasoningEffort === "" ? null : stage.reasoningEffort }),
+    };
     stage.sending = true;
     stage.status = "";
     refresh();
-    dial.prepareMint(id);
+    let createdId: string | null = null;
     try {
-      await router.navigate({ href: sessionHref(path, id) });
+      const created = await dial.createSession({
+        scope: { kind: "project", projectId },
+        ...(Object.keys(settings).length === 0 ? {} : { settings }),
+      });
+      createdId = created.sessionId;
+      let policyStatus = "";
+      if (stage.permission != null) {
+        try {
+          await dial.runtime.policy.setMode({ sessionId: createdId, mode: stage.permission });
+        } catch (error) {
+          policyStatus = error instanceof Error ? error.message : "Permission mode was not changed.";
+        }
+      }
+      queueSession(createdId, { prompt, pictures, ...(policyStatus === "" ? {} : { status: policyStatus }) });
+      await router.navigate({ href: sessionHref(path, createdId) });
       if (stage.revision === revision) {
         stage.draft = "";
         stage.pictures = [];
         stage.model = null;
-        stage.agent = "";
         stage.permission = null;
         stage.reasoningEffort = null;
       }
     } catch (error) {
-      dropSession(id);
+      if (createdId != null) dropSession(createdId);
       stage.status = error instanceof Error ? error.message : "Could not start the session. Your draft is saved.";
     } finally {
       stage.sending = false;
@@ -194,7 +206,7 @@ export const StageComposer = observer(function StageComposerView({ path }: { rea
             <ModelPicker
               wires={wires}
               current={shown}
-              request={connectPort(dial)}
+              port={createModelPickerPort(dial)}
               disabled={blocked}
               onChoose={choose}
               onLook={(connectionIds, driverNames) => dial.look(connectionIds, driverNames)}

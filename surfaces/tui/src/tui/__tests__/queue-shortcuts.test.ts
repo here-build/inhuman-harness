@@ -16,15 +16,15 @@ describe("busy draft shortcuts", () => {
     expect(rows.map((row) => busyDraftShortcuts(row))).toEqual([
       [{ key: "Enter", action: "queue message", event: HOTKEY_EVENT.queueMessage }],
       [
-        { key: "Enter", action: "steer first", event: HOTKEY_EVENT.steerFirst },
-        { key: "Esc", action: "retract last queued" },
+        { key: "Enter", action: "steer queued", event: HOTKEY_EVENT.steerQueued },
+        { key: "Esc", action: "remove last queued" },
       ],
       undefined,
       [{ key: "Ctrl+Enter", action: "retry now", event: HOTKEY_EVENT.retry }],
       [
-        { key: "Enter", action: "steer first", event: HOTKEY_EVENT.steerFirst },
+        { key: "Enter", action: "steer queued", event: HOTKEY_EVENT.steerQueued },
         { key: "Ctrl+Enter", action: "retry now", event: HOTKEY_EVENT.retry },
-        { key: "Esc", action: "retract last queued" },
+        { key: "Esc", action: "remove last queued" },
       ],
       [{ key: "Enter", action: "queue message", event: HOTKEY_EVENT.queueMessage }],
     ]);

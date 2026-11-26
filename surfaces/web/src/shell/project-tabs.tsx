@@ -2,8 +2,14 @@ import { ProjectTabMenu, ProjectTabsBlock, glyph, type ProjectTabItem } from "@i
 import { IconFolder, IconLayoutGrid, IconRobot } from "@tabler/icons-react";
 import { observer } from "mobx-react-lite";
 
-import { projectPulse, rowLight } from "./light.js";
+import { projectPulse } from "./light.js";
 import { projectHref, projectNames, sessionHref, type RouteTarget } from "./path.js";
+import {
+  combinedSessionLight,
+  pendingApprovalSessionIds,
+  shapeSessionsById,
+  shapeSessionsForProject,
+} from "./shape-sessions.js";
 import { useDial } from "../client/context.js";
 
 export type RailPane =
@@ -66,29 +72,40 @@ export const ProjectTabs = observer(function ProjectTabsView({
     Object.keys(kernel?.root.botsRoster ?? {}).length > 0 ||
     paths.some((path) => Object.keys(dial.projects.get(path)?.root.botsRoster ?? {}).length > 0);
 
+  const pendingIds = pendingApprovalSessionIds(dial);
+  const shapeById = shapeSessionsById(dial);
   const projectTabs: ProjectTabItem[] = paths.map((path) => {
     const name = names.get(path) ?? path;
     const active = pane.kind === "project" && pane.path === path;
     const sessionId = projectSessions?.get(path);
     const held = dial.projects.get(path) ?? (dial.project?.root.path === path ? dial.project : null);
-    const ids = held == null || kernel == null ? [] : Object.keys(held.root.sessions);
-    const pulse = projectPulse(
-      ids.map((id) =>
-        rowLight(dial.session?.root.sessionId === id ? dial.session.root : null, kernel?.root.sessions[id]),
+    const idSet = new Set<string>(held == null ? [] : Object.keys(held.root.sessions));
+    for (const shapeRow of shapeSessionsForProject(shapeById, path)) {
+      idSet.add(shapeRow.sessionId);
+    }
+    const ids = [...idSet];
+    const lights = ids.map((id) =>
+      combinedSessionLight(
+        dial.session?.root.sessionId === id ? dial.session.root : null,
+        kernel?.root.sessions[id],
+        shapeById.get(id),
+        pendingIds,
+        id,
       ),
     );
-    const waiting = ids.filter(
-      (id) =>
-        rowLight(dial.session?.root.sessionId === id ? dial.session.root : null, kernel?.root.sessions[id]) ===
-        "waiting-for-you",
-    ).length;
+    const pulse = projectPulse(lights);
+    const waiting = lights.filter((light) => light === "waiting-for-you").length;
+
+    const hrefSession =
+      sessionId != null && (held?.root.sessions[sessionId] != null || shapeById.get(sessionId)?.workspacePath === path)
+        ? sessionHref(path, sessionId)
+        : projectHref(path);
 
     return {
       key: path,
       kind: "project",
       active,
-      href:
-        sessionId != null && held?.root.sessions[sessionId] != null ? sessionHref(path, sessionId) : projectHref(path),
+      href: hrefSession,
       icon: <IconFolder {...glyph} aria-hidden />,
       label: name,
       title: path,

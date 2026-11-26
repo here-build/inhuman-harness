@@ -21,5 +21,42 @@ export default defineConfig({
   build: {
     outDir: join(here, "dist/client"),
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (
+            id.includes("/node_modules/react/") ||
+            id.includes("/node_modules/react-dom/") ||
+            id.includes("/node_modules/scheduler/")
+          ) {
+            return "react-vendor";
+          }
+          if (
+            id.includes("/node_modules/react-aria") ||
+            id.includes("/node_modules/@react-aria/") ||
+            id.includes("/node_modules/@react-stately/") ||
+            id.includes("/node_modules/@react-types/") ||
+            id.includes("/node_modules/@internationalized/")
+          ) {
+            return "react-aria";
+          }
+          if (id.includes("/node_modules/@pierre/diffs/")) {
+            return "diffs";
+          }
+          if (
+            id.includes("/node_modules/react-markdown/") ||
+            id.includes("/node_modules/remark-") ||
+            id.includes("/node_modules/micromark") ||
+            id.includes("/node_modules/mdast-") ||
+            id.includes("/node_modules/hast-") ||
+            id.includes("/node_modules/unist-") ||
+            id.includes("/node_modules/remend/")
+          ) {
+            return "markdown";
+          }
+          return undefined;
+        },
+      },
+    },
   },
 });

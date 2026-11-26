@@ -10,7 +10,9 @@ export type CoverSeat = {
 };
 
 export function throttleMs(kernelThrottleMs: number | undefined): number {
-  if (kernelThrottleMs === 0) return 0;
+  if (typeof kernelThrottleMs === "number" && Number.isFinite(kernelThrottleMs) && kernelThrottleMs >= 0) {
+    return kernelThrottleMs;
+  }
   return WEB_ASK_THROTTLE_MS;
 }
 

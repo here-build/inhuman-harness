@@ -3,9 +3,10 @@ import { parseCompactTrigger } from "@inhuman.tools/harness-model/shared";
 import { PercentSlider, Setting, SettingsGroup, TriggerRange } from "@inhuman.tools/harness-ui";
 import { DropdownSelect } from "@inhuman.tools/harness-ui/primitives/anchored";
 import { Button } from "@inhuman.tools/harness-ui/primitives/button";
+import { Disclosure, DisclosurePanel, FieldButton } from "@inhuman.tools/harness-ui/primitives/navigation";
 import { observer } from "mobx-react-lite";
 
-import { asText, ask, Check, Field, kernelRequest, Notice } from "./shared.js";
+import { asText, Check, Field, isDaemonReady, Notice, runControl } from "./shared.js";
 import { useDial } from "../../client/context.js";
 
 /** `90%`, `0.9` and `90` name the same share; anything the harness would ignore is null. */
@@ -76,7 +77,7 @@ function runtimeDraft(root: unknown): RuntimeDraft {
 /** Kernel runtime configuration view (compaction, approvals, output, loop limits). */
 export const Runtime = observer(function RuntimeView() {
   const dial = useDial();
-  const request = kernelRequest(dial);
+  const ready = isDaemonReady(dial);
   const root = dial.kernel?.root;
   const [notice, setNotice] = useState("");
   const [saved, setSaved] = useState(false);
@@ -142,27 +143,6 @@ export const Runtime = observer(function RuntimeView() {
           >
             <Field numeric label="Turns to keep" value={draft.keep} onChange={(keep) => setDraft({ ...draft, keep })} />
           </Setting>
-          <PercentSlider
-            label="Context glow"
-            min={5}
-            value={glow ?? 75}
-            caption={`The rail starts to warm when ${glow ?? 75}% of the runway to the soft trigger is left.`}
-            hint={
-              <>
-                <span className="block">
-                  The composer rail blends toward its warning color once the runway left before the soft trigger drops
-                  to this share.
-                </span>
-                <span className="block mt-1">
-                  Higher values warn earlier. Lower values stay calm until compaction is close.
-                </span>
-              </>
-            }
-            onChange={(next) => {
-              setSaved(false);
-              setDraft({ ...draft, glow: `${next}%` });
-            }}
-          />
         </SettingsGroup>
         <SettingsGroup title="Approvals" intro="How tool calls that need a decision are judged and presented.">
           <Setting
@@ -219,54 +199,83 @@ export const Runtime = observer(function RuntimeView() {
               onChange={(tail) => setDraft({ ...draft, tail })}
             />
           </Setting>
-          <Setting
-            label="Status line"
-            hint="What the line under the composer shows: git for branch and changes, any shell command to show its output, or empty for just the working directory."
-          >
-            <Field
-              label="Status line"
-              value={draft.statusline}
-              onChange={(statusline) => setDraft({ ...draft, statusline })}
-            />
-          </Setting>
-          <Setting
-            label="Status refresh"
-            hint="When the status line is recomputed: round (after each model round), turn (after each turn), or a duration such as 30s."
-          >
-            <Field
-              label="Status refresh"
-              value={draft.refresh}
-              onChange={(refresh) => setDraft({ ...draft, refresh })}
-            />
-          </Setting>
-          <Setting
-            label="Super key"
-            hint="The modifier for persist and more actions. Ctrl is the default everywhere because terminals often do not pass Command through."
-          >
-            <DropdownSelect
-              label="Super key"
-              value={draft.superKey}
-              onChange={(value) => setDraft({ ...draft, superKey: value === "cmd" ? "cmd" : "ctrl" })}
-              options={[
-                { id: "ctrl", label: "Ctrl" },
-                { id: "cmd", label: "Command" },
-              ]}
-            />
-          </Setting>
-          <Setting
-            inline
-            label="Hide floor-allow calls on the compact tape"
-            hint="Calls the safety floor always allows are left off the compact tape. They stay visible while open and in the full view."
-          >
-            <Check
-              label="Hide floor-allow calls on the compact tape"
-              checked={draft.hideFloor}
-              onChange={(hideFloor) => {
-                setSaved(false);
-                setDraft({ ...draft, hideFloor });
-              }}
-            />
-          </Setting>
+          <Disclosure>
+            <FieldButton slot="trigger">Terminal (TUI) settings</FieldButton>
+            <DisclosurePanel>
+              <div className="flex flex-col gap-3 pt-2">
+                <p className="text-xs text-muted">Applies to the terminal UI (TUI) only.</p>
+                <PercentSlider
+                  label="Context glow"
+                  min={5}
+                  value={glow ?? 75}
+                  caption={`The rail starts to warm when ${glow ?? 75}% of the runway to the soft trigger is left.`}
+                  hint={
+                    <>
+                      <span className="block">
+                        The composer rail blends toward its warning color once the runway left before the soft trigger
+                        drops to this share.
+                      </span>
+                      <span className="block mt-1">
+                        Higher values warn earlier. Lower values stay calm until compaction is close.
+                      </span>
+                    </>
+                  }
+                  onChange={(next) => {
+                    setSaved(false);
+                    setDraft({ ...draft, glow: `${next}%` });
+                  }}
+                />
+                <Setting
+                  label="Status line"
+                  hint="What the line under the composer shows: git for branch and changes, any shell command to show its output, or empty for just the working directory."
+                >
+                  <Field
+                    label="Status line"
+                    value={draft.statusline}
+                    onChange={(statusline) => setDraft({ ...draft, statusline })}
+                  />
+                </Setting>
+                <Setting
+                  label="Status refresh"
+                  hint="When the status line is recomputed: round (after each model round), turn (after each turn), or a duration such as 30s."
+                >
+                  <Field
+                    label="Status refresh"
+                    value={draft.refresh}
+                    onChange={(refresh) => setDraft({ ...draft, refresh })}
+                  />
+                </Setting>
+                <Setting
+                  label="Super key"
+                  hint="The modifier for persist and more actions. Ctrl is the default everywhere because terminals often do not pass Command through."
+                >
+                  <DropdownSelect
+                    label="Super key"
+                    value={draft.superKey}
+                    onChange={(value) => setDraft({ ...draft, superKey: value === "cmd" ? "cmd" : "ctrl" })}
+                    options={[
+                      { id: "ctrl", label: "Ctrl" },
+                      { id: "cmd", label: "Command" },
+                    ]}
+                  />
+                </Setting>
+                <Setting
+                  inline
+                  label="Hide floor-allow calls on the compact tape"
+                  hint="Calls the safety floor always allows are left off the compact tape. They stay visible while open and in the full view."
+                >
+                  <Check
+                    label="Hide floor-allow calls on the compact tape"
+                    checked={draft.hideFloor}
+                    onChange={(hideFloor) => {
+                      setSaved(false);
+                      setDraft({ ...draft, hideFloor });
+                    }}
+                  />
+                </Setting>
+              </div>
+            </DisclosurePanel>
+          </Disclosure>
         </SettingsGroup>
         <SettingsGroup title="Agent loop" intro="How a turn decides to keep going.">
           <Setting
@@ -309,7 +318,7 @@ export const Runtime = observer(function RuntimeView() {
       </div>
       <Button
         variant="secondary"
-        disabled={request == null}
+        disabled={!ready}
         onClick={() => {
           setSaved(false);
           const keep = Number(draft.keep);
@@ -331,23 +340,24 @@ export const Runtime = observer(function RuntimeView() {
             return;
           }
           setNotice("");
-          void ask(request, "config/set", {
-            compact: draft.compact,
-            compactTriggers: { hard: draft.hard, soft: draft.soft },
-            compactKeepTurns: keep,
-            contextGlowRemaining: draft.glow,
-            autoModeClassifier: draft.classifier,
-            approvalAskThrottleMs: throttle,
-            speculativePolicyProcessingTools: speculative,
-            shellTailBytes: tail,
-            statusline: draft.statusline,
-            statuslineRefresh: draft.refresh,
-            superKey: draft.superKey,
-            hideFloorTools: draft.hideFloor,
-            textOnlyContinue: draft.textOnly,
-            retryMaxAttempts: retryForeground,
-            retryBackgroundMaxAttempts: retryBackground,
-          }).then((error) => {
+          void runControl(ready, () =>
+            dial.control.kernel.patchConfig({
+              compact: draft.compact,
+              compactTriggers: { hard: draft.hard, soft: draft.soft },
+              compactKeepTurns: keep,
+              contextGlowRemaining: draft.glow,
+              autoModeClassifier: draft.classifier,
+              approvalAskThrottleMs: throttle,
+              speculativePolicyProcessingTools: speculative,
+              shellTailBytes: tail,
+              ...(dial.contour === "local" ? { statusline: draft.statusline, statuslineRefresh: draft.refresh } : {}),
+              superKey: draft.superKey,
+              hideFloorTools: draft.hideFloor,
+              textOnlyContinue: draft.textOnly,
+              retryMaxAttempts: retryForeground,
+              retryBackgroundMaxAttempts: retryBackground,
+            }),
+          ).then((error) => {
             setNotice(error);
             setSaved(error === "");
             return undefined;

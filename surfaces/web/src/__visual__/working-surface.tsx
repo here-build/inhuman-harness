@@ -120,7 +120,7 @@ async function approve() {
     const note = await present<HTMLButtonElement>(".agent-note:not(:disabled)");
     note.click();
     const status = await present<HTMLElement>(".agent-peek > .session-status");
-    const dialog = status.closest<HTMLDialogElement>("dialog");
+    const dialog = status.closest<HTMLElement>('[role="dialog"]');
     if (dialog == null) throw new Error("The agent status has no dialog");
     for (const detail of status.querySelectorAll("details")) detail.open = true;
     await document.fonts.ready;

@@ -7,7 +7,12 @@ import { TraceRegionFold, traceToRegions, type Region, type RegionGraph } from "
 import { isWorkflowLeafMeta, type WorkflowLeafMeta } from "@inhuman.tools/harness-model/session";
 import { describe, expect, it } from "vitest";
 
-import { WORKFLOWS, WorkflowClock, runWorkflow, type WorkflowName } from "../__stories__/workflow-world.js";
+import {
+  WORKFLOWS,
+  WorkflowClock,
+  runWorkflow,
+  type WorkflowName,
+} from "../../../../packages/harness-transcript/stories/workflow-world.js";
 
 type Leaf = Extract<Region, { kind: "leaf" }>;
 type Fanout = Extract<Region, { kind: "fanout" }>;

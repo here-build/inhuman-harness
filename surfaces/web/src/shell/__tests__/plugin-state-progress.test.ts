@@ -69,7 +69,7 @@ describe("committed plugin progress", () => {
           { type: "clear" },
           { type: "clear" },
         ],
-        "inhuman-plugin-goal:state",
+        "goal:state",
       ),
     );
     expect(items.map((item) => item.detail)).toEqual([

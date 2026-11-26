@@ -14,9 +14,9 @@ import {
 } from "@inhuman.tools/harness-ui";
 import { observer } from "mobx-react-lite";
 
-import { ackCopy, answerRequest, choiceByKey, promptKind, storeChoices } from "./ack-prompt.js";
+import { ackCopy, approvalDecisionPayload, choiceByKey, promptKind, storeChoices } from "./ack-prompt.js";
 import { askHeading, askRisk, type AskAct } from "./ask-risk.js";
-import { connectPort } from "./connect-step.js";
+import { createModelPickerPort } from "./connect-step.js";
 import { armCover, confirmCover, seatForAsk, throttleMs, type CoverSeat } from "./cover.js";
 import { bindDraft, cloneDraftPicture, type DraftPicture } from "./draft-slot.js";
 import { restoreMessages, restoreTarget } from "./edit-message.js";
@@ -24,8 +24,9 @@ import { turnIsLive } from "./light.js";
 import { LinkNotice } from "./link-notice.js";
 import { completionWires, naturalName, sessionModel, type ModelChoice } from "./model-choice.js";
 import { ModelPicker } from "./model-picker.js";
-import { admitStagedSession, peekSession, stagedAgents, takeSession } from "./new-session.js";
+import { admitStagedSession, peekSession, takeSession } from "./new-session.js";
 import { PermissionMode } from "./permission-mode.js";
+import { resolveProjectId } from "./project-skills.js";
 import { ReasoningEffortPicker } from "./reasoning-effort.js";
 import { SessionStatus } from "./session-status.js";
 import { StageComposer } from "./stage-composer.js";
@@ -119,12 +120,12 @@ const SessionComposer = observer(function SessionComposerView({
   useEffect(() => {
     const open = session;
     const id = open?.root.sessionId;
-    const rpc = dial.sessionRpc;
-    if (open == null || id == null || rpc == null || dial.attaching || dial.session !== open) return;
+    const attachedId = dial.attachedSessionId;
+    if (open == null || id == null || attachedId !== id || dial.attaching || dial.session !== open) return;
     if (peekSession(id) == null) return;
     const run = { cancelled: false };
     const timer = setTimeout(() => {
-      if (run.cancelled || dial.session !== open || dial.sessionRpc !== rpc || dial.attaching) return;
+      if (run.cancelled || dial.session !== open || dial.attachedSessionId !== id || dial.attaching) return;
       const payload = takeSession(id);
       if (payload == null) return;
       const box = state;
@@ -144,12 +145,7 @@ const SessionComposer = observer(function SessionComposerView({
       refreshRef.current();
       void (async () => {
         try {
-          const outcome = await admitStagedSession(
-            open.root.agent.spec,
-            rpc,
-            payload,
-            stagedAgents(dial.kernel?.root.bots, dial.project?.root.bots),
-          );
+          const outcome = await admitStagedSession(dial.runtime.turns, id, payload);
           if (run.cancelled) return;
           if (!outcome.ok) {
             box.status = outcome.status;
@@ -175,7 +171,7 @@ const SessionComposer = observer(function SessionComposerView({
       run.cancelled = true;
       clearTimeout(timer);
     };
-  }, [session, state, dial, dial.sessionRpc, dial.attaching, dial.session]);
+  }, [session, state, dial, dial.attachedSessionId, dial.attaching, dial.session]);
 
   useEffect(() => {
     setComment("");
@@ -212,7 +208,8 @@ const SessionComposer = observer(function SessionComposerView({
   }, [seat.phase, seat.leafId, waitMs]);
 
   // A line that is down or redialing takes no writes; the notice above says why.
-  const unavailable = session == null || dial.attaching || dial.sessionRpc == null || dial.link != null;
+  const activeSessionId = dial.attachedSessionId;
+  const unavailable = session == null || activeSessionId == null || dial.attaching || dial.link != null;
   const covered = ask != null;
   const armed = ask != null && confirmCover(seat, ask.uuid);
   const hasBody = state.draft.trim() !== "" || state.pictures.length > 0;
@@ -252,10 +249,10 @@ const SessionComposer = observer(function SessionComposerView({
   }
 
   async function send(): Promise<void> {
-    const rpc = dial.sessionRpc;
+    const sessionId = dial.attachedSessionId;
     // This mutable, session-local guard closes the gap before React repaints.
     // A live turn is not steered or queued: pictures stay in the draft.
-    if (session == null || dial.session !== session || dial.attaching || rpc == null || state.sending) return;
+    if (session == null || dial.session !== session || dial.attaching || sessionId == null || state.sending) return;
     if (running(session.root.findRunningTurn())) return;
     if (state.draft.trim() === "" && state.pictures.length === 0) return;
     const prompt = state.draft;
@@ -266,17 +263,15 @@ const SessionComposer = observer(function SessionComposerView({
     refresh();
     try {
       const visuals = turnVisualPayload(pictures);
-      const result = await rpc.request("turn", visuals.length === 0 ? { prompt } : { prompt, visuals });
+      await dial.runtime.turns.start({
+        sessionId,
+        prompt,
+        ...(visuals.length === 0 ? {} : { visuals }),
+      });
       if (state.revision === revision) {
-        if (isOk(result)) {
-          state.draft = "";
-          state.pictures = [];
-        } else {
-          state.draft = prompt;
-          state.pictures = pictures;
-          state.status = "Message was not accepted. Your draft is saved.";
-        }
-      } else if (!isOk(result)) state.status = "Message was not accepted. Your draft is saved.";
+        state.draft = "";
+        state.pictures = [];
+      }
     } catch (error) {
       if (state.revision === revision) {
         state.draft = prompt;
@@ -290,14 +285,22 @@ const SessionComposer = observer(function SessionComposerView({
   }
 
   async function resume(): Promise<void> {
-    const rpc = dial.sessionRpc;
-    if (session == null || dial.session !== session || rpc == null || !canResume) return;
+    const sessionId = dial.attachedSessionId;
+    const head = session?.root.head;
+    if (
+      session == null ||
+      dial.session !== session ||
+      sessionId == null ||
+      !(head instanceof SessionTurn) ||
+      !canResume
+    ) {
+      return;
+    }
     state.sending = true;
     state.status = "";
     refresh();
     try {
-      const result = await rpc.request("turn", { prompt: "", kind: "continue" });
-      if (!isOk(result)) state.status = "Resume was not accepted.";
+      await dial.runtime.turns.continue({ sessionId, turnId: head.uuid });
     } catch (error) {
       state.status = error instanceof Error ? error.message : "Could not resume the turn.";
     } finally {
@@ -307,18 +310,14 @@ const SessionComposer = observer(function SessionComposerView({
   }
 
   async function stop(): Promise<void> {
-    const rpc = dial.sessionRpc;
+    const sessionId = dial.attachedSessionId;
     const turn = session?.root.findRunningTurn() ?? null;
-    if (session == null || dial.session !== session || dial.attaching || rpc == null || !running(turn)) return;
+    if (session == null || dial.session !== session || dial.attaching || sessionId == null || !running(turn)) return;
     state.status = "";
     state.stopping = turn.uuid;
     refresh();
     try {
-      const result = await rpc.request("turn/cancel", { turnId: turn.uuid });
-      if (!isOk(result)) {
-        state.stopping = "";
-        state.status = "Stop was not accepted.";
-      }
+      await dial.runtime.turns.cancel({ sessionId, turnId: turn.uuid });
     } catch (error) {
       state.stopping = "";
       state.status = error instanceof Error ? error.message : "Could not stop the turn.";
@@ -331,8 +330,8 @@ const SessionComposer = observer(function SessionComposerView({
    * the cover armed and preserves the typed comment if the daemon rejects or fails the request.
    */
   async function submitDecision(allow: boolean, alwaysAutoScope?: "session" | "project"): Promise<void> {
-    const rpc = dial.sessionRpc;
-    if (deciding.current || unavailable || rpc == null || dial.session !== session || ask == null) return;
+    const sessionId = dial.attachedSessionId;
+    if (deciding.current || unavailable || sessionId == null || dial.session !== session || ask == null) return;
     const head = session.root.findRunningTurn()?.approvalHead;
     if (head == null || head.humanApprove != null || !confirmCover(seat, head.uuid) || head.uuid !== ask.uuid) return;
     const classes = alwaysAutoScope != null && head instanceof ToolCallJob ? head.policyClasses : [];
@@ -344,34 +343,36 @@ const SessionComposer = observer(function SessionComposerView({
     state.status = "";
     setSubmittingLeafId(leafId);
     try {
-      if (alwaysAutoScope != null) {
+      if (alwaysAutoScope === "session") {
         try {
-          for (const id of classes) {
-            const modeResult = await rpc.request("policy/class-mode", {
-              class: id,
-              mode: "auto",
-              scope: alwaysAutoScope,
-            });
-            if (!isOk(modeResult)) {
-              state.status = "Could not change the class mode.";
-              return;
-            }
+          for (const classId of classes) {
+            await dial.runtime.policy.setClassMode({ sessionId, classId, mode: "auto" });
+          }
+        } catch (error) {
+          state.status = error instanceof Error ? error.message : "Could not change the class mode.";
+          return;
+        }
+      } else if (alwaysAutoScope === "project") {
+        const projectId = resolveProjectId(dial, session.root.path) ?? session.root.path;
+        try {
+          for (const classId of classes) {
+            await dial.control.projects.setClassMode({ projectId, classId, mode: "auto" });
           }
         } catch (error) {
           state.status = error instanceof Error ? error.message : "Could not change the class mode.";
           return;
         }
       }
-      const sent = answerRequest({
+      const payload = approvalDecisionPayload({
         kind: promptKind(head),
-        sessionId: session.root.sessionId,
-        jobId: leafId,
+        sessionId,
+        approvalId: leafId,
         yes: allow,
         comment: note,
         remember: remember.leafId === leafId ? choiceByKey(choices, remember.key) : null,
       });
-      const result = await rpc.request(sent.method, sent.params);
-      if (!isOk(result)) {
+      const result = await dial.runtime.approvals.decide(payload);
+      if (!result.settled) {
         state.status = "Decision was not accepted.";
         return;
       }
@@ -388,9 +389,9 @@ const SessionComposer = observer(function SessionComposerView({
   }
 
   async function choose(next: ModelChoice): Promise<void> {
-    const rpc = dial.sessionRpc;
+    const sessionId = dial.attachedSessionId;
     const open = session;
-    if (open == null || dial.session !== open || dial.attaching || rpc == null || state.choosing) return;
+    if (open == null || dial.session !== open || dial.attaching || sessionId == null || state.choosing) return;
     const baselineConnection = sessionKv(open.root, "connection");
     const baselineModel = sessionKv(open.root, "model");
     if (next.connection === baselineConnection && next.model === baselineModel) return;
@@ -398,21 +399,11 @@ const SessionComposer = observer(function SessionComposerView({
     state.status = "";
     refresh();
     try {
-      const connectionResult = await rpc.request("kv/set", {
-        key: "connection",
-        value: next.connection,
-        remember: true,
+      await dial.runtime.sessions.patchSettings({
+        sessionId,
+        connectionId: next.connection,
+        model: next.model,
       });
-      if (!isOk(connectionResult)) {
-        state.status = "Model was not changed.";
-        return;
-      }
-      const modelResult = await rpc.request("kv/set", {
-        key: "model",
-        value: next.model,
-        remember: true,
-      });
-      if (!isOk(modelResult)) state.status = "Connection changed, but the model was not.";
     } catch (error) {
       state.status = error instanceof Error ? error.message : "Could not change the model.";
     } finally {
@@ -599,7 +590,7 @@ const SessionComposer = observer(function SessionComposerView({
               <ModelPicker
                 wires={wires}
                 current={shown}
-                request={connectPort(dial)}
+                port={createModelPickerPort(dial)}
                 disabled={unavailable || state.choosing}
                 onChoose={(choice) => {
                   void choose(choice);
@@ -645,10 +636,6 @@ export const AskReceipt = observer(function AskReceiptView({
     </div>
   );
 });
-
-function isOk(result: unknown): boolean {
-  return typeof result === "object" && result != null && "ok" in result && result.ok === true;
-}
 
 function toAct(ask: ToolCallJob, projectPath: string): AskAct {
   return {

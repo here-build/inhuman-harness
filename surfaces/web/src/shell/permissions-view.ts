@@ -4,6 +4,8 @@
  * Resolutions are computed here from the layer texts with the model's own `resolveCall`, so they cannot
  * drift from what the daemon decides.
  */
+import type { HarnessClient } from "@inhuman.tools/harness-client";
+import type { KernelRow, ProjectRow, StoredGrantRow } from "@inhuman.tools/harness-contract";
 import {
   CLASS_IDS,
   collectAckFlags,
@@ -15,12 +17,11 @@ import {
   type AuthMode,
   type ClassId,
   type GrantRow,
+  type GrantSubject,
   type LayerName,
   type Layers,
   type Resolver,
 } from "@inhuman.tools/harness-model/session";
-
-export type Request = (method: string, params: unknown) => Promise<unknown>;
 
 export type LayerTexts = { readonly user: string; readonly project: string; readonly session: string };
 
@@ -178,102 +179,114 @@ export function permissionsView(data: PermissionsData): PermissionsView {
   };
 }
 
-/** The revoke call for a row: acknowledgements and grants have their own methods. */
-export function revokeRequest(
-  row: Pick<StoredRow, "id" | "kind" | "scope">,
-  sessionId: string | null,
-): { readonly method: "ack/revoke" | "grant/revoke"; readonly params: Record<string, unknown> } {
-  return {
-    method: row.kind === "ack" ? "ack/revoke" : "grant/revoke",
-    params: sessionId !== null && row.scope === "session" ? { id: row.id, sessionId } : { id: row.id },
-  };
-}
-
-/** Revoke one row. `true` when the daemon took it. */
-export async function revokeRow(
-  request: Request,
-  row: Pick<StoredRow, "id" | "kind" | "scope">,
-  sessionId: string | null,
+/** Revoke one grant or acknowledgement via `control.grants.revoke`. `true` when revoked. */
+export async function revokeGrantRow(
+  grants: Pick<HarnessClient["control"]["grants"], "revoke">,
+  grantId: string,
 ): Promise<boolean> {
-  const sent = revokeRequest(row, sessionId);
-  const result = await request(sent.method, sent.params);
-  return isOk(result);
-}
-
-function isOk(result: unknown): boolean {
-  return typeof result === "object" && result != null && "ok" in result && result.ok === true;
-}
-
-function rowsOf(result: unknown): GrantRow[] {
-  if (typeof result !== "object" || result == null || !("rows" in result) || !Array.isArray(result.rows)) return [];
-  return result.rows as GrantRow[];
+  const result = await grants.revoke({ grantId });
+  return result.revoked === true;
 }
 
 function modeOf(value: unknown): AuthMode {
   return value === "manual" || value === "auto" || value === "yolo" ? value : "auto";
 }
 
-/** Read everything the view needs. A part whose port is missing or fails reads as empty, with a warning. */
-export async function loadPermissions(ports: {
-  readonly session: Request | null;
-  readonly kernel: Request | null;
-  readonly sessionId: string | null;
-  readonly projectPath: string | null;
-  readonly mode: unknown;
-  readonly nowMs: number;
-}): Promise<PermissionsData> {
-  const warnings: string[] = [];
-  const attempt = async <T>(
-    label: string,
-    port: Request | null,
-    method: string,
-    params: unknown,
-    pick: (r: unknown) => T,
-    empty: T,
-  ): Promise<T> => {
-    if (port === null) return empty;
+function parseWarnings(json: string | undefined): string[] {
+  if (json == null || json.trim() === "") return [];
+  try {
+    const parsed: unknown = JSON.parse(json);
+    return Array.isArray(parsed) ? parsed.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Partition Electric `grants` lane rows relevant to the open session/project/bot into `grants` and `acks`. */
+export function partitionStoredGrants(
+  rows: readonly StoredGrantRow[],
+  filter: {
+    readonly sessionId: string | null;
+    readonly projectId: string | null;
+    readonly projectPath: string | null;
+    readonly botName: string | null;
+  },
+): { readonly grants: GrantRow[]; readonly acks: GrantRow[] } {
+  const grants: GrantRow[] = [];
+  const acks: GrantRow[] = [];
+  for (const row of rows) {
+    const matches =
+      row.scope === "global" ||
+      (row.scope === "session" &&
+        filter.sessionId != null &&
+        (row.sessionId === filter.sessionId || row.scopeKey === filter.sessionId)) ||
+      (row.scope === "project" &&
+        ((filter.projectId != null && row.scopeKey === filter.projectId) ||
+          (filter.projectPath != null && row.scopeKey === filter.projectPath))) ||
+      (row.scope === "bot" && filter.botName != null && filter.botName !== "" && row.scopeKey === filter.botName);
+    if (!matches) continue;
+    let subject: GrantSubject;
     try {
-      return pick(await port(method, params));
-    } catch (error) {
-      warnings.push(`${label}: ${error instanceof Error ? error.message : "not available"}`);
-      return empty;
+      subject = JSON.parse(row.subjectJson) as GrantSubject;
+    } catch {
+      continue;
     }
-  };
-  const who = {
-    ...(ports.sessionId === null ? {} : { sessionId: ports.sessionId }),
-    ...(ports.projectPath === null ? {} : { projectPath: ports.projectPath }),
-  };
-  const none: { layers: LayerTexts; warnings: string[] } = {
-    layers: { user: "", project: "", session: "" },
-    warnings: [],
-  };
-  const config = await attempt(
-    "Policy layers",
-    ports.session,
-    "policy/config-get",
-    {},
-    (result) => {
-      const value = (result ?? {}) as { layers?: Partial<LayerTexts>; warnings?: unknown };
-      return {
-        layers: {
-          user: value.layers?.user ?? "",
-          project: value.layers?.project ?? "",
-          session: value.layers?.session ?? "",
-        },
-        warnings: Array.isArray(value.warnings) ? value.warnings.map(String) : [],
-      };
-    },
-    none,
-  );
-  const grants = await attempt("Grants", ports.kernel, "grant/list", who, rowsOf, [] as GrantRow[]);
-  const acks = await attempt("Acknowledgements", ports.kernel, "ack/list", who, rowsOf, [] as GrantRow[]);
+    const entry: GrantRow = {
+      id: row.id,
+      scope: row.scope,
+      scopeKey: row.scopeKey,
+      subject,
+      createdAtMs: row.createdAtMs,
+      expiresAtMs: row.expiresAtMs,
+      source: row.source,
+      label: row.label,
+    };
+    if (row.kind === "ack") acks.push(entry);
+    else grants.push(entry);
+  }
+  return { grants, acks };
+}
+
+/** Build PermissionsData directly from synced Yjs roots and Electric lanes (zero legacy RPC polling). */
+export function permissionsFromState(state: {
+  readonly mode: unknown;
+  readonly kernelAuthorizationJson?: string;
+  readonly session?: {
+    readonly sessionId?: string;
+    readonly path?: string;
+    readonly authorizationUserJson?: string;
+    readonly authorizationProjectJson?: string;
+    readonly authorizationOverlayJson?: string;
+    readonly agent?: { readonly spec?: { readonly name?: string } };
+  } | null;
+  readonly projectRow?: Pick<
+    ProjectRow,
+    "projectId" | "workspacePath" | "repoAuthorizationJson" | "policyWarningsJson"
+  > | null;
+  readonly kernelMeta?: Pick<KernelRow, "policyWarningsJson"> | null;
+  readonly grantRows: readonly StoredGrantRow[];
+  readonly nowMs: number;
+}): PermissionsData {
+  const userLayer = state.session?.authorizationUserJson ?? state.kernelAuthorizationJson ?? "";
+  const projectLayer = state.session?.authorizationProjectJson ?? state.projectRow?.repoAuthorizationJson ?? "";
+  const sessionLayer = state.session?.authorizationOverlayJson ?? "";
+  const warnings = [
+    ...parseWarnings(state.kernelMeta?.policyWarningsJson),
+    ...parseWarnings(state.projectRow?.policyWarningsJson),
+  ];
+  const { grants, acks } = partitionStoredGrants(state.grantRows, {
+    sessionId: state.session?.sessionId ?? null,
+    projectId: state.projectRow?.projectId ?? null,
+    projectPath: state.session?.path ?? state.projectRow?.workspacePath ?? null,
+    botName: state.session?.agent?.spec?.name?.trim() || null,
+  });
   return {
-    mode: modeOf(ports.mode),
-    layers: config.layers,
-    warnings: [...config.warnings, ...warnings],
+    mode: modeOf(state.mode),
+    layers: { user: userLayer, project: projectLayer, session: sessionLayer },
+    warnings,
     grants,
     acks,
-    nowMs: ports.nowMs,
+    nowMs: state.nowMs,
   };
 }
 
@@ -348,9 +361,14 @@ export function explainLines(result: unknown): ExplainLines | null {
   };
 }
 
-/** Ask the session what would happen to the probe right now. Null when the line did not answer. */
-export async function explain(request: Request, input: string, mode: AuthMode): Promise<ExplainLines | null> {
+/** Ask `runtime.policy.explain` what would happen to the probe right now. Null when the line did not answer. */
+export async function explain(
+  policy: Pick<HarnessClient["runtime"]["policy"], "explain">,
+  sessionId: string,
+  input: string,
+  mode: AuthMode,
+): Promise<ExplainLines | null> {
   const probe = parseProbe(input);
   if (probe === null) return null;
-  return explainLines(await request("policy/explain", { probe, mode }));
+  return explainLines(await policy.explain({ sessionId, probe, mode }));
 }

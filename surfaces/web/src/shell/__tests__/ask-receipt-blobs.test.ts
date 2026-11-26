@@ -26,15 +26,16 @@ it("an ask for an overwrite fills in its diff when the prior text lands", async 
     existed: true,
     completed: false,
   });
-  let answer: (value: unknown) => void = () => undefined;
-  const asked: unknown[] = [];
-  release = bindBlobCache(
-    (method, params) =>
+  let answer: (value: Uint8Array | null) => void = () => undefined;
+  const asked: Array<{ sessionId: string; sha256: string }> = [];
+  release = bindBlobCache({
+    sessionId: "s1",
+    loadBlob: (sessionId, sha256) =>
       new Promise((resolve) => {
-        asked.push({ method, params });
+        asked.push({ sessionId, sha256 });
         answer = resolve;
       }),
-  );
+  });
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -43,11 +44,11 @@ it("an ask for an overwrite fills in its diff when the prior text lands", async 
       root.render(createElement(AskReceipt, { ask, projectPath: "/work" }));
     });
     // Without the file there is no diff to show: the arguments are the receipt.
-    expect(asked).toEqual([{ method: "blob/get", params: { sha256: SHA } }]);
+    expect(asked).toEqual([{ sessionId: "s1", sha256: SHA }]);
     expect(container.querySelector("pre.tool-body")?.textContent).toContain("replacement");
 
     await act(async () => {
-      answer({ sha256: SHA, bytes: file.length, mime: "text/plain", text: file, bytesBase64: null });
+      answer(new TextEncoder().encode(file));
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
     expect(container.querySelector("pre.tool-body")).toBeNull();

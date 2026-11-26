@@ -52,18 +52,24 @@ export const ReasoningEffortPicker = observer(function ReasoningEffortPickerView
   const effectiveEffort: ReasoningEffort | null = selected === "" ? fallbackEffort : selected;
   const triggerWord = formatReasoningEffortLabel(effectiveEffort);
 
-  const effortPort = dial.sessionRpc ?? dial.kernelRpc;
+  const session = dial.session;
+  const sessionId = dial.attachedSessionId;
+  const kernelConnected = dial.kernel != null && dial.link == null;
+  const canPersist = onStage == null && (session != null ? sessionId != null : kernelConnected);
   const setEffort = (chosen: ReasoningEffort | ""): void => {
     if (onStage != null) {
       onStage(chosen);
       return;
     }
-    if (effortPort == null) return;
-    void effortPort.request("kv/set", {
-      key: "reasoningEffort",
-      value: chosen,
-      remember: true,
-    });
+    const nextValue = chosen === "" ? null : chosen;
+    if (session != null) {
+      if (sessionId == null) return;
+      void dial.runtime.sessions.patchSettings({ sessionId, reasoningEffort: nextValue }).catch(() => undefined);
+      return;
+    }
+    if (kernelConnected) {
+      void dial.control.kernel.patchConfig({ defaultReasoningEffort: nextValue }).catch(() => undefined);
+    }
   };
 
   const sessionKvModel = (dial.session?.root.kvs?.model ?? "").trim();
@@ -103,7 +109,7 @@ export const ReasoningEffortPicker = observer(function ReasoningEffortPickerView
     <ReasoningEffortControl
       triggerWord={triggerWord}
       selectedKey={selectedKey}
-      disabled={disabled || (onStage == null && effortPort == null)}
+      disabled={disabled || (onStage == null && !canPersist)}
       options={items.map(({ id, label, targetEffective }) => ({
         id,
         label,

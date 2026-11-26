@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import {
   ConversationStage,
   SessionSidebar,
@@ -21,10 +21,11 @@ import { focusStage } from "./new-session.js";
 import { projectHref } from "./path.js";
 import { botIdsOf, ProjectTabs, railPane } from "./project-tabs.js";
 import { SessionRail } from "./rail-sessions.js";
-import { SettingsDialog } from "./settings.js";
 import { Splash } from "./splash.js";
 import { useDial } from "../client/context.js";
 import { appLocation } from "../client/location.js";
+
+const LazySettingsDialog = lazy(() => import("./settings.js").then((mod) => ({ default: mod.SettingsDialog })));
 
 const remote = appLocation(globalThis.location).remote;
 
@@ -90,15 +91,15 @@ export const Frame = observer(function Shell() {
     go(projectHref(path));
   };
   const isRemote = Boolean((dial as { readonly where?: { readonly remote?: boolean } }).where?.remote) || remote;
+  const localPlane = dial.local;
   const addProject = (): void => {
-    const rpc = dial.kernelRpc;
-    if (isRemote || rpc == null || adding) return;
+    if (isRemote || localPlane == null || adding) return;
     setAdding(true);
-    void rpc
-      .request("project/pick", {})
-      .then((raw) => {
-        const result = raw as { readonly ok?: boolean; readonly path?: string } | null;
-        if (result?.ok === true && typeof result.path === "string" && result.path !== "") {
+    void localPlane.filesystem
+      .pickDirectory({})
+      .then(async (result) => {
+        if (result.picked && result.path !== "") {
+          await dial.control.projects.create({ kind: "local", workspacePath: result.path }).catch(() => undefined);
           openStage(result.path);
         }
         return undefined;
@@ -185,8 +186,8 @@ export const Frame = observer(function Shell() {
             }
             mobileNavToggle={{
               open: railOpen,
-              openAriaLabel: "Open navigation",
-              closeAriaLabel: "Close navigation",
+              whenClosedAriaLabel: "Open navigation",
+              whenOpenAriaLabel: "Close navigation",
               onToggle: () => setRailOpen((open) => !open),
             }}
           >
@@ -198,13 +199,19 @@ export const Frame = observer(function Shell() {
                 setBrowsingBots(true);
                 setRailOpen(true);
               }}
-              onAdd={isRemote ? undefined : addProject}
+              onAdd={isRemote || localPlane == null ? undefined : addProject}
               adding={adding}
               onMint={openStage}
             />
           </WorkspaceBar>
         }
-        overlay={settingsOpen ? <SettingsDialog onDismiss={() => setSettingsOpen(false)} /> : null}
+        overlay={
+          settingsOpen ? (
+            <Suspense fallback={null}>
+              <LazySettingsDialog onDismiss={() => setSettingsOpen(false)} />
+            </Suspense>
+          ) : null
+        }
       />
     </FilePreviewProvider>
   );

@@ -17,17 +17,23 @@ import preview from "../../.storybook/preview.js";
 type StoryModule = Parameters<typeof composeStories>[0];
 type Playable = { run(context: { readonly canvasElement: HTMLElement }): Promise<void> };
 
-const modules: Record<string, StoryModule> = import.meta.glob<StoryModule>("../__stories__/*.stories.tsx", {
-  eager: true,
-});
+const modules: Record<string, StoryModule> = import.meta.glob<StoryModule>(
+  [
+    "../__stories__/*.stories.tsx",
+    "../../../../packages/harness-ui/stories/*.stories.tsx",
+    "../../../../packages/harness-transcript/stories/*.stories.tsx",
+  ],
+  { eager: true },
+);
 
 // happy-dom has no popover API. The platform owns open and dismiss; stories only need the calls to land.
 for (const name of ["showPopover", "hidePopover", "togglePopover"] as const) {
   if (!(name in HTMLElement.prototype)) Object.defineProperty(HTMLElement.prototype, name, { value: () => false });
 }
 
+setProjectAnnotations(preview);
+
 beforeAll(() => {
-  setProjectAnnotations(preview);
   // No daemon serves `/file` here, as none does in Storybook: the sidebar meets the same 404.
   globalThis.fetch = async () => new Response("", { status: 404 });
 });
@@ -41,10 +47,17 @@ afterEach(() => {
 // Keep the inventory check beside the eager glob: changing the catalog must
 // invalidate cached glob transforms before mounting newly added stories (including Lego compositions).
 it("includes every story file in the current catalog", () => {
-  const files = readdirSync(resolvePath(dirname(fileURLToPath(import.meta.url)), "../__stories__")).filter((path) =>
-    path.endsWith(".stories.tsx"),
+  const here = dirname(fileURLToPath(import.meta.url));
+  const expected = [
+    "../__stories__",
+    "../../../../packages/harness-ui/stories",
+    "../../../../packages/harness-transcript/stories",
+  ].flatMap((rel) =>
+    readdirSync(resolvePath(here, rel))
+      .filter((file) => file.endsWith(".stories.tsx"))
+      .map((file) => `${rel}/${file}`),
   );
-  expect(Object.keys(modules)).toEqual(expect.arrayContaining(files.map((path) => `../__stories__/${path}`)));
+  expect(Object.keys(modules)).toEqual(expect.arrayContaining(expected));
 });
 
 describe.each(Object.entries(modules))("%s", (_, module) => {

@@ -1,9 +1,22 @@
-import type { RegionGraph } from "@here.build/arrival-provenance";
 import { ChunkedWebSocket } from "@inhuman.tools/chunked-websocket/client";
-import type { KernelRow, PendingAskRow, SessionSummaryRow, ShapeDeltaFrame } from "@inhuman.tools/harness-contract";
-import type { WorkflowFrame } from "@inhuman.tools/harness-model/session";
 import {
-  bindJsonRpc,
+  createHarnessClient,
+  type HarnessClient,
+  type HarnessClientOptions,
+  type PlaneClient,
+} from "@inhuman.tools/harness-client";
+import { DisposableClass } from "@inhuman.tools/harness-commons";
+import type {
+  ConnectionRow,
+  KernelRow,
+  PendingApprovalRow,
+  ProjectRow,
+  ScmResourceRow,
+  SessionSummaryRow,
+  ShapeDeltaFrame,
+  StoredGrantRow,
+} from "@inhuman.tools/harness-contract";
+import {
   bindRoomAwareness,
   createDoc,
   destroyRoomConnection,
@@ -16,23 +29,39 @@ import {
   RoomConnection,
   SessionDocument,
   waitForSync,
+  type BlobAssetPort,
   type Doc,
-  type JsonRpcPort,
 } from "@inhuman.tools/harness-peer";
-import { type Feed, foldFrame } from "@inhuman.tools/harness-transcript/workflow/feed";
+import type { VisualAssetPort } from "@inhuman.tools/harness-ui";
+import { localContract, type LocalContract } from "@inhuman.tools/rpc-local";
 import { LiveShape } from "@inhuman.tools/scope-plane";
-import { comparer, observable, reaction, runInAction } from "mobx";
+import { observable, runInAction } from "mobx";
 
 import { appLocation, type AppLocation } from "./location.js";
 import { bindRelayFrames, isRefusal, linkForClose, startPing } from "./remote.js";
+import { createBrowserSnapshotStore, type DialCacheSnapshot, type SnapshotStore } from "./snapshot-store.js";
 import type { RouteTarget } from "../shell/path.js";
+
+const MAX_HELD_PROJECTS = 2;
+const DEFAULT_PEEK_TTL_MS = 5 * 60_000;
+const SNAPSHOT_PERSIST_DEBOUNCE_MS = 500;
+
+export type DialContour = "local" | "server";
+
+export type DialOptions = {
+  readonly where?: AppLocation;
+  readonly snapshotStore?: SnapshotStore | null;
+  readonly contour?: DialContour;
+  readonly token?: string;
+  readonly headers?: HarnessClientOptions["headers"];
+  readonly fetch?: HarnessClientOptions["fetch"];
+  readonly client?: HarnessClient;
+};
 
 type Held = {
   readonly connection: RoomConnection;
   readonly doc: Doc;
   stop: () => void;
-  /** The kernel room's JSON-RPC port; the only way a tab without a session writes to the daemon. */
-  rpc?: JsonRpcPort;
   /** Remote keepalive; stops with the room. */
   stopPing?: () => void;
 };
@@ -72,59 +101,169 @@ function attachLink(error: unknown): Link {
     : { kind: "unreachable" };
 }
 
-type Session = { doc: SessionDocument; rpc: JsonRpcPort };
 type Staged = {
   rooms: Map<string, Held>;
   projects: Map<string, ProjectDocument>;
-  sessions: Map<string, Session>;
+  sessions: Map<string, SessionDocument>;
 };
 
-export class Dial {
+export class Dial extends DisposableClass {
   @observable.ref accessor kernel: KernelDocument | null = null;
-  /** Every known project, attached for the sidebar. Not dropped on route changes. */
+  /** Active + recently visited project rooms (bounded LRU). */
   @observable.shallow accessor projects = new Map<string, ProjectDocument>();
   @observable.ref accessor project: ProjectDocument | null = null;
   @observable.ref accessor session: SessionDocument | null = null;
-  @observable.ref accessor sessionRpc: JsonRpcPort | null = null;
-  /** Kernel-plane JSON-RPC, open once the kernel room synced. Kernel documents are read-only here. */
-  @observable.ref accessor kernelRpc: JsonRpcPort | null = null;
   @observable.ref accessor target: RouteTarget = { kind: "kernel" };
   @observable.ref accessor requestedTarget: RouteTarget = { kind: "kernel" };
   @observable.ref accessor link: Link | null = null;
   @observable.ref accessor attaching = true;
+  @observable accessor hydratedFromCache = false;
 
   readonly kernelMeta = new LiveShape<string, KernelRow>((row) => row.id);
+  readonly projectRows = new LiveShape<string, ProjectRow>((row) => row.projectId);
+  readonly connectionRows = new LiveShape<string, ConnectionRow>((row) => row.id);
   readonly activeSessions = new LiveShape<string, SessionSummaryRow>((row) => row.sessionId);
   readonly recentSessions = new LiveShape<string, SessionSummaryRow>((row) => row.sessionId);
-  readonly pendingAsks = new LiveShape<string, PendingAskRow>((row) => row.id ?? row.jobId);
+  readonly pendingApprovals = new LiveShape<string, PendingApprovalRow>((row) => row.approvalId);
+  readonly grants = new LiveShape<string, StoredGrantRow>((row) => row.id);
+  readonly scmResources = new LiveShape<string, ScmResourceRow>((row) => row.id);
   readonly childSessions = new Map<string, LiveShape<string, SessionSummaryRow>>();
 
+  readonly where: AppLocation;
+  readonly client: HarnessClient;
+  readonly runtime: HarnessClient["runtime"];
+  readonly control: HarnessClient["control"];
+  readonly flow: HarnessClient["flow"];
+
   #generation = 0;
-  /** Sidebar attachments. A newer kernel wins; a route change does not cancel them. */
-  #catalogGeneration = 0;
-  /** Set when a staged first message is sent. Consumed only after a matching successful attachment. */
-  #mintId: string | null = null;
-  #mintGeneration = 0;
+  readonly #explicitContour: DialContour | undefined;
+  readonly #localCandidate: PlaneClient<LocalContract> | null;
+  readonly #createdSessions = new Set<string>();
+  readonly #snapshotStore: SnapshotStore | null;
+  #cachedKernelDoc: KernelDocument | null = null;
+  #persistTimer: ReturnType<typeof setTimeout> | null = null;
+  #projectLru: string[] = [];
+  readonly #peeks = new Set<() => void>();
   readonly #rooms = new Map<string, Held>();
   readonly #projects = new Map<string, ProjectDocument>();
-  readonly #sessions = new Map<string, Session>();
+  readonly #sessions = new Map<string, SessionDocument>();
   /** The last relay close code each room's socket saw, cleared when it connects. */
   readonly #closeCodes = new WeakMap<RoomConnection, number>();
-  readonly where: AppLocation;
 
   /**
    * `where` says whether rooms are reached through the relay; the default is a local daemon at `origin`.
    */
   constructor(
     readonly origin: string,
-    options: { readonly where?: AppLocation } = {},
+    options: DialOptions = {},
   ) {
+    super();
     this.where = options.where ?? {
       remote: false,
       roomOrigin: origin,
       httpBase: origin.replace(/^ws/, "http"),
       basepath: undefined,
       fileUrl: (path) => `/file?path=${encodeURIComponent(path)}`,
+    };
+    this.client =
+      options.client ??
+      createHarnessClient({
+        baseUrl: this.where.httpBase,
+        ...(options.token === undefined ? {} : { token: options.token }),
+        ...(options.headers === undefined ? {} : { headers: options.headers }),
+        ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+      });
+    this.runtime = this.client.runtime;
+    this.control = this.client.control;
+    this.flow = this.client.flow;
+    this.#explicitContour = options.contour;
+    this.#localCandidate =
+      !this.where.remote && options.contour !== "server" ? this.client.createPlaneClient(localContract) : null;
+    this.#snapshotStore =
+      options.snapshotStore === undefined
+        ? typeof indexedDB !== "undefined"
+          ? createBrowserSnapshotStore()
+          : null
+        : options.snapshotStore;
+  }
+
+  /** Effective deployment contour detected from options, relay location, or `kernel_meta`. */
+  get contour(): DialContour {
+    if (this.#explicitContour !== undefined) return this.#explicitContour;
+    if (this.where.remote) return "server";
+    const meta = this.kernelMeta.list[0];
+    if (meta != null) {
+      try {
+        const parsed = JSON.parse(meta.remoteStatusJson) as { readonly contour?: unknown };
+        if (parsed?.contour === "server") return "server";
+      } catch {
+        // Ignore non-JSON remote status snapshots.
+      }
+    }
+    return "local";
+  }
+
+  /** Whether this client connects through a remote relay machine path. */
+  get isRemote(): boolean {
+    return this.where.remote;
+  }
+
+  /** Local-only machine RPC plane (`null` on server contour or remote relay). */
+  get local(): PlaneClient<LocalContract> | null {
+    if (this.where.remote || this.contour !== "local") return null;
+    return this.#localCandidate;
+  }
+
+  /** Attached active session ID, `null` while transitioning rooms or disconnected. */
+  get attachedSessionId(): string | null {
+    if (this.attaching || this.link != null || this.session == null) return null;
+    return this.session.root.sessionId || this.session.root.uuid || null;
+  }
+
+  /** Create a session over HTTP oRPC v2 BEFORE opening its WebSocket room. */
+  async createSession(
+    input: Parameters<HarnessClient["runtime"]["sessions"]["create"]>[0],
+  ): Promise<{ readonly sessionId: string }> {
+    const result = await this.runtime.sessions.create(input);
+    this.#createdSessions.add(result.sessionId);
+    return result;
+  }
+
+  assetUrl(sessionId: string, kind: "blobs" | "visuals", id: string): string {
+    return this.client.assetUrl(sessionId, kind, id);
+  }
+
+  fetchAsset(sessionId: string, kind: "blobs" | "visuals", id: string, init?: RequestInit): Promise<Response> {
+    return this.client.fetchAsset(sessionId, kind, id, init);
+  }
+
+  /** HTTP `BlobAssetPort` reading `/assets/sessions/:sessionId/blobs/:sha256` for the open session. */
+  blobPort(): BlobAssetPort {
+    return {
+      baseUrl: this.where.httpBase,
+      sessionId: () => this.session?.root.sessionId ?? this.session?.root.uuid ?? null,
+      fetch: this.#assetFetch("blobs"),
+    };
+  }
+
+  /** HTTP `VisualAssetPort` reading `/assets/sessions/:sessionId/visuals/:id` for the open session. */
+  visualPort(): VisualAssetPort {
+    return {
+      baseUrl: this.where.httpBase,
+      sessionId: () => this.session?.root.sessionId ?? this.session?.root.uuid ?? null,
+      fetch: this.#assetFetch("visuals"),
+    };
+  }
+
+  #assetFetch(kind: "blobs" | "visuals"): (input: string | URL | Request, init?: RequestInit) => Promise<Response> {
+    return (input, init) => {
+      const rawUrl = input instanceof Request ? input.url : String(input);
+      const match = /\/assets\/sessions\/([^/]+)\/(blobs|visuals)\/([^/?#]+)$/.exec(rawUrl);
+      if (match != null && match[2] === kind) {
+        return this.client.fetchAsset(decodeURIComponent(match[1]!), kind, decodeURIComponent(match[3]!), init);
+      }
+      const url = input instanceof Request ? input : new Request(rawUrl, init);
+      return globalThis.fetch(url);
     };
   }
 
@@ -143,64 +282,71 @@ export class Dial {
 
   /**
    * Another session's room to read: synced and live, never seated, no port to
-   * write through. Route changes do not drop it; the caller releases it.
+   * write through. Route changes do not drop it; bounded by `signal`, TTL, and `close()`.
    */
-  async peek(sessionId: string, signal?: AbortSignal): Promise<{ doc: SessionDocument; release: () => void }> {
+  async peek(
+    sessionId: string,
+    signal?: AbortSignal,
+    options: { readonly ttlMs?: number } = {},
+  ): Promise<{ doc: SessionDocument; release: () => void }> {
     const roomDoc = createDoc({ guid: `harness:session:${sessionId}` });
     const room = await this.#connect("session", { sessionId }, roomDoc, () => signal?.aborted === true, signal);
     if (room == null) throw new Error("Peek cancelled.");
     const doc = SessionDocument.connect(room.doc, { readOnly: true });
     room.stop = bindRoomAwareness(doc.awareness, room.connection);
-    return { doc, release: () => this.#destroyRoom(room) };
-  }
-
-  /**
-   * A program's dataflow graph, live: every graph the feed reaches, until a `done` one or `signal`.
-   * A feed that ends without ever giving a graph says `(null, true)`.
-   */
-  workflow(
-    sessionId: string,
-    jobId: string,
-    onGraph: (graph: RegionGraph | null, done: boolean) => void,
-    signal: AbortSignal,
-  ): void {
-    const url = `${this.where.httpBase}/sessions/${encodeURIComponent(sessionId)}/workflows/${encodeURIComponent(jobId)}`;
-    let feed: Feed | null = null;
-    let source: EventSource | null = null;
-    const close = (): void => source?.close();
-    const open = (): void => {
-      const mine = (source = new EventSource(url));
-      mine.addEventListener("message", (event) => {
-        let frame: WorkflowFrame;
-        try {
-          frame = JSON.parse(String(event.data)) as WorkflowFrame;
-        } catch {
-          return;
-        }
-        const next = foldFrame(feed, frame);
-        if (next === "resync") {
-          // The server opens every connection with a snapshot.
-          mine.close();
-          feed = null;
-          open();
-          return;
-        }
-        feed = next;
-        onGraph(next.graph, next.done);
-        if (next.done) mine.close();
-      });
-      // The browser redials a dropped stream on its own; a refused one (unknown job) it gives up on.
-      mine.addEventListener("error", () => {
-        if (mine.readyState === EventSource.CLOSED) onGraph(feed?.graph ?? null, true);
-      });
+    let released = false;
+    let ttlTimer: ReturnType<typeof setTimeout> | null = null;
+    const onAbort = (): void => release();
+    const release = (): void => {
+      if (released) return;
+      released = true;
+      if (ttlTimer !== null) {
+        clearTimeout(ttlTimer);
+        ttlTimer = null;
+      }
+      signal?.removeEventListener("abort", onAbort);
+      this.#peeks.delete(release);
+      this.#destroyRoom(room);
     };
-    signal.addEventListener("abort", close, { once: true });
-    if (!signal.aborted) open();
+    this.#peeks.add(release);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    const ttlMs = options.ttlMs ?? DEFAULT_PEEK_TTL_MS;
+    if (Number.isFinite(ttlMs) && ttlMs > 0) {
+      ttlTimer = setTimeout(release, ttlMs);
+    }
+    if (signal?.aborted) release();
+    return { doc, release };
   }
 
-  prepareMint(sessionId: string): void {
-    this.#mintId = sessionId;
-    this.#mintGeneration += 1;
+  close(): void {
+    this.#generation += 1;
+    if (this.#persistTimer !== null) {
+      clearTimeout(this.#persistTimer);
+      this.#persistTimer = null;
+    }
+    for (const release of Array.from(this.#peeks)) release();
+    this.#peeks.clear();
+    for (const room of this.#rooms.values()) this.#destroyRoom(room);
+    this.#rooms.clear();
+    this.#projects.clear();
+    this.#sessions.clear();
+    this.#createdSessions.clear();
+    this.#projectLru = [];
+    if (this.#cachedKernelDoc !== null) {
+      this.#cachedKernelDoc.destroy();
+      this.#cachedKernelDoc = null;
+    }
+    runInAction(() => {
+      this.projects.clear();
+      this.kernel = null;
+      this.project = null;
+      this.session = null;
+      this.hydratedFromCache = false;
+    });
+  }
+
+  protected override dispose(): void {
+    this.close();
   }
 
   async follow(target: RouteTarget, signal?: AbortSignal): Promise<void> {
@@ -209,8 +355,6 @@ export class Dial {
     const stale = (): boolean => cancelled || generation !== this.#generation;
     // Only rooms owned by this attempt live here; stale attempts cannot drop committed rooms.
     const staged: Staged = { rooms: new Map(), projects: new Map(), sessions: new Map() };
-    const mint = (target.kind === "session" || target.kind === "project-session") && this.#mintId === target.sessionId;
-    const mintGeneration = this.#mintGeneration;
     const cancel = (): void => {
       cancelled = true;
       for (const room of staged.rooms.values()) this.#destroyRoom(room);
@@ -225,8 +369,10 @@ export class Dial {
       this.requestedTarget = target;
       this.attaching = true;
       this.link = null;
-      this.sessionRpc = null;
     });
+    if (this.kernel == null && !this.#rooms.has("kernel") && this.#snapshotStore != null) {
+      void this.#hydrateFromCache(generation);
+    }
     signal?.addEventListener("abort", cancel, { once: true });
     try {
       if (signal?.aborted) cancel();
@@ -239,7 +385,7 @@ export class Dial {
       this.#publishKernel(staged, kernel);
       let project: ProjectDocument | null = null;
       let projectPath = "";
-      let session: Session | null = null;
+      let session: SessionDocument | null = null;
       const keep = new Set<string>();
       if (target.kind === "project") {
         project = await this.#project(target.path, staged, stale, signal);
@@ -249,7 +395,6 @@ export class Dial {
         const opened = await this.#openSession(
           target.kind === "project-session" ? target.path : null,
           target.sessionId,
-          mint,
           staged,
           stale,
           signal,
@@ -263,7 +408,8 @@ export class Dial {
       }
       if (stale()) return;
       runInAction(() => {
-        if (mint && this.#mintGeneration === mintGeneration) this.#mintId = null;
+        if (projectPath !== "") this.#touchProjectLru(projectPath);
+        for (const path of staged.projects.keys()) this.#touchProjectLru(path);
         this.#dropExcept(keep);
         for (const [key, room] of staged.rooms) this.#rooms.set(key, room);
         for (const [path, projectDoc] of staged.projects) {
@@ -273,13 +419,10 @@ export class Dial {
         for (const [id, held] of staged.sessions) this.#sessions.set(id, held);
         staged.rooms.clear();
         this.kernel = kernel;
-        this.kernelRpc = this.#rooms.get("kernel")?.rpc ?? null;
-        this.#fillCatalog(kernel);
         if (project != null && projectPath !== "") this.#holdProject(projectPath, project);
         this.target = target;
         this.project = project;
-        this.session = session?.doc ?? null;
-        this.sessionRpc = session?.rpc ?? null;
+        this.session = session;
         publishKernelSeat(
           kernel.awareness,
           target.kind === "session" || target.kind === "project-session" ? target.sessionId : null,
@@ -293,8 +436,6 @@ export class Dial {
         this.link = attachLink(error);
         this.attaching = false;
       });
-      // The kernel is already live. Fill the rail even though this session did not open.
-      if (this.kernel != null) this.#fillCatalog(this.kernel);
     } finally {
       signal?.removeEventListener("abort", cancel);
       for (const room of staged.rooms.values()) this.#destroyRoom(room);
@@ -309,30 +450,28 @@ export class Dial {
     staged.rooms.set("kernel", room);
     const doc = KernelDocument.connect(room.doc, { readOnly: true });
     const stopAwareness = bindRoomAwareness(doc.awareness, room.connection);
-    const stopProjects = reaction(
-      () => Object.keys(doc.root.projects),
-      () => {
-        if (this.kernel === doc) this.#fillCatalog(doc);
-      },
-      { equals: comparer.structural },
-    );
+
+    const sub = <TRow extends Record<string, unknown>>(
+      frame: Parameters<RoomConnection["subscribeLane"]>[0],
+      shape: LiveShape<string, TRow>,
+    ): (() => void) =>
+      room.connection.subscribeLane(frame, (delta) => {
+        shape.applyDelta(delta);
+        this.#schedulePersistSnapshot();
+      });
 
     const stopLanes = [
-      room.connection.subscribeLane({ subscriptionId: "dial:kernel_meta", lane: "kernel_meta", params: {} }, (delta) =>
-        this.kernelMeta.applyDelta(delta),
-      ),
-      room.connection.subscribeLane(
-        { subscriptionId: "dial:active_sessions", lane: "active_sessions", params: {} },
-        (delta) => this.activeSessions.applyDelta(delta),
-      ),
-      room.connection.subscribeLane(
+      sub({ subscriptionId: "dial:kernel_meta", lane: "kernel_meta", params: {} }, this.kernelMeta),
+      sub({ subscriptionId: "dial:projects", lane: "projects", params: {} }, this.projectRows),
+      sub({ subscriptionId: "dial:connections", lane: "connections", params: {} }, this.connectionRows),
+      sub({ subscriptionId: "dial:active_sessions", lane: "active_sessions", params: {} }, this.activeSessions),
+      sub(
         { subscriptionId: "dial:recent_sessions", lane: "recent_sessions", params: { limit: 100 } },
-        (delta) => this.recentSessions.applyDelta(delta),
+        this.recentSessions,
       ),
-      room.connection.subscribeLane(
-        { subscriptionId: "dial:pending_asks", lane: "pending_asks", params: {} },
-        (delta) => this.pendingAsks.applyDelta(delta),
-      ),
+      sub({ subscriptionId: "dial:pending_approvals", lane: "pending_approvals", params: {} }, this.pendingApprovals),
+      sub({ subscriptionId: "dial:grants", lane: "grants", params: {} }, this.grants),
+      sub({ subscriptionId: "dial:scm_resources", lane: "scm_resources", params: {} }, this.scmResources),
     ];
 
     const handleChildShape = (frame: ShapeDeltaFrame): void => {
@@ -354,10 +493,8 @@ export class Dial {
     room.stop = () => {
       room.connection.off("shape", handleChildShape);
       for (const stopLane of stopLanes) stopLane();
-      stopProjects();
       stopAwareness();
     };
-    room.rpc = bindJsonRpc(room.connection);
 
     return doc;
   }
@@ -382,50 +519,43 @@ export class Dial {
   async #openSession(
     path: string | null,
     sessionId: string,
-    mint: boolean,
     staged: Staged,
     stale: () => boolean,
     signal?: AbortSignal,
-  ): Promise<{ project: ProjectDocument | null; projectPath: string; session: Session } | null> {
-    let held = this.#sessions.get(sessionId);
-    if (held == null) {
+  ): Promise<{ project: ProjectDocument | null; projectPath: string; session: SessionDocument } | null> {
+    let doc = this.#sessions.get(sessionId);
+    if (doc == null) {
       const roomDoc = createDoc({ guid: `harness:session:${sessionId}` });
-      const params: Record<string, string> = { sessionId };
-      if (mint && path != null) params.path = path;
-      const listed = Boolean(this.kernel?.root.sessions[sessionId]);
+      const listed =
+        Boolean(this.kernel?.root.sessions[sessionId]) ||
+        this.activeSessions.has(sessionId) ||
+        this.recentSessions.has(sessionId) ||
+        this.#createdSessions.has(sessionId);
       // A listed session may still be replaying a long image before the socket opens.
-      const room = await this.#connect(
-        "session",
-        params,
-        roomDoc,
-        stale,
-        signal,
-        listed && !mint ? 60_000 : 8_000,
-      ).catch((error: unknown) => {
-        if (stale() || mint) throw error;
-        const link = attachLink(error);
-        if (link.kind !== "unreachable") throw error;
-        // The kernel has answered. Missing means its list does not have this id.
-        if (!listed) throw new LinkError({ kind: "missing", sessionId });
-        throw new LinkError({ kind: "unanswered" });
-      });
+      const room = await this.#connect("session", { sessionId }, roomDoc, stale, signal, listed ? 60_000 : 8_000).catch(
+        (error: unknown) => {
+          if (stale()) throw error;
+          const link = attachLink(error);
+          if (link.kind !== "unreachable") throw error;
+          // The kernel has answered. Missing means its list does not have this id.
+          if (!listed) throw new LinkError({ kind: "missing", sessionId });
+          throw new LinkError({ kind: "unanswered" });
+        },
+      );
       if (room == null) return null;
       staged.rooms.set(`session:${sessionId}`, room);
-      const doc = SessionDocument.connect(room.doc, { readOnly: true });
-      const rpc = bindJsonRpc(room.connection);
+      doc = SessionDocument.connect(room.doc, { readOnly: true });
       room.stop = bindRoomAwareness(doc.awareness, room.connection);
-      held = { doc, rpc };
-      staged.sessions.set(sessionId, held);
+      staged.sessions.set(sessionId, doc);
     }
     if (stale()) return null;
-    const projectPath =
-      held.doc.root.agent.spec.recipeScope === "global" ? "" : mint ? (path ?? "") : held.doc.root.path;
+    const projectPath = doc.root.agent.spec.recipeScope === "global" ? "" : doc.root.path;
     if (path != null && (projectPath === "" || path !== projectPath)) {
       throw new LinkError({ kind: "elsewhere", sessionId, path: projectPath });
     }
     const project = projectPath === "" ? null : await this.#project(projectPath, staged, stale, signal);
     if (stale()) return null;
-    return { project, projectPath, session: held };
+    return { project, projectPath, session: doc };
   }
 
   /**
@@ -527,7 +657,6 @@ export class Dial {
   }
 
   #destroyRoom(room: Held): void {
-    room.rpc?.rejectAll(new Error("room closed"));
     room.stopPing?.();
     room.stop();
     destroyRoomConnection(room.connection);
@@ -541,54 +670,127 @@ export class Dial {
       staged.rooms.delete("kernel");
       this.#rooms.set("kernel", room);
     }
-    if (this.kernel != null) return;
+    if (this.kernel === kernel) return;
+    const staleCached = this.#cachedKernelDoc;
+    this.#cachedKernelDoc = null;
     runInAction(() => {
       this.kernel = kernel;
-      this.kernelRpc = this.#rooms.get("kernel")?.rpc ?? null;
+      this.hydratedFromCache = false;
     });
+    if (staleCached != null && staleCached !== kernel) staleCached.destroy();
+    this.#schedulePersistSnapshot();
   }
 
   #holdProject(path: string, projectDoc: ProjectDocument): void {
+    this.#touchProjectLru(path);
     if (this.projects.has(path)) return;
     this.#projects.set(path, projectDoc);
     this.projects.set(path, projectDoc);
   }
 
-  #fillCatalog(kernel: KernelDocument): void {
-    const generation = (this.#catalogGeneration += 1);
-    const stale = (): boolean => generation !== this.#catalogGeneration;
-    const paths = Object.keys(kernel.root.projects);
-    void (async () => {
-      for (const path of paths) {
-        if (stale()) return;
-        if (this.#projects.has(path)) continue;
-        const staged: Staged = { rooms: new Map(), projects: new Map(), sessions: new Map() };
-        try {
-          const projectDoc = await this.#project(path, staged, stale);
-          if (!stale() && projectDoc != null) {
-            runInAction(() => {
-              if (stale()) return;
-              for (const [key, room] of staged.rooms) this.#rooms.set(key, room);
-              this.#projects.set(path, projectDoc);
-              this.projects.set(path, projectDoc);
-              staged.rooms.clear();
-            });
-          }
-        } catch {
-          // A catalog miss leaves that project collapsed. The route can still attach it.
-        } finally {
-          for (const room of staged.rooms.values()) this.#destroyRoom(room);
-        }
+  #touchProjectLru(path: string): void {
+    if (path === "") return;
+    this.#projectLru = [path, ...this.#projectLru.filter((item) => item !== path)];
+  }
+
+  get #snapshotKey(): string {
+    return `dial:v1:${this.origin}`;
+  }
+
+  async #hydrateFromCache(generation: number): Promise<void> {
+    const store = this.#snapshotStore;
+    if (store == null) return;
+    const snap = await store.get(this.#snapshotKey);
+    if (snap == null || generation !== this.#generation || this.#rooms.has("kernel")) return;
+    let cachedKernel: KernelDocument | null = null;
+    if (snap.kernelDoc != null && typeof KernelDocument.fromSnapshot === "function") {
+      try {
+        cachedKernel = KernelDocument.fromSnapshot(snap.kernelDoc);
+      } catch {
+        cachedKernel = null;
       }
-    })();
+    }
+    if (generation !== this.#generation || this.#rooms.has("kernel")) {
+      cachedKernel?.destroy();
+      return;
+    }
+    runInAction(() => {
+      if (cachedKernel != null && this.kernel == null) {
+        this.#cachedKernelDoc = cachedKernel;
+        this.kernel = cachedKernel;
+      } else {
+        cachedKernel?.destroy();
+      }
+      const hydrateShape = <TRow extends Record<string, unknown>>(
+        shape: LiveShape<string, TRow>,
+        rows: readonly TRow[] | undefined,
+      ): void => {
+        if (!shape.synced && rows != null) {
+          shape.applyDelta({
+            kind: "shape/delta",
+            subscriptionId: shape.subscriptionId,
+            offset: 0,
+            reset: true,
+            upserts: rows as unknown as Record<string, unknown>[],
+            deletes: [],
+          });
+        }
+      };
+      hydrateShape(this.kernelMeta, snap.kernelMeta);
+      hydrateShape(this.projectRows, snap.projects);
+      hydrateShape(this.connectionRows, snap.connections);
+      hydrateShape(this.activeSessions, snap.activeSessions);
+      hydrateShape(this.recentSessions, snap.recentSessions);
+      hydrateShape(this.pendingApprovals, snap.pendingApprovals);
+      hydrateShape(this.grants, snap.grants);
+      hydrateShape(this.scmResources, snap.scmResources);
+      if (this.kernel != null || snap.activeSessions != null || snap.recentSessions != null) {
+        this.hydratedFromCache = true;
+      }
+    });
+  }
+
+  #schedulePersistSnapshot(): void {
+    if (this.#snapshotStore == null || !this.#rooms.has("kernel")) return;
+    if (this.#persistTimer !== null) clearTimeout(this.#persistTimer);
+    this.#persistTimer = setTimeout(() => {
+      this.#persistTimer = null;
+      const store = this.#snapshotStore;
+      if (store == null || !this.#rooms.has("kernel")) return;
+      const kernel = this.kernel;
+      const kernelDoc = kernel != null && typeof kernel.toSnapshot === "function" ? kernel.toSnapshot() : undefined;
+      const snapshot: DialCacheSnapshot = {
+        ...(kernelDoc === undefined ? {} : { kernelDoc }),
+        kernelMeta: this.kernelMeta.list,
+        projects: this.projectRows.list,
+        connections: this.connectionRows.list,
+        activeSessions: this.activeSessions.list,
+        recentSessions: this.recentSessions.list,
+        pendingApprovals: this.pendingApprovals.list,
+        grants: this.grants.list,
+        scmResources: this.scmResources.list,
+        savedAtMs: Date.now(),
+      };
+      void store.set(this.#snapshotKey, snapshot);
+    }, SNAPSHOT_PERSIST_DEBOUNCE_MS);
   }
 
   #dropExcept(keys: ReadonlySet<string>): void {
+    const keepProjects = new Set<string>(this.#projectLru.slice(0, MAX_HELD_PROJECTS));
     for (const [key, room] of this.#rooms) {
-      if (key === "kernel" || key.startsWith("project:") || keys.has(key)) continue;
+      if (key === "kernel" || keys.has(key)) continue;
+      if (key.startsWith("project:")) {
+        const path = key.slice("project:".length);
+        if (keepProjects.has(path)) continue;
+        this.#destroyRoom(room);
+        this.#rooms.delete(key);
+        this.#projects.delete(path);
+        this.projects.delete(path);
+        this.#projectLru = this.#projectLru.filter((item) => item !== path);
+        continue;
+      }
       this.#destroyRoom(room);
       this.#rooms.delete(key);
-      if (key.startsWith("project:")) this.#projects.delete(key.slice("project:".length));
       if (key.startsWith("session:")) this.#sessions.delete(key.slice("session:".length));
     }
   }

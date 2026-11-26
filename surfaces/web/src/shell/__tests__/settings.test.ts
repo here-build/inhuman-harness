@@ -3,7 +3,7 @@
 import { act, createElement as h } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { DriverSpec } from "@inhuman.tools/expectations";
-import { encodeUiDefinition } from "@inhuman.tools/harness-contract";
+import type { FlowStep } from "@inhuman.tools/rpc-core/flow";
 import { runInAction } from "mobx";
 import { userEvent, within } from "storybook/test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -31,16 +31,18 @@ afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
   dial.kernel?.destroy();
+  delete document.documentElement.dataset.scheme;
+  window.localStorage.removeItem("inhuman.scheme");
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
 async function click(name: string) {
-  await act(async () => user.click(within(container).getByRole("button", { name })));
+  await act(async () => user.click(within(document.body).getByRole("button", { name })));
 }
 
 async function fill(label: string, value: string) {
-  const input = within(container).getByLabelText(label) as HTMLInputElement | HTMLTextAreaElement;
+  const input = within(document.body).getByLabelText(label) as HTMLInputElement | HTMLTextAreaElement;
   await act(async () => {
     const prototype = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
     Object.getOwnPropertyDescriptor(prototype, "value")!.set!.call(input, value);
@@ -54,10 +56,10 @@ describe("SettingsDialog", () => {
     await act(async () => root.render(h(SettingsDialog, { onDismiss: vi.fn() })));
     await click("Skills");
 
-    const scope = within(container).getByLabelText("Where");
+    const scope = within(document.body).getByLabelText("Where");
     expect(scope.getAttribute("aria-haspopup")).toBe("listbox");
     await act(async () => user.click(scope));
-    await act(async () => user.click(within(container).getByRole("option", { name: "Home" })));
+    await act(async () => user.click(within(document.body).getByRole("option", { name: "Home" })));
 
     await fill("Name", "  review-new  ");
     await fill("Description", "Verify code changes");
@@ -66,27 +68,26 @@ describe("SettingsDialog", () => {
     expect(textarea.tagName).toBe("TEXTAREA");
 
     await click("Save skill");
-    expect(dial.calls.find((call) => call.method === "skill/write")?.params).toEqual({
-      scope: "home",
+    expect(dial.calls.find((call) => call.method === "control.skills.upsert")?.params).toEqual({
       name: "review-new",
       description: "Verify code changes",
       body,
     });
-    expect(within(container).getByRole("status").textContent).toBe("Skill saved.");
-    expect(within(container).getByLabelText<HTMLTextAreaElement>("Body").value).toBe("");
+    expect(within(document.body).getByRole("status").textContent).toBe("Skill saved.");
+    expect(within(document.body).getByLabelText<HTMLTextAreaElement>("Body").value).toBe("");
   });
 
-  it("validates Runtime fields, saves TriggerRange sliders to config/set, and preserves input on RPC failure", async () => {
+  it("validates Runtime fields, saves TriggerRange sliders to control.kernel.patchConfig, and preserves input on RPC failure", async () => {
     await act(async () => root.render(h(SettingsDialog, { onDismiss: vi.fn() })));
     await click("Runtime");
 
     await fill("Turns to keep", "not a number");
     await click("Save");
-    expect(dial.calls.some((call) => call.method === "config/set")).toBe(false);
-    expect(within(container).getByRole("status").textContent).toContain("need numbers");
+    expect(dial.calls.some((call) => call.method === "control.kernel.patchConfig")).toBe(false);
+    expect(within(document.body).getByRole("status").textContent).toContain("need numbers");
 
     await fill("Turns to keep", "12");
-    const soft = within(container).getByLabelText<HTMLInputElement>("Soft trigger");
+    const soft = within(document.body).getByLabelText<HTMLInputElement>("Soft trigger");
     await act(async () => {
       soft.focus();
       await user.keyboard("{ArrowLeft}{ArrowLeft}");
@@ -94,20 +95,20 @@ describe("SettingsDialog", () => {
     expect(soft.value).toBe("78");
 
     await click("Save");
-    expect(dial.calls.find((call) => call.method === "config/set")?.params).toMatchObject({
+    expect(dial.calls.find((call) => call.method === "control.kernel.patchConfig")?.params).toMatchObject({
       compactKeepTurns: 12,
       compactTriggers: { soft: "78%", hard: "90%" },
     });
-    expect(within(container).getByRole("status").textContent).toBe("Runtime settings saved.");
+    expect(within(document.body).getByRole("status").textContent).toBe("Runtime settings saved.");
 
-    vi.spyOn(dial.kernelRpc!, "request").mockRejectedValueOnce(new Error("Could not save runtime settings."));
+    vi.spyOn(dial.control.kernel, "patchConfig").mockRejectedValueOnce(new Error("Could not save runtime settings."));
     await fill("Turns to keep", "13");
-    expect(within(container).queryByRole("status")).toBeNull();
+    expect(within(document.body).queryByRole("status")).toBeNull();
     await click("Save");
-    const failure = within(container).getByRole("status");
+    const failure = within(document.body).getByRole("status");
     expect(failure.textContent).toBe("Could not save runtime settings.");
     expect(failure.classList.contains("text-danger")).toBe(true);
-    expect(within(container).getByLabelText<HTMLInputElement>("Turns to keep").value).toBe("13");
+    expect(within(document.body).getByLabelText<HTMLInputElement>("Turns to keep").value).toBe("13");
   });
 });
 
@@ -126,9 +127,9 @@ async function openWebWorld(wires: readonly WireSpec[], connect?: ConnectScripts
 }
 
 async function chooseOption(label: string, option: string) {
-  const trigger = within(container).getByLabelText(label);
+  const trigger = within(document.body).getByLabelText(label);
   await act(async () => user.click(trigger));
-  await act(async () => user.click(within(container).getByRole("option", { name: option })));
+  await act(async () => user.click(within(document.body).getByRole("option", { name: option })));
 }
 
 describe("Web section", () => {
@@ -138,23 +139,21 @@ describe("Web section", () => {
     await click("Web");
 
     await chooseOption("Search provider", "Tavily");
-    expect(dial.calls.find((call) => call.method === "kv/set")?.params).toEqual({
-      key: "web-search-connection",
-      value: "tavily",
-      scope: "kernel",
+    expect(dial.calls.find((call) => call.method === "control.kernel.patchConfig")?.params).toEqual({
+      webSearchConnectionId: "tavily",
     });
     expect(dial.kernel!.root.kvs["web-search-connection"]).toBe("tavily");
 
     // Grok claims completion + web-search: it is a search candidate, never an extract one.
-    const extract = within(container).getByLabelText("Extract provider");
+    const extract = within(document.body).getByLabelText("Extract provider");
     await act(async () => user.click(extract));
-    expect(within(container).queryByRole("option", { name: "Grok" })).toBeNull();
-    await act(async () => user.click(within(container).getByRole("option", { name: "web-keyless" })));
+    expect(within(document.body).queryByRole("option", { name: "Grok" })).toBeNull();
+    await act(async () => user.click(within(document.body).getByRole("option", { name: "web-keyless" })));
     expect(dial.kernel!.root.kvs["web-extract-connection"]).toBe("web-keyless");
     expect(dial.kernel!.root.kvs["web-search-connection"]).toBe("tavily");
 
     await chooseOption("Search provider", "Auto");
-    expect(dial.kernel!.root.kvs["web-search-connection"]).toBe("");
+    expect(dial.kernel!.root.kvs["web-search-connection"]).toBeUndefined();
   });
 
   it("toggles the keyless fallback in kernel scope and warns when nothing else serves web", async () => {
@@ -162,27 +161,23 @@ describe("Web section", () => {
     await act(async () => root.render(h(SettingsDialog, { onDismiss: vi.fn() })));
     await click("Web");
 
-    const toggle = within(container).getByRole("checkbox", { name: "Use as fallback" }) as HTMLInputElement;
+    const toggle = within(document.body).getByRole("checkbox", { name: "Use as fallback" }) as HTMLInputElement;
     expect(toggle.checked).toBe(true);
     await act(async () => user.click(toggle));
-    expect(dial.calls.find((call) => call.method === "kv/set")?.params).toEqual({
-      key: "web.keyless_fallback",
-      value: "false",
-      scope: "kernel",
-    });
-    expect(within(container).getByRole("status").textContent).toContain("No other web provider is connected");
+    expect(
+      dial.calls.filter((call) => call.method === "control.kernel.patchConfig").map((call) => call.params),
+    ).toContainEqual({ webKeylessFallback: false });
+    expect(within(document.body).getByRole("status").textContent).toContain("No other web provider is connected");
 
     await act(async () => user.click(toggle));
     expect(dial.kernel!.root.kvs["web.keyless_fallback"]).toBe("true");
-    expect(within(container).queryByRole("status")).toBeNull();
+    expect(within(document.body).queryByRole("status")).toBeNull();
   });
 
-  it("adopts a keyed vendor through the parked API-key step", async () => {
+  it("adopts a keyed vendor through the Flow API-key step", async () => {
+    const step: FlowStep = { kind: "input", title: "Exa API key", secret: true };
     await openWebWorld(WEB_WIRES, {
-      exa: [
-        encodeUiDefinition({ kind: "input", name: "Exa API key", secret: true }),
-        { done: "exa", wire: { id: "exa", name: "Exa", models: [], can: ["web-search", "web-extract"] } },
-      ],
+      exa: [step, { done: "exa", wire: { id: "exa", name: "Exa", models: [], can: ["web-search", "web-extract"] } }],
     });
     runInAction(() => {
       dial.kernel!.root.drivers["exa"] = new DriverSpec({
@@ -194,18 +189,19 @@ describe("Web section", () => {
     await act(async () => root.render(h(SettingsDialog, { onDismiss: vi.fn() })));
     await click("Web");
     await click("Add API key");
-    await act(async () => user.click(within(container).getByRole("button", { name: /Exa neural search/ })));
+    await act(async () => user.click(within(document.body).getByRole("button", { name: /Exa neural search/ })));
 
-    expect(dial.calls.find((call) => call.method === "connect/adopt")?.params).toEqual({ driver: "exa" });
+    expect(dial.calls.find((call) => call.method === "control.connections.create")?.params).toEqual({
+      source: { kind: "driver", driver: "exa" },
+    });
     await fill("Exa API key", "exa-key-123");
     await click("Continue");
-    expect(dial.calls.find((call) => call.method === "ui/resolve")?.params).toMatchObject({
-      kind: "text",
-      input: "exa-key-123",
+    expect(dial.calls.find((call) => call.method === "flow.submit")?.params).toMatchObject({
+      answer: { kind: "text", input: "exa-key-123" },
     });
     expect(dial.kernel!.root.connections["exa"]).toBeDefined();
-    expect(within(container).getAllByText("Exa").length).toBeGreaterThan(0);
-    expect(within(container).queryByLabelText("Exa API key")).toBeNull();
+    expect(within(document.body).getAllByText("Exa").length).toBeGreaterThan(0);
+    expect(within(document.body).queryByLabelText("Exa API key")).toBeNull();
   });
 
   it("keeps web-only providers out of Connections and Models", async () => {
@@ -213,14 +209,114 @@ describe("Web section", () => {
     await act(async () => root.render(h(SettingsDialog, { onDismiss: vi.fn() })));
 
     await click("Connections");
-    expect(within(container).queryByText("Tavily")).toBeNull();
-    expect(within(container).getByText("Grok")).toBeTruthy();
+    expect(within(document.body).queryByText("Tavily")).toBeNull();
+    expect(within(document.body).getByText("Grok")).toBeTruthy();
 
     await click("Models");
-    expect(within(container).queryByText("Tavily")).toBeNull();
-    expect(within(container).getByText("Grok")).toBeTruthy();
+    expect(within(document.body).queryByText("Tavily")).toBeNull();
+    expect(within(document.body).getByText("Grok")).toBeTruthy();
 
     await click("Web");
-    expect(within(container).getAllByText("Tavily").length).toBeGreaterThan(0);
+    expect(within(document.body).getAllByText("Tavily").length).toBeGreaterThan(0);
+  });
+
+  it("persists Appearance color-scheme selection", async () => {
+    await act(async () => root.render(h(SettingsDialog, { onDismiss: vi.fn() })));
+    const darkRadio = within(document.body).getByRole("radio", { name: "Dark" });
+    await act(async () => user.click(darkRadio));
+    expect(document.documentElement.dataset.scheme).toBe("dark");
+    expect(window.localStorage.getItem("inhuman.scheme")).toBe("dark");
+
+    const systemRadio = within(document.body).getByRole("radio", { name: "System" });
+    await act(async () => user.click(systemRadio));
+    expect(document.documentElement.dataset.scheme).toBeUndefined();
+    expect(window.localStorage.getItem("inhuman.scheme")).toBeNull();
+  });
+
+  it("cancels an active Flow step when Settings unmounts before completion", async () => {
+    const step: FlowStep = { kind: "input", title: "Exa API key", secret: true };
+    await openWebWorld(WEB_WIRES, {
+      exa: [step, { done: "exa", wire: { id: "exa", name: "Exa", models: [], can: ["web-search", "web-extract"] } }],
+    });
+    runInAction(() => {
+      dial.kernel!.root.drivers["exa"] = new DriverSpec({
+        name: "exa",
+        description: "Exa neural search",
+        abilityClaim: ["web-search", "web-extract"],
+      });
+    });
+    await act(async () => root.render(h(SettingsDialog, { onDismiss: vi.fn() })));
+    await click("Web");
+    await click("Add API key");
+    await act(async () => user.click(within(document.body).getByRole("button", { name: /Exa neural search/ })));
+
+    expect(within(document.body).getByLabelText("Exa API key")).toBeTruthy();
+    await act(async () => root.unmount());
+
+    expect(dial.calls.filter((call) => call.method === "flow.cancel").map((call) => call.params)).toContainEqual({
+      flowId: expect.any(String),
+    });
+  });
+
+  it("defaults Skills scope to Home when no project is open and omits This project", async () => {
+    await act(async () => root.render(h(SettingsDialog, { onDismiss: vi.fn() })));
+    await click("Skills");
+
+    const scope = within(document.body).getByLabelText("Where");
+    expect(scope.textContent).toContain("Home");
+    await act(async () => user.click(scope));
+    expect(within(document.body).queryByRole("option", { name: "This project" })).toBeNull();
+    await act(async () => user.click(within(document.body).getByRole("option", { name: "Home" })));
+
+    await fill("Name", "home-default");
+    await fill("Description", "Home skill");
+    await fill("Body", "body\n");
+    await click("Save skill");
+
+    const writeCall = dial.calls.find((call) => call.method === "control.skills.upsert")?.params as Record<
+      string,
+      unknown
+    >;
+    expect(writeCall).toEqual({
+      name: "home-default",
+      description: "Home skill",
+      body: "body\n",
+    });
+    expect("project" in writeCall).toBe(false);
+  });
+
+  it("writes Web routing pins and fallback via control RPC without an open session", async () => {
+    dial.kernel?.destroy();
+    dial = new StoryDial({ kernel: kernel({ wires: WEB_WIRES }) });
+    await act(async () => root.render(h(SettingsDialog, { onDismiss: vi.fn() })));
+    await click("Web");
+
+    await chooseOption("Search provider", "Tavily");
+    expect(dial.calls.find((call) => call.method === "control.kernel.patchConfig")?.params).toEqual({
+      webSearchConnectionId: "tavily",
+    });
+    expect(dial.kernel!.root.kvs["web-search-connection"]).toBe("tavily");
+
+    const toggle = within(document.body).getByRole("checkbox", { name: "Use as fallback" }) as HTMLInputElement;
+    await act(async () => user.click(toggle));
+    expect(dial.kernel!.root.kvs["web.keyless_fallback"]).toBe("false");
+  });
+
+  it("collapses TUI-only Runtime settings behind a closed Disclosure by default", async () => {
+    await act(async () => root.render(h(SettingsDialog, { onDismiss: vi.fn() })));
+    await click("Runtime");
+
+    const trigger = within(document.body).getByRole("button", { name: "Terminal (TUI) settings" });
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    const panel = within(document.body).getByLabelText("Status line").closest(".gp-disclosure-panel");
+    expect(panel?.hasAttribute("hidden")).toBe(true);
+
+    await act(async () => user.click(trigger));
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(panel?.hasAttribute("hidden")).toBe(false);
+    expect(within(document.body).getByLabelText("Status line")).toBeTruthy();
+    expect(within(document.body).getByLabelText("Status refresh")).toBeTruthy();
+    expect(within(document.body).getByLabelText("Super key")).toBeTruthy();
+    expect(within(document.body).getByLabelText("Hide floor-allow calls on the compact tape")).toBeTruthy();
   });
 });

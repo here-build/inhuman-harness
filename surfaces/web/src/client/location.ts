@@ -31,7 +31,8 @@ export function appLocation(location: Pick<Location, "pathname" | "search" | "ho
     };
   }
   const dial = new URLSearchParams(location.search).get("dial");
-  const roomOrigin = dial != null && dial !== "" ? dial : `ws://${location.host}`;
+  const secure = location.protocol === "https:";
+  const roomOrigin = dial != null && dial !== "" ? dial : `${secure ? "wss" : "ws"}://${location.host}`;
   return {
     remote: false,
     roomOrigin,

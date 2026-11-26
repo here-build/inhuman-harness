@@ -1,13 +1,19 @@
-import { useCallback, useEffect, useId, useState, type ReactNode } from "react";
-import { ReconnectDoorBlock, mcpLoginLine, SwipeRow, type SwipeAction, wireAccount } from "@inhuman.tools/harness-ui";
-import { Button } from "@inhuman.tools/harness-ui/primitives/button";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import {
+  Button,
+  ConfirmDeleteButton,
+  ReconnectDoorBlock,
+  Switch,
+  mcpLoginLine,
+  wireAccount,
+  type ConnectInitialFlow,
+} from "@inhuman.tools/harness-ui";
 import { Checkbox } from "@inhuman.tools/harness-ui/primitives/checkbox";
-import { Link } from "@inhuman.tools/harness-ui/primitives/navigation";
 import { TextField } from "@inhuman.tools/harness-ui/primitives/text-field";
+import type { FlowStep } from "@inhuman.tools/rpc-core/flow";
 
 import { useDial } from "../../client/context.js";
-import { parsePark, openUrlFieldType, type ParkForm } from "../connect-park.js";
-import type { Request } from "../connect-step.js";
+import { ConnectStep, createConnectFlowPort } from "../connect-step.js";
 
 export const SECTIONS = [
   ["connections", "Connections"],
@@ -64,25 +70,20 @@ export type BotFace = {
   readonly error?: string | null;
 };
 
-export type SkillRow = {
-  readonly name: string;
-  readonly description: string;
-  readonly location: string;
-  readonly invoke: string;
-  readonly scope: "project" | "home";
+export type ActiveFlow = {
+  readonly flowId: string;
+  readonly step: FlowStep;
+  readonly expiresAtMs?: number;
 };
 
-export type Park = { readonly pending: string; readonly body: string };
-
-type Reconnecting = { readonly id: string; readonly name: string; readonly park: Park };
+type Reconnecting = { readonly id: string; readonly name: string; readonly flow: ConnectInitialFlow };
 
 export function isRecord(value: unknown): value is { readonly [key: string]: unknown } {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-export function kernelRequest(dial: ReturnType<typeof useDial>): Request | null {
-  const port = dial.kernelRpc;
-  return port == null ? null : (method, params) => port.request(method, params);
+export function isDaemonReady(dial: ReturnType<typeof useDial>): boolean {
+  return dial.kernel != null && dial.link == null;
 }
 
 export function connectionsOf(dial: ReturnType<typeof useDial>): Record<string, Conn> {
@@ -157,30 +158,12 @@ export function shownName(value: string | null | undefined, fallback: string): s
   return trimmed === "" ? fallback : trimmed;
 }
 
-export function parkOf(result: unknown): Park | null {
-  if (result == null || typeof result !== "object") return null;
-  if (!("form" in result) || result.form !== "ui") return null;
-  if (!("pending" in result) || typeof result.pending !== "string") return null;
-  if (!("body" in result) || typeof result.body !== "string") return null;
-  return { pending: result.pending, body: result.body };
-}
-
-export function isSkillList(result: unknown): result is { skills: SkillRow[] } {
-  return result != null && typeof result === "object" && "skills" in result && Array.isArray(result.skills);
-}
-
-export function failureOf(result: unknown): string {
-  if (result == null || typeof result !== "object") return "";
-  if ("ok" in result && result.ok === false) {
-    return "error" in result && typeof result.error === "string" ? result.error : "Not accepted.";
-  }
-  return "";
-}
-
-export async function ask(request: Request | null, method: string, params: unknown): Promise<string> {
-  if (request == null) return "The daemon is not connected.";
+/** Run an HTTP oRPC v2 action when the daemon is connected, returning `""` on success or an error message. */
+export async function runControl(ready: boolean, action: () => Promise<unknown>): Promise<string> {
+  if (!ready) return "The daemon is not connected.";
   try {
-    return failureOf(await request(method, params));
+    await action();
+    return "";
   } catch (error) {
     return error instanceof Error ? error.message : "Not accepted.";
   }
@@ -281,137 +264,39 @@ export function useLiveToggle(live: boolean, apply: (next: boolean) => Promise<s
   };
 }
 
-export function ParkFollow({
-  park,
-  request,
-  onPark,
-  onDone,
-  onCancel,
-}: {
-  readonly park: Park;
-  readonly request: Request;
-  readonly onPark: (park: Park) => void;
-  readonly onDone: () => void;
-  readonly onCancel: () => void;
-}) {
-  const [form, setForm] = useState<ParkForm | null>(null);
-  const [pasted, setPasted] = useState("");
-  const noticeId = useId();
-  const [notice, setNotice] = useState("");
-  useEffect(() => {
-    let live = true;
-    void parsePark(park.body).then((next) => {
-      if (live) setForm(next);
-      return undefined;
-    });
-    return () => {
-      live = false;
-    };
-  }, [park.body]);
-  const answer = (params: Record<string, unknown>) => {
-    setNotice("");
-    void request("ui/resolve", { pending: park.pending, ...params }).then(
-      (result) => {
-        const next = parkOf(result);
-        if (next != null) {
-          setPasted("");
-          onPark(next);
-          return undefined;
-        }
-        if (failureOf(result) !== "") setNotice(failureOf(result));
-        else onDone();
-        return undefined;
-      },
-      (error: unknown) => report(setNotice, error),
-    );
-  };
-  // A follow-up park replaces this one through the parent. This step finishes the current park.
-  return (
-    <div className="settings-list">
-      <Notice id={noticeId} message={notice} />
-      {form == null ? <Empty>Reading the next step…</Empty> : null}
-      {form?.kind === "unknown" ? <Empty>Finish this step in the terminal, then close Settings.</Empty> : null}
-      {form?.kind === "open-url" ? (
-        <>
-          <Link className="text-sm underline" href={form.url} target="_blank" rel="noreferrer">
-            {shownName(form.description, form.url)}
-          </Link>
-          {form.paste === "" ? (
-            <Button variant="secondary" onClick={() => answer({ kind: "opened", url: form.url })}>
-              I opened it
-            </Button>
-          ) : (
-            <TextField
-              label={form.paste}
-              inputClassName="mono"
-              type={openUrlFieldType(form.paste, form.input)}
-              value={pasted}
-              aria-describedby={notice === "" ? undefined : noticeId}
-              placeholder={form.paste}
-              onChange={setPasted}
-            />
-          )}
-        </>
-      ) : null}
-      {form?.kind === "input" ? (
-        <TextField
-          label={form.name}
-          type={form.secret ? "password" : "text"}
-          aria-describedby={notice === "" ? undefined : noticeId}
-          value={pasted}
-          onChange={setPasted}
-        />
-      ) : null}
-      {form?.kind === "confirm" ? <p className="text-sm">{form.name}</p> : null}
-      <div className="settings-actions">
-        {form?.kind === "input" ? (
-          <Button variant="secondary" onClick={() => answer({ kind: "text", input: pasted })}>
-            Continue
-          </Button>
-        ) : null}
-        {form?.kind === "confirm" ? (
-          <Button variant="secondary" onClick={() => answer({ kind: "accept" })}>
-            Confirm
-          </Button>
-        ) : null}
-        {form?.kind === "open-url" && form.paste !== "" ? (
-          <Button variant="secondary" onClick={() => answer({ kind: "text", input: pasted })}>
-            Continue
-          </Button>
-        ) : null}
-        <Button
-          variant="ghost"
-          onClick={() => {
-            void request("ui/resolve", { pending: park.pending, kind: "cancel" }).then(onCancel, onCancel);
-          }}
-        >
-          Cancel
-        </Button>
-      </div>
-    </div>
-  );
-}
-
 export function useConnectionRun() {
-  const request = kernelRequest(useDial());
+  const dial = useDial();
+  const ready = isDaemonReady(dial);
+  const flowPort = createConnectFlowPort(dial);
   const [notice, setNotice] = useState("");
   const [success, setSuccess] = useState("");
   const [reconnecting, setReconnecting] = useState<Reconnecting | null>(null);
-  /** Re-runs the driver's sign-in for one connection and follows each step it parks on. */
+  /** Re-runs the driver's sign-in for one connection via `control.connections.startAuth` + typed FlowSteps. */
   const reconnect = useCallback(
     (id: string, name: string): Promise<void> => {
       setNotice("");
       setSuccess("");
-      if (request == null) {
+      if (!ready || flowPort == null) {
         setNotice("The daemon is not connected.");
         return Promise.resolve();
       }
-      return request("connect/login", { id }).then(
+      return flowPort.startAuth(id).then(
         (result) => {
-          const park = parkOf(result);
-          if (park != null) setReconnecting({ id, name, park });
-          else if (failureOf(result) !== "") setNotice(`Couldn’t reconnect ${name}: ${failureOf(result)}`);
-          else setSuccess(`${name} is connected again.`);
+          if (result.status === "needs_input") {
+            setReconnecting({
+              id,
+              name,
+              flow: {
+                flowId: result.flowId,
+                step: result.step,
+                ...(result.expiresAtMs === undefined ? {} : { expiresAtMs: result.expiresAtMs }),
+              },
+            });
+          } else if (result.status === "cancelled") {
+            setNotice(`Reconnect of ${name} was cancelled. It stays signed out.`);
+          } else {
+            setSuccess(`${name} is connected again.`);
+          }
           return undefined;
         },
         (error: unknown) => {
@@ -420,17 +305,19 @@ export function useConnectionRun() {
         },
       );
     },
-    [request],
+    [ready, flowPort],
   );
   const flow =
-    reconnecting != null && request != null ? (
+    reconnecting != null && flowPort != null ? (
       <div className="settings-list">
         <p className="text-sm font-strong">Reconnecting {reconnecting.name}</p>
         <p className="text-sm text-muted">Follow the steps below. The connection keeps its settings and id.</p>
-        <ParkFollow
-          park={reconnecting.park}
-          request={request}
-          onPark={(park) => setReconnecting({ ...reconnecting, park })}
+        <ConnectStep
+          key={reconnecting.flow.flowId}
+          start={{ driver: "", name: reconnecting.name, reconnect: reconnecting.id }}
+          port={flowPort}
+          initialFlow={reconnecting.flow}
+          submitLabel="Continue"
           onDone={() => {
             setSuccess(`${reconnecting.name} is connected again.`);
             setReconnecting(null);
@@ -443,16 +330,15 @@ export function useConnectionRun() {
       </div>
     ) : null;
   const run = useCallback(
-    (method: string, params: unknown) => {
+    async (action: () => Promise<unknown>): Promise<string> => {
       setNotice("");
-      return ask(request, method, params).then((error) => {
-        setNotice(error);
-        return error;
-      });
+      const error = await runControl(ready, action);
+      setNotice(error);
+      return error;
     },
-    [request],
+    [ready],
   );
-  return { request, notice, setNotice, success, run, reconnect, flow };
+  return { dial, ready, flowPort, notice, setNotice, success, run, reconnect, flow };
 }
 
 export function ConnectionRow({
@@ -460,52 +346,65 @@ export function ConnectionRow({
   spec,
   mcp = false,
   disabled,
-  onRun,
+  onPatchEnabled,
+  onLogout,
+  onDelete,
   onReconnect,
 }: {
   readonly id: string;
   readonly spec: Conn;
   readonly mcp?: boolean;
   readonly disabled: boolean;
-  readonly onRun: (method: string, params: unknown) => Promise<string>;
+  readonly onPatchEnabled: (id: string, enabled: boolean) => Promise<string>;
+  readonly onLogout: (id: string) => Promise<string>;
+  readonly onDelete: (id: string) => Promise<string>;
   readonly onReconnect: (id: string, name: string) => Promise<void>;
 }) {
   const account = wireAccount(spec, spec.driver?.name ?? "");
   const name = shownName(spec.name, id);
   const detail = mcp ? mcpLoginLine(spec, name) : connectionDetail(account, spec.readyState);
-  const enabled = useLiveToggle(spec.configuration?.enabled !== false, (next) =>
-    onRun("connect/set-enabled", { id, enabled: next }),
-  );
+  const enabled = useLiveToggle(spec.configuration?.enabled !== false, (next) => onPatchEnabled(id, next));
   const [busy, setBusy] = useState(false);
-  const act = (method: string, params: unknown) => {
+  const act = (fn: () => Promise<string>) => {
     setBusy(true);
-    return onRun(method, params).then((error) => {
+    return fn().then((error) => {
       setBusy(false);
       return error;
     });
   };
-  const leading: SwipeAction | undefined = mcp
-    ? account.failed
-      ? { label: "Log in", name: `Log in to ${name}`, tone: "action", onPress: () => onReconnect(id, name) }
-      : { label: "Log out", name: `Log out of ${name}`, tone: "quiet", onPress: () => act("connect/logout", { id }) }
-    : undefined;
   const row = (
-    <SwipeRow
-      label={`${name}, ${detail}`}
-      title={name}
-      detail={detail}
-      failed={account.failed}
-      checked={enabled.checked}
-      disabled={disabled || busy}
-      leading={leading}
-      trailing={{
-        label: "Delete",
-        name: `Delete ${name}`,
-        tone: "destructive",
-        onPress: () => act("connect/drop", { id, confirm: true }),
-      }}
-      onToggle={enabled.toggle}
-    />
+    <article className="settings-row">
+      <div className="settings-row-main">
+        <div className="settings-grow">
+          <p className="truncate text-sm font-strong">{name}</p>
+          <p className={`truncate text-sm ${account.failed ? "text-danger" : "text-muted"}`}>{detail}</p>
+        </div>
+        <Switch
+          isSelected={enabled.checked}
+          isDisabled={disabled || busy}
+          aria-label={`${name}, ${detail}`}
+          onChange={() => enabled.toggle()}
+        />
+      </div>
+      <div className="settings-actions">
+        {mcp ? (
+          <Button
+            variant={account.failed ? "secondary" : "ghost"}
+            disabled={disabled || busy}
+            aria-label={account.failed ? `Log in to ${name}` : `Log out of ${name}`}
+            onClick={() => (account.failed ? void onReconnect(id, name) : void act(() => onLogout(id)))}
+          >
+            {account.failed ? "Log in" : "Log out"}
+          </Button>
+        ) : null}
+        <ConfirmDeleteButton
+          ariaLabel={`Delete ${name}`}
+          confirmAriaLabel={`Confirm deleting ${name}`}
+          disabled={disabled || busy}
+          onConfirm={() => act(() => onDelete(id))}
+        />
+      </div>
+    </article>
   );
   if (!account.failed) return row;
   return (
