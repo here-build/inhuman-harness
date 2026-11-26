@@ -40,7 +40,7 @@ ARRIVAL CODEGEN CONTRACT
 - External operations must correspond to `effectBindings`; do not fabricate host APIs.
 - Human re-entry must follow `lowering.humanReentry`; do not invent `elicit`.
 - Watches expose a semantic `meta-reactivity/done-condition` expression for host
-  `scheme__watch`; do not invent sleep loops.
+  `scheme_watch`; do not invent sleep loops.
 - Do not add manual provenance bookkeeping.
 
 DOTPROMPT CONTRACT

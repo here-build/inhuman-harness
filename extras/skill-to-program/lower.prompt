@@ -98,7 +98,7 @@ Target semantics:
       (agent/send 'builder ...)
       (agent/notify 'broker ...)
 - Stateful external tools are reducer-like effects, not ambient mutable state.
-- Reactive waits lower to semantic done conditions for host `scheme__watch`; do not invent
+- Reactive waits lower to semantic done conditions for host `scheme_watch`; do not invent
   sleep loops or fake continuation primitives.
 - Human gates currently lower to explicit status + re-entry when semantics permit. Otherwise
   report a runtime gap; never invent `elicit`.

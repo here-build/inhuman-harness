@@ -125,4 +125,63 @@ describe("parseCsvStrict", () => {
     if (!result.ok) throw new Error("unreachable");
     expect(result.format).toBe("csv");
   });
+
+  it("parses RFC 4180 multi-line quoted CSV cells (preserving embedded newlines, CRLF, blank lines, and escaped quotes)", () => {
+    const input = 'id,bio,notes\r\n1,"line one\r\nline two","quoted ""inner"", comma"\r\n2,"para 1\n\npara 2","plain"';
+    const result = parseCsvStrict(input);
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error("unreachable");
+    expect(result.format).toBe("csv");
+    expect(result.value).toEqual([
+      { id: "1", bio: "line one\r\nline two", notes: 'quoted "inner", comma' },
+      { id: "2", bio: "para 1\n\npara 2", notes: "plain" },
+    ]);
+  });
+
+  it("parses multi-line quoted TSV cells when tab-delimited", () => {
+    const input = 'id\tbio\n1\t"first line\nsecond line"\n2\t"ok"';
+    const result = parseCsvStrict(input);
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error("unreachable");
+    expect(result.format).toBe("tsv");
+    expect(result.value).toEqual([
+      { id: "1", bio: "first line\nsecond line" },
+      { id: "2", bio: "ok" },
+    ]);
+  });
+
+  it("strips UTF-8 BOM before validating header cells", () => {
+    const result = parseCsvStrict("\uFEFFname,age\nAlice,30\nBob,25");
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error("unreachable");
+    expect(result.value).toEqual([
+      { name: "Alice", age: "30" },
+      { name: "Bob", age: "25" },
+    ]);
+  });
+
+  it("refuses duplicate header names (exact and whitespace-equivalent)", () => {
+    expect(parseCsvStrict("id,id\n1,2\n3,4").ok).toBe(false);
+    expect(parseCsvStrict("id, id\n1,2\n3,4").ok).toBe(false);
+  });
+
+  it("refuses empty header names", () => {
+    expect(parseCsvStrict(",age\n1,30\n2,25").ok).toBe(false);
+    expect(parseCsvStrict("name,,city\nAlice,30,NYC\nBob,25,LA").ok).toBe(false);
+  });
+
+  it("refuses invalid quote placement inside unquoted or closed fields (relax_quotes: false)", () => {
+    expect(parseCsvStrict('name,note\n1,foo"bar\n2,ok').ok).toBe(false);
+    expect(parseCsvStrict('name,note\n1,"foo"bar\n2,ok').ok).toBe(false);
+  });
+
+  it("retains cell values as raw strings without scalar coercion", () => {
+    const result = parseCsvStrict("zip,active,score,missing\n0123,true,30,null\n0456,false,25,null");
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error("unreachable");
+    expect(result.value).toEqual([
+      { zip: "0123", active: "true", score: "30", missing: "null" },
+      { zip: "0456", active: "false", score: "25", missing: "null" },
+    ]);
+  });
 });

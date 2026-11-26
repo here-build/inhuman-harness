@@ -80,6 +80,58 @@ describe("parsePythonLiteralStrict — accept", () => {
   it("accepts input that is simultaneously valid JSON (double quotes, no python-only tokens)", () => {
     expect(ok('{"a": 1, "b": "two"}')).toEqual({ a: 1, b: "two" });
   });
+
+  it(String.raw`parses extended escapes: \r \b \f \v \0 \xNN \uXXXX \UXXXXXXXX`, () => {
+    expect(ok(String.raw`{'ctrl': 'a\rb\bc\fd\ve\0f'}`)).toEqual({
+      ctrl: "a\rb\bc\fd\ve\0f",
+    });
+    expect(ok(String.raw`{'hex': '\x41\x00\xff'}`)).toEqual({
+      hex: "A\0\u00ff",
+    });
+    expect(ok(String.raw`{'uni': '\u00e9\u2603\U0001F600'}`)).toEqual({
+      uni: "é☃😀",
+    });
+    expect(ok(String.raw`{'surrogate': '\uD83D\uDE00'}`)).toEqual({
+      surrogate: "😀",
+    });
+    expect(ok(String.raw`{'k\u005f1': 'v\r\n'}`)).toEqual({
+      k_1: "v\r\n",
+    });
+  });
+
+  it("parses trailing commas in non-empty dicts and lists (including nested)", () => {
+    expect(ok("[1,]")).toEqual([1]);
+    expect(ok("[1, 2, ]")).toEqual([1, 2]);
+    expect(ok("{'a': 1,}")).toEqual({ a: 1 });
+    expect(ok("{'a': [1, 2,], 'b': {'c': 3,},}")).toEqual({
+      a: [1, 2],
+      b: { c: 3 },
+    });
+  });
+
+  it("parses unary + and - numeric literals", () => {
+    expect(ok("{'pos': +42, 'neg': -42, 'pf': +3.5, 'pe': +1.5e2, 'ne': -2.5E-1}")).toEqual({
+      pos: 42,
+      neg: -42,
+      pf: 3.5,
+      pe: 150,
+      ne: -0.25,
+    });
+  });
+
+  it("handles __proto__ key safely as an own property without polluting Object.prototype", () => {
+    const parsed = ok("{'__proto__': {'polluted': True}, 'x': 1}") as Record<string, unknown>;
+    expect(Object.hasOwn(parsed, "__proto__")).toBe(true);
+    expect(Object.getOwnPropertyDescriptor(parsed, "__proto__")?.value).toEqual({ polluted: true });
+    expect(({} as Record<string, unknown>)["polluted"]).toBeUndefined();
+  });
+
+  it("parses deeply nested structures iteratively without overflowing the call stack", () => {
+    const depth = 15_000;
+    const nested = `${"[".repeat(depth)}1${"]".repeat(depth)}`;
+    const outcome = parsePythonLiteralStrict(nested);
+    expect(outcome.ok).toBe(true);
+  });
 });
 
 describe("parsePythonLiteralStrict — refuse", () => {
@@ -90,17 +142,58 @@ describe("parsePythonLiteralStrict — refuse", () => {
     expect(refused("'hello'")).toMatch(/top-level scalar/i);
   });
 
-  it("refuses a tuple at the top level and recursively at any depth", () => {
+  it("refuses a tuple at the top level and recursively at any depth (including 1-element trailing-comma tuples)", () => {
     expect(refused("(1, 2)")).toMatch(/tuple/i);
+    expect(refused("(1,)")).toMatch(/tuple/i);
     expect(refused("{'a': (1, 2)}")).toMatch(/tuple/i);
+    expect(refused("{'a': (1,)}")).toMatch(/tuple/i);
     expect(refused("[1, (2, 3)]")).toMatch(/tuple/i);
+    expect(refused("[(1,)]")).toMatch(/tuple/i);
   });
 
   it("refuses a set at the top level and recursively at any depth (distinct from empty dict)", () => {
     expect(refused("{1, 2}")).toMatch(/set/i);
+    expect(refused("{1,}")).toMatch(/set/i);
     expect(refused("{'a': {1, 2}}")).toMatch(/set/i);
     // Sanity: {} must NOT be mistaken for a set — it's Python's empty dict.
     expect(ok("{}")).toEqual({});
+  });
+
+  it("refuses malformed commas (empty comma-only or double commas)", () => {
+    expect(refused("[,]")).toMatch(/unexpected|malformed/i);
+    expect(refused("{,}")).toMatch(/unexpected|malformed/i);
+    expect(refused("[1,, 2]")).toMatch(/unexpected|malformed/i);
+    expect(refused("{'a': 1,, 'b': 2}")).toMatch(/unexpected|malformed/i);
+  });
+
+  it("refuses invalid/truncated/out-of-range string escapes", () => {
+    expect(refused(String.raw`{'a': '\x1'}`)).toMatch(/escape/i);
+    expect(refused(String.raw`{'a': '\xZZ'}`)).toMatch(/escape/i);
+    expect(refused(String.raw`{'a': '\u123'}`)).toMatch(/escape/i);
+    expect(refused(String.raw`{'a': '\U1234567'}`)).toMatch(/escape/i);
+    expect(refused(String.raw`{'a': '\U00110000'}`)).toMatch(/escape/i);
+    expect(refused(String.raw`{'a': '\012'}`)).toMatch(/escape/i);
+    expect(refused(String.raw`{'a': '\q'}`)).toMatch(/escape/i);
+  });
+
+  it("refuses malformed unary numbers and unsupported numeric syntax (complex, hex, leading zero, underscore)", () => {
+    expect(refused("{'a': +}")).toMatch(/number/i);
+    expect(refused("{'a': ++5}")).toMatch(/number/i);
+    expect(refused("{'a': +-5}")).toMatch(/number/i);
+    expect(refused("{'a': +True}")).toMatch(/number/i);
+    expect(refused("{'a': 012}")).toMatch(/leading zero/i);
+    expect(refused("{'a': 1j}")).toMatch(/number/i);
+    expect(refused("{'a': 0x10}")).toMatch(/number/i);
+    expect(refused("{'a': 1_000}")).toMatch(/number/i);
+  });
+
+  it("refuses unsupported Python syntax safely without eval", () => {
+    expect(refused("[x for x in range(3)]")).toMatch(/unrecognized|expected/i);
+    expect(refused("{'a': lambda x: x}")).toMatch(/unrecognized/i);
+    expect(refused("{'a': __import__('os').system('id')}")).toMatch(/repr|constructor/i);
+    expect(refused("# comment\n{'a': 1}")).toMatch(/unexpected/i);
+    expect(refused("{'a': ...}")).toMatch(/unexpected/i);
+    expect(refused("[".repeat(50_000))).toMatch(/end of input/i);
   });
 
   it("refuses non-string dict keys, including nested", () => {

@@ -48,11 +48,13 @@ class Refusal extends Error {
   }
 }
 
-type Kind = "dict" | "list" | "string" | "number" | "bool" | "null";
-interface Parsed {
-  kind: Kind;
-  value: unknown;
-}
+type Parsed =
+  | { kind: "dict"; value: Record<string, unknown> }
+  | { kind: "list"; value: unknown[] }
+  | { kind: "string"; value: string }
+  | { kind: "number"; value: number }
+  | { kind: "bool"; value: boolean }
+  | { kind: "null"; value: null };
 
 // Plain `boolean` returns, deliberately not `c is string` type predicates: these test a
 // *range* of characters, not a single literal, so a `c is string` predicate would make TS
@@ -135,6 +137,20 @@ class Cursor {
   }
 }
 
+function readHexDigits(cur: Cursor, count: number, label: string): number {
+  let hex = "";
+  for (let i = 0; i < count; i++) {
+    if (cur.atEof()) {
+      throw new Refusal(`refuse truncated ${label} escape in string literal`);
+    }
+    hex += cur.next();
+  }
+  if (!/^[0-9a-f]+$/i.test(hex)) {
+    throw new Refusal(`refuse invalid ${label} escape '${label}${hex}' in string literal`);
+  }
+  return Number.parseInt(hex, 16);
+}
+
 function parseString(cur: Cursor): Parsed {
   const quote = cur.next(); // ' or "
   let out = "";
@@ -158,11 +174,45 @@ function parseString(cur: Cursor): Parsed {
         case "n":
           out += "\n";
           break;
+        case "r":
+          out += "\r";
+          break;
         case "t":
           out += "\t";
           break;
+        case "b":
+          out += "\b";
+          break;
+        case "f":
+          out += "\f";
+          break;
+        case "v":
+          out += "\v";
+          break;
+        case "0": {
+          const next = cur.peek();
+          if (next !== undefined && next >= "0" && next <= "7") {
+            throw new Refusal("refuse unsupported octal escape in string literal");
+          }
+          out += "\0";
+          break;
+        }
+        case "x":
+          out += String.fromCodePoint(readHexDigits(cur, 2, String.raw`\x`));
+          break;
+        case "u":
+          out += String.fromCodePoint(readHexDigits(cur, 4, String.raw`\u`));
+          break;
+        case "U": {
+          const cp = readHexDigits(cur, 8, String.raw`\U`);
+          if (cp > 0x10ffff) {
+            throw new Refusal("refuse out-of-range \\U escape in string literal");
+          }
+          out += String.fromCodePoint(cp);
+          break;
+        }
         default:
-          throw new Refusal(`refuse unsupported string escape '\\${esc}' — only \\' \\" \\\\ \\n \\t are recognized`);
+          throw new Refusal(`refuse unsupported string escape '\\${esc}' in string literal`);
       }
       continue;
     }
@@ -179,8 +229,12 @@ function consumeDigitRun(cur: Cursor, start: number, whatFor: string): void {
 
 function parseNumber(cur: Cursor): Parsed {
   const start = cur.pos;
-  if (cur.peek() === "-") cur.pos++;
+  if (cur.peek() === "-" || cur.peek() === "+") cur.pos++;
+  const unsignedStart = cur.pos;
   consumeDigitRun(cur, start, "integer part");
+  if (cur.s[unsignedStart] === "0" && isDigit(cur.s[unsignedStart + 1])) {
+    throw new Refusal(`refuse leading zero in decimal integer literal at position ${start}`);
+  }
 
   if (cur.peek() === ".") {
     cur.pos++;
@@ -190,6 +244,10 @@ function parseNumber(cur: Cursor): Parsed {
     cur.pos++;
     if (cur.peek() === "+" || cur.peek() === "-") cur.pos++;
     consumeDigitRun(cur, start, "malformed exponent");
+  }
+
+  if (isAlnum(cur.peek())) {
+    throw new Refusal(`refuse invalid number literal suffix at position ${cur.pos}`);
   }
 
   const text = cur.s.slice(start, cur.pos);
@@ -233,103 +291,197 @@ function parseKeyword(cur: Cursor): Parsed {
   throw new Refusal(`refuse unrecognized token '${ident}' at position ${start}`);
 }
 
-/** `{` opens either a dict (string key, `:`, value) or a Python set (bare comma-separated
- *  elements) — the two are disambiguated by whether a `:` follows the first element, exactly
- *  as Python's own grammar does. `{}` is always the empty dict (Python has no empty-set
- *  literal). Both the set refusal and the non-string-key refusal fire from inside this
- *  function, which is called recursively for every nested `{...}` — so both refusals are
- *  automatically depth-agnostic without any explicit depth bookkeeping. */
-function parseDictOrSet(cur: Cursor): Parsed {
-  cur.next(); // consume '{'
-  cur.skipWs();
-  const obj: Record<string, unknown> = {};
-  if (cur.peek() === "}") {
-    cur.next();
-    return { kind: "dict", value: obj };
-  }
+type ContainerFrame =
+  | {
+      kind: "list";
+      arr: unknown[];
+      expect: "valueOrClose" | "commaOrClose";
+    }
+  | {
+      kind: "dictOrSet";
+      obj: Record<string, unknown>;
+      sawEntry: boolean;
+      expect: "keyOrClose" | "key" | "colon" | "value" | "commaOrClose";
+      pendingKeyKind?: Parsed["kind"];
+      pendingKeyStr?: string;
+    };
 
-  let sawEntry = false;
-  for (;;) {
-    const key = parseValue(cur);
-    cur.skipWs();
-    if (cur.peek() !== ":") {
-      throw new Refusal(
-        sawEntry
-          ? `refuse malformed dict — expected ':' after key at position ${cur.pos}`
-          : "refuse set literal — sets don't round-trip and aren't JSON-representable",
-      );
-    }
-    if (key.kind !== "string") {
-      throw new Refusal(
-        `refuse non-string dict key (kind: ${key.kind}) — dict keys must be single- or double-quoted strings`,
-      );
-    }
-    cur.next(); // consume ':'
-    const value = parseValue(cur);
-    obj[key.value as string] = value.value;
-    sawEntry = true;
-
-    cur.skipWs();
-    const nc = cur.peek();
-    if (nc === ",") {
-      cur.next();
-      cur.skipWs();
-      continue;
-    }
-    if (nc === "}") {
-      cur.next();
-      return { kind: "dict", value: obj };
-    }
-    throw new Refusal(`refuse malformed dict — expected ',' or '}' at position ${cur.pos}`);
+function setDictProperty(obj: Record<string, unknown>, key: string, value: unknown): void {
+  if (key === "__proto__") {
+    Object.defineProperty(obj, key, {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  } else {
+    obj[key] = value;
   }
 }
 
-function parseList(cur: Cursor): Parsed {
-  cur.next(); // consume '['
-  cur.skipWs();
-  const arr: unknown[] = [];
-  if (cur.peek() === "]") {
-    cur.next();
-    return { kind: "list", value: arr };
+function deliverValue(stack: ContainerFrame[], parsed: Parsed): void {
+  const parent = stack.at(-1);
+  if (parent === undefined) return;
+  if (parent.kind === "list") {
+    parent.arr.push(parsed.value);
+    parent.expect = "commaOrClose";
+    return;
   }
-  for (;;) {
-    const v = parseValue(cur);
-    arr.push(v.value);
-    cur.skipWs();
-    const nc = cur.peek();
-    if (nc === ",") {
-      cur.next();
-      cur.skipWs();
-      continue;
-    }
-    if (nc === "]") {
-      cur.next();
-      return { kind: "list", value: arr };
-    }
-    throw new Refusal(`refuse malformed list — expected ',' or ']' at position ${cur.pos}`);
+  if (parent.expect === "key") {
+    parent.pendingKeyKind = parsed.kind;
+    parent.pendingKeyStr = parsed.kind === "string" ? parsed.value : undefined;
+    parent.expect = "colon";
+    return;
   }
+  if (parent.pendingKeyStr !== undefined) {
+    setDictProperty(parent.obj, parent.pendingKeyStr, parsed.value);
+  }
+  parent.sawEntry = true;
+  parent.pendingKeyKind = undefined;
+  parent.pendingKeyStr = undefined;
+  parent.expect = "commaOrClose";
 }
 
-/** One value in the grammar: dict, list, string, number, or the True/False/None keywords.
- *  `(` is refused immediately as a tuple — no need to parse its contents, the parenthesized
- *  form itself is the round-trip violation — which makes the tuple refusal depth-agnostic for
- *  free, the same way the set/non-string-key refusals are in `parseDictOrSet`. */
-function parseValue(cur: Cursor): Parsed {
-  cur.skipWs();
-  if (cur.atEof()) throw new Refusal("refuse: unexpected end of input while reading a value");
+function parseScalarOrReject(cur: Cursor): Parsed {
   const c = cur.peek();
-  if (c === "{") return parseDictOrSet(cur);
-  if (c === "[") return parseList(cur);
   if (c === "(") {
     throw new Refusal("refuse tuple literal — tuples don't round-trip (would re-serialize as a list)");
   }
   if (c === "'" || c === '"') return parseString(cur);
-  if (c === "-" || isDigit(c)) return parseNumber(cur);
+  if (c === "-" || c === "+" || isDigit(c)) return parseNumber(cur);
   if (isAlpha(c)) return parseKeyword(cur);
   if (c === "<") {
     throw new Refusal(`refuse object-repr leakage (e.g. <git.Actor "x">) at position ${cur.pos} — not a literal`);
   }
   throw new Refusal(`refuse unexpected character '${String(c)}' at position ${cur.pos}`);
+}
+
+/**
+ * Parses one Python value iteratively using an explicit container stack (never overflowing
+ * the JS call stack on deeply nested or adversarial bracket prefixes).
+ *
+ * `{` opens either a dict (`string: value`) or a Python set (disambiguated by whether `:`
+ * follows the first element); `{}` is always the empty dict. Tuple `(`, set `{...}`, and
+ * non-string dict key refusals fire at any depth.
+ */
+function parseValue(cur: Cursor): Parsed {
+  cur.skipWs();
+  if (cur.atEof()) throw new Refusal("refuse: unexpected end of input while reading a value");
+
+  const first = cur.peek();
+  if (first !== "{" && first !== "[") {
+    return parseScalarOrReject(cur);
+  }
+
+  cur.next();
+  const stack: ContainerFrame[] = [
+    first === "{"
+      ? { kind: "dictOrSet", obj: {}, sawEntry: false, expect: "keyOrClose" }
+      : { kind: "list", arr: [], expect: "valueOrClose" },
+  ];
+
+  while (stack.length > 0) {
+    const top = stack.at(-1);
+    if (top === undefined) break;
+    cur.skipWs();
+
+    if (top.kind === "list") {
+      if (top.expect === "commaOrClose") {
+        const nc = cur.peek();
+        if (nc === ",") {
+          cur.next();
+          top.expect = "valueOrClose";
+          continue;
+        }
+        if (nc === "]") {
+          cur.next();
+          stack.pop();
+          const completed: Parsed = { kind: "list", value: top.arr };
+          if (stack.length === 0) return completed;
+          deliverValue(stack, completed);
+          continue;
+        }
+        throw new Refusal(`refuse malformed list — expected ',' or ']' at position ${cur.pos}`);
+      }
+      if (cur.peek() === "]") {
+        cur.next();
+        stack.pop();
+        const completed: Parsed = { kind: "list", value: top.arr };
+        if (stack.length === 0) return completed;
+        deliverValue(stack, completed);
+        continue;
+      }
+    } else {
+      switch (top.expect) {
+        case "colon": {
+          if (cur.peek() !== ":") {
+            throw new Refusal(
+              top.sawEntry
+                ? `refuse malformed dict — expected ':' after key at position ${cur.pos}`
+                : "refuse set literal — sets don't round-trip and aren't JSON-representable",
+            );
+          }
+          if (top.pendingKeyKind !== "string" || top.pendingKeyStr === undefined) {
+            throw new Refusal(
+              `refuse non-string dict key (kind: ${top.pendingKeyKind ?? "unknown"}) — dict keys must be single- or double-quoted strings`,
+            );
+          }
+          cur.next(); // consume ':'
+          top.expect = "value";
+          cur.skipWs();
+          break;
+        }
+        case "commaOrClose": {
+          const nc = cur.peek();
+          if (nc === ",") {
+            cur.next();
+            top.expect = "keyOrClose";
+            continue;
+          }
+          if (nc === "}") {
+            cur.next();
+            stack.pop();
+            const completed: Parsed = { kind: "dict", value: top.obj };
+            if (stack.length === 0) return completed;
+            deliverValue(stack, completed);
+            continue;
+          }
+          throw new Refusal(`refuse malformed dict — expected ',' or '}' at position ${cur.pos}`);
+        }
+        case "keyOrClose": {
+          if (cur.peek() === "}") {
+            cur.next();
+            stack.pop();
+            const completed: Parsed = { kind: "dict", value: top.obj };
+            if (stack.length === 0) return completed;
+            deliverValue(stack, completed);
+            continue;
+          }
+          top.expect = "key";
+          break;
+        }
+        case "key":
+        case "value":
+          break;
+      }
+    }
+
+    if (cur.atEof()) throw new Refusal("refuse: unexpected end of input while reading a value");
+    const c = cur.peek();
+    if (c === "{") {
+      cur.next();
+      stack.push({ kind: "dictOrSet", obj: {}, sawEntry: false, expect: "keyOrClose" });
+      continue;
+    }
+    if (c === "[") {
+      cur.next();
+      stack.push({ kind: "list", arr: [], expect: "valueOrClose" });
+      continue;
+    }
+    deliverValue(stack, parseScalarOrReject(cur));
+  }
+
+  throw new Refusal("refuse: unexpected end of input");
 }
 
 /** Parses `s` as the audit-ratified Python-literal subset: a top-level dict or list, string

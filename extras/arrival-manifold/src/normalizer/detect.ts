@@ -5,41 +5,24 @@
 //
 // Design law inherited from every recognizer this module composes: strict-or-refuse. A
 // refusal is free (the caller still has the raw text); a misparse is silent corruption
-// the model has no way to detect. Neither export here adds parsing logic of its own —
-// `detectParse` is pure delegation in a fixed priority order, and `detectEnvelope`'s only
-// original logic is *where to cut* a prose/structure boundary, never *how to parse* what's
-// on either side of the cut (that's always delegated back to `detectParse`/`parseJsonStrict`).
+// the model has no way to detect.
 
-import { parseCsvStrict } from "./csv.js";
+import { parse } from "csv-parse/sync";
+
+import { parseCsvStrict, validateCsvHeader } from "./csv.js";
 import { parseJsonStrict, parseNdjsonStrict, type ParseOutcome } from "./json.js";
 import { parsePythonLiteralStrict } from "./python-literal.js";
-import { parseToonStrict } from "./toon.js";
+import { isToonArrayHeaderLine, parseToonStrict } from "./toon.js";
 
 /**
- * Whole-string format detection (the inferred zone's `detect-parse`). Pure delegation — every recognizer already validates and refuses
- * on its own terms; this function owns no parsing logic, only the priority order recognizers
- * are attempted in.
- *
- * Priority is significant, not arbitrary:
- *   1. JSON            — cheapest check (`JSON.parse` + typeof) and by far the most common
- *                         shape (§3: `structuredContent`/A2 already prefers this everywhere).
- *                         A JSON array of N objects IS JSON, full stop — it must never fall
- *                         through to NDJSON just because each element also looks like an
- *                         NDJSON row (that would be format ambiguity presented as certainty).
- *   2. NDJSON           — only reachable once whole-string JSON has already refused. A
- *                         single JSON document (even a multi-line-formatted one, or a bare
- *                         array) is caught by #1 first; NDJSON requires ≥2 lines that are
- *                         each independently a JSON *object* and nothing more.
- *   3. CSV/TSV          — tabular text recognizer (header-plausibility gated, §4.1).
- *   4. TOON             — token-dense tabular format; checked after CSV since TOON requires
- *                         its own distinctive `[N]{...}:` header syntax that CSV text would
- *                         never falsely satisfy.
- *   5. Python-literal   — `str(dict)`/`str(list)` reprs; checked last as the loosest of the
- *                         five grammars (single-quote strings, bare True/False/None) and the
- *                         narrowest in applicability (§4.2: "systemic on Python/FastMCP").
- *
- * First `ok:true` wins. All five refusing is not a distinct outcome — it's the same
- * refusal shape every recognizer already returns, generalized to "no recognized format".
+ * Whole-string format detection (the inferred zone's `detect-parse`). Pure delegation —
+ * every recognizer already validates and refuses on its own terms; this function owns no
+ * parsing logic, only the priority order recognizers are attempted in:
+ *   1. JSON
+ *   2. NDJSON
+ *   3. CSV/TSV
+ *   4. TOON
+ *   5. Python-literal
  */
 export function detectParse(s: string): ParseOutcome {
   const json = parseJsonStrict(s);
@@ -60,111 +43,131 @@ export function detectParse(s: string): ParseOutcome {
   return { ok: false, reason: "no recognized format" };
 }
 
-/** The `{raw,value,prefix|suffix}` envelope shell. The
- *  shell's own keys never enter Stage C/D's observed type `T` — callers must read `.value`
- *  for that, and only surface `raw`/`prefix`/`suffix` for model-visibility/faithfulness.
- *  `format` names which recognizer matched the structural span (`detectParse`'s own
- *  `ParseOutcome.format`) — carried through so a caller latching an observed-signature
- *  annotation (server.ts's auto-present) doesn't have to re-derive it. */
+/** The `{raw,value,prefix|suffix}` envelope shell. */
 export type EnvelopeValue = { raw: string; value: unknown; format: string; prefix?: string; suffix?: string };
 
 export type EnvelopeOutcome = { ok: true; value: EnvelopeValue } | { ok: false; reason: string };
 
-/** Half-open `[start, end)` span of a top-level, JSON-string-quote-aware balanced
- *  bracket group (`{...}` or `[...]`) within a larger string. */
-interface Span {
-  start: number;
-  end: number;
-}
-
 /** A validated structure or line-run candidate anchored at one end of the string. */
 interface Candidate {
-  /** Index (in the ORIGINAL string) where the candidate's own text starts. */
   spanStart: number;
-  /** Index (in the ORIGINAL string) one past where the candidate's own text ends. */
   spanEnd: number;
   raw: string;
   value: unknown;
   format: string;
 }
 
+function isWhitespaceChar(ch: string): boolean {
+  return ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f" || ch === "\v";
+}
+
 /**
- * Finds every top-level (nesting depth 0→1→0) `{...}`/`[...]` bracket span in `s`,
- * respecting JSON string quoting/escapes so a brace inside a string literal is never
- * mistaken for structure (the "`}\nfoo` inside a JSON string value" hazard). Bracket TYPE
- * matching is deliberately not enforced here (a `[`...`}` mismatch still forms a
- * candidate span) — that correctness is `parseJsonStrict`'s job on the extracted text;
- * this scanner only needs to find *candidate* boundaries, never decide validity.
- *
- * Multiple adjacent top-level spans are possible (`{"a":1} and also {"b":2}` yields two) —
- * that plurality is exactly the signal the ambiguity check downstream needs.
+ * Single-pass O(N) forward scan for a BOF-anchored JSON `{...}` or `[...]` span,
+ * tracking bracket depth and JSON string/escape state incrementally without
+ * re-scanning from `start` on every closing bracket.
  */
-function findTopLevelBracketSpans(s: string): Span[] {
-  const spans: Span[] = [];
-  let inString = false;
+function findBracketPrefixCandidate(s: string): Candidate | undefined {
+  let start = 0;
+  while (start < s.length && isWhitespaceChar(s.charAt(start))) start++;
+  if (start >= s.length) return undefined;
+
+  const open = s.charAt(start);
+  if (open !== "{" && open !== "[") return undefined;
+
   let depth = 0;
-  let spanStart = -1;
-  for (let i = 0; i < s.length; i++) {
+  let inString = false;
+  let escaped = false;
+
+  for (let i = start; i < s.length; i++) {
     const ch = s.charAt(i);
     if (inString) {
-      if (ch === "\\") {
-        i++; // skip the escaped character; the `for` loop's own i++ advances past the backslash
-        continue;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
       }
-      if (ch === '"') inString = false;
       continue;
     }
+
     if (ch === '"') {
       inString = true;
       continue;
     }
     if (ch === "{" || ch === "[") {
-      if (depth === 0) spanStart = i;
       depth++;
       continue;
     }
-    if ((ch === "}" || ch === "]") && depth > 0) {
+    if (ch === "}" || ch === "]") {
       depth--;
-      if (depth === 0 && spanStart !== -1) {
-        spans.push({ start: spanStart, end: i + 1 });
-        spanStart = -1;
+      if (depth === 0) {
+        const end = i + 1;
+        const text = s.slice(start, end);
+        const outcome = parseJsonStrict(text);
+        if (!outcome.ok) return undefined;
+        return { spanStart: start, spanEnd: end, raw: text, value: outcome.value, format: outcome.format };
       }
     }
   }
-  return spans;
+  return undefined;
 }
 
-/** Only the FIRST bracket span can possibly be BOF-anchored (it's the earliest-occurring
- *  one); it qualifies only if nothing but whitespace precedes it AND its text passes
- *  `parseJsonStrict` (structure only, never a scalar — §4.2, audit F4). */
-function tryBracketPrefixCandidate(s: string, spans: readonly Span[]): Candidate | undefined {
-  const first = spans[0];
-  if (first === undefined) return undefined;
-  const leadingWhitespace = s.length - s.trimStart().length;
-  if (first.start !== leadingWhitespace) return undefined;
-  const text = s.slice(first.start, first.end);
-  const outcome = parseJsonStrict(text);
-  if (!outcome.ok) return undefined;
-  return { spanStart: first.start, spanEnd: first.end, raw: text, value: outcome.value, format: outcome.format };
+function countTrailingBackslashes(s: string, quoteIndex: number): number {
+  let bs = 0;
+  while (quoteIndex - 1 - bs >= 0 && s.charAt(quoteIndex - 1 - bs) === "\\") {
+    bs++;
+  }
+  return bs;
 }
 
-/** Mirror of {@link tryBracketPrefixCandidate}: only the LAST bracket span can be
- *  EOF-anchored. */
-function tryBracketSuffixCandidate(s: string, spans: readonly Span[]): Candidate | undefined {
-  const last = spans.at(-1);
-  if (last === undefined) return undefined;
-  const trailingWhitespace = s.length - s.trimEnd().length;
-  if (last.end !== s.length - trailingWhitespace) return undefined;
-  const text = s.slice(last.start, last.end);
-  const outcome = parseJsonStrict(text);
-  if (!outcome.ok) return undefined;
-  return { spanStart: last.start, spanEnd: last.end, raw: text, value: outcome.value, format: outcome.format };
+/**
+ * Single-pass O(N) backward scan for an EOF-anchored JSON `{...}` or `[...]` span,
+ * tracking bracket depth and JSON string/escape state incrementally. Scanning from the
+ * end also isolates valid trailing JSON even when leading prose contains unbalanced
+ * brackets or quotes.
+ */
+function findBracketSuffixCandidate(s: string): Candidate | undefined {
+  let end = s.length;
+  while (end > 0 && isWhitespaceChar(s.charAt(end - 1))) end--;
+  if (end === 0) return undefined;
+
+  const close = s.charAt(end - 1);
+  if (close !== "}" && close !== "]") return undefined;
+
+  let depth = 0;
+  let inString = false;
+
+  for (let i = end - 1; i >= 0; i--) {
+    const ch = s.charAt(i);
+    if (ch === '"') {
+      const bs = countTrailingBackslashes(s, i);
+      if (bs % 2 === 0) {
+        inString = !inString;
+      }
+      i -= bs;
+      continue;
+    }
+    if (inString) continue;
+
+    if (ch === "}" || ch === "]") {
+      depth++;
+      continue;
+    }
+    if (ch === "{" || ch === "[") {
+      depth--;
+      if (depth === 0) {
+        const text = s.slice(i, end);
+        const outcome = parseJsonStrict(text);
+        if (!outcome.ok) return undefined;
+        return { spanStart: i, spanEnd: end, raw: text, value: outcome.value, format: outcome.format };
+      }
+    }
+  }
+  return undefined;
 }
 
-/** Splits `s` into physical lines, each line INCLUDING its own trailing `\n` (the final
- *  line omits one only if the string doesn't end in a newline). Concatenating the pieces
- *  losslessly reconstructs `s` — required so line-run boundaries map back to exact
- *  character offsets in the original string for prefix/suffix slicing. */
+/** Splits `s` into physical lines, each including its trailing `\n`. */
 function splitLinesKeepingNewlines(s: string): string[] {
   const lines: string[] = [];
   let start = 0;
@@ -178,8 +181,6 @@ function splitLinesKeepingNewlines(s: string): string[] {
   return lines;
 }
 
-/** Character offset (in `s`) where each line starts; `offsets[i]` is the start of
- *  `lines[i]`, and `offsets[lines.length]` is `s.length`. */
 function lineStartOffsets(lines: readonly string[]): number[] {
   const offsets: number[] = [0];
   let offset = 0;
@@ -190,75 +191,574 @@ function lineStartOffsets(lines: readonly string[]): number[] {
   return offsets;
 }
 
-/**
- * The line-based mirror of the bracket scan, for formats that aren't bracket-delimited
- * (CSV/TOON, §4.2's "Trials:\n<csv>" / "logs\n\nresults:\n{…}" bullet — the latter is
- * actually bracket-anchored and caught above; this path exists for CSV/TOON line-runs).
- * Strips leading prose LINES one at a time (fewest-stripped first, so the maximum
- * possible line-run is preferred) and retries `detectParse` on what's left, anchored at
- * EOF. Requires at least 2 lines total (a single line has no prose/structure boundary to
- * find).
- */
-function findSuffixLineRunCandidate(s: string): Candidate | undefined {
-  const lines = splitLinesKeepingNewlines(s);
-  if (lines.length < 2) return undefined;
-  const offsets = lineStartOffsets(lines);
-  for (let i = 1; i < lines.length; i++) {
-    const candidateStart = offsets[i]!;
-    const candidateText = s.slice(candidateStart);
-    const outcome = detectParse(candidateText);
+function lineIndexForOffset(offsets: readonly number[], pos: number): number {
+  let lo = 0;
+  let hi = offsets.length - 2;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    const start = offsets[mid] ?? 0;
+    const next = offsets[mid + 1] ?? 0;
+    if (pos < start) hi = mid - 1;
+    else if (pos >= next) lo = mid + 1;
+    else return mid;
+  }
+  return 0;
+}
+
+function stripLineEnd(line: string): string {
+  if (line.endsWith("\r\n")) return line.slice(0, -2);
+  if (line.endsWith("\n") || line.endsWith("\r")) return line.slice(0, -1);
+  return line;
+}
+
+function countQuotes(text: string): number {
+  let count = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text.charAt(i) === '"') count++;
+  }
+  return count;
+}
+
+function tryJsonObjectLine(line: string): unknown {
+  const trimmed = line.trim();
+  if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed;
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function findNdjsonPrefixCandidate(
+  s: string,
+  lines: readonly string[],
+  offsets: readonly number[],
+): Candidate | undefined {
+  const objects: unknown[] = [];
+  let lastValidEnd = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line === undefined) break;
+    if (line.trim() === "") continue;
+    const obj = tryJsonObjectLine(line);
+    if (obj === undefined) break;
+    objects.push(obj);
+    lastValidEnd = offsets[i + 1] ?? s.length;
+  }
+  if (objects.length < 2 || lastValidEnd === 0 || lastValidEnd >= s.length) return undefined;
+  return {
+    spanStart: 0,
+    spanEnd: lastValidEnd,
+    raw: s.slice(0, lastValidEnd),
+    value: objects,
+    format: "jsonl",
+  };
+}
+
+function findNdjsonSuffixCandidate(
+  s: string,
+  lines: readonly string[],
+  offsets: readonly number[],
+): Candidate | undefined {
+  const objects: unknown[] = [];
+  let firstValidLine: number | undefined;
+  for (let i = lines.length - 1; i >= 1; i--) {
+    const line = lines[i];
+    if (line === undefined) break;
+    if (line.trim() === "") continue;
+    const obj = tryJsonObjectLine(line);
+    if (obj === undefined) break;
+    objects.push(obj);
+    firstValidLine = i;
+  }
+  if (objects.length < 2 || firstValidLine === undefined) return undefined;
+  const spanStart = offsets[firstValidLine] ?? 0;
+  if (spanStart === 0) return undefined;
+  objects.reverse();
+  return {
+    spanStart,
+    spanEnd: s.length,
+    raw: s.slice(spanStart),
+    value: objects,
+    format: "jsonl",
+  };
+}
+
+function splitCsvLogicalRow(rowText: string, delimiter: "," | "\t", bom: boolean): string[] | null {
+  const body = bom && rowText.startsWith("\uFEFF") ? rowText.slice(1) : rowText;
+  if (!body.includes('"')) {
+    return stripLineEnd(body).split(delimiter);
+  }
+  try {
+    const rows = parse(body, {
+      delimiter,
+      bom: false,
+      relax_quotes: false,
+      skip_empty_lines: true,
+    });
+    return rows.length === 1 ? (rows[0] ?? null) : null;
+  } catch {
+    return null;
+  }
+}
+
+function findCsvPrefixForDelimiter(
+  s: string,
+  lines: readonly string[],
+  offsets: readonly number[],
+  delimiter: "," | "\t",
+): Candidate | undefined {
+  let openQuotes = 0;
+  let rowStartLine: number | undefined;
+  let expectedCols: number | undefined;
+  let rowCount = 0;
+  let bestEnd: number | undefined;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line === undefined) break;
+    if (openQuotes === 0 && stripLineEnd(line) === "") continue;
+
+    rowStartLine ??= i;
+    openQuotes = (openQuotes + countQuotes(line)) % 2;
+    if (openQuotes !== 0) continue;
+
+    const startOffset = offsets[rowStartLine] ?? 0;
+    const endOffset = offsets[i + 1] ?? s.length;
+    const cells = splitCsvLogicalRow(s.slice(startOffset, endOffset), delimiter, rowStartLine === 0);
+    const wasHeader = expectedCols === undefined;
+    rowStartLine = undefined;
+
+    if (cells === null) break;
+    if (wasHeader) {
+      if (cells.length < 2 || validateCsvHeader(cells) !== undefined) return undefined;
+      expectedCols = cells.length;
+      rowCount = 1;
+      continue;
+    }
+
+    if (cells.length !== expectedCols) break;
+    rowCount++;
+    if (rowCount >= 3 && endOffset < s.length) {
+      bestEnd = endOffset;
+    }
+  }
+
+  if (bestEnd === undefined) return undefined;
+  const raw = s.slice(0, bestEnd);
+  const outcome = parseCsvStrict(raw);
+  if (!outcome.ok) return undefined;
+  return { spanStart: 0, spanEnd: bestEnd, raw, value: outcome.value, format: outcome.format };
+}
+
+function findCsvSuffixForDelimiter(
+  s: string,
+  lines: readonly string[],
+  offsets: readonly number[],
+  delimiter: "," | "\t",
+): Candidate | undefined {
+  let openQuotes = 0;
+  let rowEndLine: number | undefined;
+  let expectedCols: number | undefined;
+  let rowCount = 0;
+  let bestStart: number | undefined;
+
+  for (let i = lines.length - 1; i >= 1; i--) {
+    const line = lines[i];
+    if (line === undefined) break;
+    if (openQuotes === 0 && stripLineEnd(line) === "") continue;
+
+    rowEndLine ??= i;
+    openQuotes = (openQuotes + countQuotes(line)) % 2;
+    if (openQuotes !== 0) continue;
+
+    const startOffset = offsets[i] ?? 0;
+    const endOffset = offsets[rowEndLine + 1] ?? s.length;
+    const cells = splitCsvLogicalRow(s.slice(startOffset, endOffset), delimiter, false);
+    rowEndLine = undefined;
+
+    if (cells === null) break;
+    if (expectedCols === undefined) {
+      if (cells.length < 2) return undefined;
+      expectedCols = cells.length;
+      rowCount = 1;
+      continue;
+    }
+
+    if (cells.length !== expectedCols) break;
+    rowCount++;
+    if (rowCount >= 3 && validateCsvHeader(cells) === undefined) {
+      bestStart = startOffset;
+    }
+  }
+
+  if (bestStart === undefined) return undefined;
+  const raw = s.slice(bestStart);
+  const outcome = parseCsvStrict(raw);
+  if (!outcome.ok) return undefined;
+  return { spanStart: bestStart, spanEnd: s.length, raw, value: outcome.value, format: outcome.format };
+}
+
+function leadingSpaceCount(line: string): number {
+  let indent = 0;
+  while (indent < line.length && line.charAt(indent) === " ") indent++;
+  return indent;
+}
+
+function findUnquotedColonOutsideQuotes(text: string): number {
+  let inQuotes = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charAt(i);
+    if (inQuotes) {
+      if (ch === "\\") {
+        i++;
+        continue;
+      }
+      if (ch === '"') inQuotes = false;
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ":") {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function extractRootKey(trimmed: string): string | undefined {
+  const bracketIdx = trimmed.indexOf("[");
+  const colonIdx = findUnquotedColonOutsideQuotes(trimmed);
+  if (colonIdx === -1) return undefined;
+  if (bracketIdx !== -1 && bracketIdx < colonIdx && isToonArrayHeaderLine(trimmed)) {
+    return bracketIdx === 0 ? undefined : trimmed.slice(0, bracketIdx);
+  }
+  return trimmed.slice(0, colonIdx).trim();
+}
+
+function extractErrorLine(reason: string): number | undefined {
+  const m = /\bline (\d+)\b/i.exec(reason);
+  if (!m?.[1]) return undefined;
+  const n = Number.parseInt(m[1], 10);
+  return Number.isFinite(n) && n >= 1 ? n : undefined;
+}
+
+function parseArrayHeaderMeta(trimmed: string): { length: number; restEmpty: boolean } | undefined {
+  if (!isToonArrayHeaderLine(trimmed)) return undefined;
+  const bracketStart = trimmed.indexOf("[");
+  const bracketEnd = trimmed.indexOf("]", bracketStart + 1);
+  if (bracketStart === -1 || bracketEnd === -1) return undefined;
+  let seg = trimmed.slice(bracketStart + 1, bracketEnd);
+  if (seg.endsWith("\t") || seg.endsWith("|")) seg = seg.slice(0, -1);
+  if (seg.endsWith(":")) seg = seg.slice(0, -1);
+  const length = Number.parseInt(seg, 10);
+  const colonIdx = findUnquotedColonOutsideQuotes(trimmed);
+  const restEmpty = colonIdx !== -1 && trimmed.slice(colonIdx + 1).trim() === "";
+  return { length, restEmpty };
+}
+
+function findToonPrefixCandidate(
+  s: string,
+  lines: readonly string[],
+  offsets: readonly number[],
+): Candidate | undefined {
+  const seenKeys = new Set<string>();
+  let hasArray = false;
+  let endLine = 0;
+
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i];
+    if (rawLine === undefined) break;
+    const line = i === 0 && rawLine.startsWith("\uFEFF") ? rawLine.slice(1) : rawLine;
+    const stripped = stripLineEnd(line);
+    const indent = leadingSpaceCount(stripped);
+    if (stripped.charAt(indent) === "\t") break;
+    const trimmed = stripped.slice(indent).trimEnd();
+    if (trimmed === "") continue;
+    if (trimmed.startsWith("#")) break;
+
+    if (indent === 0) {
+      if (trimmed.startsWith("{")) break;
+      const isHeader = isToonArrayHeaderLine(trimmed);
+      if (trimmed.startsWith("[") && !isHeader) break;
+      if (!isHeader && findUnquotedColonOutsideQuotes(trimmed) === -1) break;
+      const rootKey = extractRootKey(trimmed);
+      if (rootKey !== undefined) {
+        if (seenKeys.has(rootKey)) break;
+        seenKeys.add(rootKey);
+      }
+      if (isHeader) hasArray = true;
+    } else {
+      if (i === 0 || indent % 2 !== 0) break;
+      if (isToonArrayHeaderLine(trimmed)) hasArray = true;
+    }
+
+    if (hasArray) {
+      endLine = i + 1;
+    }
+  }
+
+  if (!hasArray || endLine === 0) return undefined;
+  if (endLine === lines.length) endLine = lines.length - 1;
+
+  for (let attempt = 0; attempt < 8 && endLine >= 1; attempt++) {
+    const endOffset = offsets[endLine] ?? s.length;
+    if (endOffset >= s.length) {
+      endLine--;
+      continue;
+    }
+    const raw = s.slice(0, endOffset);
+    const outcome = parseToonStrict(raw);
     if (outcome.ok) {
-      return {
-        spanStart: candidateStart,
-        spanEnd: s.length,
-        raw: candidateText,
-        value: outcome.value,
-        format: outcome.format,
-      };
+      return { spanStart: 0, spanEnd: endOffset, raw, value: outcome.value, format: outcome.format };
+    }
+    const errLine = extractErrorLine(outcome.reason);
+    if (errLine === undefined || errLine > endLine) break;
+    let cutLine = errLine - 1;
+    // If the failure is inside an indented block, step back past its indent-0 parent header.
+    while (cutLine > 0 && leadingSpaceCount(lines[cutLine] ?? "") > 0) {
+      cutLine--;
+    }
+    endLine = Math.min(endLine - 1, cutLine);
+  }
+  return undefined;
+}
+
+function findToonSuffixCandidate(
+  s: string,
+  lines: readonly string[],
+  offsets: readonly number[],
+): Candidate | undefined {
+  if (!lines.some((line) => isToonArrayHeaderLine(line.trim()))) return undefined;
+
+  const seenKeys = new Set<string>();
+  let indentedBelow = 0;
+  let hasArray = false;
+  let startLine: number | undefined;
+
+  for (let i = lines.length - 1; i >= 1; i--) {
+    const rawLine = lines[i];
+    if (rawLine === undefined) break;
+    const stripped = stripLineEnd(rawLine);
+    const indent = leadingSpaceCount(stripped);
+    if (stripped.charAt(indent) === "\t") break;
+    const trimmed = stripped.slice(indent).trimEnd();
+    if (trimmed === "") continue;
+    if (trimmed.startsWith("#")) break;
+
+    if (indent > 0) {
+      if (indent % 2 !== 0) break;
+      indentedBelow++;
+      if (isToonArrayHeaderLine(trimmed)) hasArray = true;
+      continue;
+    }
+
+    if (trimmed.startsWith("{")) break;
+    const headerMeta = parseArrayHeaderMeta(trimmed);
+    if (trimmed.startsWith("[") && headerMeta === undefined) break;
+
+    if (headerMeta !== undefined) {
+      if (headerMeta.length > 0 && headerMeta.restEmpty && indentedBelow < headerMeta.length) {
+        break;
+      }
+      hasArray = true;
+    } else {
+      const colonIdx = findUnquotedColonOutsideQuotes(trimmed);
+      if (colonIdx === -1) break;
+      // An indent-0 `label:` with no value and no indented children above a TOON block
+      // is a prose label (mirroring `"Results:\n{...}"`), not an empty TOON object.
+      if (trimmed.slice(colonIdx + 1).trim() === "" && indentedBelow === 0) {
+        break;
+      }
+    }
+
+    const rootKey = extractRootKey(trimmed);
+    if (rootKey !== undefined) {
+      if (seenKeys.has(rootKey)) break;
+      seenKeys.add(rootKey);
+    }
+
+    indentedBelow = 0;
+    if (hasArray) {
+      startLine = i;
+    }
+  }
+
+  if (startLine === undefined) return undefined;
+
+  for (let attempt = 0; attempt < 8 && startLine < lines.length; attempt++) {
+    const startOffset = offsets[startLine] ?? 0;
+    const raw = s.slice(startOffset);
+    const outcome = parseToonStrict(raw);
+    if (outcome.ok) {
+      return { spanStart: startOffset, spanEnd: s.length, raw, value: outcome.value, format: outcome.format };
+    }
+    const errRel = extractErrorLine(outcome.reason);
+    const failAbs = errRel !== undefined ? startLine + errRel - 1 : startLine;
+    // Advance past the failing indent-0 block toward EOF.
+    let nextStart = Math.max(startLine + 1, failAbs + 1);
+    while (nextStart < lines.length && leadingSpaceCount(lines[nextStart] ?? "") > 0) {
+      nextStart++;
+    }
+    startLine = nextStart;
+  }
+  return undefined;
+}
+
+function findPythonPrefixCandidate(
+  s: string,
+  lines: readonly string[],
+  offsets: readonly number[],
+): Candidate | undefined {
+  let start = 0;
+  while (start < s.length && isWhitespaceChar(s.charAt(start))) start++;
+  if (start >= s.length) return undefined;
+  const open = s.charAt(start);
+  if (open !== "{" && open !== "[") return undefined;
+
+  let depth = 0;
+  let activeQuote: "'" | '"' | null = null;
+  let escaped = false;
+
+  for (let i = start; i < s.length; i++) {
+    const ch = s.charAt(i);
+    if (activeQuote !== null) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === activeQuote) {
+        activeQuote = null;
+      }
+      continue;
+    }
+
+    if (ch === "'" || ch === '"') {
+      activeQuote = ch;
+      continue;
+    }
+    if (ch === "{" || ch === "[") {
+      depth++;
+      continue;
+    }
+    if (ch === "}" || ch === "]") {
+      depth--;
+      if (depth === 0) {
+        const lineIdx = lineIndexForOffset(offsets, i);
+        const lineEnd = offsets[lineIdx + 1] ?? s.length;
+        if (lineEnd >= s.length || lineIdx >= lines.length - 1) return undefined;
+        if (s.slice(i + 1, lineEnd).trim() !== "") return undefined;
+        const raw = s.slice(0, lineEnd);
+        const outcome = parsePythonLiteralStrict(raw);
+        if (!outcome.ok) return undefined;
+        return { spanStart: 0, spanEnd: lineEnd, raw, value: outcome.value, format: outcome.format };
+      }
     }
   }
   return undefined;
 }
 
-/** Mirror of {@link findSuffixLineRunCandidate}: strips trailing prose LINES one at a
- *  time (fewest-stripped first) and retries `detectParse` on what's left, anchored at BOF. */
-function findPrefixLineRunCandidate(s: string): Candidate | undefined {
-  const lines = splitLinesKeepingNewlines(s);
-  if (lines.length < 2) return undefined;
-  const offsets = lineStartOffsets(lines);
-  for (let i = lines.length - 1; i >= 1; i--) {
-    const candidateEnd = offsets[i]!;
-    const candidateText = s.slice(0, candidateEnd);
-    const outcome = detectParse(candidateText);
-    if (outcome.ok) {
-      return { spanStart: 0, spanEnd: candidateEnd, raw: candidateText, value: outcome.value, format: outcome.format };
+function findPythonSuffixCandidate(s: string, offsets: readonly number[]): Candidate | undefined {
+  let end = s.length;
+  while (end > 0 && isWhitespaceChar(s.charAt(end - 1))) end--;
+  if (end === 0) return undefined;
+  const close = s.charAt(end - 1);
+  if (close !== "}" && close !== "]") return undefined;
+
+  let depth = 0;
+  let activeQuote: "'" | '"' | null = null;
+
+  for (let i = end - 1; i >= 0; i--) {
+    const ch = s.charAt(i);
+    if (ch === "'" || ch === '"') {
+      const bs = countTrailingBackslashes(s, i);
+      if (bs % 2 === 0) {
+        if (activeQuote === null) activeQuote = ch;
+        else if (activeQuote === ch) activeQuote = null;
+      }
+      i -= bs;
+      continue;
+    }
+    if (activeQuote !== null) continue;
+
+    if (ch === "}" || ch === "]") {
+      depth++;
+      continue;
+    }
+    if (ch === "{" || ch === "[") {
+      depth--;
+      if (depth === 0) {
+        const startLine = lineIndexForOffset(offsets, i);
+        if (startLine === 0) return undefined;
+        const lineStart = offsets[startLine] ?? 0;
+        if (s.slice(lineStart, i).trim() !== "") return undefined;
+        const raw = s.slice(lineStart);
+        const outcome = parsePythonLiteralStrict(raw);
+        if (!outcome.ok) return undefined;
+        return { spanStart: lineStart, spanEnd: s.length, raw, value: outcome.value, format: outcome.format };
+      }
     }
   }
   return undefined;
+}
+
+function pickLongestPrefix(candidates: ReadonlyArray<Candidate | undefined>): Candidate | undefined {
+  let best: Candidate | undefined;
+  for (const c of candidates) {
+    if (c === undefined) continue;
+    if (best === undefined || c.spanEnd > best.spanEnd) {
+      best = c;
+    }
+  }
+  return best;
+}
+
+function pickLongestSuffix(candidates: ReadonlyArray<Candidate | undefined>): Candidate | undefined {
+  let best: Candidate | undefined;
+  for (const c of candidates) {
+    if (c === undefined) continue;
+    if (best === undefined || c.spanStart < best.spanStart) {
+      best = c;
+    }
+  }
+  return best;
+}
+
+function findPrefixLineRunCandidate(
+  s: string,
+  lines: readonly string[],
+  offsets: readonly number[],
+): Candidate | undefined {
+  if (lines.length < 2) return undefined;
+  return pickLongestPrefix([
+    findNdjsonPrefixCandidate(s, lines, offsets),
+    findCsvPrefixForDelimiter(s, lines, offsets, ","),
+    findCsvPrefixForDelimiter(s, lines, offsets, "\t"),
+    findToonPrefixCandidate(s, lines, offsets),
+    findPythonPrefixCandidate(s, lines, offsets),
+  ]);
+}
+
+function findSuffixLineRunCandidate(
+  s: string,
+  lines: readonly string[],
+  offsets: readonly number[],
+): Candidate | undefined {
+  if (lines.length < 2) return undefined;
+  return pickLongestSuffix([
+    findNdjsonSuffixCandidate(s, lines, offsets),
+    findCsvSuffixForDelimiter(s, lines, offsets, ","),
+    findCsvSuffixForDelimiter(s, lines, offsets, "\t"),
+    findToonSuffixCandidate(s, lines, offsets),
+    findPythonSuffixCandidate(s, offsets),
+  ]);
 }
 
 /**
  * The end-anchored prose+embedded-STRUCTURE recognizer
- * ("Prose + end-anchored embedded STRUCTURE"). Rules, exactly as specced:
- *
- *   1. Try `detectParse` on the WHOLE string first. If it succeeds, the response has no
- *      prose at all — return the envelope with no `prefix`/`suffix`.
- *   2. Else scan for an end-anchored span: a **suffix-struct** (a balanced `{…}`/`[…]`
- *      bracket span that reaches EOF — leading prose becomes `prefix`) OR a
- *      **prefix-struct** (a balanced bracket span that starts at BOF — trailing prose
- *      becomes `suffix`). The candidate span must independently pass `parseJsonStrict` —
- *      STRUCTURE only, never a scalar (a bracket span, by construction, can only parse to
- *      an object or array anyway, but this also closes the door on any span whose bracket
- *      TYPES don't actually match).
- *   3. The same two anchors are also tried via a line-based fallback, for formats that
- *      aren't bracket-delimited (CSV/TOON line-runs) — strip prose LINES from one end and
- *      retry `detectParse` on the remaining line-run.
- *   4. Prefix XOR suffix, NEVER both — if a valid BOF-anchored structure AND a valid
- *      EOF-anchored structure both exist (whether found via bracket-scan or line-run),
- *      that's two fuzzy boundaries firing on what might be payload internals: refuse as
- *      ambiguous.
- *   5. An empty/whitespace-only leftover on the prose side is not reported as `prefix`/
- *      `suffix` at all — it's insignificant, so the field is simply omitted.
+ * ("Prose + end-anchored embedded STRUCTURE").
  */
 export function detectEnvelope(s: string): EnvelopeOutcome {
   const whole = detectParse(s);
@@ -266,9 +766,20 @@ export function detectEnvelope(s: string): EnvelopeOutcome {
     return { ok: true, value: { raw: s, value: whole.value, format: whole.format } };
   }
 
-  const spans = findTopLevelBracketSpans(s);
-  const prefixCandidate = tryBracketPrefixCandidate(s, spans) ?? findPrefixLineRunCandidate(s);
-  const suffixCandidate = tryBracketSuffixCandidate(s, spans) ?? findSuffixLineRunCandidate(s);
+  const bracketPrefix = findBracketPrefixCandidate(s);
+  const bracketSuffix = findBracketSuffixCandidate(s);
+
+  let prefixCandidate = bracketPrefix;
+  let suffixCandidate = bracketSuffix;
+
+  if (prefixCandidate === undefined || suffixCandidate === undefined) {
+    const lines = splitLinesKeepingNewlines(s);
+    if (lines.length >= 2) {
+      const offsets = lineStartOffsets(lines);
+      prefixCandidate ??= findPrefixLineRunCandidate(s, lines, offsets);
+      suffixCandidate ??= findSuffixLineRunCandidate(s, lines, offsets);
+    }
+  }
 
   if (prefixCandidate !== undefined && suffixCandidate !== undefined) {
     return {
@@ -304,38 +815,6 @@ export function detectEnvelope(s: string): EnvelopeOutcome {
   return { ok: false, reason: "no recognized format and no end-anchored embedded structure found" };
 }
 
-/**
- * Block-level envelope algebra — the
- * string-level envelope rule above, lifted one level, over an MCP `CallToolResult`'s TEXT
- * block ARRAY instead of one block's text.
- *
- * This is an ARITY gate, not a shape gate. The simpler rule "exactly 1 block ⇒ maybe parse
- * it, 2+ blocks ⇒ always raw passthrough" makes `detectParse` provably unreachable for any
- * tool that structurally emits more than one text block — cli-mcp-server's `run_command`
- * (payload block + an invariant `"\nCommand completed with return code: 0"` trailer on
- * EVERY call) and pubmed's JSONL-by-blocks search results (one complete JSON object per
- * block) both land there, their payloads never parsed.
- *
- * STRICTLY SAFER than the single-string {@link detectEnvelope}: that function's
- * prefix-XOR-suffix ambiguity guard exists only because a single string's prose/structure
- * cut point is fuzzy (a mid-string brace could be a payload internal). MCP block
- * boundaries are EXACT — the upstream server itself handed us the cuts — so prose
- * blocks on BOTH sides of the one structural block are unambiguous and never refused.
- *
- * Three outcomes (first match wins; `detectParse` is the sole per-block classifier —
- * this function owns no parsing logic of its own, only the partition):
- *   - exactly ONE block parses (STRUCTURE), the rest don't (PROSE, in any position) →
- *     `{kind:"envelope", value:{raw,value,format,prefix?,suffix?}}` — the cli-mcp-server
- *     shape: `prefix`/`suffix` are the OTHER blocks' texts, joined, on each side of the
- *     structural one (present only when non-blank after trimming).
- *   - EVERY block parses AND they share the same top-level KIND (object vs. array) →
- *     `{kind:"vector", value: unknown[]}` — `content[]` genuinely IS a collection
- *     (pubmed's JSONL-by-blocks: 5 blocks, each one complete JSON object).
- *   - anything else (zero structural blocks, or 2+ structural blocks of MIXED kind —
- *     never silently coerced into one shape) → `{kind:"raw"}`, the caller's signal to
- *     fall through to the untouched block-array passthrough. Strict-or-refuse holds at
- *     the block level exactly as it does at the string level: a miss costs nothing.
- */
 export type BlockEnvelopeOutcome =
   { kind: "envelope"; value: EnvelopeValue } | { kind: "vector"; format: string; value: unknown[] } | { kind: "raw" };
 
@@ -344,33 +823,31 @@ function topLevelKind(value: unknown): "array" | "object" {
 }
 
 export function detectBlockEnvelope(texts: readonly string[]): BlockEnvelopeOutcome {
-  const parsed = texts.map((text) => ({ text, outcome: detectParse(text) }));
-  const structuralIndices = parsed.reduce<number[]>((acc, p, i) => (p.outcome.ok ? [...acc, i] : acc), []);
-
-  // "Exactly one structural block" is checked FIRST and takes priority over "all
-  // structural" — the two conditions coincide only when there's a single block total
-  // (structuralIndices.length === 1 === texts.length), and that degenerate case reads as
-  // an envelope with no prefix/suffix, never a one-element "vector" (server.ts only ever
-  // calls this for blocks.length > 1; this ordering just makes the boundary unambiguous).
-  if (structuralIndices.length === 1) {
-    const idx = structuralIndices[0]!;
-    const structural = parsed[idx]!.outcome as { ok: true; value: unknown; format: string };
-    const prefix = texts.slice(0, idx).join("\n");
-    const suffix = texts.slice(idx + 1).join("\n");
-    const value: EnvelopeValue = { raw: parsed[idx]!.text, value: structural.value, format: structural.format };
-    if (prefix.trim() !== "") value.prefix = prefix;
-    if (suffix.trim() !== "") value.suffix = suffix;
-    return { kind: "envelope", value };
+  const structuralBlocks: Array<{ index: number; text: string; value: unknown; format: string }> = [];
+  for (const [index, text] of texts.entries()) {
+    const outcome = detectParse(text);
+    if (outcome.ok) {
+      structuralBlocks.push({ index, text, value: outcome.value, format: outcome.format });
+    }
   }
 
-  if (structuralIndices.length > 1 && structuralIndices.length === texts.length) {
-    // ALL (2+) structural — vector iff every block's top-level KIND agrees (a mix of
-    // object and array blocks is not "the array of records" §4.2 promises; refuse rather
-    // than silently flattening two different shapes into one vector).
-    const values = parsed.map((p) => (p.outcome as { ok: true; value: unknown; format: string }).value);
+  if (structuralBlocks.length === 1) {
+    const only = structuralBlocks[0];
+    if (only !== undefined) {
+      const prefix = texts.slice(0, only.index).join("\n");
+      const suffix = texts.slice(only.index + 1).join("\n");
+      const value: EnvelopeValue = { raw: only.text, value: only.value, format: only.format };
+      if (prefix.trim() !== "") value.prefix = prefix;
+      if (suffix.trim() !== "") value.suffix = suffix;
+      return { kind: "envelope", value };
+    }
+  }
+
+  if (structuralBlocks.length > 1 && structuralBlocks.length === texts.length) {
+    const values = structuralBlocks.map((b) => b.value);
     const kinds = new Set(values.map(topLevelKind));
     if (kinds.size === 1) {
-      const format = (parsed[0]!.outcome as { ok: true; value: unknown; format: string }).format;
+      const format = structuralBlocks[0]?.format ?? "json";
       return { kind: "vector", format, value: values };
     }
     return { kind: "raw" };
