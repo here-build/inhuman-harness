@@ -5,7 +5,8 @@
  * remainder ask, concrete rules and scanner error keep today's map.
  */
 import { execFile } from "node:child_process";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { rmSync } from "node:fs";
+import { access, chmod, mkdtemp, realpath, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -314,34 +315,128 @@ function inspectCommand(
   });
 }
 
-export const checkTirith: ShellChecker = async (command, { cwd, signal }) => {
-  let state: string | undefined;
+const MAX_CONCURRENCY = 4;
+
+let cachedBinary: string | undefined;
+let policyChecked = false;
+let sharedHome: string | undefined;
+let sharedHomePending: Promise<string> | undefined;
+let exitHookRegistered = false;
+
+let inFlight = 0;
+const waiters: Array<() => void> = [];
+
+function cleanupSharedHomeSync(): void {
+  const dir = sharedHome;
+  sharedHome = undefined;
+  sharedHomePending = undefined;
+  if (dir !== undefined) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // best-effort process-exit cleanup
+    }
+  }
+}
+
+async function acquireSharedHome(): Promise<string> {
+  if (sharedHome !== undefined) {
+    try {
+      await access(sharedHome);
+      return sharedHome;
+    } catch {
+      sharedHome = undefined;
+    }
+  }
+  sharedHomePending ??= (async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "harness-tirith-"));
+    await chmod(dir, 0o700);
+    sharedHome = dir;
+    if (!exitHookRegistered) {
+      exitHookRegistered = true;
+      process.once("exit", cleanupSharedHomeSync);
+    }
+    return dir;
+  })().finally(() => {
+    sharedHomePending = undefined;
+  });
+  return sharedHomePending;
+}
+
+export async function disposeTirithHome(): Promise<void> {
+  if (sharedHomePending !== undefined) {
+    try {
+      await sharedHomePending;
+    } catch {
+      // creation failed; nothing to remove
+    }
+  }
+  const dir = sharedHome;
+  sharedHome = undefined;
+  if (dir !== undefined) {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+async function runWithSlot<T>(signal: AbortSignal | undefined, fn: () => Promise<T>): Promise<T> {
+  signal?.throwIfAborted();
+  if (inFlight >= MAX_CONCURRENCY) {
+    await new Promise<void>((resolve, reject) => {
+      const wake = (): void => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve();
+      };
+      const onAbort = (): void => {
+        const index = waiters.indexOf(wake);
+        if (index !== -1) waiters.splice(index, 1);
+        const reason: unknown = signal?.reason;
+        reject(reason instanceof Error ? reason : new Error(String(reason ?? "Aborted")));
+      };
+      waiters.push(wake);
+      signal?.addEventListener("abort", onAbort, { once: true });
+    });
+  }
+  inFlight += 1;
   try {
     signal?.throwIfAborted();
-    const binary = binaryPath();
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- fixed package asset, never caller input
-    await realpath(policyPath);
-    const home = await mkdtemp(path.join(tmpdir(), "harness-tirith-"));
-    state = home;
+    return await fn();
+  } finally {
+    inFlight -= 1;
+    const next = waiters.shift();
+    if (next !== undefined) next();
+  }
+}
+
+export const checkTirith: ShellChecker = async (command, { cwd, signal }) => {
+  try {
+    signal?.throwIfAborted();
+    const binary = (cachedBinary ??= binaryPath());
+    if (!policyChecked) {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- fixed package asset, never caller input
+      await realpath(policyPath);
+      policyChecked = true;
+    }
+    const home = await acquireSharedHome();
     signal?.throwIfAborted();
     const env = scannerEnv(home);
+    const uniqueUnits = [...new Set(tirithUnits(command))];
     const reports = await Promise.all(
-      tirithUnits(command).map(async (unit) => {
-        try {
-          const output = await inspectCommand(binary, unit, cwd, env, signal);
-          if (!output.policy_path_used) {
-            throw new Error("Tirith did not use the package-owned policy");
+      uniqueUnits.map((unit) =>
+        runWithSlot(signal, async () => {
+          try {
+            const output = await inspectCommand(binary, unit, cwd, env, signal);
+            if (!output.policy_path_used) {
+              throw new Error("Tirith did not use the package-owned policy");
+            }
+            return { action: output.action, findings: output.findings } satisfies TirithReport;
+          } catch (error) {
+            return tirithFailure(error);
           }
-          return { action: output.action, findings: output.findings } satisfies TirithReport;
-        } catch (error) {
-          return tirithFailure(error);
-        }
-      }),
+        }),
+      ),
     );
     return joinTirithReports(reports);
   } catch (error) {
     return tirithFailure(error);
-  } finally {
-    if (state !== undefined) await rm(state, { recursive: true, force: true });
   }
 };

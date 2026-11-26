@@ -24,7 +24,7 @@
     "!**/__tests__"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "node ./scripts/embed-authorize.mjs && tsc -p tsconfig.build.json",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "test": "tsc -p tsconfig.json --noEmit && vitest run",
@@ -34,6 +34,7 @@
     "@here.build/arrival": "^0.10.2",
     "@inhuman.tools/error-with-invariant": "workspace:^",
     "@inhuman.tools/policy-bash-disassembler": "workspace:^",
+    "brace-expansion": "5.0.12",
     "minimatch": "10.2.6",
     "zod": "^4.6.7"
   },

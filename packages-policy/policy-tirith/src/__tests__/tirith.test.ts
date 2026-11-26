@@ -1,4 +1,5 @@
 import * as childProcess from "node:child_process";
+import { statSync } from "node:fs";
 import { mkdtemp, mkdir, writeFile, rm, access } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   checkTirith,
+  disposeTirithHome,
   parseTirithEvidence,
   parseTirithOutput,
   tirithCoverage,
@@ -18,7 +20,10 @@ import {
 
 vi.mock("node:child_process", async (importOriginal) => ({ ...(await importOriginal<typeof childProcess>()) }));
 
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
 
 const output = (extra = {}) =>
   JSON.stringify({
@@ -51,24 +56,26 @@ describe("Tirith subprocess contract", () => {
     expect(result.action).toBe("error");
   });
 
-  it("isolates the scanner spawn", async () => {
+  it("isolates the scanner spawn and reuses a lazy 0o700 HOME until disposed", async () => {
+    await disposeTirithHome();
     failScanner({ code: "ENOENT" });
     const command = 'echo "$(touch never)" | cat';
     const result = await checkTirith(command, { cwd: process.cwd() });
+    await checkTirith("git status", { cwd: process.cwd() });
     const exec = vi.mocked(childProcess.execFile);
     const options = exec.mock.calls[0]?.[2];
+    const secondOptions = exec.mock.calls[1]?.[2];
     if (options == null || typeof options !== "object" || !("env" in options)) {
       throw new Error("expected execFile options");
     }
     const home = options.env?.HOME;
-    let homeGone = false;
-    if (typeof home === "string") {
-      try {
-        await access(home);
-      } catch {
-        homeGone = true;
-      }
-    }
+    const secondHome =
+      secondOptions != null && typeof secondOptions === "object" && "env" in secondOptions
+        ? secondOptions.env?.HOME
+        : undefined;
+    expect(typeof home).toBe("string");
+    expect(secondHome).toBe(home);
+    expect(statSync(home!).mode & 0o777).toBe(0o700);
     expect({
       action: result.action,
       argv: exec.mock.calls[0]?.[1],
@@ -76,7 +83,6 @@ describe("Tirith subprocess contract", () => {
       timeout: options.timeout,
       maxBuffer: options.maxBuffer,
       tirith: options.env?.TIRITH,
-      homeGone,
     }).toEqual({
       action: "error",
       argv: [
@@ -95,8 +101,85 @@ describe("Tirith subprocess contract", () => {
       timeout: 5000,
       maxBuffer: 1024 * 1024,
       tirith: undefined,
-      homeGone: true,
     });
+    await disposeTirithHome();
+    await expect(access(home!)).rejects.toThrow();
+
+    await checkTirith("git status", { cwd: process.cwd() });
+    const recreatedOptions = exec.mock.calls[2]?.[2];
+    const recreatedHome =
+      recreatedOptions != null && typeof recreatedOptions === "object" && "env" in recreatedOptions
+        ? recreatedOptions.env?.HOME
+        : undefined;
+    expect(typeof recreatedHome).toBe("string");
+    expect(recreatedHome).not.toBe(home);
+    expect(statSync(recreatedHome!).mode & 0o777).toBe(0o700);
+    await disposeTirithHome();
+  });
+
+  it("deduplicates identical units and bounds concurrency to 4", async () => {
+    const exec = vi.spyOn(childProcess, "execFile");
+    let active = 0;
+    let peak = 0;
+    // @ts-expect-error execFile mock is callback-only; checkTirith does not use the ChildProcess
+    exec.mockImplementation((_file, _args, _opts, callback) => {
+      active += 1;
+      peak = Math.max(peak, active);
+      setTimeout(() => {
+        active -= 1;
+        callback?.(null, output({ policy_path_used: "/tirith-policy/.tirith/policy.yaml" }), "");
+      }, 10);
+      return {};
+    });
+
+    const dupResult = await checkTirith("echo ok | head; echo ok | head", { cwd: process.cwd() });
+    expect(dupResult.action).toBe("allow");
+    expect(exec).toHaveBeenCalledTimes(1);
+
+    exec.mockClear();
+    const ten = Array.from({ length: 10 }, (_, idx) => `echo unit-${idx} | head`).join("; ");
+    const batchResult = await checkTirith(ten, { cwd: process.cwd() });
+    expect(batchResult.action).toBe("allow");
+    expect(exec).toHaveBeenCalledTimes(10);
+    expect(peak).toBeLessThanOrEqual(4);
+    await disposeTirithHome();
+  });
+
+  it("unblocks a queued semaphore waiter cleanly when AbortSignal fires", async () => {
+    const exec = vi.spyOn(childProcess, "execFile");
+    const releases: Array<() => void> = [];
+    // @ts-expect-error execFile mock is callback-only; checkTirith does not use the ChildProcess
+    exec.mockImplementation((_file, _args, _opts, callback) => {
+      releases.push(() => callback?.(null, output({ policy_path_used: "/tirith-policy/.tirith/policy.yaml" }), ""));
+      return {};
+    });
+
+    const controller = new AbortController();
+    const six = Array.from({ length: 6 }, (_, idx) => `echo wait-${idx} | head`).join("; ");
+    const pending = checkTirith(six, { cwd: process.cwd(), signal: controller.signal });
+    await vi.waitFor(() => {
+      expect(releases.length).toBe(4);
+    });
+    controller.abort(new Error("cancelled while queued"));
+    for (const release of releases) release();
+    const aborted = await pending;
+    expect(aborted.action).toBe("error");
+
+    exec.mockClear();
+    releases.length = 0;
+    const afterAbort = checkTirith(
+      "echo fresh-1 | head; echo fresh-2 | head; echo fresh-3 | head; echo fresh-4 | head",
+      {
+        cwd: process.cwd(),
+      },
+    );
+    await vi.waitFor(() => {
+      expect(releases.length).toBe(4);
+    });
+    for (const release of releases) release();
+    const freshResult = await afterAbort;
+    expect(freshResult.action).toBe("allow");
+    await disposeTirithHome();
   });
 
   it.each([

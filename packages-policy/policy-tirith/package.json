@@ -26,6 +26,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@inhuman.tools/policy-bash-disassembler": "workspace:^",
     "tirith": "0.4.2",
     "unbash": "4.0.12",
     "zod": "^4.6.7"

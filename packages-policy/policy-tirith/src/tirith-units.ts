@@ -9,7 +9,8 @@
  * PATH/ENV assignment is in the script: those rebind the tail name
  * for later stages. Parse failure keeps the original line.
  */
-import { parse, type Command, type Node, type Statement, type Word, type WordPart } from "unbash";
+import { isLiteralWord } from "@inhuman.tools/policy-bash-disassembler";
+import { parse, type Command, type Node, type Statement } from "unbash";
 
 const SAFE_TAILS: ReadonlySet<string> = new Set([
   "head",
@@ -26,7 +27,6 @@ const SAFE_TAILS: ReadonlySet<string> = new Set([
 
 const SEAL_NAMES: ReadonlySet<string> = new Set(["source", ".", "eval", "alias"]);
 const IDENTITY_VARS: ReadonlySet<string> = new Set(["PATH", "ENV", "BASH_ENV"]);
-const PARTLESS_FORBIDDEN = /[*?[\\$`]/;
 
 export function tirithUnits(source: string): readonly string[] {
   const script = parse(source);
@@ -198,25 +198,4 @@ function commandSeals(command: Command): boolean {
     const eq = word.value.indexOf("=");
     return eq > 0 && IDENTITY_VARS.has(word.value.slice(0, eq));
   });
-}
-
-function isLiteralWord(word: Word): boolean {
-  if (word.parts === undefined) {
-    return !PARTLESS_FORBIDDEN.test(word.text) && !word.text.startsWith("~");
-  }
-  return word.parts.every(partIsLiteral);
-}
-
-function partIsLiteral(part: WordPart): boolean {
-  switch (part.type) {
-    case "Literal":
-    case "SingleQuoted":
-      return true;
-    case "AnsiCQuoted":
-      return !part.value.includes("\0");
-    case "DoubleQuoted":
-      return part.parts.every((child) => child.type === "Literal");
-    default:
-      return false;
-  }
 }

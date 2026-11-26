@@ -116,3 +116,43 @@ describe("shell cwd re-bases relative paths", () => {
     expect(policy.bash("cat /etc/passwd", "src")).toBe(policy.bash("cat /etc/passwd"));
   });
 });
+
+describe("shell and interpreter bypass hardening (#45)", () => {
+  it.each([
+    ["bash -lc 'rm -rf /'", "block"],
+    ["sh -ec 'rm -rf /'", "block"],
+    ["bash -c -- 'rm -rf /'", "block"],
+    ["env bash -c 'rm -rf /'", "block"],
+    ["sudo -Eu root rm -rf /", "block"],
+    ["xargs --max-args 1 rm -rf /", "block"],
+  ] as const)("%s is peeled to %s", (command, want) => {
+    expect(policy.bash(command)).toBe(want);
+  });
+
+  it.each([
+    "bash -- -c 'rm -rf /'",
+    "bash \"$FLAG\" 'rm -rf /'",
+    "echo 'rm -rf /' | bash",
+    "bash <<< 'rm -rf /'",
+    "/bin/bash -c 'rm -rf /'",
+    "env -i bash -c 'rm -rf /'",
+    "python3 -uc 'import os'",
+    "node -pe '1+1'",
+    "node --eval='1+1'",
+    "node --print '1+1'",
+    "node -r ./evil app.js",
+    "node --import ./evil app.js",
+    "bun -e '1+1'",
+    "deno eval '1+1'",
+    "perl -e '1'",
+    "ruby -e '1'",
+    "php -r '1;'",
+    "osascript -e '1'",
+    "pwsh -Command '1'",
+    "awk 1",
+  ] as const)("%s lifts via unparsed", (command) => {
+    const verdict = policy.explainBash(command);
+    expect(verdict.disposition).toBe("ask");
+    expect(verdict.votes.some((vote) => vote.lift === "unparsed")).toBe(true);
+  });
+});

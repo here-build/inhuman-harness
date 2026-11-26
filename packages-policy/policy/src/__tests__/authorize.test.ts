@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -29,6 +30,13 @@ function sourceFailure(override: string | undefined, env: NodeJS.ProcessEnv): st
 }
 
 describe("authorizationProgram", () => {
+  it("matches authorize.scm without runtime filesystem access", () => {
+    const raw = readFileSync(new URL("../../authorize.scm", import.meta.url), "utf8");
+    expect(authorizationProgram()).toBe(raw);
+    const authorizeSrc = readFileSync(new URL("../authorize.ts", import.meta.url), "utf8");
+    expect(authorizeSrc).not.toMatch(/from\s+["']node:(fs|path|url)["']/);
+  });
+
   it("asks the dist choice", async () => {
     let request: DecideRequest | undefined;
     const complete: DecideComplete = async (body) => {

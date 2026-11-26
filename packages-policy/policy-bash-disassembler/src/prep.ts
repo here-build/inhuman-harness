@@ -30,6 +30,7 @@ import {
 
 import { resolveKnown, type Which } from "./identity.js";
 import type { Question, Reading } from "./types.js";
+import { isInertWord, isLiteralWord } from "./word.js";
 
 type UnparsedVia =
   | "parse-error"
@@ -73,22 +74,60 @@ type PrepResult = {
 };
 
 const TRANSPARENT_FLAG_ARGS: Readonly<Record<string, readonly string[]>> = {
-  xargs: ["-a", "-d", "-E", "-e", "-I", "-i", "-L", "-l", "-n", "-P", "-s"],
-  env: ["-C", "-S", "-u"],
+  xargs: [
+    "-a",
+    "--arg-file",
+    "-d",
+    "--delimiter",
+    "-E",
+    "-e",
+    "--eof",
+    "-I",
+    "-i",
+    "--replace",
+    "-L",
+    "-l",
+    "--max-lines",
+    "-n",
+    "--max-args",
+    "-P",
+    "--max-procs",
+    "-s",
+    "--max-chars",
+  ],
+  env: ["-C", "--chdir", "-S", "--split-string", "-u", "--unset"],
   timeout: ["-k", "--kill-after", "-s", "--signal"],
-  nice: ["-n"],
-  watch: ["-n", "-d", "-t", "-e"],
+  nice: ["-n", "--adjustment"],
+  watch: ["-n", "--interval", "-d", "--differences", "-t", "-e"],
   time: ["-p"],
-  stdbuf: ["-i", "-o", "-e"],
+  stdbuf: ["-i", "--input", "-o", "--output", "-e", "--error"],
   exec: ["-a"],
-  sudo: ["-C", "-D", "-g", "-l", "-p", "-r", "-U", "-u"],
+  sudo: [
+    "-C",
+    "--close-from",
+    "-D",
+    "--chdir",
+    "-g",
+    "--group",
+    "-h",
+    "--host",
+    "-l",
+    "-p",
+    "--prompt",
+    "-r",
+    "--role",
+    "-t",
+    "--type",
+    "-U",
+    "--other-user",
+    "-u",
+    "--user",
+  ],
   doas: ["-C", "-u"],
 };
 
 /** Duration is the first positional; COMMAND follows. */
 const HOF_SKIP_POSITIONALS: Readonly<Record<string, number>> = { timeout: 1 };
-
-const PARTLESS_FORBIDDEN = /[*?[\\$`]/;
 
 type PrepOpts = {
   readonly valueFlags?: ReadonlySet<string>;
@@ -272,18 +311,25 @@ function walkCommand(command: Command, ctx: Ctx, frame: Frame): void {
   }
 
   const raw = argv0Word.value;
-  const argv0 = peelName(raw, ctx.which);
   const suffix = command.suffix.map((word) => word.value);
   if (!command.suffix.every(isInertWord)) nonLiteral = true;
   const innerCtx: Ctx = { ...ctx, envDelta, nonLiteral };
 
-  switch (argv0) {
+  const peeledKind = classifyCommand(raw, ctx.which);
+  if (peeledKind === "path-blocked") {
+    for (const word of command.suffix) walkWord(word, ctx, frame);
+    ctx.unparsed.push({ via: "script-string", source: slice(ctx, command) });
+    emitCommand(innerCtx, raw, suffix, { ...frame, redirects }, false);
+    return;
+  }
+
+  switch (peeledKind) {
     case undefined:
       break;
     case "sudo":
     case "doas":
       emitCommand(innerCtx, raw, suffix, { ...frame, redirects }, true);
-      peelInner(command, argv0, suffix, { ...innerCtx, elevated: true }, frame, redirects, true);
+      peelInner(command, peeledKind, suffix, { ...innerCtx, elevated: true }, frame, redirects, true);
       return;
     case "source":
     case ".":
@@ -294,16 +340,6 @@ function walkCommand(command: Command, ctx: Ctx, frame: Frame): void {
       for (const word of command.suffix) walkWord(word, ctx, frame);
       ctx.unparsed.push({ via: "find-expression", source: slice(ctx, command) });
       return;
-    case "python":
-    case "python3":
-    case "node":
-      if (hasScriptFlag(suffix)) {
-        for (const word of command.suffix) walkWord(word, ctx, frame);
-        ctx.unparsed.push({ via: "script-string", source: slice(ctx, command) });
-        emitCommand(innerCtx, raw, suffix, { ...frame, redirects }, false);
-        return;
-      }
-      break;
     case "eval":
       peelEval(command, innerCtx, frame, redirects);
       return;
@@ -312,15 +348,16 @@ function walkCommand(command: Command, ctx: Ctx, frame: Frame): void {
     case "zsh":
     case "dash":
     case "ksh":
-      peelShellC(command, argv0, suffix, innerCtx, frame, redirects);
+      peelShellC(command, raw, peeledKind, suffix, innerCtx, frame, redirects);
       return;
     case "env":
-      if (envHasDashFlags(suffix)) {
+      if (envHasDashFlags(suffix, command.suffix)) {
         for (const word of command.suffix) walkWord(word, ctx, frame);
+        ctx.unparsed.push({ via: "script-string", source: slice(ctx, command) });
         emitCommand(innerCtx, raw, suffix, { ...frame, redirects }, false);
         return;
       }
-      peelInner(command, argv0, suffix, innerCtx, frame, redirects, false);
+      peelInner(command, peeledKind, suffix, innerCtx, frame, redirects, false);
       return;
     case "xargs":
     case "timeout":
@@ -332,8 +369,19 @@ function walkCommand(command: Command, ctx: Ctx, frame: Frame): void {
     case "command":
     case "exec":
     case "builtin":
-      peelInner(command, argv0, suffix, innerCtx, frame, redirects, false);
+      peelInner(command, peeledKind, suffix, innerCtx, frame, redirects, false);
       return;
+    default: {
+      for (const word of command.suffix) walkWord(word, ctx, frame);
+      if (
+        isInterpreterId(peeledKind) &&
+        interpreterIsOpaque(command, suffix, INTERPRETER_SPECS[peeledKind], { ...frame, redirects })
+      ) {
+        ctx.unparsed.push({ via: "script-string", source: slice(ctx, command) });
+      }
+      emitCommand(innerCtx, raw, suffix, { ...frame, redirects }, false);
+      return;
+    }
   }
   for (const word of command.suffix) walkWord(word, ctx, frame);
   emitCommand(innerCtx, raw, suffix, { ...frame, redirects }, false);
@@ -384,28 +432,53 @@ function peelInner(
 
 function peelShellC(
   command: Command,
-  argv0: string,
+  rawArgv0: string,
+  shellName: string,
   suffix: readonly string[],
   ctx: Ctx,
   frame: Frame,
   redirects: readonly Redirect[],
 ): void {
   for (const word of command.suffix) walkWord(word, ctx, frame);
-  const body = scriptFlagBody(suffix, "-c");
-  if (body === undefined) {
-    emitCommand(ctx, argv0, suffix, { ...frame, redirects }, false);
+  const scan = scanCommandArgs(suffix, command.suffix, SHELL_FLAG_SPEC);
+  const nextFrame = { ...frame, redirects };
+  if (scan.seenInlineFlag) {
+    const body = scan.firstPositional;
+    const bodyWord = scan.firstPositionalWord;
+    if (
+      body === undefined ||
+      bodyWord === undefined ||
+      !isInertWord(bodyWord) ||
+      scan.unknownFlag ||
+      scan.hasDynamicFlag
+    ) {
+      ctx.unparsed.push({ via: "script-string", source: slice(ctx, command) });
+      emitCommand(ctx, rawArgv0, suffix, nextFrame, false);
+      return;
+    }
+    const inner = parse(body);
+    if (inner.errors !== undefined && inner.errors.length > 0) {
+      ctx.unparsed.push({ via: "script-string", source: body });
+      return;
+    }
+    walkScript(inner, withWrap(ctx, shellName), {
+      background: frame.background,
+      stdinIsPipe: frame.stdinIsPipe,
+      redirects,
+    });
     return;
   }
-  const inner = parse(body);
-  if (inner.errors !== undefined && inner.errors.length > 0) {
-    ctx.unparsed.push({ via: "script-string", source: body });
-    return;
+  if (
+    scan.seenForceStdinFlag ||
+    scan.unknownFlag ||
+    scan.hasDynamicFlag ||
+    scan.firstPositional === undefined ||
+    scan.firstPositional.startsWith("-") ||
+    readsStdin(frame.stdinIsPipe, redirects)
+  ) {
+    ctx.unparsed.push({ via: "script-string", source: slice(ctx, command) });
   }
-  walkScript(inner, withWrap(ctx, argv0), {
-    background: frame.background,
-    stdinIsPipe: frame.stdinIsPipe,
-    redirects,
-  });
+  emitCommand(ctx, rawArgv0, suffix, nextFrame, false);
 }
 
 function peelEval(command: Command, ctx: Ctx, frame: Frame, redirects: readonly Redirect[]): void {
@@ -587,7 +660,15 @@ function scanPassthroughBoundary(
 
 function flagSpan(arg: string, i: number, args: readonly string[], flagArgs: readonly string[] | undefined): number {
   if (arg.includes("=")) return 1;
-  if (arg.length > 2 && !arg.startsWith("--") && takesValue(arg.slice(0, 2), flagArgs)) return 1;
+  if (arg.length > 2 && !arg.startsWith("--")) {
+    for (let k = 1; k < arg.length; k++) {
+      if (takesValue(`-${arg[k]}`, flagArgs)) {
+        if (k < arg.length - 1) return 1;
+        return i + 1 < args.length && !args[i + 1]!.startsWith("-") ? 2 : 1;
+      }
+    }
+    return 1;
+  }
   if (takesValue(arg, flagArgs) && i + 1 < args.length && !args[i + 1]!.startsWith("-")) {
     return 2;
   }
@@ -621,17 +702,398 @@ function takesValue(flag: string, flagArgs: readonly string[] | undefined): bool
   return flagArgs.some((name) => name.replace(/^-+/, "") === stripped);
 }
 
-function scriptFlagBody(suffix: readonly string[], flag: string): string | undefined {
-  for (let i = 0; i < suffix.length; i++) {
-    const arg = suffix[i]!;
-    if (arg === flag) return suffix[i + 1];
-    if (arg.startsWith(`${flag}=`) && arg.length > flag.length + 1) return arg.slice(flag.length + 1);
-  }
-  return undefined;
+type FlagSpec = {
+  readonly inlineShorts?: ReadonlySet<string>;
+  readonly inlineLongs?: ReadonlySet<string>;
+  readonly valueShorts?: ReadonlySet<string>;
+  readonly valueLongs?: ReadonlySet<string>;
+  readonly boolShorts?: ReadonlySet<string>;
+  readonly boolLongs?: ReadonlySet<string>;
+  readonly stdinShorts?: ReadonlySet<string>;
+  readonly allowPlusFlags?: boolean;
+  readonly singleDashLongs?: boolean;
+  readonly caseInsensitive?: boolean;
+  readonly inlineSubcommands?: ReadonlySet<string>;
+  readonly fileValueShorts?: ReadonlySet<string>;
+  readonly fileValueLongs?: ReadonlySet<string>;
+  readonly requireExplicitFile?: boolean;
+  readonly allowModuleRun?: boolean;
+  readonly safeMetaFlags?: ReadonlySet<string>;
+};
+
+type ArgScanResult = {
+  readonly seenInlineFlag: boolean;
+  readonly seenFileFlag: boolean;
+  readonly seenForceStdinFlag: boolean;
+  readonly unknownFlag: boolean;
+  readonly hasDynamicFlag: boolean;
+  readonly firstPositional: string | undefined;
+  readonly firstPositionalWord: Word | undefined;
+  readonly allFlagsSafeMetaOnly: boolean;
+};
+
+const SHELL_FLAG_SPEC: FlagSpec = {
+  inlineShorts: new Set(["-c"]),
+  stdinShorts: new Set(["-s"]),
+  valueShorts: new Set(["-o", "-O"]),
+  valueLongs: new Set(["--rcfile", "--init-file"]),
+  boolShorts: new Set([
+    "-a",
+    "-b",
+    "-e",
+    "-f",
+    "-h",
+    "-i",
+    "-k",
+    "-l",
+    "-m",
+    "-n",
+    "-p",
+    "-r",
+    "-t",
+    "-u",
+    "-v",
+    "-x",
+    "-B",
+    "-C",
+    "-E",
+    "-H",
+    "-P",
+    "-T",
+  ]),
+  boolLongs: new Set([
+    "--login",
+    "--noprofile",
+    "--norc",
+    "--posix",
+    "--restricted",
+    "--verbose",
+    "--version",
+    "--help",
+    "--noediting",
+    "--debugger",
+    "--dump-strings",
+    "--dump-po-strings",
+  ]),
+  allowPlusFlags: true,
+};
+
+type InterpreterId =
+  "python" | "node" | "bun" | "deno" | "perl" | "ruby" | "php" | "lua" | "osascript" | "awk" | "pwsh" | "tclsh";
+
+function isInterpreterId(value: string): value is InterpreterId {
+  return Object.hasOwn(INTERPRETER_SPECS, value);
 }
 
-function hasScriptFlag(suffix: readonly string[]): boolean {
-  return suffix.some((arg) => arg === "-c" || arg === "-e" || arg.startsWith("-c=") || arg.startsWith("-e="));
+const INTERPRETER_SPECS: Readonly<Record<InterpreterId, FlagSpec>> = {
+  python: {
+    inlineShorts: new Set(["-c"]),
+    valueShorts: new Set(["-m", "-W", "-X"]),
+    valueLongs: new Set(["--check-hash-based-pycs"]),
+    boolShorts: new Set([
+      "-B",
+      "-b",
+      "-d",
+      "-E",
+      "-i",
+      "-I",
+      "-O",
+      "-P",
+      "-q",
+      "-s",
+      "-S",
+      "-u",
+      "-v",
+      "-V",
+      "-h",
+      "-?",
+    ]),
+    boolLongs: new Set(["--version", "--help", "--help-env", "--help-xoptions", "--help-all"]),
+    allowModuleRun: true,
+    safeMetaFlags: new Set(["-V", "--version", "-h", "-?", "--help", "--help-env", "--help-xoptions", "--help-all"]),
+  },
+  node: {
+    inlineShorts: new Set(["-e", "-p", "-r"]),
+    inlineLongs: new Set([
+      "--eval",
+      "--print",
+      "--require",
+      "--import",
+      "--loader",
+      "--experimental-loader",
+      "--input-type",
+      "--test-reporter",
+    ]),
+    boolShorts: new Set(["-c", "-v", "-h", "-i"]),
+    boolLongs: new Set([
+      "--check",
+      "--version",
+      "--help",
+      "--interactive",
+      "--no-warnings",
+      "--enable-source-maps",
+      "--experimental-strip-types",
+      "--watch",
+      "--test",
+    ]),
+    safeMetaFlags: new Set(["-v", "--version", "-h", "--help"]),
+  },
+  bun: {
+    inlineShorts: new Set(["-e", "-p", "-r"]),
+    inlineLongs: new Set(["--eval", "--print", "--preload"]),
+    valueLongs: new Set(["--cwd"]),
+    boolShorts: new Set(["-v", "-h"]),
+    boolLongs: new Set(["--version", "--revision", "--help", "--smol"]),
+    inlineSubcommands: new Set(["eval", "e", "x"]),
+    safeMetaFlags: new Set(["-v", "--version", "--revision", "-h", "--help"]),
+  },
+  deno: {
+    inlineLongs: new Set(["--eval"]),
+    boolShorts: new Set(["-V", "-h"]),
+    boolLongs: new Set(["--version", "--help", "--quiet", "--no-check"]),
+    inlineSubcommands: new Set(["eval"]),
+    safeMetaFlags: new Set(["-V", "--version", "-h", "--help"]),
+  },
+  perl: {
+    inlineShorts: new Set(["-e", "-E", "-M", "-m"]),
+    valueShorts: new Set(["-I"]),
+    boolShorts: new Set(["-c", "-w", "-W", "-s", "-T", "-l", "-n", "-p", "-v", "-V", "-h"]),
+    boolLongs: new Set(["--version", "--help"]),
+    safeMetaFlags: new Set(["-v", "-V", "-h", "--version", "--help"]),
+  },
+  ruby: {
+    inlineShorts: new Set(["-e", "-r"]),
+    valueShorts: new Set(["-I", "-E"]),
+    boolShorts: new Set(["-c", "-w", "-W", "-n", "-p", "-l", "-s", "-v", "-h"]),
+    boolLongs: new Set(["--version", "--help"]),
+    safeMetaFlags: new Set(["-v", "-h", "--version", "--help"]),
+  },
+  php: {
+    inlineShorts: new Set(["-r", "-R", "-B", "-E", "-F"]),
+    valueShorts: new Set(["-f", "-d", "-c"]),
+    valueLongs: new Set(["--file"]),
+    fileValueShorts: new Set(["-f"]),
+    fileValueLongs: new Set(["--file"]),
+    boolShorts: new Set(["-l", "-a", "-n", "-v", "-h"]),
+    boolLongs: new Set(["--version", "--help", "--syntax-check"]),
+    safeMetaFlags: new Set(["-v", "-h", "--version", "--help"]),
+  },
+  lua: {
+    inlineShorts: new Set(["-e", "-l"]),
+    boolShorts: new Set(["-i", "-v", "-W"]),
+    safeMetaFlags: new Set(["-v"]),
+  },
+  osascript: {
+    inlineShorts: new Set(["-e"]),
+    valueShorts: new Set(["-l", "-s"]),
+  },
+  awk: {
+    inlineShorts: new Set(["-e"]),
+    inlineLongs: new Set(["--source"]),
+    valueShorts: new Set(["-f", "-F", "-v"]),
+    valueLongs: new Set(["--file", "--field-separator", "--assign"]),
+    fileValueShorts: new Set(["-f"]),
+    fileValueLongs: new Set(["--file"]),
+    requireExplicitFile: true,
+    boolShorts: new Set(["-V", "-h"]),
+    boolLongs: new Set(["--version", "--help", "--posix", "--traditional"]),
+    safeMetaFlags: new Set(["-V", "--version", "-h", "--help"]),
+  },
+  pwsh: {
+    singleDashLongs: true,
+    caseInsensitive: true,
+    inlineLongs: new Set(["c", "command", "e", "encodedcommand", "enc", "ec"]),
+    valueLongs: new Set([
+      "f",
+      "file",
+      "ep",
+      "executionpolicy",
+      "if",
+      "inputformat",
+      "of",
+      "outputformat",
+      "wd",
+      "workingdirectory",
+      "settingsfile",
+    ]),
+    fileValueLongs: new Set(["f", "file"]),
+    boolLongs: new Set([
+      "nop",
+      "noprofile",
+      "noni",
+      "noninteractive",
+      "nol",
+      "nologo",
+      "sta",
+      "mta",
+      "v",
+      "version",
+      "h",
+      "help",
+      "?",
+    ]),
+    safeMetaFlags: new Set(["v", "version", "h", "help", "?"]),
+  },
+  tclsh: {
+    valueLongs: new Set(["--encoding"]),
+    safeMetaFlags: new Set(),
+  },
+};
+
+function normalizeToken(flag: string, caseInsensitive: boolean): string {
+  return caseInsensitive ? flag.toLowerCase() : flag;
+}
+
+function scanCommandArgs(suffix: readonly string[], rawWords: readonly Word[], spec: FlagSpec): ArgScanResult {
+  const ci = spec.caseInsensitive === true;
+  let seenInlineFlag = false;
+  let seenFileFlag = false;
+  let seenForceStdinFlag = false;
+  let unknownFlag = false;
+  let hasDynamicFlag = false;
+  let firstPositional: string | undefined;
+  let firstPositionalWord: Word | undefined;
+  let seenAnyFlag = false;
+  let allFlagsSafeMetaOnly = true;
+
+  const isInlineLong = (norm: string): boolean => spec.inlineLongs?.has(norm) === true;
+  const isValueLong = (norm: string): boolean => spec.valueLongs?.has(norm) === true;
+  const isBoolLong = (norm: string): boolean => spec.boolLongs?.has(norm) === true;
+  const isMeta = (norm: string): boolean => spec.safeMetaFlags?.has(norm) === true;
+
+  for (let i = 0; i < suffix.length; i++) {
+    const arg = suffix[i]!;
+    const word = rawWords[i];
+    if (word !== undefined && !isInertWord(word)) {
+      hasDynamicFlag = true;
+    }
+    if (arg === "--") {
+      firstPositional = suffix[i + 1];
+      firstPositionalWord = rawWords[i + 1];
+      break;
+    }
+    if (
+      arg === "-" ||
+      (!arg.startsWith("-") && !(spec.allowPlusFlags === true && arg.startsWith("+") && arg.length > 1))
+    ) {
+      firstPositional = arg;
+      firstPositionalWord = word;
+      break;
+    }
+    seenAnyFlag = true;
+    if (spec.allowPlusFlags === true && arg.startsWith("+")) {
+      if (arg === "+o" || arg === "+O") {
+        if (i + 1 < suffix.length) i++;
+      } else if (!/^\+[a-z]+$/i.test(arg)) {
+        unknownFlag = true;
+      }
+      allFlagsSafeMetaOnly = false;
+      continue;
+    }
+    if (spec.singleDashLongs === true || arg.startsWith("--")) {
+      const stripped = arg.replace(/^--?/, "");
+      const eq = stripped.indexOf("=");
+      const name = normalizeToken(eq === -1 ? stripped : stripped.slice(0, eq), ci);
+      const prefixed = `--${name}`;
+      if (!isMeta(name) && !isMeta(prefixed)) allFlagsSafeMetaOnly = false;
+      const hitName = spec.singleDashLongs === true ? name : prefixed;
+      if (isInlineLong(hitName)) {
+        seenInlineFlag = true;
+        if (eq === -1 && i + 1 < suffix.length) i++;
+      } else if (isValueLong(hitName)) {
+        if (spec.fileValueLongs?.has(hitName) === true) seenFileFlag = true;
+        if (eq === -1 && i + 1 < suffix.length) i++;
+      } else if (!isBoolLong(hitName)) {
+        unknownFlag = true;
+      }
+      continue;
+    }
+
+    const eq = arg.indexOf("=");
+    if (eq >= 2) {
+      const shortName = arg.slice(0, eq);
+      if (!isMeta(shortName)) allFlagsSafeMetaOnly = false;
+      if (spec.inlineShorts?.has(shortName) === true) {
+        seenInlineFlag = true;
+      } else if (spec.valueShorts?.has(shortName) === true) {
+        if (spec.fileValueShorts?.has(shortName) === true) seenFileFlag = true;
+      } else if (spec.boolShorts?.has(shortName) !== true) {
+        unknownFlag = true;
+      }
+      continue;
+    }
+
+    for (let k = 1; k < arg.length; k++) {
+      const chFlag = `-${arg[k]!}`;
+      if (!isMeta(chFlag)) allFlagsSafeMetaOnly = false;
+      if (spec.stdinShorts?.has(chFlag) === true) {
+        seenForceStdinFlag = true;
+      }
+      if (spec.inlineShorts?.has(chFlag) === true) {
+        seenInlineFlag = true;
+        if (k < arg.length - 1) {
+          if (spec !== SHELL_FLAG_SPEC) break;
+        } else if (spec !== SHELL_FLAG_SPEC && i + 1 < suffix.length) {
+          i++;
+        }
+      } else if (spec.valueShorts?.has(chFlag) === true) {
+        if (spec.fileValueShorts?.has(chFlag) === true) seenFileFlag = true;
+        if (k < arg.length - 1) {
+          break;
+        }
+        if (i + 1 < suffix.length) i++;
+        break;
+      } else if (spec.boolShorts?.has(chFlag) !== true && spec.stdinShorts?.has(chFlag) !== true) {
+        unknownFlag = true;
+      }
+    }
+  }
+
+  return {
+    seenInlineFlag,
+    seenFileFlag,
+    seenForceStdinFlag,
+    unknownFlag,
+    hasDynamicFlag,
+    firstPositional,
+    firstPositionalWord,
+    allFlagsSafeMetaOnly:
+      seenAnyFlag && allFlagsSafeMetaOnly && firstPositional === undefined && !unknownFlag && !hasDynamicFlag,
+  };
+}
+
+function readsStdin(stdinIsPipe: boolean, redirects: readonly Redirect[]): boolean {
+  if (stdinIsPipe) return true;
+  return redirects.some(
+    (r) => r.operator === "<" || r.operator === "<<" || r.operator === "<<-" || r.operator === "<<<",
+  );
+}
+
+function interpreterIsOpaque(command: Command, suffix: readonly string[], spec: FlagSpec, frame: Frame): boolean {
+  const scan = scanCommandArgs(suffix, command.suffix, spec);
+  if (scan.seenInlineFlag || scan.unknownFlag || scan.hasDynamicFlag) return true;
+  if (scan.firstPositional !== undefined && spec.inlineSubcommands?.has(scan.firstPositional) === true) {
+    return true;
+  }
+  if (scan.firstPositionalWord !== undefined && !isInertWord(scan.firstPositionalWord)) {
+    return true;
+  }
+  if (scan.allFlagsSafeMetaOnly && !readsStdin(frame.stdinIsPipe, frame.redirects)) {
+    return false;
+  }
+  if (spec.requireExplicitFile === true) {
+    return !scan.seenFileFlag;
+  }
+  if (scan.seenFileFlag) {
+    return false;
+  }
+  if (scan.firstPositional === undefined || scan.firstPositional === "-") {
+    if (spec.allowModuleRun === true && suffix.some((a) => a === "-m" || a.startsWith("-m"))) {
+      return false;
+    }
+    return true;
+  }
+  return false;
 }
 
 function isVarAssignment(arg: string): boolean {
@@ -649,46 +1111,7 @@ function takeEnvText(text: string, envDelta: Record<string, string>): void {
   envDelta[text.slice(0, eq)] = text.slice(eq + 1);
 }
 
-function isLiteralWord(word: Word): boolean {
-  if (word.parts === undefined) {
-    return !PARTLESS_FORBIDDEN.test(word.text) && !word.text.startsWith("~");
-  }
-  return word.parts.every(partIsLiteral);
-}
-
-/**
- * Stricter than `isLiteralWord`: a word bash would pass through unchanged. Quoted
- * text is literal (`'a*'`, `"a b"`); an unquoted `*` `?` `[` glob, a `~` home, a
- * variable, a substitution, a brace/extglob form is not.
- */
-function isInertWord(word: Word): boolean {
-  const unescaped = (text: string): string => text.replaceAll(/\\./g, "");
-  if (word.parts === undefined || word.parts.length === 0) {
-    const text = unescaped(word.text);
-    return !/[*?[$`]/.test(text) && !text.startsWith("~");
-  }
-  return word.parts.every((part, i) => {
-    if (part.type === "Literal") {
-      const text = unescaped(part.value);
-      return !/[*?[$`]/.test(text) && !(i === 0 && text.startsWith("~"));
-    }
-    return partIsLiteral(part);
-  });
-}
-
-function partIsLiteral(part: WordPart): boolean {
-  switch (part.type) {
-    case "Literal":
-    case "SingleQuoted":
-      return true;
-    case "AnsiCQuoted":
-      return !part.value.includes("\0");
-    case "DoubleQuoted":
-      return part.parts.every((child) => child.type === "Literal");
-    default:
-      return false;
-  }
-}
+const SHELL_NAMES = new Set(["bash", "sh", "zsh", "dash", "ksh"]);
 
 const PEEL_NAMES = new Set([
   "sudo",
@@ -696,15 +1119,8 @@ const PEEL_NAMES = new Set([
   "source",
   ".",
   "find",
-  "python",
-  "python3",
-  "node",
   "eval",
-  "bash",
-  "sh",
-  "zsh",
-  "dash",
-  "ksh",
+  ...SHELL_NAMES,
   "env",
   "xargs",
   "timeout",
@@ -718,17 +1134,61 @@ const PEEL_NAMES = new Set([
   "builtin",
 ]);
 
-/** Named peeler is itself. Path-form peels only when `which` agrees. */
-function peelName(raw: string, which: Which | undefined): string | undefined {
-  return resolveKnown(raw, PEEL_NAMES, which);
+function normalizeInterpreterBase(base: string): InterpreterId | undefined {
+  const lower = base.toLowerCase();
+  if (/^python(?:\d+(?:\.\d+)*)?$/.test(lower) || /^pypy(?:\d+(?:\.\d+)*)?$/.test(lower)) return "python";
+  if (lower === "node" || lower === "nodejs") return "node";
+  if (lower === "bun") return "bun";
+  if (lower === "deno") return "deno";
+  if (/^perl(?:\d+(?:\.\d+)*)?$/.test(lower)) return "perl";
+  if (/^ruby(?:\d+(?:\.\d+)*)?$/.test(lower)) return "ruby";
+  if (/^php(?:\d+(?:\.\d+)*)?$/.test(lower)) return "php";
+  if (/^lua(?:\d+(?:\.\d+)*)?$/.test(lower) || lower === "luajit") return "lua";
+  if (lower === "osascript") return "osascript";
+  if (lower === "awk" || lower === "gawk" || lower === "mawk" || lower === "nawk") return "awk";
+  if (lower === "pwsh" || lower === "powershell") return "pwsh";
+  if (lower === "tclsh") return "tclsh";
+  return undefined;
 }
 
-/** `env -C` / `-S` / `-u` change context this matcher does not apply. Do not peel. */
-function envHasDashFlags(suffix: readonly string[]): boolean {
-  for (const arg of suffix) {
+function baseNameOf(raw: string): string {
+  const slash = raw.lastIndexOf("/");
+  return slash === -1 ? raw : raw.slice(slash + 1) || raw;
+}
+
+type CommandKind = string | InterpreterId | "path-blocked" | undefined;
+
+/** Named peeler/interpreter is itself. Path-form peels when `which` agrees; otherwise fail-closed for shells/interpreters. */
+function classifyCommand(raw: string, which: Which | undefined): CommandKind {
+  const base = baseNameOf(raw);
+  const interpreter = normalizeInterpreterBase(base);
+  if (raw.includes("/")) {
+    if (PEEL_NAMES.has(base)) {
+      return resolveKnown(raw, PEEL_NAMES, which) ?? "path-blocked";
+    }
+    if (interpreter !== undefined) {
+      const ok = resolveKnown(raw, new Set([base]), which);
+      return ok !== undefined ? interpreter : "path-blocked";
+    }
+    return undefined;
+  }
+  if (PEEL_NAMES.has(base)) return base;
+  return interpreter;
+}
+
+/** `env -C` / `-S` / `-u` change context this matcher does not apply. Only inspect flags BEFORE wrapped argv0. */
+function envHasDashFlags(suffix: readonly string[], rawWords: readonly Word[]): boolean {
+  for (let i = 0; i < suffix.length; i++) {
+    const arg = suffix[i]!;
+    const word = rawWords[i];
+    if (word !== undefined && !isInertWord(word)) {
+      if (isVarAssignment(arg)) continue;
+      return true;
+    }
     if (arg === "--") return false;
     if (isVarAssignment(arg)) continue;
     if (arg.startsWith("-")) return true;
+    return false;
   }
   return false;
 }

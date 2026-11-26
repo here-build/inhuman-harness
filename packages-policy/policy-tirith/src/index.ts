@@ -1,5 +1,6 @@
 export {
   checkTirith,
+  disposeTirithHome,
   parseTirithEvidence,
   tirithClass,
   tirithCoverage,

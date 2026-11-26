@@ -7,14 +7,14 @@
  * `||`, pipes, subshells, brace groups, `cd` that is not first, and
  * `cd` with flags/extra operands stay on the command string.
  */
-import { parse, type Command, type Node, type Word, type WordPart } from "unbash";
+import { parse, type Command, type Node } from "unbash";
+
+import { isLiteralWord } from "./word.js";
 
 type PeeledCd = {
   readonly cwd: string;
   readonly command: string;
 };
-
-const PARTLESS_FORBIDDEN = /[*?[\\$`]/;
 
 export function peelLeadingCd(source: string): PeeledCd | null {
   const script = parse(source);
@@ -88,25 +88,4 @@ function cwdOnlyPath(command: Command): string | null {
   const value = dest.value;
   if (value === "" || value === "-" || value === "--" || value.startsWith("-")) return null;
   return value;
-}
-
-function isLiteralWord(word: Word): boolean {
-  if (word.parts === undefined) {
-    return !PARTLESS_FORBIDDEN.test(word.text) && !word.text.startsWith("~");
-  }
-  return word.parts.every(partIsLiteral);
-}
-
-function partIsLiteral(part: WordPart): boolean {
-  switch (part.type) {
-    case "Literal":
-    case "SingleQuoted":
-      return true;
-    case "AnsiCQuoted":
-      return !part.value.includes("\0");
-    case "DoubleQuoted":
-      return part.parts.every((child) => child.type === "Literal");
-    default:
-      return false;
-  }
 }
