@@ -1,9 +1,13 @@
 # Exemplar packs
 
-`inhuman-plugin-file-runtime` (`@inhuman.tools/plugin-file-runtime`) is an
+`inhuman-plugin-document-sandbox` (`@inhuman.tools/plugin-document-sandbox`) is an
 embedding SDK prototype for transcript file environments and Microsandbox
 execution. It has a runnable host example; it is not a CLI-installable behavior
-pack. See its [integration guide](inhuman-plugin-file-runtime/README.md).
+pack. See its [integration guide](inhuman-plugin-document-sandbox/README.md).
+
+Publishable runtime bundles installed with CLI contours live alongside it:
+- `inhuman-plugin-machine-runtime` (`@inhuman.tools/plugin-machine-runtime`) — client-only local FS/shell tools, coding bots, file finder pool, and local workspace hooks.
+- `inhuman-plugin-system-bots` (`@inhuman.tools/plugin-system-bots`) — runtime-independent system bots (`web-research`).
 
 ## Integrations
 
@@ -19,7 +23,7 @@ Host builtins that still construct `InhumanPlugin` live on the daemon (`packages
 
 | Dir | Package | Behavior |
 |-----|---------|----------|
-| `inhuman-plugin-tasks` | `@inhuman.tools/plugin-tasks` | Session pages (`create` / `start` / `drop` / `after`, host-sealed exam) and a separate project owner for acceptance |
-| `inhuman-plugin-offload-tingle` | `@inhuman.tools/plugin-offload-tingle` | Writer commits cited project memory; scout searches. Global promotion is a second receiver. SQLite MCP is optional |
-| `inhuman-plugin-goal` | `@inhuman.tools/plugin-goal` | Session goal. `/goal <objective>` sets it through `plugin/method`. The foreground `hook/round` continues or blocks |
+| `inhuman-plugin-tasks` | `@inhuman.tools/plugin-tasks` | Session pages (`create` / `start` / `drop` / `after`, host-sealed exam) |
+| `inhuman-plugin-offload-tingle` | `@inhuman.tools/plugin-offload-tingle` | Programmatic `InhumanPlugin` (`offload` / `tingle`), private SQLite FTS5 MCP or pluggable backend |
+| `inhuman-plugin-goal` (`goal`) | `@inhuman.tools/plugin-goal` | Session goal. `/goal <objective>` sets it through `plugin/method`. The foreground `hook/round` continues or blocks |
 | `inhuman-plugin-fusion` | `@inhuman.tools/plugin-fusion` | Session planner. One round-end note fuses the plan with a granted memory read |

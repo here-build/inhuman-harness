@@ -7,7 +7,7 @@
       "op": "plugin/method",
       "name": "Set goal",
       "params": {
-        "plugin": "inhuman-plugin-goal",
+        "plugin": "goal",
         "method": "set",
         "args": "{\"loops\": 32}",
         "field": "text",
@@ -18,7 +18,18 @@
   "choices": [
     {
       "kind": "choice",
-      "name": "status"
+      "name": "status",
+      "description": "Show the current session goal",
+      "action": [
+        {
+          "kind": "action",
+          "op": "plugin/method",
+          "params": {
+            "plugin": "goal",
+            "method": "get"
+          }
+        }
+      ]
     },
     {
       "kind": "choice",
@@ -29,7 +40,7 @@
           "kind": "action",
           "op": "plugin/method",
           "params": {
-            "plugin": "inhuman-plugin-goal",
+            "plugin": "goal",
             "method": "clear"
           }
         }

@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { normalizeDefinitions, resolveReferences } from "@inhuman.tools/plugin-sdk";
 import { describe, expect, it } from "vitest";
 
-import { connectMemoryMcp, parseToolJson } from "../test-helpers.js";
+import { connectMemoryMcp, parseToolJson } from "./test-helpers.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../../..", import.meta.url));
 const STORE_PATH = fileURLToPath(new URL("../../dist/store.js", import.meta.url));

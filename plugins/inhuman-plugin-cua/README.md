@@ -46,7 +46,7 @@ Use a vision-capable model. Ask it to discover an intended app and window, call 
 
 MCP image content is already supported by harness: it is passed to the model as an image, not base64 text. Do not set `screenshot_out_file` for normal inspection; saving a local file alone does not make it visible. A returned action result or passing build is not visual verification.
 
-`skills/cua/SKILL.md` documents the observe/act/verify workflow and is advertised in the manifest. If your agent setup does not consume plugin skill declarations, explicitly read it before computer-use work, or install it into your project's `.agents/skills/cua/SKILL.md` using the normal skill-management flow. The plugin does not replace the foreground agent's behavior.
+`skills/cua/SKILL.md` documents the observe/act/verify workflow and is advertised in the manifest (`"skills": ["./skills/cua"]`). When the `cua` plugin is enabled, the harness automatically discovers and exposes it as `/cua` (or `/cua:cua` on name collision).
 
 ## Troubleshooting and limits
 

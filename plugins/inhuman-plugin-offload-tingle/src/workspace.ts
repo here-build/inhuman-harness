@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 export function canonicalWorkspacePath(raw: string): string {
   const trimmed = raw.trim();
@@ -13,7 +13,16 @@ export function canonicalWorkspacePath(raw: string): string {
 }
 
 export function workspaceId(workspacePath: string): string {
-  return createHash("sha256").update(canonicalWorkspacePath(workspacePath)).digest("hex");
+  const trimmed = workspacePath.trim();
+  const base = trimmed === "" ? process.cwd() : trimmed;
+  let canonical: string;
+  try {
+    canonical = canonicalWorkspacePath(base);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
+    canonical = resolve(base);
+  }
+  return createHash("sha256").update(canonical).digest("hex");
 }
 
 export function memoryDbPath(workspacePath: string): string {

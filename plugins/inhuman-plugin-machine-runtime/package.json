@@ -1,0 +1,59 @@
+{
+  "name": "@inhuman.tools/plugin-machine-runtime",
+  "version": "0.4.0",
+  "description": "Local-machine runtime plugin: FS/shell tools, FileFinderPool, coding bots, statusline/instructions/env hooks, and machine-runtime Scheme capability.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "!**/__tests__"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "test": "tsc -p tsconfig.json --noEmit && vitest run",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@ff-labs/fff-node": "0.11.0",
+    "@inhuman.tools/error-with-invariant": "workspace:^",
+    "@inhuman.tools/harness-commons": "workspace:^",
+    "@inhuman.tools/harness-model": "workspace:^",
+    "@inhuman.tools/harness-scheme": "workspace:^",
+    "@inhuman.tools/plugin-sdk": "workspace:^",
+    "@inhuman.tools/project-instructions": "workspace:^",
+    "@inhuman.tools/statusline": "workspace:^",
+    "@inhuman.tools/turn": "workspace:^",
+    "dedent": "1.7.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@-internal-/eslint-configs": "workspace:*",
+    "@types/node": "^24.19.2",
+    "eslint": "10.13.0",
+    "typescript": "6.0.3",
+    "vitest": "5.0.5"
+  },
+  "license": "MIT",
+  "browserslist": [
+    "node >= 22"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/here-build/inhuman-harness.git",
+    "directory": "plugins/inhuman-plugin-machine-runtime"
+  },
+  "author": "Merkle Bonsai",
+  "publishConfig": {
+    "access": "public"
+  }
+}

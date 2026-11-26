@@ -18,7 +18,18 @@
   "choices": [
     {
       "kind": "choice",
-      "name": "status"
+      "name": "status",
+      "description": "Show the current session plan",
+      "action": [
+        {
+          "kind": "action",
+          "op": "plugin/method",
+          "params": {
+            "plugin": "fusion",
+            "method": "get"
+          }
+        }
+      ]
     },
     {
       "kind": "choice",

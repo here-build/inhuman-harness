@@ -1,12 +1,10 @@
 # `@inhuman.tools/plugin-offload-tingle`
 
-Cited project memory. The reducer in `behavior/project.scm` is the owner. A bot does not need the SQLite child to commit or search.
+Cited project memory powered by the programmatic `InhumanPlugin` in [`src/plugin.ts`](./src/plugin.ts) (`dist/plugin.js`, declared in `plugin.json` `extensions["tools.inhuman"].plugins`), alongside [`behavior/project.scm`](./behavior/project.scm) for cross-plugin Scheme state consumers such as `fusion`.
 
-| Bot | Tool | Grant |
-|-----|------|--------|
-| `behavior/writer.prompt` | `offload` | project `get-memory`, `put-memory`, `search`; global `get-memory`, `put-memory` |
-| `behavior/scout.prompt` | `tingle` | project `get-memory`, `search` |
+## Architecture
 
-`put-memory` refuses an empty citation. The same call id with the same input commits once. A different input on that id is an error. A stale core revision is a conflict. `search` returns nothing once the body is longer than 800 characters, and nothing when the query is absent. `offload` does not notify and does not wake a bot.
-
-`plugin.json` `mcp` names an optional private workspace server (`memory`, `node ./dist/memory-mcp.js`). That child is the adapter in `src/`. The manifest does not load `src/plugin.ts`. A host that imports that module still claims `foreground-memory-provider`.
+- **Programmatic plugin (`src/plugin.ts`):** registers `writer` and `scout` bots, `offload` and `tingle` `bot-call` tools, and claims `exclusiveSlots: ["foreground-memory-provider"]`.
+- **SQLite FTS5 MCP (`src/store.ts`, `src/memory-mcp.js`):** private workspace-scoped child server using FTS5 lexical search, idempotent commits, and optimistic core revision checks.
+- **Portable backend (`createOffloadTinglePlugin({ storeFactory })`, `InMemoryMemoryStore` in `src/store-backend.ts`):** allows server/Workers hosts without stdio child processes to inject a `MemoryStoreBackend`.
+- **Scheme state (`behavior/project.scm`):** retains every cited fact and searches across all retained entries with no 800-character truncation limit.

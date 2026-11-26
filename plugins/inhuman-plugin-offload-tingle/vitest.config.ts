@@ -1,12 +1,13 @@
+import { fileURLToPath } from "node:url";
+
 import { defineConfig } from "vitest/config";
 
-// hosted-extraction.test.ts boots the daemon from the core's source, which still says `@/`.
-import { vitestAliases } from "../../packages/harness/scripts/src-alias.mjs";
-
+const harnessSrcRoot = fileURLToPath(new URL("../../packages/harness/src", import.meta.url));
+const alias = [{ find: /^#\/(.*)\.js$/, replacement: `${harnessSrcRoot}/$1` }];
 const dedupe = ["mobx"];
 
 export default defineConfig({
-  resolve: { alias: vitestAliases(), dedupe },
+  resolve: { alias, dedupe },
   test: {
     environment: "node",
     include: ["src/**/__tests__/**/*.test.ts"],

@@ -8,8 +8,7 @@
       "abi": "./behavior/tools.scm",
       "bots": ["./behavior/foreground.prompt"],
       "states": {
-        "session": "./behavior/session.scm",
-        "project": "./behavior/project.scm"
+        "session": "./behavior/session.scm"
       }
     }
   }

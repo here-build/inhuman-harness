@@ -1,12 +1,14 @@
-;; Project memory. The reducer is the owner. A private MCP child is optional
-;; and is not required to commit. Citations are required. Core revision is the projection.
+;; Project memory state reducer and search adapter for cross-plugin Scheme consumers (e.g. fusion).
+;; Retains all cited facts; search scans every retained fact with no 800-char blanking cap.
 (define/reducer
-  :initial (lambda () (dict :body "" :revision 0 :citation ""))
+  :initial (lambda () (dict :body "" :facts '() :revision 0 :citation ""))
   :reduce (lambda (state action)
             (if (equal? (:type action) "put")
-                (dict :body (:text action)
-                      :revision (+ (:revision state) 1)
-                      :citation (:citation action))
+                (let ((entry (dict :text (:text action) :citation (:citation action))))
+                  (dict :body (:text action)
+                        :facts (append (:facts state) (list entry))
+                        :revision (+ (:revision state) 1)
+                        :citation (:citation action)))
                 state)))
 
 (define/method 'get-memory
@@ -15,15 +17,22 @@
   :output (s/string)
   :handler (lambda (input state) (:body state)))
 
+(define (matched-facts facts query)
+  (let ((items (if (list? facts) facts '())))
+    (filter (lambda (entry) (string-contains? (:text entry) query)) items)))
+
 (define/method 'search
   :kind 'query
   :input (s/object (s/field "query" (s/string)))
   :output (s/string)
   :handler (lambda (input state)
-             (if (or (> (string-length (:body state)) 800)
-                     (not (string-contains? (:body state) (:query input))))
-                 ""
-                 (:body state))))
+             (let ((query (:query input)))
+               (if (equal? query "")
+                   ""
+                   (let ((hits (matched-facts (:facts state) query)))
+                     (if (empty? hits)
+                         ""
+                         (string-join (map (lambda (entry) (:text entry)) hits) "\n")))))))
 
 (define/method 'put-memory
   :kind 'command

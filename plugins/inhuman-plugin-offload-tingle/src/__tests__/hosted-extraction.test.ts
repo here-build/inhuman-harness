@@ -27,6 +27,7 @@ import {
   modelOf,
   scriptedConnectionId,
 } from "../../../../packages/harness/src/server/testkit/scripted-model.js";
+import { createOffloadTinglePlugin, InMemoryMemoryStore } from "../plugin.js";
 
 const PLUGIN_ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const TIMEOUT = 45_000;
@@ -90,10 +91,31 @@ function installPluginOnKernel(kernelRoot: string, kernel: KernelDaemon, pluginR
 }
 
 describe("hosted extraction", { timeout: 90_000 }, () => {
-  // This package's vitest never reaches a live offload catalog entry
-  // (KernelDaemon autorun around packEntries / private MCP). The completion
-  // below is the scripted driver; unskip does not need a compat server.
-  it.skip("production_offload_worker_completion", async () => {
+  it("supports portable createOffloadTinglePlugin with InMemoryMemoryStore", async () => {
+    const plugin = createOffloadTinglePlugin({
+      storeFactory: (workspaceRoot) => new InMemoryMemoryStore(workspaceRoot),
+    });
+    const offload = plugin.tools.find((tool) => tool.name === "offload")!;
+    const tingle = plugin.tools.find((tool) => tool.name === "tingle")!;
+    const retained = await offload.execute(
+      { guidance: "keep portable FTS fallback note" },
+      { root: "/virtual/ws", invocation: { uuid: "inv-portable-1" }, turn: { uuid: "turn-1" } },
+    );
+    expect(retained).toMatchObject({ kind: "retained", commit: { requestId: "inv-portable-1", kind: "retained" } });
+
+    const hit = await tingle.execute({ prompt: "portable fallback" }, { root: "/virtual/ws" });
+    expect(hit).toMatchObject({
+      kind: "hit",
+      pack: {
+        items: [expect.objectContaining({ snippet: expect.stringContaining("portable") })],
+      },
+    });
+
+    const miss = await tingle.execute({ prompt: "nonexistent token" }, { root: "/virtual/ws" });
+    expect(miss).toEqual({ kind: "miss", reason: "no retained facts matched" });
+  });
+
+  it("production_offload_worker_completion", async () => {
     const system = realpathSync(mkdtempSync(join(tmpdir(), "hosted-k-")));
     const workspace = realpathSync(mkdtempSync(join(tmpdir(), "hosted-p-")));
     const connectionId = scriptedConnectionId("work");
@@ -110,11 +132,12 @@ describe("hosted extraction", { timeout: 90_000 }, () => {
     attachScriptedModel(kernel, session, "work");
 
     try {
-      await session.handleRequest("kv/set", { key: "connection", value: connectionId });
-      await session.handleRequest("kv/set", { key: "model", value: "m1" });
+      await session.patchSettings({ connectionId, model: "m1" });
       await when(() => kernel.doc.root.connections[connectionId]?.readyState === "ready", { timeout: TIMEOUT });
 
-      await expect(session.handleRequest("turn", { prompt: "retain this unit" })).resolves.toEqual({ ok: true });
+      await expect(session.startTurn({ prompt: "retain this unit" })).resolves.toMatchObject({
+        turnId: expect.any(String),
+      });
       await when(() => orchestratorCompletions(session.root).some((completion) => completion.outcome == null), {
         timeout: TIMEOUT,
       });
@@ -135,7 +158,7 @@ describe("hosted extraction", { timeout: 90_000 }, () => {
 
       const running = session.root.head;
       if (running instanceof SessionTurn && !running.reducerExited) {
-        await session.handleRequest("turn/cancel", { turnId: running.uuid });
+        await session.cancelTurn(running.uuid);
         await when(() => running.reducerExited, { timeout: TIMEOUT });
       }
 

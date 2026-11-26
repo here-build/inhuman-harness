@@ -5,7 +5,7 @@ behavior:
   program: ./foreground.scm
   bindings:
     goal:
-      plugin: inhuman-plugin-goal
+      plugin: goal
       scope: session
       methods: [get, set, tick, block]
 ---

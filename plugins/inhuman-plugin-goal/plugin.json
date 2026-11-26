@@ -1,6 +1,6 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
-  "name": "inhuman-plugin-goal",
+  "name": "goal",
   "version": "0.0.1",
   "description": "Single-session goal. The foreground hook continues it. /goal is a command file.",
   "extensions": {

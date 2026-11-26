@@ -25,6 +25,7 @@ import {
   type MemoryCommitRow,
   type RetentionCandidate,
 } from "./schemas/memory.js";
+import type { MemoryStoreBackend } from "./store-backend.js";
 import { assertWorkspaceDirectory, memoryDbPath, workspaceId } from "./workspace.js";
 
 const sourceSlicesSchema = z.array(sourceSliceSchema);
@@ -40,7 +41,7 @@ function parseJsonColumn<T>(text: string, schema: z.ZodType<T>): T | null {
   }
 }
 
-export class MemoryStore {
+export class MemoryStore implements MemoryStoreBackend {
   readonly #db: Database.Database;
   readonly workspaceId: string;
   readonly #readDb: Database.Database;

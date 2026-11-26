@@ -8,10 +8,9 @@
     ],
     "baseUrl": ".",
     "paths": {
-      "@/*": [
+      "#harness/*.js": [
         "../../packages/harness/src/*.ts",
-        "../../packages/harness/src/*.tsx",
-        "../../packages/harness/src/*/index.ts"
+        "../../packages/harness/src/*.tsx"
       ]
     }
   },

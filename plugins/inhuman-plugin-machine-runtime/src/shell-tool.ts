@@ -1,0 +1,374 @@
+/**
+ * Host-registered `shell` tool. Same catalog path as the FS tools; catalog
+ * class is `effect`. Permission is name-keyed — not workspace auto-classes.
+ *
+ * Runs `/bin/sh -c`. Keeps a last-N tail for the model and live peek, spills
+ * overflow lazily to `<tmpdir>/harness-shell/<session>/<call>.log` up to
+ * MAX_SHELL_SPILL_BYTES, and reports stdout and stderr separately.
+ */
+import { spawn } from "node:child_process";
+import { createWriteStream, mkdirSync, type WriteStream } from "node:fs";
+import { rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+import {
+  cancelOutcomeText,
+  DEFAULT_SHELL_TAIL_BYTES,
+  isTimeoutAbortReason,
+  parseShellTailBytes,
+} from "@inhuman.tools/harness-model";
+import { optionalDescription } from "@inhuman.tools/harness-model/schemas";
+import { InhumanTool } from "@inhuman.tools/plugin-sdk";
+import { z } from "zod";
+
+import { resolveInRoot, ToolError } from "./dist-tools.js";
+import { toolResultSchema } from "./tool-result.js";
+
+/** Wire name. Catalog class is `effect`. */
+const SHELL_TOOL_NAME = "shell";
+
+const DEFAULT_TIMEOUT_MS = 30_000;
+const MAX_TIMEOUT_MS = 600_000;
+export const MAX_SHELL_SPILL_BYTES = 10 * 1024 * 1024;
+
+export type ShellTailFrame = {
+  readonly text: string;
+  readonly totalBytes: number;
+};
+
+export type ShellResult = {
+  readonly ok: boolean;
+  readonly text?: string;
+  readonly value: {
+    readonly exitCode: number | null;
+    readonly stdout: string;
+    readonly stderr: string;
+    readonly truncated?: boolean;
+    readonly totalBytes?: number;
+    readonly job_id?: string;
+  };
+};
+
+function requireRoot(ctx: { readonly root?: string }): string {
+  const root = ctx.root;
+  if (root == null || root === "") throw new TypeError("ctx.root string required");
+  return root;
+}
+
+class TailBuffer {
+  readonly #chunks: Buffer[] = [];
+  #size = 0;
+  total = 0;
+
+  constructor(readonly max: number) {}
+
+  push(chunk: Buffer): void {
+    this.total += chunk.length;
+    if (this.max <= 0 || chunk.length === 0) return;
+    this.#chunks.push(chunk);
+    this.#size += chunk.length;
+    while (this.#chunks.length > 1 && this.#size - (this.#chunks[0]?.length ?? 0) >= this.max) {
+      const dropped = this.#chunks.shift();
+      if (dropped !== undefined) this.#size -= dropped.length;
+    }
+  }
+
+  rawBuffer(): Buffer {
+    if (this.#size === 0) return Buffer.alloc(0);
+    return Buffer.concat(this.#chunks);
+  }
+
+  text(): string {
+    if (this.max <= 0 || this.#size === 0) return "";
+    const combined = Buffer.concat(this.#chunks);
+    const slice = combined.length <= this.max ? combined : combined.subarray(combined.length - this.max);
+    return slice.toString("utf8");
+  }
+}
+
+function tailComment(kept: number, total: number, extra?: string): string | undefined {
+  if (total <= kept && extra === undefined) return undefined;
+  const cutoff =
+    total > kept
+      ? `tailed last ${kept} of ${total} bytes; earlier output not in context`
+      : extra === undefined
+        ? undefined
+        : `${total} bytes`;
+  const bits = [extra, cutoff].filter((part) => part !== undefined && part !== "");
+  if (bits.length === 0) return undefined;
+  return `…[${bits.join("; ")}]`;
+}
+
+function formatTailedStream(text: string, total: number, extra?: string): string {
+  const kept = Buffer.byteLength(text, "utf8");
+  const comment = tailComment(kept, total, extra);
+  return comment === undefined ? text : text === "" ? comment : `${text}\n${comment}`;
+}
+
+function safePathSegment(raw: string | undefined, fallback: string): string {
+  if (raw === undefined || raw === "") return fallback;
+  const cleaned = raw.replaceAll(/[^\w.-]/g, "_");
+  if (cleaned === "" || cleaned === "." || cleaned === "..") return fallback;
+  return cleaned;
+}
+
+export function shellSpillDir(sessionId: string): string {
+  return path.join(tmpdir(), "harness-shell", safePathSegment(sessionId, "anon"));
+}
+
+export async function cleanupSessionShellSpills(sessionId: string): Promise<void> {
+  if (sessionId.trim() === "") return;
+  await rm(shellSpillDir(sessionId), { recursive: true, force: true });
+}
+
+function openSpillStream(
+  sessionId: string | undefined,
+  toolCallId: string | undefined,
+  onError: () => void,
+): WriteStream | undefined {
+  const dir = shellSpillDir(sessionId ?? "anon");
+  const id = safePathSegment(toolCallId, `${process.pid}-${Date.now()}`);
+  const file = path.join(dir, `${id}.log`);
+  try {
+    mkdirSync(dir, { recursive: true });
+    const stream = createWriteStream(file, { flags: "a" });
+    stream.on("error", () => {
+      onError();
+    });
+    return stream;
+  } catch {
+    return undefined;
+  }
+}
+
+function shellAbortText(reason: unknown, timeoutMs: number): string {
+  const text = cancelOutcomeText(reason);
+  if (text === "cancelled") return "cancelled";
+  if (isTimeoutAbortReason(reason) && (text === "timed out" || /TimeoutError/i.test(text))) {
+    return `timed out after ${timeoutMs}ms`;
+  }
+  return text;
+}
+
+export type ShellCtx = {
+  readonly root: string;
+  readonly signal?: AbortSignal;
+  readonly sessionId?: string;
+  readonly toolCallId?: string;
+  readonly tailBytes?: number;
+  readonly maxSpillBytes?: number;
+  readonly onTail?: (frame: ShellTailFrame) => void;
+};
+
+export async function runShell(
+  input: {
+    readonly command: string;
+    readonly cwd?: string;
+    readonly timeoutMs?: number;
+  },
+  ctx: ShellCtx,
+): Promise<ShellResult> {
+  const cwd = input.cwd === undefined ? ctx.root : await resolveInRoot(ctx.root, input.cwd);
+  const st = await stat(cwd).catch((error: NodeJS.ErrnoException) => {
+    ToolError.invariant(
+      error.code !== "ENOENT",
+      `shell cwd does not exist: ${input.cwd ?? "."} — drop cwd or pass a directory that exists`,
+    );
+    throw error;
+  });
+  ToolError.invariant(
+    st.isDirectory(),
+    `shell cwd is not a directory: ${input.cwd ?? "."} — pass a directory, or drop cwd`,
+  );
+
+  const timeoutMs = Math.min(input.timeoutMs ?? DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS);
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const signal = ctx.signal === undefined ? timeout : AbortSignal.any([ctx.signal, timeout]);
+  const tailBytes = parseShellTailBytes(ctx.tailBytes ?? DEFAULT_SHELL_TAIL_BYTES);
+  const maxSpillBytes = Math.max(0, ctx.maxSpillBytes ?? MAX_SHELL_SPILL_BYTES);
+
+  const stdoutTail = new TailBuffer(tailBytes);
+  const stderrTail = new TailBuffer(tailBytes);
+  const liveTail = new TailBuffer(tailBytes);
+
+  let spill: WriteStream | undefined;
+  let spillAttempted = false;
+  let spillBroken = false;
+  let spillCapped = maxSpillBytes <= 0;
+  let spillWritten = 0;
+
+  const writeSpillBytes = (chunk: Buffer): void => {
+    if (spill === undefined || spillBroken || spillCapped || chunk.length === 0) return;
+    const remaining = maxSpillBytes - spillWritten;
+    if (remaining <= 0) {
+      spillCapped = true;
+      spill.end();
+      return;
+    }
+    if (chunk.length <= remaining) {
+      spillWritten += chunk.length;
+      spill.write(chunk);
+      return;
+    }
+    spillWritten += remaining;
+    spillCapped = true;
+    spill.write(chunk.subarray(0, remaining));
+    spill.write(`\n…[spill truncated at ${maxSpillBytes} bytes]\n`);
+    spill.end();
+  };
+
+  const ensureSpillForChunk = (incoming: Buffer): void => {
+    if (spillCapped || spillBroken) return;
+    if (!spillAttempted) {
+      if (liveTail.total + incoming.length <= tailBytes) return;
+      spillAttempted = true;
+      spill = openSpillStream(ctx.sessionId, ctx.toolCallId, () => {
+        spillBroken = true;
+        spill = undefined;
+      });
+      if (spill === undefined) {
+        spillBroken = true;
+        return;
+      }
+      const prefix = liveTail.rawBuffer();
+      if (prefix.length > 0) writeSpillBytes(prefix);
+    }
+    writeSpillBytes(incoming);
+  };
+
+  const publish = (): void => {
+    ctx.onTail?.({ text: liveTail.text(), totalBytes: liveTail.total });
+  };
+
+  return await new Promise<ShellResult>((resolve, reject) => {
+    const child = spawn("/bin/sh", ["-c", input.command], {
+      cwd,
+      stdio: ["ignore", "pipe", "pipe"],
+      signal,
+    });
+    let settled = false;
+    const closeSpill = async (): Promise<void> => {
+      const active = spill;
+      if (active === undefined || spillBroken) return;
+      await new Promise<void>((_resolve) => {
+        const settleSpill = (): void => {
+          active.off("error", settleSpill);
+          active.off("close", settleSpill);
+          active.off("finish", settleSpill);
+          _resolve();
+        };
+        if (active.writableFinished || active.closed) {
+          _resolve();
+          return;
+        }
+        active.once("error", settleSpill);
+        active.once("close", settleSpill);
+        active.once("finish", settleSpill);
+        if (!active.writableEnded) active.end();
+      });
+    };
+    const finish = (exitCode: number | null): void => {
+      if (settled) return;
+      settled = true;
+      publish();
+      const extra = signal.aborted ? shellAbortText(signal.reason, timeoutMs) : undefined;
+      const cancelled = extra === "cancelled";
+      const timedOut = extra !== undefined && extra !== "cancelled";
+      const stdoutText = stdoutTail.text();
+      const stderrText = stderrTail.text();
+      const stdoutKept = Buffer.byteLength(stdoutText, "utf8");
+      const stderrKept = Buffer.byteLength(stderrText, "utf8");
+      const totalBytes = stdoutTail.total + stderrTail.total;
+      const result: ShellResult = {
+        ok: !signal.aborted && exitCode === 0,
+        ...(cancelled || timedOut ? { text: extra } : {}),
+        value: {
+          exitCode: signal.aborted ? null : exitCode,
+          stdout: formatTailedStream(stdoutText, stdoutTail.total, extra),
+          stderr: formatTailedStream(stderrText, stderrTail.total),
+          truncated: stdoutTail.total > stdoutKept || stderrTail.total > stderrKept,
+          totalBytes,
+          ...(ctx.toolCallId !== undefined && ctx.toolCallId !== "" ? { job_id: ctx.toolCallId } : {}),
+        },
+      };
+      void closeSpill().then(
+        () => resolve(result),
+        () => resolve(result),
+      );
+    };
+    const ingest =
+      (streamTail: TailBuffer) =>
+      (chunk: Buffer): void => {
+        ensureSpillForChunk(chunk);
+        streamTail.push(chunk);
+        liveTail.push(chunk);
+        publish();
+      };
+    child.stdout?.on("data", ingest(stdoutTail));
+    child.stderr?.on("data", ingest(stderrTail));
+    child.on("error", (error) => {
+      if (signal.aborted) {
+        child.kill("SIGKILL");
+        finish(null);
+        return;
+      }
+      reject(error);
+    });
+    child.on("close", (exitCode) => finish(exitCode));
+    signal.addEventListener(
+      "abort",
+      () => {
+        child.kill("SIGKILL");
+      },
+      { once: true },
+    );
+  }).catch((error: unknown) => {
+    if (spill !== undefined && !spill.writableEnded) {
+      spill.end();
+    }
+    const extra = signal.aborted ? shellAbortText(signal.reason, timeoutMs) : "";
+    ToolError.invariant(!signal.aborted, extra === "cancelled" ? "shell call cancelled" : `shell ${extra}`);
+    throw error;
+  });
+}
+
+function toolCallIdOf(ctx: { readonly invocation?: unknown }): string | undefined {
+  const invocation = ctx.invocation;
+  if (invocation === null || typeof invocation !== "object") return undefined;
+  const id = (invocation as { toolCallId?: unknown }).toolCallId;
+  return typeof id === "string" && id !== "" ? id : undefined;
+}
+
+export const shellTool = new InhumanTool({
+  name: SHELL_TOOL_NAME,
+  description:
+    "Run a command through /bin/sh. Each call is a fresh shell — cwd and env do not persist. Prefer cwd over `cd dest && cmd`. Independent work: parallel shell calls. Sequential fail-fast: one call with &&. Requires confirmation, separately from file writes.",
+  class: "effect",
+  representation: "both",
+  input: z.object({
+    command: z.string().min(1).describe("The shell command to run."),
+    cwd: z
+      .preprocess((value) => (value === "" || value === null ? undefined : value), z.string().optional())
+      .describe(
+        "Working directory for this call. Relative to the project root (`./scripts`, `../bin`) or absolute (`/etc`). Prefer this over `cd dest &&`. Omitted or `.` is the project root.",
+      ),
+    timeoutMs: z
+      .number()
+      .int()
+      .min(1)
+      .optional()
+      .describe("Optional per-call timeout in milliseconds. Defaults to 30000; capped at 600000."),
+    description: optionalDescription("command"),
+  }),
+  output: toolResultSchema,
+  run: (input, ctx) =>
+    runShell(input, {
+      root: requireRoot(ctx),
+      signal: ctx.signal,
+      sessionId: typeof ctx.sessionId === "string" ? ctx.sessionId : undefined,
+      toolCallId: toolCallIdOf(ctx),
+      tailBytes: typeof ctx.shellTailBytes === "number" ? ctx.shellTailBytes : undefined,
+      onTail: typeof ctx.onTail === "function" ? (ctx.onTail as ShellCtx["onTail"]) : undefined,
+    }),
+});

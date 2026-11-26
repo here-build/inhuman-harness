@@ -1,11 +1,10 @@
 # `@inhuman.tools/plugin-tasks`
 
-Session notebook on the behavior surface, plus a project owner for promotion.
+Session notebook on the behavior surface.
 
 | Module | Owner | Methods |
 |--------|--------|---------|
-| `behavior/session.scm` | session | `incomplete`, `create`, `page`, `start`, `drop`, `after`, `stamp`, `validate` |
-| `behavior/project.scm` | project | `accept`, `accepted`, `complete` |
+| `behavior/session.scm` | session | `incomplete`, `create`, `page`, `start`, `drop`, `after`, `validate`, `verdict` |
 | `behavior/tools.scm` | model ABI | `task__create`, `task__start`, `task__drop`, `task__after`, `task__validate` |
 | `behavior/foreground.scm` | foreground bot | round-end recitation |
 

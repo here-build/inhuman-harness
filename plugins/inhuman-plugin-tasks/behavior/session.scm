@@ -218,22 +218,6 @@
                            (state/propose (dict :type "start" :task-id (:task-id input))))
                          "started"))))))
 
-(define/method 'stamp
-  :kind 'command
-  :input (s/object (s/field "task-id" (s/string)) (s/field "ok" (s/boolean)))
-  :output (s/string)
-  :handler (lambda (input state)
-             (let ((page (find-page (:pages state) (:task-id input))))
-               (if (equal? page #f)
-                   (refuse "unknown task — take an id from the task list and call stamp again")
-                   (if (not (member (:status page) (list "limbo" "active")))
-                       (refuse "cannot stamp task — only a limbo or active page takes a verdict. Start it, then validate, then stamp.")
-                       (begin
-                         (state/propose (dict :type "verdict"
-                                              :task-id (:task-id input)
-                                              :ok (:ok input)))
-                         "stamped"))))))
-
 (define/method 'drop
   :kind 'command
   :input (s/object (s/field "task-id" (s/string)) (s/field "reason" (s/string)))
