@@ -1,6 +1,6 @@
 {
   "name": "@inhuman.tools/substrate",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "Doors teaching system for Scheme REPLs: error enrichment, session history replay, futility detection, and optional type hints. Env- and model-agnostic.",
   "homepage": "https://github.com/here-build/inhuman-harness#readme",
   "bugs": {
@@ -52,7 +52,7 @@
   "files": [
     "dist",
     "src",
-    "!**/__tests__",
+    "!**/__tests__/**",
     "!**/__research__",
     "!**/__benchmarks__",
     "!**/__custdev__",
@@ -88,5 +88,8 @@
     "last 2 safari versions",
     "ios_saf >= 16.4",
     "node >= 22"
-  ]
+  ],
+  "engines": {
+    "node": ">=22"
+  }
 }

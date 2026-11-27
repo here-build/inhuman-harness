@@ -8,7 +8,7 @@ For vulnerabilities, use [SECURITY.md](SECURITY.md).
 
 ## Develop from source
 
-Use Node.js 22+, the pnpm version pinned in `package.json` (10.34.8), and a Rust
+Use Node.js 22.13+, the pnpm version pinned in `package.json` (10.34.8), and a Rust
 toolchain for the terminal renderer, `qd`. Browser visual checks also need
 Chrome or Chromium; see [test lanes](docs/testing.md).
 

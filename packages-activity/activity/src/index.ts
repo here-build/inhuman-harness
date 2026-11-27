@@ -154,9 +154,14 @@ export function clampChars(text: string, max: number): string {
 
 /** Trim and clamp a call's input to the limits. */
 export function normalizeMetadata(input: UpdateMetadataInput): { title: string; description: string } {
+  if (input == null || typeof input !== "object" || typeof input.current_turn_title !== "string") {
+    throw new TypeError("normalizeMetadata: current_turn_title must be a string");
+  }
+  const title = input.current_turn_title.replaceAll(/\s+/g, " ").trim();
+  const description = typeof input.current_turn_description === "string" ? input.current_turn_description.trim() : "";
   return {
-    title: clampChars(input.current_turn_title.trim(), SESSION_TITLE_MAX_CHARS),
-    description: clampChars((input.current_turn_description ?? "").trim(), SESSION_DESCRIPTION_MAX_CHARS),
+    title: clampChars(title, SESSION_TITLE_MAX_CHARS),
+    description: clampChars(description, SESSION_DESCRIPTION_MAX_CHARS),
   };
 }
 

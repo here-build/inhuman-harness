@@ -1,6 +1,6 @@
 {
   "name": "@inhuman.tools/pretty-mcp",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Mustache + markdown identity for MCP and toolkit tool calls. Per-server catalog, residual coverage.",
   "type": "module",
   "main": "./dist/index.js",
@@ -24,7 +24,7 @@
     "dist",
     "src",
     "catalog",
-    "!**/__tests__"
+    "!**/__tests__/**"
   ],
   "scripts": {
     "embed": "node scripts/embed-catalog.mjs",
@@ -75,5 +75,12 @@
   "author": "Merkle Bonsai",
   "publishConfig": {
     "access": "public"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "homepage": "https://github.com/here-build/inhuman-harness#readme",
+  "bugs": {
+    "url": "https://github.com/here-build/inhuman-harness/issues"
   }
 }

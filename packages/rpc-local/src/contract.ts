@@ -40,7 +40,7 @@ export const localContract = {
       tag: "local.plugins",
     })
       .input(z.object({ spec: nonempty }).strict())
-      .output(z.object({ plugin: z.string(), npmName: z.string() })),
+      .output(z.object({ plugin: z.string(), npmName: z.string(), warning: z.string().optional() })),
 
     remove: localProc({
       target: "kernel",

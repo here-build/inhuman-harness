@@ -117,4 +117,8 @@ limits are in the [user guide](docs/usage.md).
 Report vulnerabilities to [security@here.build](mailto:security@here.build);
 see [SECURITY.md](SECURITY.md).
 
+### Third-party license notice
+
+`inhuman` and `@inhuman.tools/harness` depend on `@inhuman.tools/policy-tirith`, which bundles [`tirith`](https://github.com/sheeki03/tirith) (`@sheeki03/tirith-*`) licensed under **`AGPL-3.0-only`** (see [packages-policy/policy-tirith/THIRD-PARTY-NOTICES.md](packages-policy/policy-tirith/THIRD-PARTY-NOTICES.md)).
+
 [MIT](LICENSE.md) · Copyright 2026 Merkle Bonsai.

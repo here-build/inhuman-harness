@@ -66,7 +66,7 @@ async function misuseFixtureTool() {
           },
           invoke: async (args) => {
             const query = (args as { query?: unknown }).query;
-            if (typeof query === "string") throw new Error(valueMismatchText(query));
+            if (typeof query === "string") throw new TypeError(valueMismatchText(query));
             if (query && typeof query === "object") {
               const bad = Object.keys(query as Record<string, unknown>).find((k) => k !== "cond" && k !== "term");
               if (bad !== undefined) throw new Error(unexpectedKeyText(bad));

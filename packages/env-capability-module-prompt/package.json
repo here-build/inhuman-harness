@@ -1,6 +1,6 @@
 {
   "name": "@inhuman.tools/env-capability-module-prompt",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Arrival ext/prompt: (require \"x.prompt\") pretreats to a scheme lambda; a ProgrammaticJob parents an omitted-spec agent ask.",
   "type": "module",
   "main": "./dist/index.js",
@@ -15,7 +15,7 @@
   "files": [
     "dist",
     "src",
-    "!**/__tests__"
+    "!**/__tests__/**"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
@@ -39,7 +39,7 @@
     "@types/node": "^24.19.2",
     "dedent": "1.7.2",
     "eslint": "10.13.0",
-    "mobx": "6.16.1",
+    "mobx": "^6.16.0",
     "typescript": "6.0.3",
     "vitest": "5.0.5"
   },
@@ -50,7 +50,7 @@
     "directory": "packages/env-capability-module-prompt"
   },
   "peerDependencies": {
-    "mobx": "6.16.1"
+    "mobx": "^6.16.0"
   },
   "browserslist": [
     "last 2 chrome versions",
@@ -62,5 +62,12 @@
   "author": "Merkle Bonsai",
   "publishConfig": {
     "access": "public"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "homepage": "https://github.com/here-build/inhuman-harness#readme",
+  "bugs": {
+    "url": "https://github.com/here-build/inhuman-harness/issues"
   }
 }

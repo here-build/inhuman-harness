@@ -3,14 +3,16 @@
  * Usage belongs on stderr with code 2; runtime failures stay 1.
  * Pin is 4.0.0-rc.4: 3.2.1's ESM build directory-imports `lib/platform`, which Node rejects.
  */
-import { Builtins, Cli } from "clipanion";
+import { createRequire } from "node:module";
+
+import { Builtins, Cli, Command, Option } from "clipanion";
 
 import { BlobsCommand, BlobsGetCommand, BlobsVacuumCommand } from "./blobs-command.js";
 import { CompleteCommand, CompletionCommand } from "./completion-command.js";
 import { ShellContext, type Streams } from "./context.js";
 import { DaemonCommand, DaemonRestartCommand, DaemonStartCommand, DaemonStopCommand } from "./daemon.js";
 import { EvalCommand } from "./eval-command.js";
-import { InstallCommand, UninstallCommand } from "./install-command.js";
+import { InstallCommand, PluginsCommand, UninstallCommand } from "./install-command.js";
 import {
   McpAddCommand,
   McpCommand,
@@ -29,6 +31,9 @@ import { StartCommand, WebCommand } from "./web-commands.js";
 import { WebDoorCommand } from "./web-door-command.js";
 import { exportWebStaticDir } from "./web-static.js";
 
+const require = createRequire(import.meta.url);
+const { version: CLI_VERSION } = require("../../package.json") as { readonly version: string };
+
 const NAMED = new Set([
   "mcp",
   "daemon",
@@ -37,6 +42,7 @@ const NAMED = new Set([
   "eval",
   "install",
   "uninstall",
+  "plugins",
   "completion",
   "complete",
   "start",
@@ -47,6 +53,8 @@ const NAMED = new Set([
   "remote",
   "-h",
   "--help",
+  "-v",
+  "--version",
 ]);
 const VALUE_FLAGS = new Set([
   "--kernel",
@@ -92,8 +100,27 @@ export function isEvalArgv(argv: readonly string[]): boolean {
   return hasInput || hasEvalFlag;
 }
 
+class HelpCommand extends Command<ShellContext> {
+  static paths = [["help"]];
+  static usage = Command.Usage({
+    description: "print CLI help",
+  });
+
+  args = Option.Proxy();
+
+  async execute(): Promise<number> {
+    if (this.args.length > 0) {
+      return await this.cli.run([...this.args, "--help"], this.context);
+    }
+    this.context.stdout.write(this.cli.usage(null, { detailed: true }));
+    return 0;
+  }
+}
+
 const COMMANDS = [
   Builtins.HelpCommand,
+  Builtins.VersionCommand,
+  HelpCommand,
   TuiCommand,
   StartCommand,
   WebCommand,
@@ -103,6 +130,7 @@ const COMMANDS = [
   EvalCommand,
   InstallCommand,
   UninstallCommand,
+  PluginsCommand,
   DaemonCommand,
   DaemonStartCommand,
   DaemonStopCommand,
@@ -130,6 +158,7 @@ export function makeCli(): Cli<ShellContext> {
   return Cli.from(COMMANDS, {
     binaryLabel: "Inhuman",
     binaryName: "inhuman",
+    binaryVersion: CLI_VERSION,
     enableCapture: false,
   });
 }

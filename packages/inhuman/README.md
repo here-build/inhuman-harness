@@ -4,7 +4,7 @@ A local agent workspace whose sessions keep running after you close the browser 
 
 ## Start
 
-Requires **Node.js 22+** and **macOS or Linux**.
+Requires **Node.js 22.13+** and **macOS or Linux**.
 
 ```sh
 npx inhuman web
@@ -35,7 +35,11 @@ npx inhuman start                 # start services and print the URL
 npx inhuman web --no-browser      # print the URL without opening it
 npx inhuman daemon stop           # stop background execution
 npx inhuman daemon restart        # restart; interrupts active work
+npx inhuman plugins               # list installed plugins
+npx inhuman uninstall NAME -y     # remove an installed plugin
+npx inhuman --version
 npx inhuman --help
+npx inhuman help <command>
 ```
 
 Closing a client leaves the daemon running. `daemon stop` stops it; saved session documents remain on disk. The default kernel directory is `~/.harness`; use `--kernel PATH` consistently to choose another one. Saved session documents live under the kernel's `documents/` directory.

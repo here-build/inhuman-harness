@@ -26,6 +26,20 @@ type Flags = Readonly<Record<string, readonly string[]>>;
 
 type Guard = (toks: readonly string[], flags: Flags, paths: GuardPaths) => FloorVerdict[];
 
+const CATASTROPHIC_GUARDS = new Set(["recursive-root", "dd-device", "disk-write"]);
+
+export function catastrophicGuardVotes(
+  node: CommandNode,
+  toks: readonly string[],
+  flags: Flags,
+  paths: GuardPaths,
+): FloorVerdict[] {
+  const positionals = toks.filter((tok) => tok !== "--");
+  return node.guards
+    .filter((name) => CATASTROPHIC_GUARDS.has(name))
+    .flatMap((name) => (GUARD_TABLE[name] ?? unknownGuard)(positionals, flags, paths));
+}
+
 export function guardVotes(
   node: CommandNode,
   toks: readonly string[],

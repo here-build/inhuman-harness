@@ -124,6 +124,19 @@ async function runAdd(args: McpArgv, streams: ShellContext, deps: McpDeps): Prom
     streams.writeErr("token-env is only valid with --url");
     return { code: 2 };
   }
+  if (url !== "") {
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      streams.writeErr("invalid --url: expected an http:// or https:// URL");
+      return { code: 2 };
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      streams.writeErr("invalid --url: expected an http:// or https:// URL");
+      return { code: 2 };
+    }
+  }
 
   let createInput: CreateConnectionInput;
   if (url === "") {
@@ -165,6 +178,11 @@ async function runAdd(args: McpArgv, streams: ShellContext, deps: McpDeps): Prom
 
   return await withRpc(args, deps, async (rpc) => {
     const initial = await rpc.control.connections.create(createInput);
+    if (streams.stdin.isTTY !== true && args.login !== true && initial.status === "needs_input") {
+      await rpc.flow.cancel({ flowId: initial.flowId }).catch(() => undefined);
+      streams.writeErr("OAuth or interactive input required; re-run interactively in a TTY with --login");
+      return { code: 1 };
+    }
     const created = await driveCliFlow(initial, rpc.flow, streams, {
       noBrowser: args.noBrowser === true || args.browser === false,
       openBrowser: deps.openBrowser,

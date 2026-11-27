@@ -1,6 +1,6 @@
 {
   "name": "@inhuman.tools/harness-model",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Harness document models, reactive document containers, and model schemas. No client transport.",
   "type": "module",
   "main": "./dist/index.js",
@@ -55,7 +55,7 @@
   "files": [
     "dist",
     "src",
-    "!**/__tests__"
+    "!**/__tests__/**"
   ],
   "sideEffects": [
     "./dist/register.js",
@@ -77,7 +77,7 @@
     "@inhuman.tools/model": "workspace:^",
     "@inhuman.tools/expectations": "workspace:^",
     "@inhuman.tools/statusline": "workspace:^",
-    "mobx": "6.16.1",
+    "mobx": "^6.16.0",
     "type-fest": "5.10.0",
     "zod": "^4.6.7"
   },
@@ -86,8 +86,7 @@
     "@types/node": "^24.19.2",
     "eslint": "10.13.0",
     "typescript": "6.0.3",
-    "vitest": "5.0.5",
-    "mobx": "6.16.1"
+    "vitest": "5.0.5"
   },
   "license": "MIT",
   "repository": {
@@ -108,5 +107,12 @@
   "author": "Merkle Bonsai",
   "publishConfig": {
     "access": "public"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "homepage": "https://github.com/here-build/inhuman-harness#readme",
+  "bugs": {
+    "url": "https://github.com/here-build/inhuman-harness/issues"
   }
 }

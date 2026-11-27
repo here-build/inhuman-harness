@@ -72,7 +72,7 @@ Production deployments separate product transactional data, high-frequency agent
 
 ## 4. Packages & Runtime Prerequisites
 
-- **Node.js**: `>= 22` (native `AsyncDisposable` / `Symbol.asyncDispose`, `node:crypto`, and built-in `node:sqlite` for local CLI workflows; zero `better-sqlite3` native builds on server pods).
+- **Node.js**: `>= 22.13.0` (`node:sqlite` for `@inhuman.tools/scope-plane-sqlite`, native `AsyncDisposable` / `Symbol.asyncDispose`, and `node:crypto`). Server deployments using `@inhuman.tools/harness/server` + `@inhuman.tools/scope-plane-postgres` do not require `better-sqlite3` unless installing the optional `@inhuman.tools/plugin-offload-tingle` pack (`better-sqlite3` for FTS5 MCP or pluggable `MemoryStoreBackend`).
 
 ### Server service dependencies
 

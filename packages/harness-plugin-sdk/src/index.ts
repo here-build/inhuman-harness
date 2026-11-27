@@ -29,17 +29,35 @@ export type { ToolContinuation } from "@inhuman.tools/harness-commons";
 export {
   normalizeDefinitions as normalizeDefinitions,
   resolveReferences as resolveReferences,
+  validateSupportedVersion as validateSupportedVersion,
   type ActivatedProjectPlugin as ActivatedProjectPlugin,
   type ActivateProjectFn as ActivateProjectFn,
   type BotCallToolDefinition as BotCallToolDefinition,
   type BotDefinition as BotDefinition,
   type BotDefinition as BotContributionInput,
+  type McpServerDefinition as McpServerDefinition,
   isReasoningEffort as isReasoningEffort,
   type ReasoningEffort as ReasoningEffort,
   type NormalizedPluginDefinition as NormalizedPluginDefinition,
   type PluginCallContext as PluginCallContext,
   type ToolDefinition as ToolDefinition,
 } from "./normalize.js";
+
+export function isInhumanTool(value: unknown): value is InhumanTool {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    (value as { [inhumanBrand.tool]?: boolean })[inhumanBrand.tool] === true
+  );
+}
+
+export function isInhumanAction(value: unknown): value is InhumanAction {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    (value as { [inhumanBrand.action]?: boolean })[inhumanBrand.action] === true
+  );
+}
 export {
   type ExamAdmit as ExamAdmit,
   type PluginProjection as PluginProjection,
@@ -219,9 +237,18 @@ export class InhumanTool<TIn = unknown, TOut = unknown> {
       throw new TypeError(`InhumanTool(${this.name}): exam tools do not execute through run`);
     }
     const parsedCtx = inhumanShape.toolContext.parse(ctx);
-    const input = this.input.parse(raw);
-    const out = await this._run!(input, parsedCtx as ToolContext);
-    return this.output.parse(out);
+    const inResult = this.input.safeParse(raw);
+    if (!inResult.success) {
+      const msg = inResult.error.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; ");
+      throw new TypeError(`InhumanTool(${this.name}) invalid input: ${msg}`);
+    }
+    const out = await this._run!(inResult.data, parsedCtx as ToolContext);
+    const outResult = this.output.safeParse(out);
+    if (!outResult.success) {
+      const msg = outResult.error.issues.map((i) => `${i.path.join(".") || "output"}: ${i.message}`).join("; ");
+      throw new TypeError(`InhumanTool(${this.name}) invalid output: ${msg}`);
+    }
+    return outResult.data;
   }
 }
 

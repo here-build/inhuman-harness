@@ -13,10 +13,10 @@ current when the interface changes, and label fixture data as a demo.
 The screenshot uses the real router, components, typography, and styles with
 frozen demo documents. It is not a recording of a live model run and does not
 demonstrate background execution. Its sources are
-[`scenes.ts`](../../packages/harness-web-app/src/__stories__/scenes.ts),
-[`story-app.tsx`](../../packages/harness-web-app/src/__stories__/story-app.tsx),
-and the [app styles](../../packages/harness-web-app/src/styles.css).
-Use the app's [Storybook](../../packages/harness-web-app/src/__stories__/README.md)
+[`scenes.ts`](../../surfaces/web/src/__stories__/scenes.ts),
+[`story-app.tsx`](../../surfaces/web/src/__stories__/story-app.tsx),
+and the [app styles](../../surfaces/web/src/styles.css).
+Use the app's [Storybook](../../surfaces/web/src/__stories__/README.md)
 to inspect the same components and fixtures before refreshing it.
 
 The covers use a warm paper background, dark green type, and a vermilion edge.

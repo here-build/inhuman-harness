@@ -11,7 +11,7 @@ npx inhuman eval --kernel /tmp/inhuman-hello-demo --mode yolo --format json -e '
 
 The JSON result on stdout is `"Hello, Ada!"` (progress appears on stderr). `--mode yolo` authorizes this local greeting tool without an approval prompt. No model connection or API key is needed. Both commands must use the same kernel folder; this example uses a separate folder so it can be tried independently.
 
-`package.json` gives npm the package identity. `plugin.json` gives the host the plugin identity (`hello-example`) and points `extensions["tools.inhuman"].abi` at `tools.scm`. The host loads that program and registers `hello`; `:expose 'both` makes it available as a Scheme symbol and a model tool. The input schema requires a string `name`.
+`package.json` gives npm the package identity. `plugin.json` gives the host the plugin identity (`hello-example`) and points `extensions["tools.inhuman"].abi` at `tools.scm`. The host loads that program and registers `hello`; `:expose 'both` and `:representation 'both` make it available as a Scheme symbol and a model tool with its tool call and receipt representation. The input schema requires a string `name`.
 
 After editing the source, restart the daemon for this kernel before invoking it again:
 

@@ -27,9 +27,20 @@ export async function generateOpenApiSpec(
     info: {
       title: options.title,
       version: options.version,
+      license: { name: "MIT" },
       ...(options.description === undefined ? {} : { description: options.description }),
     },
     servers: [{ url: "/rpc" }],
+    components: {
+      securitySchemes: {
+        bearerAuth: {
+          type: "http",
+          scheme: "bearer",
+          description: "Local or remote daemon bearer token (<kernel>/daemon.token)",
+        },
+      },
+    },
+    security: [{ bearerAuth: [] }],
   })) as unknown as Record<string, unknown>;
 
   const byMethodAndPath = new Map<string, ContractEntry>();

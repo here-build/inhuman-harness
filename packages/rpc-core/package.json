@@ -1,6 +1,6 @@
 {
   "name": "@inhuman.tools/rpc-core",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Transport-independent oRPC v2 primitives, error taxonomy, shared Zod domain schemas, typed flow engine, OpenAPI HTTP server adapter, and typed client factory.",
   "type": "module",
   "main": "./dist/index.js",
@@ -41,11 +41,16 @@
       "import": "./dist/openapi.js",
       "default": "./dist/openapi.js"
     },
+    "./meta": {
+      "types": "./dist/meta.d.ts",
+      "import": "./dist/meta.js",
+      "default": "./dist/meta.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [
     "dist",
-    "!**/__tests__"
+    "!**/__tests__/**"
   ],
   "sideEffects": false,
   "scripts": {
@@ -88,5 +93,12 @@
   "author": "Merkle Bonsai",
   "publishConfig": {
     "access": "public"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "homepage": "https://github.com/here-build/inhuman-harness#readme",
+  "bugs": {
+    "url": "https://github.com/here-build/inhuman-harness/issues"
   }
 }

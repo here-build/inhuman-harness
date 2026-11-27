@@ -1,6 +1,6 @@
 {
   "name": "@inhuman.tools/env-capability-meta-reactivity",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Arrival EnvCapability: identity list diff (added/removed/changed) and watch baseline (done-condition flag + optional bag result). Not the bag clock.",
   "type": "module",
   "main": "./dist/index.js",
@@ -15,7 +15,7 @@
   "files": [
     "dist",
     "src",
-    "!**/__tests__"
+    "!**/__tests__/**"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
@@ -52,5 +52,12 @@
   "author": "Merkle Bonsai",
   "publishConfig": {
     "access": "public"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "homepage": "https://github.com/here-build/inhuman-harness#readme",
+  "bugs": {
+    "url": "https://github.com/here-build/inhuman-harness/issues"
   }
 }

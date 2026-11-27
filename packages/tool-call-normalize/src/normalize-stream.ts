@@ -243,6 +243,12 @@ export function createStreamSession(opts: NormalizeOptions = {}): {
   let finishIn: string | null | undefined = opts.finishReasonIn;
   let reasoning = "";
   const channels = createChannelState(opts.thinkTags);
+  const toolsInThinking = opts.toolsInThinking ?? "ignore";
+  const thinkTagAlts = (opts.thinkTags?.length ? opts.thinkTags : ["think", "thinking", "reason", "reasoning"])
+    .map((t) => t.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`))
+    .join("|");
+  const closeThinkRe = new RegExp(String.raw`</(?:${thinkTagAlts})\s*>`, "i");
+  let reasoningToolHold = "";
 
   /** First-committer registry: tools already emitted as IR this generation. */
   const committed: Array<{ name: string; arguments: string }> = [];
@@ -460,6 +466,26 @@ export function createStreamSession(opts: NormalizeOptions = {}): {
       return;
     }
 
+    if (reasoningToolHold !== "") {
+      reasoningToolHold += piece;
+      const cm = closeThinkRe.exec(reasoningToolHold);
+      if (cm?.index !== undefined) {
+        const thinkPart = reasoningToolHold.slice(0, cm.index + cm[0].length);
+        const afterPart = reasoningToolHold.slice(cm.index + cm[0].length);
+        reasoningToolHold = "";
+        yield* commitToText(thinkPart);
+        if (afterPart) yield* absorb(afterPart);
+        return;
+      }
+      if (reasoningToolHold.length > maxBuf) {
+        const overflowText = reasoningToolHold;
+        reasoningToolHold = "";
+        channels.channel = "prose";
+        yield* absorb(overflowText);
+      }
+      return;
+    }
+
     // Peek fence suppress: if channels are inside a fence, don't tool-hold
     // for content that's still inside it. But a piece that ARRIVES while
     // fenced may also carry that SAME fence's own close partway through —
@@ -574,6 +600,27 @@ export function createStreamSession(opts: NormalizeOptions = {}): {
             holdMode = "ground";
             rest = combined.slice(openAt);
             continue;
+          }
+
+          if (channels.channel === "reasoning" && toolsInThinking === "ignore") {
+            // Defer tool-call extraction while inside <think>: if </think> arrives,
+            // the tool markup stays inside reasoning; if EOS arrives first, <think>
+            // was unterminated and absorb() replays it as prose/tool.
+            hold = "";
+            holdMode = "ground";
+            reasoningToolHold = combined.slice(openAt);
+            const cm = closeThinkRe.exec(reasoningToolHold);
+            if (cm?.index !== undefined) {
+              const thinkPart = reasoningToolHold.slice(0, cm.index + cm[0].length);
+              const afterPart = reasoningToolHold.slice(cm.index + cm[0].length);
+              reasoningToolHold = "";
+              yield* commitToText(thinkPart);
+              if (afterPart) {
+                rest = afterPart;
+                continue;
+              }
+            }
+            return;
           }
 
           hold = combined.slice(openAt);
@@ -991,6 +1038,14 @@ export function createStreamSession(opts: NormalizeOptions = {}): {
   }
 
   function* close(): Generator<NormalizeEvent, void, unknown> {
+    if (reasoningToolHold !== "") {
+      // Unterminated <think>: no closing </think> arrived, so treat from the
+      // tool marker onward as prose (matching batch splitThink behavior).
+      const deferred = reasoningToolHold;
+      reasoningToolHold = "";
+      channels.channel = "prose";
+      yield* absorb(deferred);
+    }
     // EOS: release incomplete tool hold + channel hold into recovery / live
     // Open start without end is illegal IR — drop before reject-replay
     const orphanStart = liveStep.call;

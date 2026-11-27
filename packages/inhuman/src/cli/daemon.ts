@@ -12,8 +12,6 @@ export class DaemonCommand extends KernelCommand {
   });
 
   async execute(): Promise<number> {
-    const blocked = this.rejectUnsupportedAgentFlags("inhuman daemon");
-    if (blocked !== undefined) return blocked;
     this.context.stderr.write("Specify a daemon command: start, stop, restart\n");
     return 2;
   }
@@ -27,7 +25,10 @@ export class DaemonStartCommand extends KernelCommand {
   });
 
   async execute(): Promise<number> {
-    return runDaemon(this, "inhuman daemon start", () => ensureClient(this.kernelPath()));
+    return runDaemon(this, async () => {
+      await ensureClient(this.kernelPath());
+      this.context.stderr.write("daemon: running\n");
+    });
   }
 }
 
@@ -39,7 +40,10 @@ export class DaemonStopCommand extends KernelCommand {
   });
 
   async execute(): Promise<number> {
-    return runDaemon(this, "inhuman daemon stop", () => stop(this.kernelPath()));
+    return runDaemon(this, async () => {
+      await stop(this.kernelPath());
+      this.context.stderr.write("daemon: stopped\n");
+    });
   }
 }
 
@@ -51,13 +55,14 @@ export class DaemonRestartCommand extends KernelCommand {
   });
 
   async execute(): Promise<number> {
-    return runDaemon(this, "inhuman daemon restart", () => ensureClient(this.kernelPath(), { restart: true }));
+    return runDaemon(this, async () => {
+      await ensureClient(this.kernelPath(), { restart: true });
+      this.context.stderr.write("daemon: restarted\n");
+    });
   }
 }
 
-async function runDaemon(cmd: KernelCommand, surface: string, run: () => Promise<void>): Promise<number> {
-  const blocked = cmd.rejectUnsupportedAgentFlags(surface);
-  if (blocked !== undefined) return blocked;
+async function runDaemon(cmd: KernelCommand, run: () => Promise<void>): Promise<number> {
   try {
     await run();
     return 0;

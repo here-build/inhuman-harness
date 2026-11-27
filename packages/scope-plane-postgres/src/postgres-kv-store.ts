@@ -256,7 +256,7 @@ function mapPgRow(row: Record<string, unknown>, fields: SelectedFieldsOrdered): 
     } else {
       const key = path.at(-1);
       rawValue = key !== undefined && Object.hasOwn(row, key) ? row[key] : rowValues[index];
-      decoder = getSqlDecoder(field);
+      decoder = is(field, SQL) ? getSqlDecoder(field) : undefined;
     }
     const decoded =
       rawValue === null || rawValue === undefined

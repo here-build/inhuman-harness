@@ -24,6 +24,7 @@ import { createAdaptorServer, type HttpBindings } from "@hono/node-server";
 import { RESPONSE_ALREADY_SENT } from "@hono/node-server/utils/response";
 import { createStreamBody } from "@hono/node-server/utils/stream";
 import { type Context, type Handler, Hono } from "hono";
+import { compress } from "hono/compress";
 
 const ROOMS = new Set(["/kernel", "/project", "/session"]);
 const CHUNK_BYTES = 256 * 1024;
@@ -211,6 +212,7 @@ export async function listenWebApp(options: ListenWebAppOptions): Promise<WebApp
   let boundPort = options.port;
   const allowed = new Set<string>((options.extraOrigins ?? []).map(normalizeOrigin));
   const app = new Hono<WebBindings>();
+  app.use("*", compress());
   app.use("*", async (c, next) => {
     const url = new URL(c.req.url);
     const method = c.req.method.toUpperCase();
@@ -285,6 +287,7 @@ export async function listenWebApp(options: ListenWebAppOptions): Promise<WebApp
     ];
     return sendFileResponse(c, file, contentType, headers);
   });
+  app.get("/favicon.ico", (c) => c.body(null, 204));
   app.all("*", page);
 
   const server = createAdaptorServer({ fetch: app.fetch, hostname: "127.0.0.1" });

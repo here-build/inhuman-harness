@@ -17,7 +17,7 @@ import { minimatch, type MinimatchOptions } from "minimatch";
 
 import type { ClassId } from "./classes.js";
 import { flagVocab, valueFlagNames } from "./compile.js";
-import { guardVotes, pathVote } from "./guards.js";
+import { catastrophicGuardVotes, guardVotes, pathVote } from "./guards.js";
 import { identityName, type Which } from "./identity.js";
 import { type PathTerm } from "./path-policy.js";
 import type {
@@ -127,7 +127,17 @@ export function explainBash(
         paths,
       );
     });
-    const shaped = liftReadings(votes, question.overflow === true, floor);
+    // Catastrophic argument guards (e.g. /bin/rm -rf /, /bin/dd of=/dev/sda) always apply by basename
+    // even when `which` did not resolve a path-form argv0.
+    const catBase = argv0.includes("/") ? argv0.slice(argv0.lastIndexOf("/") + 1) : "";
+    const catChild = catBase !== "" ? commandChild(term, catBase) : undefined;
+    const catVotes =
+      catChild === undefined
+        ? []
+        : question.readings.flatMap((reading) =>
+            catastrophicGuardVotes(catChild, reading.tokens, reading.flags, paths),
+          );
+    const shaped = liftReadings([...votes, ...catVotes], question.overflow === true, floor);
     // A blind spot (env prefix, xargs, non-literal word) lifts an approve to ask, and marks an ask
     // a rule already cast: either way the floor cannot say what will run, so no grant covers it.
     const reason = blindSpot(question);
@@ -513,6 +523,7 @@ function redirVotes(
   return redirects.flatMap((redirect) => {
     const cluster = redirCluster(redirect.operator);
     if (cluster === undefined) return [];
+    if (redirect.target === "/dev/null") return [];
     return [shellPathVote(cluster === "read" ? "read_path" : "write_path", redirect.target, paths)];
   });
 }

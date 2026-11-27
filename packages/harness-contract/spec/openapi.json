@@ -1,12 +1,29 @@
 {
   "info": {
     "title": "inhuman-harness HTTP oRPC v2",
-    "version": "0.4.0",
+    "version": "0.5.0",
+    "license": {
+      "name": "MIT"
+    },
     "description": "HTTP-only CQRS control contract composed from @inhuman.tools/rpc-{runtime,control,local,core}. All durable state reads travel over Electric / LiveShape; immutable blobs and visuals travel over GET /assets/*."
   },
   "servers": [
     {
       "url": "/rpc"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Local or remote daemon bearer token (<kernel>/daemon.token)"
+      }
+    }
+  },
+  "security": [
+    {
+      "bearerAuth": []
     }
   ],
   "openapi": "3.1.1",
@@ -30830,6 +30847,9 @@
                       "type": "string"
                     },
                     "npmName": {
+                      "type": "string"
+                    },
+                    "warning": {
                       "type": "string"
                     }
                   },

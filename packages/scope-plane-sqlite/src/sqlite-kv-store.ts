@@ -45,7 +45,6 @@ import {
   sql,
   type SQL,
 } from "drizzle-orm";
-import type { BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
 import { BetterSQLiteSession } from "drizzle-orm/better-sqlite3/session";
 import { createTableRelationsHelpers, extractTablesRelationalConfig } from "drizzle-orm/relations";
 import {
@@ -225,8 +224,8 @@ export class SqliteKvStore extends AsyncDisposableClass implements HarnessKvStor
     return this.#driver;
   }
 
-  get db(): BetterSQLite3Database<HarnessSqliteSchema> {
-    return this.#db as unknown as BetterSQLite3Database<HarnessSqliteSchema>;
+  get db(): SqliteDrizzleDb {
+    return this.#db;
   }
 
   get currentOffset(): number {

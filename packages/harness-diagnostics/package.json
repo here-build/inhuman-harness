@@ -1,6 +1,6 @@
 {
   "name": "@inhuman.tools/harness-diagnostics",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Process log and debug gate shared by the daemon, the node client, the launcher, and the TUI. Node only; no workspace dependencies.",
   "type": "module",
   "main": "./dist/index.js",
@@ -15,7 +15,7 @@
   "files": [
     "dist",
     "src",
-    "!**/__tests__"
+    "!**/__tests__/**"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
@@ -44,5 +44,12 @@
   "author": "Merkle Bonsai",
   "publishConfig": {
     "access": "public"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "homepage": "https://github.com/here-build/inhuman-harness#readme",
+  "bugs": {
+    "url": "https://github.com/here-build/inhuman-harness/issues"
   }
 }

@@ -3,6 +3,7 @@
  * `plugins/inhuman-plugin-tasks/behavior/tools.scm`.
  */
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -37,9 +38,15 @@ const PAINT_OPTS: Readonly<Record<string, readonly string[]>> = {
   write_file: ["existed"],
 };
 
+const req = createRequire(import.meta.url);
+
 function defaultTasksPluginRoot(): string {
-  const here = path.dirname(fileURLToPath(import.meta.url));
-  return path.resolve(here, "../../../../plugins/inhuman-plugin-tasks");
+  try {
+    return path.dirname(req.resolve("@inhuman.tools/plugin-tasks/package.json"));
+  } catch {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    return path.resolve(here, "../../../../plugins/inhuman-plugin-tasks");
+  }
 }
 
 export async function buildHarnessToolkitCalibratedServer(

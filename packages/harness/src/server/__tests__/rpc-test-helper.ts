@@ -15,7 +15,7 @@ import {
 } from "@inhuman.tools/rpc-local/server";
 import { runtimeContract } from "@inhuman.tools/rpc-runtime";
 
-import { resolveSeedPackageRoot, seedRange } from "../daemon/kernel/kernel-package.js";
+import { adjustKernelRemovedSeed, resolveSeedPackageRoot, seedRange } from "../daemon/kernel/kernel-package.js";
 import type { KernelDaemon } from "../daemon/kernel/KernelDaemon.js";
 import { rpcBadRequest, rpcForbidden, rpcNotFound } from "../rpc/errors.js";
 import { createKernelHttpRpc, type ExtraRpcPlanesFactory, type KernelHttpRpc } from "../rpc/handler.js";
@@ -59,7 +59,12 @@ export function createTestExtraRpcPlanes(options: TestLocalPlanesOptions = {}): 
             throw rpcBadRequest(stderr().trim() || `plugin install failed (${result.code})`);
           }
           await kernel.reloadAfterPluginMutation();
-          return { plugin: result.plugin, npmName: result.npmName };
+          const problem = kernel.doc.root.plugins[result.plugin]?.problem;
+          return {
+            plugin: result.plugin,
+            npmName: result.npmName,
+            ...(problem != null && problem !== "" ? { warning: problem } : {}),
+          };
         },
         remove: async (input) => {
           await kernel.ready;
@@ -76,6 +81,7 @@ export function createTestExtraRpcPlanes(options: TestLocalPlanesOptions = {}): 
           });
           if (sourceNpm.trim() !== "") {
             removeLocalPluginFiles(kernel.root, sourceNpm);
+            adjustKernelRemovedSeed(kernel.root, "record", sourceNpm);
           }
           await kernel.reloadAfterPluginMutation();
           return { removed: true };

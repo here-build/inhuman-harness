@@ -1,13 +1,7 @@
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
-import {
-  hasCliAgentFlags,
-  unsupportedAgentFlagsError,
-  type CliAgentFlags,
-  type ShellStreams,
-  type Streams,
-} from "@inhuman.tools/harness-sdk/launch";
+import { type CliAgentFlags, type ShellStreams, type Streams } from "@inhuman.tools/harness-sdk/launch";
 import { Command, Option, type BaseContext } from "clipanion";
 
 export type { Streams } from "@inhuman.tools/harness-sdk/launch";
@@ -53,6 +47,13 @@ export abstract class KernelCommand extends Command<ShellContext> {
   kernel = Option.String("--kernel", join(homedir(), ".harness"), {
     description: "system folder",
   });
+
+  kernelPath(): string {
+    return resolve(this.kernel);
+  }
+}
+
+export abstract class AgentKernelCommand extends KernelCommand {
   connection = Option.String("--connection", {
     description: "completion connection id",
     required: false,
@@ -62,20 +63,10 @@ export abstract class KernelCommand extends Command<ShellContext> {
     required: false,
   });
 
-  kernelPath(): string {
-    return resolve(this.kernel);
-  }
-
   cliAgentFlags(): CliAgentFlags {
     return {
       ...(this.connection == null ? {} : { connection: this.connection }),
       ...(this.model == null ? {} : { model: this.model }),
     };
-  }
-
-  rejectUnsupportedAgentFlags(surface: string): number | undefined {
-    if (!hasCliAgentFlags(this.cliAgentFlags())) return undefined;
-    this.context.writeErr(unsupportedAgentFlagsError(surface));
-    return 2;
   }
 }

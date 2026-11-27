@@ -1,6 +1,6 @@
 {
   "name": "@inhuman.tools/harness-ui",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "description": "White-label primitives, contextual axes, voice catalogs, and Safari 18.7+ positioning helpers for Inhuman Harness.",
   "type": "module",
   "exports": {
@@ -58,7 +58,7 @@
   "files": [
     "dist",
     "src",
-    "!**/__tests__",
+    "!**/__tests__/**",
     "!**/*.test.*"
   ],
   "sideEffects": [
@@ -86,8 +86,8 @@
     "unbash": "4.0.12"
   },
   "peerDependencies": {
-    "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
   },
   "devDependencies": {
     "@-internal-/eslint-configs": "workspace:*",
@@ -107,7 +107,7 @@
   "author": "Merkle Bonsai",
   "repository": {
     "type": "git",
-    "url": "https://github.com/here-build/inhuman-harness.git",
+    "url": "git+https://github.com/here-build/inhuman-harness.git",
     "directory": "packages/harness-ui"
   },
   "browserslist": {
@@ -129,5 +129,12 @@
   },
   "publishConfig": {
     "access": "public"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "homepage": "https://github.com/here-build/inhuman-harness#readme",
+  "bugs": {
+    "url": "https://github.com/here-build/inhuman-harness/issues"
   }
 }

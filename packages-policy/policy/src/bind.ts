@@ -11,10 +11,14 @@ const unresolved: Which = () => undefined;
 export function bindPolicy(document: unknown, which: Which = unresolved): Policy {
   const compiled = compilePolicy(document);
   const clusters = { read: compiled.read, write: compiled.write };
-  const bash = (command: string, cwd?: string): FloorVerdict =>
-    compiled.bash === undefined
+  const bash = (command: string, cwd?: string): FloorVerdict => {
+    if (typeof command !== "string") {
+      throw new TypeError("bash command must be a string");
+    }
+    return compiled.bash === undefined
       ? cast("ask", "unmodelled", "bash:no-policy")
       : explainBash(compiled.bash, command, clusters, which, cwd);
+  };
   for (const smoke of compiled.assume) {
     const verdict = bash(smoke.command);
     const actual = verdict.disposition;

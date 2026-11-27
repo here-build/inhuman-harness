@@ -28,7 +28,7 @@ The [root README](../README.md) covers installation and first use.
 | `@inhuman.tools/tool-call-normalize` | [Normalizer](../packages/tool-call-normalize) | Normalize streamed and batch model tool-call dialects |
 
 The [policy packages](../packages-policy) include the public policy engine,
-`policy-bash-disassembler`, and `policy-tirith`. Their other-agent adapters
+`policy-bash-disassembler`, and `policy-tirith` (which depends on `tirith`, licensed under AGPL-3.0-only). Their other-agent adapters
 (`policy-aider`, `policy-continue`, `policy-crush`, `policy-openclaw`,
 `policy-opencode`, `policy-pi`, and Jev/Sage variants) are currently private
 source packages. Some are wrappers rather than native host plugins; read the
@@ -41,10 +41,10 @@ The public `@inhuman.tools/statusline`, `@inhuman.tools/activity`, and
 [packages-continuation](../packages-continuation). Their pi/OpenCode adapter
 packages are currently private.
 
-[plugins](../plugins) contains `@inhuman.tools/plugin-tasks` (public), plus
-private CUA, fusion, goal, and offload-tingle plugins. These are source examples
-of integrations as well as product features; private packages are not npm
-installation entry points.
+[plugins](../plugins) contains public runtime and behavior packs
+(`plugin-tasks`, `plugin-fusion`, `plugin-goal`, `plugin-offload-tingle`,
+`plugin-machine-runtime`, `plugin-system-bots`), plus private CUA and
+document-sandbox packages. Read each pack's README before depending on it directly.
 
 ## Implementation packages
 
@@ -56,9 +56,9 @@ when their documented interface fits your use case.
 | --- | --- |
 | [harness](../packages/harness) | `@inhuman.tools/harness` (and `@inhuman.tools/harness/server`): daemon, runtime, providers, sync composition, and portable multi-tenant server entry (`createPortableHarnessServer`, `MultiKernelRegistry`, `EncryptedSecretsVault`, `HostRuntimePluginCatalog`, `AsyncCachedBlobBucket`) |
 | [tui](../surfaces/tui), [web](../surfaces/web) | Terminal client and browser client with loopback web server |
-| [quickdraw](../packages/quickdraw) | Internal terminal rendering framework: paint, layout, input, and widgets |
+| [quickdraw](../packages/quickdraw) | Internal terminal rendering framework (`private`): paint, layout, input, and widgets |
 | [pretty-mcp](../packages/pretty-mcp) | Human-readable MCP and toolkit call summaries used by the clients |
-| [harness-transcript](../packages/harness-transcript) | Browser transcript components; private, bundled into the web client |
+| [harness-transcript](../packages/harness-transcript), [harness-ui](../packages/harness-ui) | Public React UI primitives and session transcript components bundled into the web client |
 | [harness-model](../packages/harness-model), [harness-commons](../packages/harness-commons) | Document models and schemas, shared prompt brands and disposal guard |
 | [harness-scheme](../packages/harness-scheme) | Session Scheme runtime; only its documented browser entry points are browser-safe |
 | [packages-runtime](../packages-runtime) | `turn`, `substrate`, `scheme-program`, `scheme-watch`: turn processing, REPL teaching/replay, and program/watch tools |
@@ -69,7 +69,7 @@ when their documented interface fits your use case.
 | [chunked-websocket](../packages/chunked-websocket), [error-with-invariant](../packages/error-with-invariant) | WebSocket chunk transport and invariant error helper |
 | [qd platform packages](../packages) | `@inhuman.tools/qd-{darwin,linux}-{arm64,x64}`: prebuilt native renderer binaries produced by release CI |
 | [harness-relay](../packages/harness-relay) | Private Cloudflare remote-access relay |
-| [scope-plane](../packages/scope-plane), [scope-plane-electric](../packages/scope-plane-electric), [scope-plane-tinybase](../packages/scope-plane-tinybase) | Canonical `RowPlane`, `HarnessDatabase` (SQLite), `UpdateLaneHub`, and private Postgres/Electric + TinyBase storage adapters |
+| [scope-plane](../packages/scope-plane), [scope-plane-sqlite](../packages/scope-plane-sqlite), [scope-plane-postgres](../packages/scope-plane-postgres), [scope-plane-electric](../packages/scope-plane-electric), [scope-plane-tinybase](../packages/scope-plane-tinybase) | Canonical `RowPlane`, `HarnessDatabase` (SQLite via `node:sqlite`), Postgres and Electric storage adapters (public); TinyBase adapter (private) |
 | [internal](../internal) | Private ESLint and TypeScript configuration packages |
 
 For source setup and checks, see [CONTRIBUTING.md](../CONTRIBUTING.md). For the

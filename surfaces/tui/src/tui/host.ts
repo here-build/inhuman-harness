@@ -300,6 +300,7 @@ export async function attachTui(args: {
   process.once("SIGINT", () => requestShutdown("SIGINT"));
   process.once("SIGTERM", () => requestShutdown("SIGTERM"));
 
+  let exitCode = 1;
   try {
     step("wait attached");
     await attachedWait;
@@ -307,6 +308,7 @@ export async function attachTui(args: {
     await runningWait;
     const ended = hostExitCode({ failed, workerCode, shutdown });
     note(`host end ${ended.reason}`);
+    exitCode = ended.code;
     return ended.code;
   } catch (error) {
     fail("host run", error);
@@ -315,7 +317,7 @@ export async function attachTui(args: {
   } finally {
     await session.restore();
     await worker.terminate();
-    dumpSkipped(streams.stderr);
+    if (exitCode !== 0) dumpSkipped(streams.stderr);
   }
 }
 

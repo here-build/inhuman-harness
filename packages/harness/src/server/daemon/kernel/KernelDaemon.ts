@@ -145,6 +145,7 @@ import {
   healKernelDependencies,
   KERNEL_SEED_PACKAGES,
   linkSeedPackage,
+  readRemovedSeeds,
   resolveSeedPackageRoot,
 } from "./kernel-package.js";
 import { RemoteAccess, remoteLoggedIn, type RemoteStatus } from "./remote-access.js";
@@ -2029,12 +2030,16 @@ export class KernelDaemon extends PlaneHost {
         }),
       );
       const pkgPath = join(this.root, "package.json");
-      const pkg = fs.readJsonSync(pkgPath) as { dependencies?: Record<string, string> };
+      const pkg = fs.readJsonSync(pkgPath) as { dependencies?: Record<string, string>; inhumanRemovedSeeds?: unknown };
+      const removedSeeds = readRemovedSeeds(pkg);
       const deps = { ...pkg.dependencies };
-      if (healKernelDependencies(deps)) {
+      if (healKernelDependencies(deps, undefined, removedSeeds)) {
         fs.writeJsonSync(pkgPath, { ...pkg, dependencies: deps }, { spaces: 2 });
       }
       for (const npm of KERNEL_SEED_PACKAGES) {
+        if (removedSeeds.has(npm)) continue;
+        const spec = deps[npm];
+        if (spec == null || spec.startsWith("file:") || spec.startsWith("link:")) continue;
         const packageRoot = resolveSeedPackageRoot(npm);
         if (packageRoot !== null) linkSeedPackage(this.root, npm, packageRoot);
       }

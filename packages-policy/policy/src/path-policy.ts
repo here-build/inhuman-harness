@@ -54,6 +54,20 @@ export function checkPath(term: PathTerm, path: string): Disposition {
 export function explainPath(term: PathTerm, path: string): FloorVerdict {
   const resolved = normalizePath(path);
   if (resolved === undefined) {
+    // Home-relative paths like `~/.ssh/id_rsa` cannot be resolved lexically without `$HOME`,
+    // yet unanchored block segments (`.ssh`, `.aws`, `.env`, etc.) must still hard-block.
+    if (path === "~" || path.startsWith("~/")) {
+      const stripped = normalizePath(path.slice(2) || ".");
+      if (stripped !== undefined) {
+        const blockHits = term.rules.filter(
+          (rule) => rule.polarity === "block" && rule.unanchored && matchesRule(rule, stripped),
+        );
+        if (blockHits.length > 0) {
+          const where = { path: { cluster: term.cluster, path } } as const;
+          return join(blockHits.map((rule) => cast(rule.polarity, rule.class, rule.id, where)));
+        }
+      }
+    }
     return cast("ask", "unmodelled", `${term.cluster}:unresolvable`, { path: { cluster: term.cluster, path } });
   }
   const hits = term.rules.filter((rule) => matchesRule(rule, resolved));

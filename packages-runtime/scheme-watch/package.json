@@ -1,6 +1,6 @@
 {
   "name": "@inhuman.tools/scheme-watch",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Scheme watchdog tool. Re-evaluates one ProgrammaticJob on a period and roots meta-reactivity. Vocabulary still comes from the host.",
   "type": "module",
   "main": "./dist/index.js",
@@ -15,7 +15,7 @@
   "files": [
     "dist",
     "src",
-    "!**/__tests__"
+    "!**/__tests__/**"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
@@ -55,5 +55,12 @@
   "author": "Merkle Bonsai",
   "publishConfig": {
     "access": "public"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "homepage": "https://github.com/here-build/inhuman-harness#readme",
+  "bugs": {
+    "url": "https://github.com/here-build/inhuman-harness/issues"
   }
 }

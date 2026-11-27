@@ -53,6 +53,8 @@
 // line actually changed (a purely-declared tool's response parsing is latched but never
 // changes its already-declared `-> shape`, so it never triggers a notification).
 
+import { readFileSync } from "node:fs";
+
 import { disposeRunContext, type EnvCapability, type LexicalScope, type RunContext } from "@here.build/arrival";
 import type { EvalTrace } from "@here.build/arrival/provenance";
 import {
@@ -685,8 +687,12 @@ export async function buildManifoldServer(
 
   let world = await rebuild();
 
+  const { version: pkgVersion } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
+    version?: string;
+  };
+
   const server = new Server(
-    { name: "arrival-manifold", version: "0.1.0" },
+    { name: "arrival-manifold", version: pkgVersion ?? "0.9.2" },
     { capabilities: { tools: { listChanged: true } } },
   );
 

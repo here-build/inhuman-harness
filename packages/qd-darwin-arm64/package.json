@@ -1,7 +1,11 @@
 {
   "name": "@inhuman.tools/qd-darwin-arm64",
-  "version": "0.4.0",
+  "version": "0.5.0",
+  "type": "commonjs",
   "description": "Prebuilt qd present process for darwin-arm64.",
+  "scripts": {
+    "prepublishOnly": "node -e \"const fs=require('fs');if(!fs.existsSync('qd')){console.error('Missing qd binary');process.exit(1)}\""
+  },
   "os": [
     "darwin"
   ],

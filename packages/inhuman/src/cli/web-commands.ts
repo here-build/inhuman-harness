@@ -76,8 +76,9 @@ export function serveOutput(context: ShellContext): ServeOutput {
 }
 
 export function parsePort(value: string): number | undefined {
+  if (value.trim() === "") return undefined;
   const port = Number(value);
-  return Number.isInteger(port) && port >= 0 ? port : undefined;
+  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : undefined;
 }
 
 /** Fails with the install hint before the daemon starts, not after. */
@@ -95,12 +96,10 @@ abstract class ServeCommand extends KernelCommand {
   port = Option.String("--port", "8787", { description: "preferred loopback port; a free one is picked when busy" });
 
   protected async serve(run: (kernel: string, port: number) => Promise<number>): Promise<number> {
-    const blocked = this.rejectUnsupportedAgentFlags(`inhuman ${this.verb}`);
-    if (blocked !== undefined) return blocked;
     const port = parsePort(this.port);
     if (port === undefined) {
-      this.context.writeErr(`${this.verb}: --port must be a whole number`);
-      return 1;
+      this.context.writeErr(`${this.verb}: --port must be an integer between 1 and 65535`);
+      return 2;
     }
     if (!(await webShellInstalled(this.context))) return 1;
     try {

@@ -37,7 +37,7 @@ function createUpgradeHttpServer(
     const isLocal = isLocalBearer(presented);
     const isRemote = !isLocal && isRemoteBearer(presented);
     if (!isLocal && !isRemote) {
-      return c.json({ error: "unauthorized" }, 401);
+      return c.json({ defined: true, code: "UNAUTHORIZED", status: 401, message: "Unauthorized" }, 401);
     }
     const kernel = await getKernel();
     const response = await kernel.handleRpcRequest(c.req.raw, {
@@ -51,7 +51,7 @@ function createUpgradeHttpServer(
   app.on(["GET", "HEAD"], "/assets/*", async (c) => {
     const presented = bearerTokenOf(c.req.header("authorization"));
     if (!isLocalBearer(presented) && !isRemoteBearer(presented)) {
-      return c.json({ error: "unauthorized" }, 401);
+      return c.json({ defined: true, code: "UNAUTHORIZED", status: 401, message: "Unauthorized" }, 401);
     }
     const kernel = await getKernel();
     return await kernel.handleAssetRequest(c.req.raw);
@@ -182,6 +182,13 @@ export class HTTPServer extends AsyncDisposableClass {
     await chmod(tokenPath, 0o600);
     this.#tokenPath = tokenPath;
     const path = daemonSocketPath(rootDir);
+    const maxSocketBytes = process.platform === "darwin" ? 103 : 107;
+    const socketBytes = Buffer.byteLength(path);
+    if (socketBytes > maxSocketBytes) {
+      throw new Error(
+        `daemon socket path exceeds ${maxSocketBytes}-byte OS limit (${socketBytes} bytes): ${path}; pass --kernel with a shorter path`,
+      );
+    }
     try {
       await unlink(path);
     } catch (error) {

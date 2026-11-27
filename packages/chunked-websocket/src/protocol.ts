@@ -281,8 +281,15 @@ export function handleChunked(
         marker = parseBatchMarker(data, maxBatchBytes, maxBatchChunks);
       } catch (error) {
         const wasInBatch = start !== undefined;
+        let isStartMarker = false;
+        try {
+          const parsed = JSON.parse(data.slice(BATCH_PREFIX.length)) as { type?: unknown };
+          isStartMarker = parsed?.type === "start";
+        } catch {
+          /* malformed JSON sentinel */
+        }
         clearBatch();
-        if (wasInBatch) {
+        if (wasInBatch || isStartMarker) {
           draining = true;
           startedAt = ts;
         }

@@ -168,10 +168,10 @@ it("usage failures exit 2 on stderr", async () => {
     { argv: ["program.scm", "-p", "hi", "--agent", "g"], match: /cannot combine|-p/ },
     { argv: ["--format", "json"], match: /eval requires/ },
     { argv: ["-p", "hi"], match: /--agent/ },
-    { argv: ["mcp", "add", "airtable", "--model", "grok-4"], match: /does not select a model/ },
-    { argv: ["daemon", "start", "--connection", "grok"], match: /does not select a model/ },
+    { argv: ["mcp", "add", "airtable", "--model", "grok-4"], match: /Unsupported option name/ },
+    { argv: ["daemon", "start", "--connection", "grok"], match: /Unsupported option name/ },
     { argv: ["install"], match: /Not enough|package/i },
-    { argv: ["install", "pkg", "--model", "grok-4"], match: /does not select a model/ },
+    { argv: ["install", "pkg", "--model", "grok-4"], match: /Unsupported option name/ },
   ];
   const observed = [];
   for (const row of rows) {

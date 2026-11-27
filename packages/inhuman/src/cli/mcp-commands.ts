@@ -11,8 +11,6 @@ export class McpCommand extends KernelCommand {
   });
 
   async execute(): Promise<number> {
-    const blocked = this.rejectUnsupportedAgentFlags("inhuman mcp");
-    if (blocked !== undefined) return blocked;
     this.context.stderr.write(
       "Specify an mcp command: add, list, get, remove, login, logout, enable, disable, search\n",
     );
@@ -37,7 +35,9 @@ export class McpAddCommand extends KernelCommand {
   login = Option.Boolean("--login", false, {
     description: "OAuth login after HTTP add (TTY)",
   });
-  browser = Option.Boolean("--browser", true, { description: "open any OAuth URL in a browser" });
+  browser = Option.Boolean("--browser", true, {
+    description: "open any OAuth URL in a browser (pass --no-browser to skip)",
+  });
   rest = Option.Rest({ name: "command" });
 
   async execute(): Promise<number> {
@@ -105,7 +105,9 @@ export class McpLoginCommand extends KernelCommand {
   });
 
   name = Option.String();
-  browser = Option.Boolean("--browser", true, { description: "open the authorize URL" });
+  browser = Option.Boolean("--browser", true, {
+    description: "open the authorize URL (pass --no-browser to skip)",
+  });
 
   async execute(): Promise<number> {
     return mcp(this, "login", {
@@ -179,8 +181,6 @@ export class McpSearchCommand extends KernelCommand {
 }
 
 async function mcp(cmd: KernelCommand, verb: McpVerb, args: Omit<McpArgv, "kernel" | "mcpVerb">): Promise<number> {
-  const blocked = cmd.rejectUnsupportedAgentFlags(`inhuman mcp ${verb}`);
-  if (blocked !== undefined) return blocked;
   const result = await runMcp(
     {
       kernel: cmd.kernelPath(),

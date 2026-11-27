@@ -123,7 +123,7 @@ it("usage failures exit 2 on stderr", async () => {
   const rows = [
     { argv: ["blobs"], match: /Specify a blobs command/ },
     { argv: ["blobs", "vacuum"], match: /--session|Missing|required/i },
-    { argv: ["blobs", "vacuum", "--session", "s1", "--model", "grok-4"], match: /does not select a model/ },
+    { argv: ["blobs", "vacuum", "--session", "s1", "--model", "grok-4"], match: /Unsupported option name/ },
     { argv: ["blobs", "get", "--session", "s1"], match: /sha256|Not enough/i },
     { argv: ["blobs", "gc"], match: /gc|Command not found/i },
   ];

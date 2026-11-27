@@ -4,8 +4,7 @@
  * package's.
  */
 import type { EnvCapability } from "@here.build/arrival";
-import { type ToolContinuation, asSystemPrompt } from "@inhuman.tools/harness-commons";
-import { REASONING_EFFORTS } from "@inhuman.tools/harness-contract";
+import { REASONING_EFFORTS, type ToolContinuation, asSystemPrompt } from "@inhuman.tools/harness-commons";
 import { z } from "zod";
 
 export const inhumanBrand = {
@@ -36,7 +35,11 @@ export const toolContinuationSchema: z.ZodType<ToolContinuation> = z.discriminat
 const tapeFace = z.string().trim().min(1, "tape face must be a non-empty string").nullable().default(null);
 
 const toolBase = {
-  name: z.string().trim().min(1, "InhumanTool: non-empty name required"),
+  name: z
+    .string()
+    .trim()
+    .min(1, "non-empty name required")
+    .refine((value) => !/\s/.test(value), "tool name must not contain whitespace"),
   description: z.string().optional(),
   class: z.string().optional(),
   /** Omitted function tools are symbols. Omitted bot-calls are tools. */
@@ -331,4 +334,4 @@ export const inhumanShape = {
   envCapability,
 } as const;
 
-export { REASONING_EFFORTS } from "@inhuman.tools/harness-contract";
+export { REASONING_EFFORTS } from "@inhuman.tools/harness-commons";

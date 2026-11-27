@@ -11,3 +11,7 @@ A session planner in the Devin shape. At round end it reads two granted receiver
 The memory grant is `get-memory` and `search` on the offload project owner. The planner cannot commit. It does not subscribe to tasks, goal, or offload. A silent search still leaves the plan as the note. An empty plan emits nothing.
 
 This program registers no guard. A guard belongs on a pack that stands on a tool argument, and that registration is consent-bound.
+
+## License
+
+[MIT](./LICENSE.md).

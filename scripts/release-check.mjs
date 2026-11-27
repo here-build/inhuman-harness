@@ -109,6 +109,35 @@ function allDeps(manifest, ws) {
   return [...names];
 }
 
+function hasLicenseFile(pkgRoot) {
+  return readdirSync(pkgRoot).some((entry) => /^license/i.test(entry));
+}
+
+function checkPublicPackageConventions(name, dir, manifest, problems) {
+  const pkgRoot = join(ROOT, dir);
+  if (!existsSync(join(pkgRoot, "README.md"))) {
+    problems.push(`${name} is public but missing README.md (${dir})`);
+  }
+  if (!hasLicenseFile(pkgRoot)) {
+    problems.push(`${name} is public but missing LICENSE* (${dir})`);
+  }
+  if (typeof manifest.engines?.node !== "string" || manifest.engines.node.trim() === "") {
+    problems.push(`${name} is missing engines.node (${dir})`);
+  }
+  if (Array.isArray(manifest.files) && manifest.files.includes("!**/__tests__")) {
+    problems.push(`${name} uses "!**/__tests__" without "/**" (${dir})`);
+  }
+  const pluginJsonPath = join(pkgRoot, "plugin.json");
+  if (existsSync(pluginJsonPath)) {
+    const pluginManifest = JSON.parse(readFileSync(pluginJsonPath, "utf8"));
+    if (pluginManifest.version !== manifest.version) {
+      problems.push(
+        `${name} plugin.json version (${String(pluginManifest.version)}) does not match package.json (${manifest.version})`,
+      );
+    }
+  }
+}
+
 export function checkRelease({ checkBuiltArtifacts = false } = {}) {
   const ws = loadWorkspace();
   const problems = [];
@@ -162,14 +191,28 @@ export function checkRelease({ checkBuiltArtifacts = false } = {}) {
   }
 
   // Public packages outside the closure would also be published by `pnpm -r publish`.
-  for (const [name, { manifest }] of ws) {
-    if (closure.has(name) || manifest.private) continue;
+  for (const [name, { dir, manifest }] of ws) {
+    if (manifest.private) continue;
+    checkPublicPackageConventions(name, dir, manifest, problems);
+    if (closure.has(name)) continue;
     for (const dep of runtimeDeps(manifest, ws)) {
       if (ws.get(dep).manifest.private) problems.push(`${name} (public, outside the closure) depends on private ${dep}`);
     }
   }
 
   return { closure: [...closure].map(([name, { manifest: m }]) => `${name}@${m.version}`).sort(), problems, ws };
+}
+
+async function checkNpmRegistryAvailability(ws) {
+  const unpublished = [];
+  for (const [name, { manifest }] of ws) {
+    if (manifest.private) continue;
+    const res = await fetch(`https://registry.npmjs.org/${encodeURIComponent(name)}/${encodeURIComponent(manifest.version)}`, {
+      method: "HEAD",
+    });
+    if (res.status === 404) unpublished.push(`${name}@${manifest.version}`);
+  }
+  return unpublished;
 }
 
 // Packages `pnpm -r publish` would try to publish: every non-private workspace package.
@@ -179,12 +222,18 @@ export function publishable(ws) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const checkBuiltArtifacts = process.argv.includes("--check-artifacts");
+  const checkRegistry = process.argv.includes("--check-registry");
   const { closure, problems, ws } = checkRelease({ checkBuiltArtifacts });
   console.log(`Runtime closure of ${ENTRY} (${closure.length}):`);
   for (const line of closure) console.log(`  ${line}`);
   const all = publishable(ws);
   console.log(`\nWould be published by pnpm -r publish (${all.length}):`);
   for (const line of all) console.log(`  ${line}`);
+  if (checkRegistry) {
+    const unpublished = await checkNpmRegistryAvailability(ws);
+    console.log(`\nNot yet on npm (${unpublished.length}):`);
+    for (const line of unpublished) console.log(`  ${line}`);
+  }
   if (problems.length) {
     console.error(`\nRelease check failed:`);
     for (const p of problems) console.error(`  - ${p}`);

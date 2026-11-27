@@ -4,11 +4,11 @@
  */
 import { Command, Option } from "clipanion";
 
-import { KernelCommand } from "./context.js";
+import { AgentKernelCommand } from "./context.js";
 import { ensureClient } from "./ensure-client.js";
 import { importShell } from "./shell-import.js";
 
-export class TuiCommand extends KernelCommand {
+export class TuiCommand extends AgentKernelCommand {
   static paths = [Command.Default];
   static usage = Command.Usage({
     description: "attach the TUI to the daemon",
@@ -26,6 +26,10 @@ export class TuiCommand extends KernelCommand {
   async execute(): Promise<number> {
     if (this.continueLast && (this.session != null || this.resume != null)) {
       this.context.writeErr("cannot combine --continue with --resume or --session");
+      return 2;
+    }
+    if (this.context.stdin.isTTY !== true || this.context.stdout.isTTY !== true) {
+      this.context.writeErr("TUI requires an interactive TTY (stdin and stdout must be TTYs)");
       return 2;
     }
     const tui = await importShell(

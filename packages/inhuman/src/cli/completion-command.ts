@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { occupiedSessionIds } from "@inhuman.tools/harness-model";
 import { Client } from "@inhuman.tools/harness-sdk";
 import { Command, Option } from "clipanion";
-import { makeValidator } from "typanion";
+import { isEnum } from "typanion";
 
 import { KernelCommand, type ShellContext } from "./context.js";
 import { readLaneSnapshot } from "./lanes.js";
@@ -23,14 +23,6 @@ const COMPLETE_SYNC_MS = 400;
 const COMPLETE_AWARENESS_MS = 200;
 const COMPLETE_SESSION_LIMIT = 100;
 
-const isShell = makeValidator({
-  test: (value, state): value is "zsh" | "bash" | "fish" => {
-    if (value === "zsh" || value === "bash" || value === "fish") return true;
-    state?.errors?.push(`Expected one of "zsh", "bash", or "fish" (got ${JSON.stringify(value)})`);
-    return false;
-  },
-});
-
 export class CompletionCommand extends Command<ShellContext> {
   static paths = [["completion"]];
   static usage = Command.Usage({
@@ -44,7 +36,7 @@ export class CompletionCommand extends Command<ShellContext> {
     ],
   });
 
-  shell = Option.String({ required: true, validator: isShell, name: "shell" });
+  shell = Option.String({ required: true, validator: isEnum(["zsh", "bash", "fish"] as const), name: "shell" });
 
   async execute(): Promise<number> {
     this.context.stdout.write(scriptFor(this.shell));
@@ -87,8 +79,6 @@ export class CompleteCommand extends KernelCommand {
   query = Option.String({ required: false, name: "query" });
 
   async execute(): Promise<number> {
-    const blocked = this.rejectUnsupportedAgentFlags("inhuman complete");
-    if (blocked !== undefined) return blocked;
     const kernel = this.kernelPath();
     const socket = join(kernel, "daemon.sock");
     if (!existsSync(socket)) return 0;
@@ -142,7 +132,7 @@ _inhuman() {
     '--model[model id]:model:' \\
     '(--continue -c)'{--continue,-c}'[restore this tab last session]' \\
     '--restart-daemon[stop a live daemon before attach]' \\
-    '1:command:(start web login logout remote mcp daemon blobs install uninstall eval completion complete help)'
+    '1:command:(start web login logout remote mcp daemon blobs install uninstall plugins eval completion complete help)'
 }
 compdef _inhuman inhuman
 `;
@@ -159,7 +149,7 @@ compdef _inhuman inhuman
     COMPREPLY=($(compgen -W "$ids" -- "$cur"))
     return
   fi
-  COMPREPLY=($(compgen -W "start web login logout remote mcp daemon blobs install uninstall eval completion complete help --resume --session --continue --connection --model --kernel --restart-daemon" -- "$cur"))
+  COMPREPLY=($(compgen -W "start web login logout remote mcp daemon blobs install uninstall plugins eval completion complete help --resume --session --continue --connection --model --kernel --restart-daemon" -- "$cur"))
 }
 complete -F _inhuman inhuman
 `;
@@ -171,6 +161,6 @@ complete -c inhuman -l connection -r
 complete -c inhuman -l model -r
 complete -c inhuman -l kernel -r
 complete -c inhuman -l restart-daemon
-complete -c inhuman -n '__fish_use_subcommand' -a 'start web login logout remote mcp daemon blobs install uninstall eval completion complete help'
+complete -c inhuman -n '__fish_use_subcommand' -a 'start web login logout remote mcp daemon blobs install uninstall plugins eval completion complete help'
 `;
 }

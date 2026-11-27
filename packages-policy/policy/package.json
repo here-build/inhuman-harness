@@ -1,6 +1,6 @@
 {
   "name": "@inhuman.tools/policy",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "JSON floor and the authorization program. The caller supplies the decide capability.",
   "type": "module",
   "main": "./dist/index.js",
@@ -21,7 +21,7 @@
     "dist",
     "src",
     "authorize.scm",
-    "!**/__tests__"
+    "!**/__tests__/**"
   ],
   "scripts": {
     "build": "node ./scripts/embed-authorize.mjs && tsc -p tsconfig.build.json",
@@ -62,5 +62,12 @@
   "author": "Merkle Bonsai",
   "publishConfig": {
     "access": "public"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "homepage": "https://github.com/here-build/inhuman-harness#readme",
+  "bugs": {
+    "url": "https://github.com/here-build/inhuman-harness/issues"
   }
 }

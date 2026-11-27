@@ -2,6 +2,8 @@
 // `Transport` (not a stdio config directly) so this is testable against
 // `InMemoryTransport` (see transport.ts for config -> transport step).
 
+import { readFileSync } from "node:fs";
+
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
@@ -27,7 +29,10 @@ export interface ConnectedServer {
 }
 
 export async function connectServer(slug: string, transport: Transport): Promise<ConnectedServer> {
-  const client = new Client({ name: "arrival-manifold", version: "0.1.0" });
+  const { version: pkgVersion } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
+    version?: string;
+  };
+  const client = new Client({ name: "arrival-manifold", version: pkgVersion ?? "0.9.2" });
   await client.connect(transport);
   const { tools } = await client.listTools();
   return { slug, client, tools };

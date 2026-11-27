@@ -43,13 +43,17 @@ export async function readRequiredStdinLine(stdin: NodeJS.ReadStream): Promise<s
   }
 }
 
-/** Pre-call CLI confirmation prompt (`[y/N]`) on interactive TTYs. */
+/** Pre-call CLI confirmation prompt (`[y/N]`) on interactive TTYs. Non-TTY requires `--yes` (`-y`). */
 export async function confirmCliAction(
   message: string,
   streams: Streams,
   options: { readonly yes?: boolean; readonly readLine?: (stdin: NodeJS.ReadStream) => Promise<string> } = {},
 ): Promise<boolean> {
-  if (options.yes === true || streams.stdin.isTTY !== true) return true;
+  if (options.yes === true) return true;
+  if (streams.stdin.isTTY !== true) {
+    streams.stderr.write("pass --yes (-y) to confirm when stdin is not a TTY\n");
+    return false;
+  }
   streams.stderr.write(`${message} [y/N] `);
   const reader = options.readLine ?? readOptionalStdinLine;
   const reply = (await reader(streams.stdin)).trim().toLowerCase();

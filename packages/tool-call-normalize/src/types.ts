@@ -244,7 +244,8 @@ export type OpenAiChatChunk = {
 
 export class NormalizeError extends ErrorWithInvariant {
   constructor(
-    public code: "strict_without_tools" | "unknown_dialect" | "rescan_not_streamable" | "double_commit",
+    public code:
+      "strict_without_tools" | "unknown_dialect" | "rescan_not_streamable" | "double_commit" | "invalid_input",
     message: string,
   ) {
     super(message);

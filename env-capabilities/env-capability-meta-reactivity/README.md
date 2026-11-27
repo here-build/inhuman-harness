@@ -15,3 +15,13 @@ Who this is for: a host that re-invokes the same Scheme `expr` on a period and n
 A list argument is a pair or a JS array (`AJSArray` / raw). Do not cdr-walk a vector.
 
 The program can still return a Scheme value. `doneResult` is the bag outcome when the host completes from this flag. `self/notify` is not in this pack.
+
+## Install
+
+```sh
+npm install @inhuman.tools/env-capability-meta-reactivity
+```
+
+## License
+
+[MIT](./LICENSE.md).

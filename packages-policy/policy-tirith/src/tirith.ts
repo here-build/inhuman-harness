@@ -285,7 +285,7 @@ function inspectCommand(
   signal: AbortSignal | undefined,
 ): Promise<TirithOutput> {
   return new Promise((resolve, reject) => {
-    execFile(
+    const child = execFile(
       binary,
       ["check", "--format", "json", "--non-interactive", "--no-daemon", "--offline", "--shell", "posix", "--", command],
       {
@@ -308,10 +308,11 @@ function inspectCommand(
           if (error.killed || error.signal || typeof code !== "number") throw error;
           resolve(parseTirithOutput(stdout, code));
         } catch (error_) {
-          reject(error_);
+          reject(error_ instanceof Error ? error_ : new Error(String(error_)));
         }
       },
     );
+    child.stdin?.end();
   });
 }
 
@@ -410,6 +411,7 @@ async function runWithSlot<T>(signal: AbortSignal | undefined, fn: () => Promise
 export const checkTirith: ShellChecker = async (command, { cwd, signal }) => {
   try {
     signal?.throwIfAborted();
+    if (command.trim() === "") return { action: "allow", findings: [] };
     const binary = (cachedBinary ??= binaryPath());
     if (!policyChecked) {
       // eslint-disable-next-line security/detect-non-literal-fs-filename -- fixed package asset, never caller input

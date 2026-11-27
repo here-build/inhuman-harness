@@ -9,6 +9,7 @@ import type { InhumanPlugin } from "@inhuman.tools/plugin-sdk";
 import { createSystemBotsPlugin, SYSTEM_BOTS_PLUGIN_NAME } from "@inhuman.tools/plugin-system-bots";
 import {
   NativeDirectoryPicker,
+  adjustKernelRemovedSeeds,
   captureInstallStreams,
   createLocalRouter,
   installLocalPlugin,
@@ -98,7 +99,12 @@ export function clientExtraRpcPlanes(): ExtraRpcPlanesFactory {
               });
             }
             await kernel.reloadAfterPluginMutation();
-            return { plugin: result.plugin, npmName: result.npmName };
+            const problem = kernel.doc.root.plugins[result.plugin]?.problem;
+            return {
+              plugin: result.plugin,
+              npmName: result.npmName,
+              ...(problem != null && problem !== "" ? { warning: problem } : {}),
+            };
           },
           remove: async (input) => {
             await kernel.ready;
@@ -115,6 +121,7 @@ export function clientExtraRpcPlanes(): ExtraRpcPlanesFactory {
             });
             if (sourceNpm.trim() !== "") {
               removeLocalPluginFiles(kernel.root, sourceNpm);
+              adjustKernelRemovedSeeds(kernel.root, "record", sourceNpm);
             }
             await kernel.reloadAfterPluginMutation();
             return { removed: true };

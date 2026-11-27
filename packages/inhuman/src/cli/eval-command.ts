@@ -10,7 +10,7 @@ import { isEvalPermissionMode, type EvalPermissionMode } from "@inhuman.tools/ha
 import { Command, Option } from "clipanion";
 import { isEnum, makeValidator } from "typanion";
 
-import { KernelCommand } from "./context.js";
+import { AgentKernelCommand } from "./context.js";
 import { ensureClient } from "./ensure-client.js";
 import { runEval } from "../eval/run.js";
 
@@ -29,7 +29,7 @@ const isEvalMode = makeValidator<unknown, EvalPermissionMode>({
   },
 });
 
-export class EvalCommand extends KernelCommand {
+export class EvalCommand extends AgentKernelCommand {
   static paths = [["eval"]];
   static usage = Command.Usage({
     description: "run a program once and print its result",

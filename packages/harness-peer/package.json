@@ -1,6 +1,6 @@
 {
   "name": "@inhuman.tools/harness-peer",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "Browser- and React-Native-safe dial onto the harness daemon: Electric LiveShape lanes, structured presence, and HTTP blob asset loading. No node:, no ws.",
   "type": "module",
   "main": "./dist/index.js",
@@ -25,7 +25,7 @@
   "files": [
     "dist",
     "src",
-    "!**/__tests__"
+    "!**/__tests__/**"
   ],
   "sideEffects": true,
   "browserslist": [
@@ -65,5 +65,12 @@
   "author": "Merkle Bonsai",
   "publishConfig": {
     "access": "public"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "homepage": "https://github.com/here-build/inhuman-harness#readme",
+  "bugs": {
+    "url": "https://github.com/here-build/inhuman-harness/issues"
   }
 }

@@ -116,6 +116,32 @@ function enablePlugin(raw: unknown, pluginName: string): Record<string, unknown>
   return doc;
 }
 
+export function adjustKernelRemovedSeeds(kernelRoot: string, action: "record" | "clear", npmName: string): void {
+  const name = npmName.trim();
+  if (name === "") return;
+  const manifest = join(kernelRoot, "package.json");
+  adjustJson(manifest, (raw) => {
+    const pkg: Record<string, unknown> =
+      raw != null && typeof raw === "object" && !Array.isArray(raw)
+        ? { ...(raw as Record<string, unknown>) }
+        : { ...KERNEL_PACKAGE };
+    const rawSeeds = pkg.inhumanRemovedSeeds;
+    const existing = Array.isArray(rawSeeds) ? rawSeeds.filter((item): item is string => typeof item === "string") : [];
+    const next = new Set(existing);
+    if (action === "record") {
+      next.add(name);
+    } else {
+      next.delete(name);
+    }
+    if (next.size === 0) {
+      delete pkg.inhumanRemovedSeeds;
+    } else {
+      pkg.inhumanRemovedSeeds = [...next].sort();
+    }
+    return pkg;
+  });
+}
+
 export function withoutPackageDependency(raw: unknown, npmName: string): Record<string, unknown> {
   const pkg =
     raw != null && typeof raw === "object" && !Array.isArray(raw)
@@ -130,6 +156,66 @@ export function withoutPackageDependency(raw: unknown, npmName: string): Record<
   return pkg;
 }
 
+function readDependencies(manifestPath: string): Record<string, string> {
+  try {
+    const parsed = JSON.parse(readFileSync(manifestPath, "utf8").replace(/^\uFEFF/, "")) as {
+      dependencies?: unknown;
+    };
+    if (parsed.dependencies != null && typeof parsed.dependencies === "object" && !Array.isArray(parsed.dependencies)) {
+      const out: Record<string, string> = {};
+      for (const [k, v] of Object.entries(parsed.dependencies)) {
+        if (typeof v === "string") out[k] = v;
+      }
+      return out;
+    }
+  } catch {
+    /* ignore missing/invalid manifest */
+  }
+  return {};
+}
+
+function isTarballOrUrlSpec(spec: string): boolean {
+  return (
+    spec.endsWith(".tgz") ||
+    spec.endsWith(".tar.gz") ||
+    spec.startsWith("file:") ||
+    spec.startsWith("./") ||
+    spec.startsWith("../") ||
+    spec.startsWith("/") ||
+    /^[a-z][a-z0-9+.-]*:\/\//i.test(spec)
+  );
+}
+
+function resolveInstalledPackageName(
+  kernel: string,
+  spec: string,
+  beforeDeps: Readonly<Record<string, string>>,
+  afterDeps: Readonly<Record<string, string>>,
+): string {
+  const fromDir = installedNpmName(spec);
+  if (fromDir !== null) return fromDir;
+
+  const changed: string[] = [];
+  for (const [name, range] of Object.entries(afterDeps)) {
+    if (beforeDeps[name] !== range) changed.push(name);
+  }
+  if (changed.length === 1) return changed[0]!;
+  if (changed.length > 1) {
+    const withManifest = changed.find((name) => readInstalledPlugin(kernel, name) !== null);
+    if (withManifest !== undefined) return withManifest;
+    return changed[0]!;
+  }
+
+  // Re-installing the exact same .tgz spec leaves afterDeps[name] unchanged; match by basename.
+  const base = spec.split(/[\\/]/).pop();
+  if (base) {
+    const matched = Object.entries(afterDeps).find(([, range]) => range.endsWith(`/${base}`) || range === spec);
+    if (matched) return matched[0];
+  }
+
+  return packageNameOf(spec);
+}
+
 export function streamNpmInstall(options: {
   readonly kernel: string;
   readonly pkg: string;
@@ -137,25 +223,28 @@ export function streamNpmInstall(options: {
   readonly stderr: NodeJS.WritableStream;
   readonly resolveSeedPackage?: ResolveSeedPackageFn;
 }): Promise<number> {
-  if (installedNpmName(options.pkg) === null) {
+  if (installedNpmName(options.pkg) === null && !isTarballOrUrlSpec(options.pkg)) {
     const npmName = packageNameOf(options.pkg);
-    const seed = options.resolveSeedPackage?.(npmName) ?? null;
-    if (seed !== null) {
-      adjustJson(join(options.kernel, "package.json"), (raw) => {
-        const pkg =
-          raw != null && typeof raw === "object" && !Array.isArray(raw)
-            ? { ...(raw as Record<string, unknown>) }
-            : { ...KERNEL_PACKAGE };
-        const deps =
-          pkg.dependencies != null && typeof pkg.dependencies === "object" && !Array.isArray(pkg.dependencies)
-            ? { ...(pkg.dependencies as Record<string, unknown>) }
-            : {};
-        deps[npmName] = seed.range;
-        pkg.dependencies = deps;
-        return pkg;
-      });
-      linkSeedPackage(options.kernel, npmName, seed.root);
-      return Promise.resolve(0);
+    // Only use the bundled seed shortcut for bare package names without an explicit @version/range.
+    if (npmName === options.pkg) {
+      const seed = options.resolveSeedPackage?.(npmName) ?? null;
+      if (seed !== null) {
+        adjustJson(join(options.kernel, "package.json"), (raw) => {
+          const pkg =
+            raw != null && typeof raw === "object" && !Array.isArray(raw)
+              ? { ...(raw as Record<string, unknown>) }
+              : { ...KERNEL_PACKAGE };
+          const deps =
+            pkg.dependencies != null && typeof pkg.dependencies === "object" && !Array.isArray(pkg.dependencies)
+              ? { ...(pkg.dependencies as Record<string, unknown>) }
+              : {};
+          deps[npmName] = seed.range;
+          pkg.dependencies = deps;
+          return pkg;
+        });
+        linkSeedPackage(options.kernel, npmName, seed.root);
+        return Promise.resolve(0);
+      }
     }
   }
   const npm = process.platform === "win32" ? "npm.cmd" : "npm";
@@ -197,6 +286,7 @@ export async function installLocalPlugin(
   if (!existsSync(manifest)) {
     writeFileSync(manifest, `${JSON.stringify(KERNEL_PACKAGE, null, 2)}\n`);
   }
+  const beforeDeps = readDependencies(manifest);
   const runNpm = options?.npm ?? streamNpmInstall;
   const code = await runNpm({
     kernel,
@@ -207,12 +297,32 @@ export async function installLocalPlugin(
   });
   if (code !== 0) return { code: code || 1 };
 
-  const wanted = installedNpmName(spec) ?? packageNameOf(spec);
+  const afterDeps = readDependencies(manifest);
+  const wanted = resolveInstalledPackageName(kernel, spec, beforeDeps, afterDeps);
   const installed = readInstalledPlugin(kernel, wanted);
   if (installed === null) {
-    streams.writeErr(`installed ${spec} but it has no plugin.json`);
+    if (!(wanted in beforeDeps)) {
+      removeLocalPluginFiles(kernel, wanted);
+    } else if (beforeDeps[wanted] !== afterDeps[wanted]) {
+      const prevRange = beforeDeps[wanted]!;
+      adjustJson(manifest, (raw) => {
+        const doc =
+          raw != null && typeof raw === "object" && !Array.isArray(raw)
+            ? { ...(raw as Record<string, unknown>) }
+            : { ...KERNEL_PACKAGE };
+        const deps =
+          doc.dependencies != null && typeof doc.dependencies === "object" && !Array.isArray(doc.dependencies)
+            ? { ...(doc.dependencies as Record<string, unknown>) }
+            : {};
+        deps[wanted] = prevRange;
+        doc.dependencies = deps;
+        return doc;
+      });
+    }
+    streams.writeErr(`installed ${spec} (${wanted}) has no plugin.json — not an inhuman plugin; rolled back`);
     return { code: 1 };
   }
+  adjustKernelRemovedSeeds(kernel, "clear", installed.npmName);
   adjustJson(join(kernel, "config.json"), (raw) => enablePlugin(raw, installed.pluginName));
   streams.stdout.write(`enabled plugin \`${installed.pluginName}\` from \`${installed.npmName}\`\n`);
   return { code: 0, plugin: installed.pluginName, npmName: installed.npmName };

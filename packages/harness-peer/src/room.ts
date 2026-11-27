@@ -11,6 +11,15 @@ export function destroyRoomConnection(connection: RoomConnection): void {
   connection.destroy();
 }
 
+function extractWsErrorDetail(event: unknown): string {
+  if (event instanceof Error) return event.message;
+  if (event != null && typeof event === "object") {
+    if ("error" in event && event.error instanceof Error) return event.error.message;
+    if ("message" in event && typeof event.message === "string") return event.message;
+  }
+  return "";
+}
+
 export function waitForSync(connection: RoomConnection, room: string, timeoutMs?: number): Promise<void> {
   if (connection.synced) return Promise.resolve();
   return new Promise((resolve, reject) => {
@@ -37,7 +46,14 @@ export function waitForSync(connection: RoomConnection, room: string, timeoutMs?
       if (state) finish();
     };
     const onClosed = (): void => finish(new Error(`${room}: closed before sync`));
-    const onError = (): void => finish(new Error(`${room}: websocket error`));
+    const onError = (event?: unknown): void => {
+      const detail = extractWsErrorDetail(event);
+      if (/\b401\b/.test(detail)) {
+        finish(new Error(`${room}: unauthorized (HTTP 401; check daemon.token)`));
+        return;
+      }
+      finish(new Error(detail !== "" ? `${room}: websocket error (${detail})` : `${room}: websocket error`));
+    };
     connection.on("sync", onSync);
     connection.on("closed", onClosed);
     connection.on("connection-error", onError);

@@ -8,6 +8,8 @@ import { implement, ORPCError, os, type Router } from "@orpc/server";
 import { flowContract, type FlowAnswer, type FlowResult, type FlowStep } from "./flow.js";
 import type { HarnessMeta, RpcContour, RpcPlane } from "./meta.js";
 
+export type { HarnessMeta, RpcContour, RpcPlane } from "./meta.js";
+
 export type PrincipalRole = "client" | "operator";
 
 /** Verified caller identity. Fail-closed: `role` is mandatory on every request. */

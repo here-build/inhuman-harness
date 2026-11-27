@@ -4,7 +4,7 @@
  * `responseSchema` and `inputSchema`. JSON text is produced where a job or
  * completion request is written. Own fields remain readable through Arrival's object membrane.
  */
-import { REASONING_EFFORTS, type ReasoningEffort } from "@inhuman.tools/harness-contract";
+import { REASONING_EFFORTS, type ReasoningEffort } from "@inhuman.tools/harness-commons";
 import { picoschema } from "dotprompt";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";

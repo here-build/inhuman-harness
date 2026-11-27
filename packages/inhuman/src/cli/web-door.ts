@@ -1,8 +1,6 @@
 import { fileURLToPath } from "node:url";
 
-import { realProbe, startDoorProcess, writeDoorRecord, type DoorProbe, type DoorRecord } from "@inhuman.tools/harness";
-
-export { realProbe, writeDoorRecord, type DoorProbe, type DoorRecord };
+import { startDoorProcess, type DoorRecord } from "@inhuman.tools/harness";
 
 /** Spawn `inhuman web-door` detached and wait until it has recorded itself and answers. */
 export function startDoor(kernel: string, port: number): Promise<DoorRecord> {
@@ -20,4 +18,8 @@ export {
   liveDoor,
   readDoorRecord,
   pidAlive,
+  realProbe,
+  writeDoorRecord,
+  type DoorRecord,
+  type DoorProbe,
 } from "@inhuman.tools/harness";

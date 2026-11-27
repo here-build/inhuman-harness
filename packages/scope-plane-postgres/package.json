@@ -1,6 +1,6 @@
 {
   "name": "@inhuman.tools/scope-plane-postgres",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "PostgreSQL driver for @inhuman.tools/scope-plane HarnessKvStore and AsyncSecretsStoreBackend.",
   "type": "module",
   "main": "./dist/index.js",
@@ -32,7 +32,7 @@
     "@inhuman.tools/harness-commons": "workspace:^",
     "@inhuman.tools/harness-contract": "workspace:^",
     "@inhuman.tools/scope-plane": "workspace:^",
-    "drizzle-orm": "0.44.5"
+    "drizzle-orm": "0.45.4"
   },
   "peerDependencies": {
     "pg": ">=8"
@@ -54,10 +54,17 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/here-build/inhuman-harness.git",
+    "url": "git+https://github.com/here-build/inhuman-harness.git",
     "directory": "packages/scope-plane-postgres"
   },
   "browserslist": [
     "node >= 22"
-  ]
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "homepage": "https://github.com/here-build/inhuman-harness#readme",
+  "bugs": {
+    "url": "https://github.com/here-build/inhuman-harness/issues"
+  }
 }

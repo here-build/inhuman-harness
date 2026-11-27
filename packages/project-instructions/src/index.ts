@@ -40,8 +40,9 @@ export function discoverInstructions(cwd: string): readonly InstructionSource[] 
   };
 
   const home = homedir();
+  const inhumanDir = process.env.INHUMAN_HOME?.trim() || join(home, ".inhuman");
   for (const name of AGENTS_NAMES) {
-    const path = join(home, ".inhuman", name);
+    const path = join(inhumanDir, name);
     if (!existsAsFile(path)) continue;
     take(path);
     break;

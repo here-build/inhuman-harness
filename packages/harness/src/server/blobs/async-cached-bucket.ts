@@ -102,10 +102,7 @@ export interface AsyncCachedBlobBucketOptions {
  * `putSync` stores an immediate defensive copy in RAM marked dirty and schedules an asynchronous
  * write to `remote`. Dirty entries are pinned against LRU eviction until `remote.put` finishes.
  */
-export class AsyncCachedBlobBucket
-  extends AsyncDisposableClass
-  implements BlobBucket, BlobBucketSync, AsyncDisposable, Disposable
-{
+export class AsyncCachedBlobBucket extends AsyncDisposableClass implements BlobBucket, BlobBucketSync {
   readonly #remote: BlobBucket;
   readonly #maxCacheBytes: number;
   readonly #cache = new Map<string, CacheEntry>();

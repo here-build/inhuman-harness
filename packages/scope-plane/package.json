@@ -1,6 +1,6 @@
 {
   "name": "@inhuman.tools/scope-plane",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Scope tree types, inheritance, and the row port. Adapters are separate packages.",
   "publishConfig": {
     "access": "public"
@@ -26,7 +26,11 @@
       "default": "./dist/live-shape.js"
     }
   },
-  "files": ["dist", "src", "!**/__tests__"],
+  "files": [
+    "dist",
+    "src",
+    "!**/__tests__/**"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "lint": "eslint .",
@@ -50,8 +54,17 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/here-build/inhuman-harness.git",
+    "url": "git+https://github.com/here-build/inhuman-harness.git",
     "directory": "packages/scope-plane"
   },
-  "browserslist": ["node >= 22"]
+  "browserslist": [
+    "node >= 22"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "homepage": "https://github.com/here-build/inhuman-harness#readme",
+  "bugs": {
+    "url": "https://github.com/here-build/inhuman-harness/issues"
+  }
 }

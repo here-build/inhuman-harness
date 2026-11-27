@@ -111,7 +111,7 @@ describe("install & uninstall commands", () => {
     expect(accepted.stdout).toBe("removed goal\n");
   });
 
-  it("skips prompt when --yes or non-TTY", async () => {
+  it("skips prompt when --yes", async () => {
     const removeSpy = vi.fn(async () => ({ removed: true }));
     const cap = capture(true);
     const res = await runRemovePlugin({ kernel: "/k", plugin: "goal", yes: true }, cap.context, {

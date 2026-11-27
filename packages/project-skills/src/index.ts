@@ -60,10 +60,25 @@ export function discoverProjectSkills(
     }
   }
   const user: DiscoveredSkill[] = [];
-  const userHome = home === undefined ? userSkillsHome() : home;
-  if (userHome != null && userHome !== "") {
+  const inhumanHome = process.env.INHUMAN_HOME?.trim();
+  if (home === undefined) {
+    if (inhumanHome) {
+      scanDrawer(join(inhumanHome, "skills"), inhumanHome, user, seen, texts);
+      for (const drawer of USER_DRAWERS) {
+        scanDrawer(join(inhumanHome, ...drawer.split("/")), inhumanHome, user, seen, texts);
+      }
+    } else {
+      const userHome = homedir();
+      scanDrawer(join(userHome, ".inhuman", "skills"), userHome, user, seen, texts);
+      for (const drawer of USER_DRAWERS) {
+        scanDrawer(join(userHome, ...drawer.split("/")), userHome, user, seen, texts);
+      }
+    }
+  } else if (home != null && home !== "") {
+    scanDrawer(join(home, "skills"), home, user, seen, texts);
+    scanDrawer(join(home, ".inhuman", "skills"), home, user, seen, texts);
     for (const drawer of USER_DRAWERS) {
-      scanDrawer(join(userHome, ...drawer.split("/")), userHome, user, seen, texts);
+      scanDrawer(join(home, ...drawer.split("/")), home, user, seen, texts);
     }
   }
   return qualify([...project, ...user], reserved);
@@ -108,14 +123,6 @@ export function expandSkillPrompt(
 function skillInjection(name: string, location: string, body: string, rest: string): string {
   const block = `<skill name="${name}" location="${location}">\n${body}\n</skill>`;
   return rest === "" ? block : `${block}\n\n${rest}`;
-}
-
-/** Closed under Vitest unless `INHUMAN_HOME` points at a fixture. */
-function userSkillsHome(): string | null {
-  const override = process.env.INHUMAN_HOME?.trim();
-  if (override !== undefined && override !== "") return override;
-  if (process.env.VITEST) return null;
-  return homedir();
 }
 
 function walkToRepoRoot(start: string): string[] {

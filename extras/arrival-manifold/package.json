@@ -1,6 +1,6 @@
 {
   "name": "@inhuman.tools/arrival-manifold",
-  "version": "0.9.1",
+  "version": "0.9.2",
   "description": "Collapse N MCP servers into one discovery-shaped tool: a scheme `expr` surface over every bound remote tool, positional args zipped from each tool's JSON Schema.",
   "license": "MIT",
   "author": "Merkle Bonsai",
@@ -19,7 +19,7 @@
   "files": [
     "dist/**/*",
     "src/**/*",
-    "!**/__tests__",
+    "!**/__tests__/**",
     "!**/*.test.*",
     "!**/__research__",
     "!**/__benchmarks__",
@@ -64,8 +64,13 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/here-build/inhuman-harness.git",
+    "url": "git+https://github.com/here-build/inhuman-harness.git",
     "directory": "extras/arrival-manifold"
   },
-  "browserslist": ["node >= 22"]
+  "browserslist": [
+    "node >= 22"
+  ],
+  "engines": {
+    "node": ">=22"
+  }
 }

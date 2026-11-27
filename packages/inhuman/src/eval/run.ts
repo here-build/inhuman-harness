@@ -117,7 +117,18 @@ export async function runEval(opts: EvalRunOpts): Promise<number> {
       parts.push(`${pad}${face.receipt.path}`, `${pad}${face.receipt.old}`, `${pad}${face.receipt.new}`);
     } else {
       const body = receiptPlainText(face.receipt);
-      if (body !== "") parts.push(`${pad}${body}`);
+      if (body !== "") {
+        if (body.startsWith("unknown recipe") && session != null) {
+          const recipes = Object.keys(session.kernelRoot.bots).sort();
+          parts.push(
+            recipes.length > 0
+              ? `${pad}${body} (available: ${recipes.join(", ")})`
+              : `${pad}${body} (no custom bots authored; try built-in bots such as general or explore)`,
+          );
+        } else {
+          parts.push(`${pad}${body}`);
+        }
+      }
     }
     opts.streams.stderr.write(`${parts.join("\n")}\n`);
   };

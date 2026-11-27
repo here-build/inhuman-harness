@@ -1,8 +1,9 @@
 # `@inhuman.tools/harness-client`
 
 Typed HTTP oRPC v2 client and pure plane WebSocket helpers for the inhuman harness daemon,
-built on [`@inhuman.tools/rpc-core`](../rpc-core), [`@inhuman.tools/rpc-runtime`](../rpc-runtime),
-and [`@inhuman.tools/rpc-control`](../rpc-control).
+built on [`@inhuman.tools/rpc-core`](https://github.com/here-build/inhuman-harness/tree/main/packages/rpc-core),
+[`@inhuman.tools/rpc-runtime`](https://github.com/here-build/inhuman-harness/tree/main/packages/rpc-runtime), and
+[`@inhuman.tools/rpc-control`](https://github.com/here-build/inhuman-harness/tree/main/packages/rpc-control).
 
 ```sh
 npm install @inhuman.tools/harness-client

@@ -60,9 +60,12 @@ export type ReActLoopIntentDetectedTriggerVote = {
 export type ReActLoopIntentDetectedTriggerVerdict = "continue" | "question" | "seal";
 
 export function parseTextOnlyContinueVote(text: string): ReActLoopIntentDetectedTriggerVote | null {
+  let candidate = text.trim();
+  const fence = /^```(?:json)?\s*\n([\s\S]*?)\n?```\s*$/i.exec(candidate);
+  if (fence !== null) candidate = fence[1]!.trim();
   let value: unknown;
   try {
-    value = JSON.parse(text) as unknown;
+    value = JSON.parse(candidate) as unknown;
   } catch {
     return null;
   }
@@ -135,6 +138,9 @@ export function decideContinuation(input: ContinuationInput): ContinuationDecisi
       return { action: "settle", reason: "thought-capped" };
     }
     return { action: "continue", reason: "thought", note: THOUGHT_CONTINUE_NOTE };
+  }
+  if (speech === "") {
+    return { action: "settle", reason: "length-no-answer" };
   }
   if ((input.intentStreak ?? 0) >= RE_ACT_LOOP_INTENT_DETECTED_TRIGGER_STREAK_MAX) {
     return { action: "settle", reason: "intent-capped" };

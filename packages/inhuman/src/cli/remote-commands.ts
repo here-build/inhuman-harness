@@ -34,16 +34,16 @@ export class LoginCommand extends KernelCommand {
   });
 
   name = Option.String("--name", { description: "machine name on the remote picker (default: hostname)" });
-  browser = Option.Boolean("--browser", true, { description: "open the approval page in a browser" });
+  browser = Option.Boolean("--browser", true, {
+    description: "open the approval page in a browser (pass --no-browser to skip)",
+  });
   port = Option.String("--port", "8787", { description: "preferred loopback port for the web server" });
 
   async execute(): Promise<number> {
-    const blocked = this.rejectUnsupportedAgentFlags("inhuman login");
-    if (blocked !== undefined) return blocked;
     const port = parsePort(this.port);
     if (port === undefined) {
-      this.context.writeErr("login: --port must be a whole number");
-      return 1;
+      this.context.writeErr("login: --port must be an integer between 1 and 65535");
+      return 2;
     }
     if (!(await webShellInstalled(this.context))) return 1;
     const kernel = this.kernelPath();
@@ -66,8 +66,6 @@ export class LogoutCommand extends KernelCommand {
   });
 
   async execute(): Promise<number> {
-    const blocked = this.rejectUnsupportedAgentFlags("inhuman logout");
-    if (blocked !== undefined) return blocked;
     return (await runRemote({ verb: "logout", kernel: this.kernelPath() }, this.context)).code;
   }
 }
@@ -80,8 +78,6 @@ export class RemoteCommand extends KernelCommand {
   });
 
   async execute(): Promise<number> {
-    const blocked = this.rejectUnsupportedAgentFlags("inhuman remote");
-    if (blocked !== undefined) return blocked;
     this.context.stderr.write("Specify a remote command: status\n");
     return 2;
   }
@@ -98,8 +94,6 @@ export class RemoteStatusCommand extends KernelCommand {
   json = Option.Boolean("--json", false, { description: "print JSON" });
 
   async execute(): Promise<number> {
-    const blocked = this.rejectUnsupportedAgentFlags("inhuman remote status");
-    if (blocked !== undefined) return blocked;
     return (await runRemote({ verb: "status", kernel: this.kernelPath(), json: this.json }, this.context)).code;
   }
 }

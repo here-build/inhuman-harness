@@ -5,10 +5,10 @@
 The daemon's RPC control surface is split across four modular oRPC packages built on
 [`@orpc/openapi`](https://orpc.dev):
 
-- [`@inhuman.tools/rpc-core`](../../packages/rpc-core): Metadata, error map, shared schemas, typed `flow` engine, HTTP `OpenAPIHandler` & `OpenAPILink`.
-- [`@inhuman.tools/rpc-runtime`](../../packages/rpc-runtime): End-user session & turn interactions (`runtime.*`).
-- [`@inhuman.tools/rpc-control`](../../packages/rpc-control): Operator kernel/project/connection/grant administration (`control.*`).
-- [`@inhuman.tools/rpc-local`](../../packages/rpc-local): Local-machine-only operations (`local.*`; absent on server contours and refused over remote relay).
+- [`@inhuman.tools/rpc-core`](https://github.com/here-build/inhuman-harness/tree/main/packages/rpc-core): Metadata, error map, shared schemas, typed `flow` engine, HTTP `OpenAPIHandler` & `OpenAPILink`.
+- [`@inhuman.tools/rpc-runtime`](https://github.com/here-build/inhuman-harness/tree/main/packages/rpc-runtime): End-user session & turn interactions (`runtime.*`).
+- [`@inhuman.tools/rpc-control`](https://github.com/here-build/inhuman-harness/tree/main/packages/rpc-control): Operator kernel/project/connection/grant administration (`control.*`).
+- [`@inhuman.tools/rpc-local`](https://github.com/here-build/inhuman-harness/tree/main/packages/rpc-local): Local-machine-only operations (`local.*`; absent on server contours and refused over remote relay).
 
 See [`openapi.json`](./openapi.json) for the full OpenAPI 3.1 HTTP specification.
 

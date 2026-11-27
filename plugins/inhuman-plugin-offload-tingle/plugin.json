@@ -1,12 +1,18 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "offload-tingle",
-  "version": "0.0.1",
+  "version": "0.5.0",
   "description": "Cited project memory. Programmatic InhumanPlugin with SQLite FTS5 MCP or pluggable backend, plus Scheme state adapter.",
   "extensions": {
     "tools.inhuman": {
-      "plugins": [{ "importPath": "./dist/plugin.js" }],
-      "exclusiveSlots": ["foreground-memory-provider"],
+      "plugins": [
+        {
+          "importPath": "./dist/plugin.js"
+        }
+      ],
+      "exclusiveSlots": [
+        "foreground-memory-provider"
+      ],
       "states": {
         "project": "./behavior/project.scm",
         "global": "./behavior/project.scm"
@@ -15,7 +21,9 @@
         {
           "name": "memory",
           "command": "node",
-          "args": ["./dist/memory-mcp.js"],
+          "args": [
+            "./dist/memory-mcp.js"
+          ],
           "visibility": "private",
           "scope": "workspace"
         }

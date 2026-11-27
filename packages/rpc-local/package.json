@@ -1,6 +1,6 @@
 {
   "name": "@inhuman.tools/rpc-local",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Local-machine oRPC v2 plane: daemon shutdown, native OS directory picker, local npm plugin install/remove, and remote relay device auth.",
   "type": "module",
   "main": "./dist/index.js",
@@ -25,7 +25,7 @@
   },
   "files": [
     "dist",
-    "!**/__tests__"
+    "!**/__tests__/**"
   ],
   "sideEffects": false,
   "scripts": {
@@ -65,5 +65,12 @@
   "author": "Merkle Bonsai",
   "publishConfig": {
     "access": "public"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "homepage": "https://github.com/here-build/inhuman-harness#readme",
+  "bugs": {
+    "url": "https://github.com/here-build/inhuman-harness/issues"
   }
 }

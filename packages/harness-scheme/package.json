@@ -1,6 +1,6 @@
 {
   "name": "@inhuman.tools/harness-scheme",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Scheme faces of a session: catalog description, keywords, the scheme_repl interpreter host, and provenance replay. `./keywords` and `./replay` are browser-safe and the web app bundles them; the root entry reaches node:fs through scheme-program/fs and is for the daemon.",
   "type": "module",
   "main": "./dist/index.js",
@@ -25,7 +25,7 @@
   "files": [
     "dist",
     "src",
-    "!**/__tests__"
+    "!**/__tests__/**"
   ],
   "sideEffects": false,
   "browserslist": [
@@ -77,5 +77,12 @@
   "author": "Merkle Bonsai",
   "publishConfig": {
     "access": "public"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "homepage": "https://github.com/here-build/inhuman-harness#readme",
+  "bugs": {
+    "url": "https://github.com/here-build/inhuman-harness/issues"
   }
 }

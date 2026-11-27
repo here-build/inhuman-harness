@@ -4,7 +4,7 @@ inhuman is a local agent workspace. Your sessions belong to a background daemon 
 
 ## Start your first session
 
-You need **Node.js 22 or newer** and **macOS or Linux**. You also need access to a supported model provider. The npm package includes the clients; building from source is not required.
+You need **Node.js 22.13.0 or newer** (22.13+ for built-in `node:sqlite`) and **macOS or Linux**. You also need access to a supported model provider. The npm package includes the clients; building from source is not required.
 
 ```sh
 npx inhuman web
@@ -76,6 +76,9 @@ Use `manual` while getting familiar with the tools. Check the requested action a
 | `npx inhuman daemon start` | Start only the daemon. |
 | `npx inhuman daemon stop` | Stop the daemon. |
 | `npx inhuman daemon restart` | Restart the daemon. |
+| `npx inhuman plugins` | List installed plugins (`--json` for JSON output). |
+| `npx inhuman help [command]` | Show help for the CLI or a subcommand. |
+| `npx inhuman --version` | Print the installed CLI version. |
 | `npx inhuman --help` | Show the command list. |
 | `npx inhuman mcp --help` | Show MCP connection commands. |
 | `npx inhuman install --help` | Show plugin installation options. |

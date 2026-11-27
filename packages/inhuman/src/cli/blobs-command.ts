@@ -18,8 +18,6 @@ export class BlobsCommand extends KernelCommand {
   });
 
   async execute(): Promise<number> {
-    const blocked = this.rejectUnsupportedAgentFlags("inhuman blobs");
-    if (blocked !== undefined) return blocked;
     this.context.stderr.write("Specify a blobs command: vacuum, get\n");
     return 2;
   }
@@ -48,8 +46,6 @@ export class BlobsVacuumCommand extends KernelCommand {
   dryRun = Option.Boolean("--dry-run", false, { description: "count what would move; write nothing" });
 
   async execute(): Promise<number> {
-    const blocked = this.rejectUnsupportedAgentFlags("inhuman blobs vacuum");
-    if (blocked !== undefined) return blocked;
     const { code } = await runBlobsVacuum(
       { kernel: this.kernelPath(), session: this.session, dryRun: this.dryRun },
       this.context,
@@ -70,8 +66,6 @@ export class BlobsGetCommand extends KernelCommand {
   sha256 = Option.String({ name: "sha256" });
 
   async execute(): Promise<number> {
-    const blocked = this.rejectUnsupportedAgentFlags("inhuman blobs get");
-    if (blocked !== undefined) return blocked;
     const { code } = await runBlobsGet(
       { kernel: this.kernelPath(), session: this.session, sha256: this.sha256 },
       this.context,

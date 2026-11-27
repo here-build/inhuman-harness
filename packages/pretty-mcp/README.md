@@ -42,7 +42,10 @@ lists identity-covered tools still missing a result template.
 Covered servers are committed (`git add -f catalog/<id>.json` if
 gitignored). Schema-only candidates stay local.
 
-Template law: [pretty-mcp-cover](../../.cursor/skills/pretty-mcp-cover/SKILL.md).
-Pretty-print every distinguishing arg. Do not drop arrays.
+Pretty-print every distinguishing argument; do not drop arrays.
 
 Not `tool-call-normalize`. Not `arrival-manifold`.
+
+## License
+
+[MIT](./LICENSE.md).

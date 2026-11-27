@@ -58,9 +58,24 @@ jobs:
       - run: pnpm build
       - run: pnpm test:session-runtime
       - run: pnpm release:check
+      - name: Publish qd binaries
+        run: |
+          args="--access public --provenance"
+          if [ "${{ inputs.dry_run }}" = "true" ]; then args="$args --dry-run"; fi
+          # Publish qd-* with npm directly because pnpm pack strips +x on non-bin files.
+          for platform in darwin-arm64 darwin-x64 linux-arm64 linux-x64; do
+            dir="packages/qd-$platform"
+            name=$(node -p "require('./$dir/package.json').name")
+            ver=$(node -p "require('./$dir/package.json').version")
+            if npm view "$name@$ver" version >/dev/null 2>&1; then
+              echo "Skipping $name@$ver (already published)"
+              continue
+            fi
+            (cd "$dir" && npm publish $args)
+          done
       - name: Publish
         run: |
           args="--access public --no-git-checks --provenance"
           if [ "${{ inputs.dry_run }}" = "true" ]; then args="$args --dry-run"; fi
-          # arrival-manifold is versioned and released separately.
-          pnpm -r --filter '!@inhuman.tools/arrival-manifold' publish $args
+          # arrival-manifold is versioned and released separately; qd-* is published above.
+          pnpm -r --filter '!@inhuman.tools/arrival-manifold' --filter '!@inhuman.tools/qd-*' publish $args

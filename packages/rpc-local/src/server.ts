@@ -7,6 +7,7 @@ import { localContract, type LocalContract } from "./contract.js";
 export { NativeDirectoryPicker, pickNativeDirectory, type DirectoryPicker } from "./pick-directory.js";
 export {
   adjustJson,
+  adjustKernelRemovedSeeds,
   captureInstallStreams,
   installedNpmName,
   installLocalPlugin,

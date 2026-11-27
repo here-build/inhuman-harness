@@ -455,8 +455,28 @@ function normalizeMessageViaAssemble(input: MessageInput, opts: NormalizeOptions
  * Content remains the extract-engine path (seams diverge; not claimed equal).
  * pass / detect / auto / rescan keep the extract engine only.
  */
+function validateMessageInput(input: MessageInput): void {
+  if (typeof input === "string") return;
+  NormalizeError.invariant(
+    input != null && typeof input === "object" && !Array.isArray(input),
+    "invalid_input",
+    "message input must be a string or object",
+  );
+  if (input.content !== undefined && input.content !== null) {
+    NormalizeError.invariant(
+      typeof input.content === "string",
+      "invalid_input",
+      "message content must be a string or null",
+    );
+  }
+  if (input.tool_calls !== undefined && input.tool_calls !== null) {
+    NormalizeError.invariant(Array.isArray(input.tool_calls), "invalid_input", "message tool_calls must be an array");
+  }
+}
+
 export function normalizeMessage(input: MessageInput, opts: NormalizeOptions = {}): NormalizeMessageResult {
   // Shared validation before either path (throws must match)
+  validateMessageInput(input);
   ensureBuiltins();
   const mode = opts.mode ?? "repair";
   NormalizeError.invariant(mode !== "strict" || opts.tools, "strict_without_tools", "mode strict requires tools[]");

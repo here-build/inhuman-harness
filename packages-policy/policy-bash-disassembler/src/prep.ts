@@ -536,82 +536,104 @@ export function partition(
 ): { readings: Reading[]; overflow: boolean } {
   const readings: Reading[] = [];
   let overflow = false;
-  const rec = (
-    i: number,
-    cut: boolean,
-    tokens: readonly string[],
-    flags: Readonly<Record<string, readonly string[]>>,
-  ): void => {
-    if (overflow) return;
-    if (i >= words.length) {
-      if (readings.length >= READING_CAP) {
-        overflow = true;
-        return;
-      }
-      readings.push({ tokens, flags });
-      return;
-    }
-    const word = words[i]!;
-    if (cut || word === "--" || !word.startsWith("-") || word === "-" || !isDeclaredFlag(word, closed)) {
-      rec(i + 1, cut || word === "--", [...tokens, word], flags);
-      return;
-    }
-    if (word.startsWith("--")) {
-      const eq = word.indexOf("=");
-      if (eq !== -1) {
-        rec(i + 1, cut, tokens, withFlag(flags, word.slice(0, eq), word.slice(eq + 1)));
-        return;
-      }
-      takeFlag(words, i, cut, tokens, flags, word, true, valueFlags, rec);
-      return;
-    }
-    const eq = word.indexOf("=");
-    if (eq >= 2) {
-      rec(i + 1, cut, tokens, withFlag(flags, word.slice(0, eq), word.slice(eq + 1)));
-      return;
-    }
-    if (/^-[a-z]+$/i.test(word) && word.length > 2) {
-      let nextFlags = flags;
-      for (const ch of word.slice(1)) nextFlags = withFlag(nextFlags, `-${ch}`, "");
-      rec(i + 1, cut, tokens, nextFlags);
-      return;
-    }
-    takeFlag(words, i, cut, tokens, flags, word, word.length === 2, valueFlags, rec);
+
+  type WalkFrame = {
+    readonly i: number;
+    readonly cut: boolean;
+    readonly tokens: readonly string[];
+    readonly flags: Readonly<Record<string, readonly string[]>>;
   };
-  rec(0, false, [], {});
+
+  const stack: WalkFrame[] = [{ i: 0, cut: false, tokens: [], flags: {} }];
+  while (stack.length > 0) {
+    if (overflow) break;
+    const frame = stack.pop()!;
+    let { i, cut, tokens, flags } = frame;
+
+    while (i < words.length) {
+      const word = words[i]!;
+      if (cut || word === "--" || !word.startsWith("-") || word === "-" || !isDeclaredFlag(word, closed)) {
+        const nextTokens = [...tokens, word];
+        cut = cut || word === "--";
+        i += 1;
+        while (
+          i < words.length &&
+          (cut ||
+            words[i] === "--" ||
+            !words[i]!.startsWith("-") ||
+            words[i] === "-" ||
+            !isDeclaredFlag(words[i]!, closed))
+        ) {
+          const w = words[i]!;
+          nextTokens.push(w);
+          cut = cut || w === "--";
+          i += 1;
+        }
+        tokens = nextTokens;
+        continue;
+      }
+      if (word.startsWith("--")) {
+        const eq = word.indexOf("=");
+        if (eq !== -1) {
+          flags = withFlag(flags, word.slice(0, eq), word.slice(eq + 1));
+          i += 1;
+          continue;
+        }
+        const next = words[i + 1];
+        const canAttach = i + 1 < words.length && next !== "--" && !next!.startsWith("-");
+        if (canAttach && valueFlags?.has(word) === true) {
+          flags = withFlag(flags, word, next!);
+          i += 2;
+          continue;
+        }
+        if (canAttach) {
+          stack.push({ i: i + 1, cut, tokens, flags: withFlag(flags, word, "") });
+          flags = withFlag(flags, word, next!);
+          i += 2;
+          continue;
+        }
+        flags = withFlag(flags, word, "");
+        i += 1;
+        continue;
+      }
+      const eq = word.indexOf("=");
+      if (eq >= 2) {
+        flags = withFlag(flags, word.slice(0, eq), word.slice(eq + 1));
+        i += 1;
+        continue;
+      }
+      if (/^-[a-z]+$/i.test(word) && word.length > 2) {
+        let nextFlags = flags;
+        for (const ch of word.slice(1)) nextFlags = withFlag(nextFlags, `-${ch}`, "");
+        flags = nextFlags;
+        i += 1;
+        continue;
+      }
+      const mayAttach = word.length === 2;
+      const next = words[i + 1];
+      const canAttach = mayAttach && i + 1 < words.length && next !== "--" && !next!.startsWith("-");
+      if (canAttach && valueFlags?.has(word) === true) {
+        flags = withFlag(flags, word, next!);
+        i += 2;
+        continue;
+      }
+      if (canAttach) {
+        stack.push({ i: i + 1, cut, tokens, flags: withFlag(flags, word, "") });
+        flags = withFlag(flags, word, next!);
+        i += 2;
+        continue;
+      }
+      flags = withFlag(flags, word, "");
+      i += 1;
+    }
+
+    if (readings.length >= READING_CAP) {
+      overflow = true;
+      break;
+    }
+    readings.push({ tokens, flags });
+  }
   return { readings, overflow };
-}
-
-type Rec = (
-  i: number,
-  cut: boolean,
-  tokens: readonly string[],
-  flags: Readonly<Record<string, readonly string[]>>,
-) => void;
-
-function takeFlag(
-  words: readonly string[],
-  i: number,
-  cut: boolean,
-  tokens: readonly string[],
-  flags: Readonly<Record<string, readonly string[]>>,
-  name: string,
-  mayAttach: boolean,
-  valueFlags: ReadonlySet<string> | undefined,
-  rec: Rec,
-): void {
-  const next = words[i + 1];
-  const canAttach = mayAttach && i + 1 < words.length && next !== "--" && !next.startsWith("-");
-  if (canAttach && valueFlags?.has(name) === true) {
-    rec(i + 2, cut, tokens, withFlag(flags, name, next!));
-    return;
-  }
-  if (canAttach) {
-    rec(i + 2, cut, tokens, withFlag(flags, name, next!));
-    rec(i + 1, cut, tokens, withFlag(flags, name, ""));
-    return;
-  }
-  rec(i + 1, cut, tokens, withFlag(flags, name, ""));
 }
 
 function isDeclaredFlag(word: string, closed: ReadonlySet<string> | undefined): boolean {

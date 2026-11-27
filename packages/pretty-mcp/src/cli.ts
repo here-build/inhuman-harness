@@ -149,6 +149,9 @@ export async function runValidate(argv: readonly string[]): Promise<void> {
   const defaults = defaultPaths();
   const catalogDir = parsed.values.catalog ?? defaults.catalogDir;
   const catalog = await loadCatalogDir(catalogDir);
+  if (catalog.size === 0) {
+    throw new Error(`no catalog files found in ${catalogDir}`);
+  }
   const errors: string[] = [];
   for (const file of catalog.values()) {
     errors.push(...validateCatalogFile(file));

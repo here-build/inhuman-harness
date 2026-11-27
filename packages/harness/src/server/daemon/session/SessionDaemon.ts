@@ -96,6 +96,7 @@ import { PlaneHost } from "../../transport/plane-host.js";
 import { attachPlane, type PresenceRoom } from "../../transport/plane.js";
 import { applyPendingBotNotice } from "../bots/index.js";
 import type { KernelDaemon } from "../kernel/KernelDaemon.js";
+import { skillsHome } from "../kernel/settings-files.js";
 import type { ProjectDaemon } from "../project/ProjectDaemon.js";
 
 type RuntimeInputs = InferContractRouterInputs<RuntimeContract>;
@@ -1451,7 +1452,9 @@ export class SessionDaemon extends PlaneHost {
 
   #applyRename(title: string): { ok: true; title: string } {
     const trimmed = title.trim();
-    this.root.manualTitle = trimmed === "" ? "" : clampChars(trimmed, SESSION_TITLE_MAX_CHARS);
+    runInAction(() => {
+      this.root.manualTitle = trimmed === "" ? "" : clampChars(trimmed, SESSION_TITLE_MAX_CHARS);
+    });
     step(`rename ${this.root.manualTitle === "" ? "--auto" : this.root.manualTitle}`);
     return { ok: true as const, title: this.root.title };
   }
@@ -1612,7 +1615,7 @@ export class SessionDaemon extends PlaneHost {
             invoke,
           }))
         : this.project.kind === "local"
-          ? discoverProjectSkills(this.root.path, undefined, reserved)
+          ? discoverProjectSkills(this.root.path, skillsHome(), reserved)
           : [];
     const pluginSkills = this.kernel.listPluginSkills(
       this.project.doc?.root.pluginsConfigured ? this.project.effectiveEnabledPlugins : undefined,

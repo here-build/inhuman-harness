@@ -1,6 +1,6 @@
 {
   "name": "@inhuman.tools/rpc-control",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Control oRPC v2 plane: kernel/project configuration, operator session actions, connection adoption/auth, grants, plugins, skills, bots, and MCP registry search.",
   "type": "module",
   "main": "./dist/index.js",
@@ -25,7 +25,7 @@
   },
   "files": [
     "dist",
-    "!**/__tests__"
+    "!**/__tests__/**"
   ],
   "sideEffects": false,
   "scripts": {
@@ -64,5 +64,12 @@
   "author": "Merkle Bonsai",
   "publishConfig": {
     "access": "public"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "homepage": "https://github.com/here-build/inhuman-harness#readme",
+  "bugs": {
+    "url": "https://github.com/here-build/inhuman-harness/issues"
   }
 }

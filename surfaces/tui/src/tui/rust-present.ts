@@ -6,7 +6,7 @@
  * resize, activate, quit, failed). The child opens `/dev/tty` itself.
  */
 import { spawn, type ChildProcess } from "node:child_process";
-import { accessSync, constants, existsSync } from "node:fs";
+import { accessSync, chmodSync, constants, existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import type { Writable } from "node:stream";
@@ -41,13 +41,23 @@ export function resolveQdBinary(opts: {
   resolvePackageJson: (spec: string) => string;
   exists: (file: string) => boolean;
   executable: (file: string) => boolean;
+  ensureExecutable?: (file: string) => void;
 }): string {
   const pkg = qdPackageName(opts.platform, opts.arch);
   try {
     // The name is built at runtime so the boundary checker does not see a static import.
     const manifest = opts.resolvePackageJson(`${pkg}/package.json`);
     const binary = path.join(path.dirname(manifest), "qd");
-    if (opts.exists(binary) && opts.executable(binary)) return binary;
+    if (opts.exists(binary)) {
+      if (!opts.executable(binary) && opts.ensureExecutable !== undefined) {
+        try {
+          opts.ensureExecutable(binary);
+        } catch {
+          // Best-effort chmod when packaged without +x (e.g. pnpm pack).
+        }
+      }
+      if (opts.executable(binary)) return binary;
+    }
   } catch {
     // This platform's optional package is not installed.
   }
@@ -76,6 +86,7 @@ export function qdBinary(): string {
     resolvePackageJson: (spec) => require.resolve(spec),
     exists: existsSync,
     executable: canExecute,
+    ensureExecutable: (file) => chmodSync(file, 0o755),
   });
 }
 
@@ -85,15 +96,22 @@ export function startRustPresent(opts: {
   onQuit(): void;
   onFailed(reason: string): void;
 }): RustPresent {
+  const binary = qdBinary();
   const held = holdWrites(opts.stderr);
-  const child: ChildProcess = spawn(qdBinary(), [], {
-    stdio: ["pipe", "pipe", "inherit"],
-  });
+  let child: ChildProcess;
+  try {
+    child = spawn(binary, [], {
+      stdio: ["pipe", "pipe", "inherit"],
+    });
+    if (child.stdin == null || child.stdout == null) {
+      throw new Error("qd stdio pipes were not created");
+    }
+  } catch (error) {
+    held.release();
+    throw error;
+  }
   const input = child.stdin;
   const output = child.stdout;
-  if (input == null || output == null) {
-    throw new Error("qd stdio pipes were not created");
-  }
   let cols = 80;
   let rows = 24;
   let restoring: Promise<void> | null = null;

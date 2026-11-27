@@ -354,7 +354,16 @@ export async function runStatusline(spec: string, cwd: string, signal?: AbortSig
     const read = await readUntil("git", GIT_STATUS, cwd, conflictSeen(), signal);
     return formatGitStatus(read.text, read.end === "cut" ? "cut" : "complete", checkout);
   }
-  const read = await readUntil("/bin/sh", ["-c", command], cwd, (text) => /\S.*\n/.test(text), signal);
+  const read = await readUntil(
+    "/bin/sh",
+    ["-c", command],
+    cwd,
+    (text) => {
+      const nl = text.indexOf("\n");
+      return nl !== -1 && /\S/.test(text.slice(0, nl));
+    },
+    signal,
+  );
   if (read.end === "cut") return "";
   return firstLine(read.text);
 }

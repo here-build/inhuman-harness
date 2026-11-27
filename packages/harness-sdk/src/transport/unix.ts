@@ -119,16 +119,17 @@ export async function openUnixRoom(
   validateUnixRoomTarget(room, params);
   let httpStatus = 0;
   const reconnect = options?.reconnect !== false;
-  let rejectNotFound: (error: Error) => void = () => undefined;
-  const notFound = new Promise<never>((_resolve, reject) => {
-    rejectNotFound = reject;
+  let rejectEarly: (error: Error) => void = () => undefined;
+  const earlyReject = new Promise<never>((_resolve, reject) => {
+    rejectEarly = reject;
   });
   const connection = new RoomConnection(`ws+unix://${socketPath}:`, room, doc, {
     WebSocketPolyfill: authorizedUnixWebSocket(
       socketPath,
       (status) => {
         httpStatus = status;
-        if (status === 404) rejectNotFound(new RoomNotFound(room, status));
+        if (status === 404) rejectEarly(new RoomNotFound(room, status));
+        else if (status === 401) rejectEarly(new Error(`${room}: unauthorized (HTTP 401; check daemon.token)`));
       },
       options?.token,
     ) as unknown as typeof globalThis.WebSocket,
@@ -139,11 +140,14 @@ export async function openUnixRoom(
   if (connection.synced) return connection;
   try {
     const syncTimeoutMs = options?.syncTimeoutMs ?? (reconnect ? undefined : 60_000);
-    await Promise.race([waitForSync(connection, room, syncTimeoutMs), notFound]);
+    await Promise.race([waitForSync(connection, room, syncTimeoutMs), earlyReject]);
   } catch (error) {
     destroyRoomConnection(connection);
     if (httpStatus === 404 || error instanceof RoomNotFound) {
       throw error instanceof RoomNotFound ? error : new RoomNotFound(room, httpStatus);
+    }
+    if (httpStatus === 401) {
+      throw new Error(`${room}: unauthorized (HTTP 401; check daemon.token)`);
     }
     throw error;
   }

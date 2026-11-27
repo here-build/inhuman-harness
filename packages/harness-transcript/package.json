@@ -1,6 +1,6 @@
 {
   "name": "@inhuman.tools/harness-transcript",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "The session transcript: the tape, without a composer or a model picker.",
   "type": "module",
   "exports": {
@@ -148,7 +148,7 @@
   "files": [
     "dist",
     "src",
-    "!**/__tests__",
+    "!**/__tests__/**",
     "!**/__fixtures__",
     "!**/*.test.*"
   ],
@@ -176,8 +176,8 @@
     "mobx-react-lite": "^4.1.1"
   },
   "peerDependencies": {
-    "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
   },
   "devDependencies": {
     "@-internal-/eslint-configs": "workspace:*",
@@ -215,5 +215,12 @@
   },
   "publishConfig": {
     "access": "public"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "homepage": "https://github.com/here-build/inhuman-harness#readme",
+  "bugs": {
+    "url": "https://github.com/here-build/inhuman-harness/issues"
   }
 }
