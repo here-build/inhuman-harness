@@ -55,7 +55,7 @@ import type { RuntimeContract } from "@inhuman.tools/rpc-runtime";
 import { DoorSession } from "@inhuman.tools/substrate/doors";
 import { namedWorkerIds, settleCancelledTurn } from "@inhuman.tools/turn/agent-calls";
 import { turnRetentionJson } from "@inhuman.tools/turn/context";
-import { SessionRuntime } from "@inhuman.tools/turn/runtime";
+import { CommandIdConflictError, SessionRuntime } from "@inhuman.tools/turn/runtime";
 import type { CommandOkResult } from "@inhuman.tools/turn/session";
 import { observable, type IReactionDisposer, reaction, runInAction } from "mobx";
 import type { WebSocketServer } from "ws";
@@ -274,10 +274,38 @@ export class SessionDaemon extends PlaneHost {
     const live = await this.#live();
     if (live !== this) return live.startTurn(input);
     return this.#runSerialized(async () => {
+      const incoming = input.visuals ?? [];
+      const idempotencyInput =
+        input.idempotencyKey === undefined
+          ? undefined
+          : JSON.stringify({
+              prompt: input.prompt,
+              visuals: incoming.map((visual) => ({
+                mime: visual.mime,
+                sha256: createHash("sha256").update(visual.bytesBase64).digest("hex"),
+                sourcePath: visual.sourcePath ?? null,
+              })),
+            });
+      const isReplay = input.idempotencyKey !== undefined && this.sessionRuntime.hasCommand(input.idempotencyKey);
+      if (isReplay) {
+        let result: Awaited<ReturnType<SessionRuntime["startTurn"]>>;
+        try {
+          result = await this.sessionRuntime.startTurn(
+            this.#commandHost(),
+            { prompt: input.prompt },
+            input.idempotencyKey,
+            idempotencyInput,
+          );
+        } catch (error) {
+          if (error instanceof CommandIdConflictError) throw rpcConflict(error.message);
+          throw error;
+        }
+        if (!result.ok) this.#throwCommandFail(result);
+        return { turnId: result.turnId };
+      }
       if (this.root.findRunningTurn() != null) {
         throw rpcConflict("already-running");
       }
-      const incoming = input.visuals ?? [];
       if (incoming.length > 0) {
         const connectionId = (this.root.kvs.connection ?? "").trim();
         if (connectionId === "") throw rpcBadRequest("connection is required");
@@ -288,11 +316,18 @@ export class SessionDaemon extends PlaneHost {
       }
       const visuals = incoming.length === 0 ? undefined : await this.#seatVisuals(incoming);
       await this.#warmMcpConnections();
-      const result = await this.sessionRuntime.startTurn(
-        this.#commandHost(),
-        { prompt: input.prompt, ...(visuals === undefined ? {} : { visuals }) },
-        input.idempotencyKey,
-      );
+      let result: Awaited<ReturnType<SessionRuntime["startTurn"]>>;
+      try {
+        result = await this.sessionRuntime.startTurn(
+          this.#commandHost(),
+          { prompt: input.prompt, ...(visuals === undefined ? {} : { visuals }) },
+          input.idempotencyKey,
+          idempotencyInput,
+        );
+      } catch (error) {
+        if (error instanceof CommandIdConflictError) throw rpcConflict(error.message);
+        throw error;
+      }
       if (!result.ok) this.#throwCommandFail(result);
       return { turnId: result.turnId };
     });

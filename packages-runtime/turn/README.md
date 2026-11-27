@@ -29,7 +29,7 @@ The interpreter’s `TurnIteratorHost` and `createTurnResolvers` are trusted in-
 
 The other public entries expose session commands (`/session`), transcript projection (`/context`), agent-call rules (`/agent-calls`), catalog construction (`/catalog`), and tool execution (`/tool-runtime`). Import the entry matching the host’s responsibility.
 
-The current runtime import graph reaches Arrival's TypeScript diagnostics through `arrival/lsp-internals`. The session model imports `BASE_ROSTER` there, and Scheme execution uses its tokenizer. This package declares TypeScript at runtime because Arrival currently declares the compiler only as a development dependency. Removing it breaks a clean runtime import. Removing the compiler from the shipped graph requires narrower upstream exports for those runtime utilities.
+The current runtime import graph reaches Arrival's `BASE_ROSTER` and tokenizer through `@here.build/arrival/lsp-internals`. `typescript` is not required in runtime `dependencies` for importing `@inhuman.tools/turn/runtime` or `@inhuman.tools/turn/resources`.
 
 ## Qualification
 

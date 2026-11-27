@@ -149,11 +149,11 @@
     "dist",
     "src",
     "!**/__tests__/**",
-    "!**/__fixtures__",
+    "!**/__fixtures__/**",
     "!**/*.test.*"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
     "clean": "rm -rf dist",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
@@ -172,7 +172,7 @@
     "@pierre/diffs": "^1.6.1",
     "@tabler/icons-react": "^3.49.0",
     "elkjs": "0.12.0",
-    "mobx": "6.16.1",
+    "mobx": "^6.16.0",
     "mobx-react-lite": "^4.1.1"
   },
   "peerDependencies": {

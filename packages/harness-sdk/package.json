@@ -36,7 +36,7 @@
     "node >= 22"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "typecheck": "tsc -p tsconfig.json --noEmit",
@@ -60,7 +60,7 @@
     "@inhuman.tools/rpc-runtime": "workspace:^",
     "@inhuman.tools/scope-plane": "workspace:^",
     "@types/ws": "8.18.2",
-    "mobx": "6.16.1",
+    "mobx": "^6.16.0",
     "sh-syntax": "^0.7.0",
     "ws": "8.22.0"
   },

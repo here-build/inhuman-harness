@@ -23,7 +23,8 @@ The [root README](../README.md) covers installation and first use.
 | `@inhuman.tools/harness-sdk` | [Node SDK](../packages/harness-sdk) | Connect to the daemon over a Unix socket and use launch helpers |
 | `@inhuman.tools/harness-client` | [Typed client](../packages/harness-client) | Use the daemon contract with a supplied transport |
 | `@inhuman.tools/harness-peer` | [Sync peer](../packages/harness-peer) | Browser-safe document sync, awareness, and JSON-RPC transport |
-| `@inhuman.tools/harness-contract` | [RPC contract](../packages/harness-contract) | Wire schemas and generated [OpenRPC/OpenAPI specifications](../packages/harness-contract/spec/README.md) |
+| `@inhuman.tools/harness-contract` | [RPC contract](../packages/harness-contract) | Wire schemas and generated [OpenAPI 3.1 specification](../packages/harness-contract/spec/README.md) |
+| `@inhuman.tools/rpc-core`, `rpc-runtime`, `rpc-control`, `rpc-local` | [rpc-core](../packages/rpc-core) | Modular oRPC v2 error taxonomy, Zod schemas, flow engine, and plane contracts (`runtime.*`, `control.*`, `local.*`) |
 | `@inhuman.tools/arrival-manifold` | [MCP manifold](../extras/arrival-manifold) | Present multiple MCP servers through a Scheme REPL tool; released separately |
 | `@inhuman.tools/tool-call-normalize` | [Normalizer](../packages/tool-call-normalize) | Normalize streamed and batch model tool-call dialects |
 
@@ -59,7 +60,7 @@ when their documented interface fits your use case.
 | [quickdraw](../packages/quickdraw) | Internal terminal rendering framework (`private`): paint, layout, input, and widgets |
 | [pretty-mcp](../packages/pretty-mcp) | Human-readable MCP and toolkit call summaries used by the clients |
 | [harness-transcript](../packages/harness-transcript), [harness-ui](../packages/harness-ui) | Public React UI primitives and session transcript components bundled into the web client |
-| [harness-model](../packages/harness-model), [harness-commons](../packages/harness-commons) | Document models and schemas, shared prompt brands and disposal guard |
+| [harness-model](../packages/harness-model), [model](../packages/model), [harness-commons](../packages/harness-commons) | Document models, reactive entity kernel (`Model`, `DocumentContainer`), shared prompt brands, and disposal guard |
 | [harness-scheme](../packages/harness-scheme) | Session Scheme runtime; only its documented browser entry points are browser-safe |
 | [packages-runtime](../packages-runtime) | `turn`, `substrate`, `scheme-program`, `scheme-watch`: turn processing, REPL teaching/replay, and program/watch tools |
 | [expectations](../packages/expectations) | Work expectations, jobs, and executor |
@@ -69,7 +70,7 @@ when their documented interface fits your use case.
 | [chunked-websocket](../packages/chunked-websocket), [error-with-invariant](../packages/error-with-invariant) | WebSocket chunk transport and invariant error helper |
 | [qd platform packages](../packages) | `@inhuman.tools/qd-{darwin,linux}-{arm64,x64}`: prebuilt native renderer binaries produced by release CI |
 | [harness-relay](../packages/harness-relay) | Private Cloudflare remote-access relay |
-| [scope-plane](../packages/scope-plane), [scope-plane-sqlite](../packages/scope-plane-sqlite), [scope-plane-postgres](../packages/scope-plane-postgres), [scope-plane-electric](../packages/scope-plane-electric), [scope-plane-tinybase](../packages/scope-plane-tinybase) | Canonical `RowPlane`, `HarnessDatabase` (SQLite via `node:sqlite`), Postgres and Electric storage adapters (public); TinyBase adapter (private) |
+| [scope-plane](../packages/scope-plane), [scope-plane-sqlite](../packages/scope-plane-sqlite), [scope-plane-postgres](../packages/scope-plane-postgres), [scope-plane-electric](../packages/scope-plane-electric) | Canonical `HarnessKvStore`, SQLite (`better-sqlite3` / `node:sqlite`), PostgreSQL, and ElectricSQL storage/shape adapters |
 | [internal](../internal) | Private ESLint and TypeScript configuration packages |
 
 For source setup and checks, see [CONTRIBUTING.md](../CONTRIBUTING.md). For the

@@ -44,7 +44,25 @@ function exitWhenStdinCloses(): void {
   process.stdin.on("end", () => process.exit(0));
 }
 
+const HELP_TEXT = `usage: arrival-manifold --config <path-to-mcpServers.json> [options]
+
+Collapse N upstream MCP servers into one Scheme REPL tool (scheme-repl-with-all-mcp-tools).
+
+Options:
+  --config <path>                     Required path to mcpServers.json config
+  --response-character-cap <n>        Default response character budget (positive integer)
+  -h, --help                          Show this help message and exit
+
+Environment:
+  ARRIVAL_RESPONSE_CHARACTER_CAP      Fallback budget override (below --response-character-cap)
+  MANIFOLD_TYPE_HINTS                 Override typeHints mode (off | telemetry | on-error)
+`;
+
 export async function main(argv: readonly string[]): Promise<void> {
+  if (argv.includes("--help") || argv.includes("-h")) {
+    process.stdout.write(HELP_TEXT);
+    return;
+  }
   const configPath = configPathFromArgv(argv);
   const config = parseManifoldConfig(JSON.parse(readFileSync(configPath, "utf8")));
   const connected = await Promise.all(config.servers.map((s) => connectServer(s.name, buildTransport(s))));

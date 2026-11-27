@@ -1,4 +1,4 @@
-import type { ProjectKind } from "@inhuman.tools/harness-contract";
+import type { ProjectKind } from "@inhuman.tools/harness-commons";
 import { Model, model as modelDecorator, state } from "@inhuman.tools/model";
 
 import { BotSpec, writeAuthoredBots } from "./BotSpec.js";

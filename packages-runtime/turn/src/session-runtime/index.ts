@@ -1,4 +1,4 @@
-export { SessionRuntime, type SessionRecoveryPolicy } from "./runtime.js";
+export { CommandIdConflictError, SessionRuntime, type SessionRecoveryPolicy } from "./runtime.js";
 export { collectPendingApprovals, type CollectPendingApprovalsOptions } from "./approvals.js";
 export {
   receiptCovers,

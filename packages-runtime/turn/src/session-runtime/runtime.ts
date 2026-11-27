@@ -55,6 +55,15 @@ import {
 } from "../session/commands.js";
 import type { SessionCommandHost } from "../session/types.js";
 
+export class CommandIdConflictError extends Error {
+  readonly code = "CONFLICT" as const;
+
+  constructor(message = "command id was already used for different input") {
+    super(message);
+    this.name = "CommandIdConflictError";
+  }
+}
+
 function inputDigest(input: string): string {
   return `sha256:${createHash("sha256").update(JSON.stringify(input)).digest("hex")}`;
 }
@@ -466,12 +475,17 @@ export class SessionRuntime extends AsyncDisposableClass {
     return this.#idempotentCommand(host, input, commandId, () => admitTurn(host, args)) as Promise<TurnAdmitResult>;
   }
 
+  hasCommand(commandId: string): boolean {
+    return this.session.getMetaMap("harness:session-commands").get(commandId) !== undefined;
+  }
+
   startTurn(
     host: SessionCommandHost,
     args: Parameters<typeof startTurn>[1],
     idempotencyKey?: string,
+    idempotencyInput?: string,
   ): Promise<TurnStartResult> {
-    const input = JSON.stringify({ prompt: args.prompt, visuals: args.visuals ?? [] });
+    const input = idempotencyInput ?? JSON.stringify({ prompt: args.prompt, visuals: args.visuals ?? [] });
     return this.#idempotentCommand(host, input, idempotencyKey, () =>
       startTurn(host, args),
     ) as Promise<TurnStartResult>;
@@ -511,7 +525,7 @@ export class SessionRuntime extends AsyncDisposableClass {
       if (previous !== undefined) {
         const saved = commandRecordSchema.parse(typeof previous === "string" ? JSON.parse(previous) : previous);
         const matches = "inputHash" in saved ? saved.inputHash === digest : saved.input === input;
-        if (!matches) throw new Error("command id was already used for different input");
+        if (!matches) throw new CommandIdConflictError();
         await this.flush();
         return saved.result as T;
       }

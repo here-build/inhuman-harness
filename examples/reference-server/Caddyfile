@@ -1,0 +1,16 @@
+{
+	admin off
+}
+
+{$CADDY_SITE_ADDRESS::8080} {
+	# Caddy inline multi-wildcard paths (`/api/tenants/*/agent/*`) treat `*` as single-segment globs.
+	# Use `path_regexp` so multi-segment subpaths (`/rpc/control/connections`, `/assets/sessions/...`) match.
+	@tenant_api path_regexp ^/api/tenants/[^/]+/(agent|electric)(/|$)
+	handle @tenant_api {
+		reverse_proxy gateway:8788
+	}
+
+	handle {
+		respond "Inhuman Reference Server Edge (Caddy)" 200
+	}
+}

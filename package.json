@@ -9,6 +9,7 @@
     "test:process": "turbo test:process --continue --concurrency=1",
     "test:visual": "turbo test:visual --continue --concurrency=1",
     "test:boundaries": "node --test scripts/packed-product.test.mjs scripts/release-check.test.mjs",
+    "test:reference-server": "node scripts/reference-server-e2e.mjs",
     "test:session-runtime": "turbo build --filter=@inhuman.tools/turn... --output-logs=errors-only && node --test scripts/session-runtime.test.mjs",
     "release:check": "node scripts/release-check.mjs",
     "verify": "pnpm verify:logic && pnpm test:process && pnpm test:visual",
@@ -29,7 +30,7 @@
   },
   "packageManager": "pnpm@10.34.8+sha512.f627a8e971343afe49dfd0f63d028234201dfa831d5cb588733e1e5f8db26bf16989a32161ab5c1b4db3b1fdbc373160606b5b89e002df6dd19a85adf91fc5a8",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.13.0"
   },
   "pnpm": {
     "overrides": {

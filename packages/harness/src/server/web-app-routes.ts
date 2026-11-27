@@ -196,3 +196,24 @@ export function createStaticSpaHandler<E extends Env = Env>(options: StaticSpaOp
     return sendFileResponse(c, realFile, contentType, extraHeaders);
   };
 }
+
+/** Rejects non-loopback Host headers to prevent DNS rebinding against localhost (#03). */
+export function hostAllowed(hostHeader: string | undefined, port: number): boolean {
+  if (typeof hostHeader !== "string" || port <= 0) return false;
+  const normalized = hostHeader.trim().toLowerCase();
+  return normalized === `127.0.0.1:${port}` || normalized === `localhost:${port}` || normalized === `[::1]:${port}`;
+}
+
+function normalizeOrigin(origin: string): string {
+  return origin.trim().replace(/\/+$/, "").toLowerCase();
+}
+
+/**
+ * Browsers do not apply the same-origin policy to WebSockets, so a page on any site could reach the
+ * daemon through this proxy. A native client sends no Origin; a browser always does. The literal
+ * `null` (sandboxed frames, file pages) is never allowed.
+ */
+export function originAllowed(origin: string | undefined, allowed: ReadonlySet<string>): boolean {
+  if (origin === undefined) return true;
+  return allowed.has(normalizeOrigin(origin));
+}

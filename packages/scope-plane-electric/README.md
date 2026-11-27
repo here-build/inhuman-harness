@@ -1,8 +1,8 @@
-# ScopePlane ElectricSQL adapter
+# `@inhuman.tools/scope-plane-electric`
 
 This optional adapter binds `@electric-sql/client` `Shape`/`ShapeStream` subscriptions
 to `@inhuman.tools/scope-plane` (`ElectricShapeSource` and `subscribeElectricLiveShape`)
-over the canonical 11-table Agent DB schema:
+over the canonical 13-table Agent DB schema:
 
 - `ElectricShapeSource`: compiles lane subscriptions (`kernel_meta`, `active_sessions`
   dual-stream `sessions` + `pending_approvals` union, `recent_sessions` ordered top-N,
@@ -11,6 +11,12 @@ over the canonical 11-table Agent DB schema:
 - `subscribeElectricLiveShape`: drives a MobX `LiveShape` directly from an
   `@electric-sql/client` `Shape` (e.g. `session_nodes` or `scope_nodes`).
 
+## Install
+
 ```sh
-pnpm --filter @inhuman.tools/scope-plane-electric test
+npm install @inhuman.tools/scope-plane-electric @electric-sql/client
 ```
+
+## License
+
+[MIT](./LICENSE.md).

@@ -25,4 +25,4 @@ When finished:
 npx inhuman daemon stop --kernel /tmp/inhuman-hello-demo
 ```
 
-For JavaScript tool definitions called programmatically, see the [plugin SDK guide](../../packages/harness-plugin-sdk/README.md). The current CLI does not load an SDK JavaScript export from a manifest's `plugins[].importPath`.
+For JavaScript tool definitions called programmatically or via `HostRuntimePluginCatalog`, see the [plugin SDK guide](../../packages/harness-plugin-sdk/README.md). User-installed CLI plugins (`inhuman install`) currently load Scheme ABI programs rather than `plugins[].importPath` JavaScript exports.

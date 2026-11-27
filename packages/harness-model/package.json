@@ -62,7 +62,7 @@
     "./dist/session/register.js"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "typecheck": "tsc -p tsconfig.json --noEmit",
@@ -73,7 +73,6 @@
     "@inhuman.tools/activity": "workspace:^",
     "@inhuman.tools/continuation": "workspace:^",
     "@inhuman.tools/harness-commons": "workspace:^",
-    "@inhuman.tools/harness-contract": "workspace:^",
     "@inhuman.tools/model": "workspace:^",
     "@inhuman.tools/expectations": "workspace:^",
     "@inhuman.tools/statusline": "workspace:^",
@@ -93,9 +92,6 @@
     "type": "git",
     "url": "git+https://github.com/here-build/inhuman-harness.git",
     "directory": "packages/harness-model"
-  },
-  "peerDependencies": {
-    "mobx": "6.16.1"
   },
   "browserslist": [
     "last 2 chrome versions",

@@ -44,7 +44,7 @@
     "!**/__tests__/**"
   ],
   "scripts": {
-    "build": "node ./scripts/compact-assets.mjs && tsc -p tsconfig.build.json",
+    "build": "rm -rf dist && node ./scripts/compact-assets.mjs && tsc -p tsconfig.build.json",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "typecheck": "tsc -p tsconfig.json --noEmit",
@@ -101,7 +101,7 @@
     "fs-extra": "11.4.1",
     "hono": "4.13.19",
     "ipaddr.js": "2.5.0",
-    "mobx": "6.16.1",
+    "mobx": "^6.16.0",
     "oauth4webapi": "3.8.8",
     "sharp": "^0.35.5",
     "tldts": "7.5.4",

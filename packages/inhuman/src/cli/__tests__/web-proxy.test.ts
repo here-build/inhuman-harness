@@ -2,13 +2,13 @@ import { mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { listenWebApp } from "@inhuman.tools/harness";
 import { HarnessDaemon } from "@inhuman.tools/harness/testkit";
 import { KERNEL_DOC_GUID, KernelDocument } from "@inhuman.tools/harness-model";
 import "@inhuman.tools/harness-model/register";
 import { createDoc, detachLocalPresence, RoomConnection, waitForSync } from "@inhuman.tools/harness-peer";
 import { authorizedUnixWebSocket, Client } from "@inhuman.tools/harness-sdk";
 import { daemonSocketPath } from "@inhuman.tools/harness-sdk/paths";
+import { listenWebApp } from "@inhuman.tools/harness-web-app/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.setConfig({ testTimeout: 15_000, hookTimeout: 15_000 });

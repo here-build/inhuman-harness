@@ -24,7 +24,7 @@
     "!**/__tests__/**"
   ],
   "scripts": {
-    "build": "node ./scripts/embed-authorize.mjs && tsc -p tsconfig.build.json",
+    "build": "rm -rf dist && node ./scripts/embed-authorize.mjs && tsc -p tsconfig.build.json",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "test": "tsc -p tsconfig.json --noEmit && vitest run",

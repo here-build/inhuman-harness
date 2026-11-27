@@ -19,14 +19,14 @@
   ],
   "sideEffects": false,
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "test": "tsc -p tsconfig.json --noEmit && vitest run",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "mobx": "6.16.1"
+    "mobx": "^6.16.0"
   },
   "devDependencies": {
     "@-internal-/eslint-configs": "workspace:*",

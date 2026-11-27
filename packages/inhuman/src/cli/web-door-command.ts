@@ -9,7 +9,6 @@ import {
   daemonRunning,
   DOOR_MISSES_TO_LEAVE,
   DOOR_PROBE_MS,
-  listenWebApp,
   writeDoorRecord,
 } from "@inhuman.tools/harness";
 import type { ProjectRow } from "@inhuman.tools/harness-contract";
@@ -84,7 +83,7 @@ export class WebDoorCommand extends KernelCommand {
     };
     let app;
     try {
-      app = await listenWebApp({ ...options, port });
+      app = await web.listenWebApp({ ...options, port });
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EADDRINUSE") {
         this.context.writeErr(error);
@@ -92,7 +91,7 @@ export class WebDoorCommand extends KernelCommand {
         await kernelClient?.[Symbol.asyncDispose]();
         return 1;
       }
-      app = await listenWebApp({ ...options, port: 0 });
+      app = await web.listenWebApp({ ...options, port: 0 });
     }
     const url = `http://127.0.0.1:${app.port}/?token=${app.token}`;
     await writeDoorRecord(kernel, { pid: process.pid, port: app.port, url });

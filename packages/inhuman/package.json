@@ -31,7 +31,7 @@
     "node >= 22"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
     "dev": "tsc -p tsconfig.build.json && env DEBUG='*' node dist/bin.js --restart-daemon",
     "dev:no-restart": "tsc -p tsconfig.build.json && env DEBUG='*' node dist/bin.js",
     "lint": "eslint .",
@@ -63,7 +63,7 @@
     "@inhuman.tools/rpc-local": "workspace:^",
     "@inhuman.tools/rpc-runtime": "workspace:^",
     "clipanion": "4.0.0-rc.4",
-    "mobx": "6.16.1",
+    "mobx": "^6.16.0",
     "typanion": "3.14.0"
   },
   "devDependencies": {

@@ -6,7 +6,7 @@ Session notebook on the behavior surface.
 |--------|--------|---------|
 | `behavior/session.scm` | session | `incomplete`, `create`, `page`, `start`, `drop`, `after`, `validate`, `verdict` |
 | `behavior/tools.scm` | model ABI | `task__create`, `task__start`, `task__drop`, `task__after`, `task__validate` |
-| `behavior/foreground.scm` | foreground bot | round-end recitation |
+| `behavior/foreground.prompt` | foreground bot | round-end recitation |
 
 `task__create` captures Scheme source without running it. The caller chooses a unique task ID, then calls `task__start` and `task__validate`. The program checks current project state through file or shell ports and finishes with `(tasks/write-completion-verdict ok comments)`. A true verdict completes the task; a false verdict returns it to pending. The captured program cannot be replaced: drop the task and create a new ID to change its checks. `task__after` records a prerequisite for planning; it does not block starting a task.
 

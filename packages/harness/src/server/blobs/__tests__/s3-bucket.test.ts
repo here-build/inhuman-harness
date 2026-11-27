@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
+import { createServer } from "node:http";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 
 import { AsyncCachedBlobBucket, MemoryAsyncBlobBucket } from "../async-cached-bucket.js";
 import { blobKeyOf, type BlobBucket } from "../bucket.js";
@@ -323,5 +324,57 @@ describe("S3BlobBucket", () => {
       coldBeforeWarm: null,
       coldAfterWarm: 1,
     });
+  });
+
+  it("sends PUT over real globalThis.fetch with wire Content-Length computed by Fetch (Node 22 + undici@8 safe)", async () => {
+    const wireRequests: Array<{
+      readonly method: string | undefined;
+      readonly contentLength: string | undefined;
+      readonly authorization: string | undefined;
+      readonly bytes: Buffer;
+    }> = [];
+    const srv = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        wireRequests.push({
+          method: req.method,
+          contentLength: req.headers["content-length"],
+          authorization: req.headers.authorization,
+          bytes: Buffer.concat(chunks),
+        });
+        res.writeHead(200);
+        res.end();
+      });
+    });
+    await new Promise<void>((resolve) => {
+      srv.listen(0, "127.0.0.1", () => resolve());
+    });
+    onTestFinished(() => new Promise<void>((resolve) => srv.close(() => resolve())));
+
+    const addr = srv.address();
+    if (addr === null || typeof addr === "string") throw new Error("expected TCP address");
+
+    // Ensure undici@8 globalDispatcher wrapper is loaded in the same process before default fetch PUT.
+    await import("#harness/providers/http-agent.js");
+
+    const bucket = new S3BlobBucket({
+      bucket: "harness-blobs",
+      endpoint: `http://127.0.0.1:${addr.port}`,
+      region: "us-east-1",
+      accessKeyId: "test-ak",
+      secretAccessKey: "test-sk",
+      prefix: "node22-repro",
+      forcePathStyle: true,
+    });
+
+    const payload = new Uint8Array([10, 20, 30, 40, 50]);
+    const ref = await bucket.put(payload, "application/octet-stream");
+    expect(ref.bytes).toBe(5);
+    expect(wireRequests).toHaveLength(1);
+    expect(wireRequests[0]?.method).toBe("PUT");
+    expect(wireRequests[0]?.contentLength).toBe("5");
+    expect(wireRequests[0]?.authorization).not.toContain("SignedHeaders=content-length");
+    expect(wireRequests[0]?.bytes).toEqual(Buffer.from(payload));
   });
 });

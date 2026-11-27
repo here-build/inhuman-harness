@@ -454,4 +454,61 @@ describe("agent acceptance step 3", () => {
     });
     expect({ replay: liveWorker.root.head === head }).toEqual({ replay: true });
   });
+
+  it("stamps parentSessionId, parentCallId, and depth on a spawned worker and publishes it on child_sessions", async () => {
+    const { kernel, session } = await openPluginHarness();
+    const ask = new AgentCallJob({
+      name: AGENT_ASK,
+      argsJson: JSON.stringify({ message: "classify" }),
+      humanApprove: true,
+      orchestrationResult: true,
+    });
+    session.root.head = closedTurn(ask);
+    await when(
+      () =>
+        ask.workerSessionId !== "" &&
+        kernel.sessionDoc(ask.workerSessionId)?.root.findTurnByAgentRequestId(ask.uuid) != null,
+      { timeout: TIMEOUT },
+    );
+    const workerDoc = kernel.sessionDoc(ask.workerSessionId);
+    expect({
+      parentSessionId: workerDoc?.root.agent.spec.parentSessionId,
+      parentCallId: workerDoc?.root.agent.spec.parentCallId,
+      depth: workerDoc?.root.agent.spec.depth,
+    }).toEqual({
+      parentSessionId: "caller",
+      parentCallId: ask.uuid,
+      depth: 1,
+    });
+    if (workerDoc != null) await kernel.flushSession(workerDoc);
+    const childUpserts: Record<string, unknown>[] = [];
+    const unsub = kernel.laneHub.subscribe(
+      {
+        kind: "shape/subscribe",
+        subscriptionId: "cs",
+        lane: "child_sessions",
+        params: { kernelId: kernel.kernelId, parentSessionId: "caller" },
+      },
+      (delta) => {
+        if (delta.kind === "shape/delta" && delta.subscriptionId === "cs") {
+          for (const row of delta.upserts) childUpserts.push(row);
+        }
+      },
+    );
+    try {
+      await expect
+        .poll(() => childUpserts.some((row) => row.sessionId === ask.workerSessionId), { timeout: TIMEOUT })
+        .toBe(true);
+    } finally {
+      unsub();
+    }
+    expect(childUpserts).toEqual([
+      expect.objectContaining({
+        sessionId: ask.workerSessionId,
+        parentSessionId: "caller",
+        parentCallId: ask.uuid,
+        depth: 1,
+      }),
+    ]);
+  });
 });

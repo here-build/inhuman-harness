@@ -6,19 +6,28 @@ All notable changes to the public `@inhuman.tools/*` packages and `inhuman` CLI 
 
 ### Release & Packaging
 - Split `@inhuman.tools/qd-{darwin,linux}-{arm64,x64}` binary publishing to `npm publish` with executable permission preservation (`0755`), `type: "commonjs"`, `prepublishOnly` binary checks, and `README.md` + `LICENSE.md` in every tarball.
-- Fixed missing runtime dependencies in `@inhuman.tools/harness-sdk` (`@inhuman.tools/harness-commons`, `@types/ws`) and `@inhuman.tools/harness` (`@types/ws`), and moved `typescript` out of `@inhuman.tools/turn` runtime dependencies.
-- Decoupled `REASONING_EFFORTS` into `@inhuman.tools/harness-commons` so `@inhuman.tools/plugin-sdk` and `@inhuman.tools/env-capability-dotprompt` do not pull in server storage schemas.
+- Fixed missing runtime dependencies in `@inhuman.tools/harness-sdk` (`@inhuman.tools/harness-commons`, `@types/ws`) and `@inhuman.tools/harness` (`@types/ws`).
+- Decoupled `@inhuman.tools/harness-model` from `@inhuman.tools/harness-contract` and removed its duplicate `mobx` `peerDependencies` entry so `pnpm` consumers no longer split `@inhuman.tools/harness-model` into multiple physical instances and crash with duplicate `Model tag "harness:installed-plugin"` registration.
+- Added missing runtime dependency `@inhuman.tools/harness-commons` to `@inhuman.tools/harness-tui`, removed dead `packages/harness/src/server/ack-requests.ts` and duplicate `packages/harness/src/server/listen.ts`, and wired `inhuman web` / `inhuman start` (`web-door`) directly to `@inhuman.tools/harness-web-app/server`.
+- Added `rm -rf dist` pre-clean to public package build scripts, fixed `!**/__*__/**` tarball exclusions in `arrival-manifold`, `substrate`, `turn`, and `harness-transcript`, and extended `pnpm release:check` to validate all 56 public packages.
 - Fixed monorepo-relative `.d.ts` leaks across `@inhuman.tools/rpc-{control,runtime,local}` and `@inhuman.tools/scope-plane-sqlite`, and fixed `@inhuman.tools/plugin-sdk` `types/` packaging, exports, and `AsyncCachedBlobBucket` compatibility under `es2022`.
-- Standardized all 56 public manifests (`engines.node`, `repository`, `homepage`, `bugs`, `LICENSE.md`, `README.md`, `!**/__tests__/**`), relaxed `react` (`^19.0.0`) and `mobx` (`^6.16.0`) peer/dependency ranges, and synchronized `plugins/*/plugin.json` versions (`0.5.0`).
+- Standardized all 56 public manifests (`engines.node`, `repository`, `homepage`, `bugs`, `LICENSE.md`, `README.md`, `!**/__tests__/**`), relaxed `react` (`^19.0.0`) and `mobx` (`^6.16.0`) ranges across all packages, and synchronized `plugins/*/plugin.json` versions (`0.5.0`).
 - Added explicit AGPL-3.0-only notice and `THIRD-PARTY-NOTICES.md` for `@inhuman.tools/policy-tirith`'s `tirith` runtime dependency.
 
 ### Security & Libraries
 - Upgraded `drizzle-orm` (`0.45.4`), `hono` (`4.13.19`), and `@hono/node-server` (`2.1.11`).
 - Fixed iterative AST partitioning and guard checks in `@inhuman.tools/policy-bash-disassembler` and `@inhuman.tools/policy`, plus empty-command short-circuiting and closed stdin in `@inhuman.tools/policy-tirith`.
-- Fixed `@inhuman.tools/tool-call-normalize` `<think>` tool-call buffering and input validation, `@inhuman.tools/chunked-websocket` malformed frame draining, `@inhuman.tools/statusline` linear line scan, `@inhuman.tools/continuation` empty/fenced vote handling, `@inhuman.tools/activity` metadata validation, and `@inhuman.tools/project-skills` `INHUMAN_HOME` handling.
+- Fixed `@inhuman.tools/tool-call-normalize` `<think>` tool-call buffering and input validation, `@inhuman.tools/chunked-websocket` malformed frame draining, `@inhuman.tools/statusline` linear line scan, `@inhuman.tools/continuation` empty/fenced vote handling, `@inhuman.tools/activity` metadata validation, and `@inhuman.tools/project-skills` `INHUMAN_HOME` and project `.inhuman/skills` handling.
 
 ### CLI, TUI, Web, SDK & OpenAPI
-- Added `inhuman --version` (`-v`), `inhuman help [command]`, and `inhuman plugins [--json]`, and scoped `--connection`/`--model` to interactive `inhuman` / `inhuman eval` commands.
+- Added `inhuman --version` (`-v`), `inhuman help [command]` (with stderr + exit code 2 for unknown commands), and `inhuman plugins [--json]`, scoped `--connection`/`--model` to interactive `inhuman` / `inhuman eval` commands, hid TUI-only flags on `inhuman help eval`, and added `--help`/`-h` (exit 0) to `arrival-manifold`.
 - Tightened CLI validation and exit codes (`2` for invalid `--port` bounds `1..65535`, non-TTY TUI fast-fail, `http://`/`https://` URL checks on `mcp add`, non-TTY OAuth flow cancellation, and `-y`/`--yes` requirement for destructive non-TTY actions).
 - Fixed relative path plugin installs, durable uninstalled-seed opt-out (`inhumanRemovedSeeds`), and plugin load warnings; fixed `arrival-manifold` symlinked `bin` entry resolution.
-- Suppressed spurious TUI stderr dump on clean exit, guarded OS Unix domain socket path limits with clear errors, surfaced explicit HTTP 401 token errors in `harness-peer`/`harness-sdk`, added favicon + compression on the loopback web server, aligned `/rpc/*` and `/assets/*` 401 JSON errors, and added `bearerAuth` + `info.license` to `@inhuman.tools/harness-contract` OpenAPI output.
+- Suppressed spurious TUI stderr dump on clean exit, guarded OS Unix domain socket path limits with clear errors, surfaced explicit HTTP 401 token errors in `harness-peer`/`harness-sdk`, wired `inhuman web` to `@inhuman.tools/harness-web-app/server` (favicon + compression + aligned `/rpc/*` and `/assets/sessions/*` 401 JSON errors), updated `docs/server-installation.md` for oRPC v2 and `S3BlobBucket`, and added `bearerAuth` + `info.license` to `@inhuman.tools/harness-contract` OpenAPI output.
+
+### Server Contour & Reference Deployment
+- Added runnable drop-in reference server template ([`examples/reference-server/`](examples/reference-server/)) with Caddy + Hono gateway + `PortableHarnessServer` + PostgreSQL 18 + ElectricSQL + RustFS S3 and `pnpm test:reference-server` tarball/Docker E2E suite (`scripts/reference-server-e2e.mjs`).
+- Fixed `S3BlobBucket.put` under Node 22 + `undici@8` by removing the manual `content-length` header (`UND_ERR_INVALID_ARG`).
+- Fixed `runtime.turns.start` `idempotencyKey` replay while a turn is running in `SessionDaemon.startTurn`, returning the existing `turnId` or `409 CONFLICT` (`CommandIdConflictError`) on mismatched input.
+- Fixed `parentSessionId`, `parentCallId`, and `depth` propagation from `AgentSpec` through `sessionColumns` to PostgreSQL/SQLite `sessions` and the `child_sessions` LiveShape lane for spawned workers and session-scoped bots.
+- Fixed Caddy multi-wildcard routing regex in `docs/server-installation.md` and `examples/reference-server/Caddyfile`.

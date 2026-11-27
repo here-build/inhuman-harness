@@ -2,7 +2,7 @@
 
 Build validated JavaScript tools, actions, bots, and bundled MCP definitions for programmatic host integrations. Use Node.js 22 or newer, matching the CLI and repository baseline.
 
-For an installable plugin that works with the current CLI, start with the [hello plugin](https://github.com/here-build/inhuman-harness/blob/HEAD/examples/hello-plugin/README.md). The daemon loads Scheme tools through `extensions["tools.inhuman"].abi`; it currently does **not** import JavaScript modules advertised through `plugins[].importPath`. Installing a package containing an `InhumanPlugin` export alone will not register its tools.
+For an installable plugin that works with the current CLI, start with the [hello plugin](https://github.com/here-build/inhuman-harness/blob/HEAD/examples/hello-plugin/README.md). User-installed CLI plugins (`inhuman install`) load Scheme tools through `extensions["tools.inhuman"].abi`; the CLI currently does **not** import third-party JavaScript modules from `plugins[].importPath` (programmatic `InhumanPlugin` exports are loaded via host/seed catalogs such as `HostRuntimePluginCatalog`). Installing a third-party package containing an `InhumanPlugin` export alone will not register its tools in the CLI.
 
 ## First SDK tool
 

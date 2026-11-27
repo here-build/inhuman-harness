@@ -91,9 +91,10 @@ export class S3BlobBucket implements BlobBucket {
     const url = this.#objectUrl(this.#objectKey(key));
     const response = await this.#signedFetch(url, {
       method: "PUT",
+      // Omit explicit `content-length`: Fetch sets it automatically from the Uint8Array body,
+      // and passing it manually triggers UND_ERR_INVALID_ARG under Node 22 + undici@8 Dispatcher1Wrapper.
       headers: {
         "content-type": mime,
-        "content-length": String(bytes.byteLength),
       },
       body: Uint8Array.from(bytes),
     });

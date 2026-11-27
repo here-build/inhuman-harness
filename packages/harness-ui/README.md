@@ -110,9 +110,9 @@ export function BrandedApp() {
 
 ## Normative Brand & Design Guides
 
-- [`docs/brand/brand-core.md`](../../docs/brand/brand-core.md)
-- [`docs/brand/text-brandbook.md`](../../docs/brand/text-brandbook.md)
-- [`docs/brand/design-direction.md`](../../docs/brand/design-direction.md)
-- [`docs/brand/design-system.md`](../../docs/brand/design-system.md)
+- [`docs/brand/brand-core.md`](https://github.com/here-build/inhuman-harness/blob/main/docs/brand/brand-core.md)
+- [`docs/brand/text-brandbook.md`](https://github.com/here-build/inhuman-harness/blob/main/docs/brand/text-brandbook.md)
+- [`docs/brand/design-direction.md`](https://github.com/here-build/inhuman-harness/blob/main/docs/brand/design-direction.md)
+- [`docs/brand/design-system.md`](https://github.com/here-build/inhuman-harness/blob/main/docs/brand/design-system.md)
 
 MIT

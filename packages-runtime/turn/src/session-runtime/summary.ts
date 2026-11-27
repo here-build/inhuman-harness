@@ -48,6 +48,9 @@ export function sessionColumns(root: SessionRoot): {
   readonly permissionMode: SessionRoot["standingPermissionMode"];
   readonly running: boolean;
   readonly headTurnId: string | null;
+  readonly parentSessionId: string | null;
+  readonly parentCallId: string | null;
+  readonly depth: number;
 } {
   return {
     title: root.title,
@@ -56,6 +59,9 @@ export function sessionColumns(root: SessionRoot): {
     permissionMode: root.standingPermissionMode,
     running: root.openTurn,
     headTurnId: root.head?.uuid ?? null,
+    parentSessionId: root.agent.spec.parentSessionId,
+    parentCallId: root.agent.spec.parentCallId,
+    depth: root.agent.spec.depth,
   };
 }
 

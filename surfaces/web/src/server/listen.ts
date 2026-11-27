@@ -252,13 +252,13 @@ export async function listenWebApp(options: ListenWebAppOptions): Promise<WebApp
   });
   app.use("/rpc/*", async (c, next) => {
     if (!requestAuthorized(c.req.header("authorization"), c.req.header("cookie"), token)) {
-      return c.text("unauthorized", 401);
+      return c.json({ defined: true, code: "UNAUTHORIZED", status: 401, message: "Unauthorized" }, 401);
     }
     await next();
   });
   app.use("/assets/sessions/*", async (c, next) => {
     if (!requestAuthorized(c.req.header("authorization"), c.req.header("cookie"), token)) {
-      return c.text("unauthorized", 401);
+      return c.json({ defined: true, code: "UNAUTHORIZED", status: 401, message: "Unauthorized" }, 401);
     }
     await next();
   });

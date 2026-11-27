@@ -47,10 +47,11 @@ export class EvalCommand extends AgentKernelCommand {
     validator: isEnum(["scheme", "json"] as const),
   });
   agent = Option.String("--agent", { description: "bot/send target", required: false });
-  resume = Option.String("--resume", { description: "TUI attach; illegal with eval", required: false });
-  session = Option.String("--session", { description: "TUI attach; illegal with eval", required: false });
+  resume = Option.String("--resume", { description: "TUI attach; illegal with eval", required: false, hidden: true });
+  session = Option.String("--session", { description: "TUI attach; illegal with eval", required: false, hidden: true });
   continueLast = Option.Boolean("--continue,-c", false, {
     description: "TUI attach; illegal with eval",
+    hidden: true,
   });
 
   async execute(): Promise<number> {

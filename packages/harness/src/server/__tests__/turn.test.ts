@@ -199,6 +199,40 @@ describe("turn", () => {
       rmSync(workspace, { recursive: true, force: true });
     }
   }, 30_000);
+
+  it("turns.start with idempotencyKey returns the same turnId while running and rejects mismatched input with CONFLICT", async () => {
+    const kernel = realpathSync(mkdtempSync(join(tmpdir(), "harness-turn-idem-k-")));
+    const workspace = realpathSync(mkdtempSync(join(tmpdir(), "harness-turn-idem-p-")));
+    try {
+      await using daemon = new HarnessDaemon(kernel);
+      await daemon.listen();
+      await using client = await Client.start(kernel, workspace);
+
+      const model = installScriptedModel(await daemon.kernel());
+      await client.patchSettings({ connectionId: scriptedConnectionId(), model: "m1" });
+
+      const first = await client.startTurn("hello", { idempotencyKey: "k-idem-live" });
+      await when(() => client.sessionRoot.findRunningTurn()?.uuid === first.turnId, { timeout: REPLICA_MS });
+
+      const replayWhileRunning = await client.startTurn("hello", { idempotencyKey: "k-idem-live" });
+      const conflictWhileRunning = await rejected(
+        client.startTurn("different prompt", { idempotencyKey: "k-idem-live" }),
+      );
+
+      await answerUntil(model, () => client.sessionRoot.findRunningTurn() == null);
+      const replayAfterSettled = await client.startTurn("hello", { idempotencyKey: "k-idem-live" });
+
+      expect(replayWhileRunning).toEqual(first);
+      expect(replayAfterSettled).toEqual(first);
+      expect(conflictWhileRunning).toEqual({
+        ok: false,
+        message: expect.stringMatching(/different input/i),
+      });
+    } finally {
+      rmSync(kernel, { recursive: true, force: true });
+      rmSync(workspace, { recursive: true, force: true });
+    }
+  }, 30_000);
 });
 
 /** Deliver text rounds until `done`. A reply queued before the next `complete` is the next round. */

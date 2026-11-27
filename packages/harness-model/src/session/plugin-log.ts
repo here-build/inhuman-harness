@@ -1,6 +1,20 @@
-import { jsonValueSchema } from "@inhuman.tools/harness-contract";
 import { Model, model, state } from "@inhuman.tools/model";
 import { z } from "zod";
+
+type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
+
+function isJsonValue(value: unknown): value is JsonValue {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return true;
+  if (typeof value === "number") return Number.isFinite(value);
+  if (Array.isArray(value)) return value.every(isJsonValue);
+  return (
+    typeof value === "object" &&
+    (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null) &&
+    Object.values(value).every(isJsonValue)
+  );
+}
+
+const jsonValueSchema = z.custom<JsonValue>(isJsonValue);
 
 @model("harness:session:plugin-action")
 export class PluginAction extends Model {

@@ -270,12 +270,20 @@ async function resolveWorker(
   }
   inheritWorkerRuntimeKv(worker.root, host);
   // A standing bot is reached from many places; each delivery records the hop it arrived by.
-  if (job != null) {
-    runInAction(() => {
+  runInAction(() => {
+    if (bot.recipeScope === "session") {
+      if (worker.root.agent.spec.parentSessionId == null) {
+        worker.root.agent.spec.parentSessionId = host.caller.sessionId;
+      }
+      if (job != null && worker.root.agent.spec.parentCallId == null) {
+        worker.root.agent.spec.parentCallId = job.uuid;
+      }
+    }
+    if (job != null) {
       worker.root.agent.spec.depth = lineage(job, host.caller).depth;
       worker.root.agent.spec.botDepth = lineage(job, host.caller).botDepth;
-    });
-  }
+    }
+  });
   host.kernel.internSession(id, worker.doc, worker);
   return { id, revision: pinned?.revision ?? host.kernel.catalog.botRevisions.get(bot.name) ?? "" };
 }
@@ -306,6 +314,8 @@ async function resolveOneShotWorker(
     readonly: opts.readonly,
     voidLegal: opts.voidLegal,
     ...lineage(opts.job, host.caller),
+    parentSessionId: host.caller.sessionId,
+    parentCallId: opts.job.uuid,
     keepAlive: false,
     reasoningEffort: recipe.spec.reasoningEffort,
     behaviorPinJson: pinned.pin,
@@ -609,6 +619,8 @@ export async function executeAgentCall(
           name: faceName,
           readonly: job.readonly,
           ...lineage(job, host.caller),
+          parentSessionId: host.caller.sessionId,
+          parentCallId: job.uuid,
           ...(constitution === "" ? {} : { instructions: asSystemPrompt(constitution) }),
           ...(job.reasoningEffort == null ? {} : { reasoningEffort: job.reasoningEffort }),
           tools: grant.tools,

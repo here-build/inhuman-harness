@@ -1,0 +1,40 @@
+{
+  "name": "inhuman-reference-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Drop-in reference deployment for @inhuman.tools/harness/server with Hono HTTP/WebSocket/ElectricSQL gateway, PostgreSQL, and MinIO S3.",
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start:harness": "node dist/harness-server.js",
+    "start:gateway": "node dist/gateway.js",
+    "test:e2e": "node --test test/e2e.test.mjs"
+  },
+  "dependencies": {
+    "@hono/node-server": "2.1.11",
+    "@inhuman.tools/harness": "^0.5.0",
+    "@inhuman.tools/harness-client": "^0.5.0",
+    "@inhuman.tools/harness-contract": "^0.5.0",
+    "@inhuman.tools/harness-model": "^0.5.0",
+    "@inhuman.tools/harness-peer": "^0.5.0",
+    "@inhuman.tools/plugin-sdk": "^0.5.0",
+    "@inhuman.tools/scope-plane": "^0.5.0",
+    "@inhuman.tools/scope-plane-electric": "^0.5.0",
+    "@inhuman.tools/scope-plane-postgres": "^0.5.0",
+    "hono": "^4.13.0",
+    "pg": "^8.23.0",
+    "ws": "^8.22.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "@types/pg": "^8.23.0",
+    "@types/ws": "^8.18.1",
+    "sharp": "^0.35.5",
+    "typescript": "6.0.3"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  }
+}

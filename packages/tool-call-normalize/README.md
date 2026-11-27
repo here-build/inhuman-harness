@@ -12,7 +12,21 @@ npm install @inhuman.tools/tool-call-normalize
 
 ## Entry point
 
-- `@inhuman.tools/tool-call-normalize` — `createStreamNormalizer`, `normalizeMessage`, `NormalizeError`
+- `@inhuman.tools/tool-call-normalize` — `createStreamSession`, `normalizeMessage`, `NormalizeError`
+
+## Usage
+
+```ts
+import { normalizeMessage } from "@inhuman.tools/tool-call-normalize";
+
+const normalized = normalizeMessage({
+  role: "assistant",
+  content: '<think>reasoning</think>Done.<tool_call>{"name":"read","arguments":{"path":"README.md"}}</tool_call>',
+});
+// normalized.content === "Done."
+// normalized.reasoning_content === "reasoning"
+// normalized.tool_calls === [{ id, type: "function", function: { name: "read", arguments: "{\"path\":\"README.md\"}" } }]
+```
 
 ## License
 

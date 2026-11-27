@@ -16,3 +16,8 @@ dist/
 .claude/
 # Local custdev dumps — never tracked
 **/__custdev__/
+# Local secrets / env files — never tracked
+.env
+.env.local
+.env.*.local
+!.env.example

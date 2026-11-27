@@ -17,7 +17,7 @@
     "!**/__tests__/**"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.server.json && vite build",
+    "build": "rm -rf dist && tsc -p tsconfig.server.json && vite build",
     "build:wasm": "cargo build --target wasm32-unknown-unknown --release --lib --manifest-path ../../packages/quickdraw/rust/qd/Cargo.toml && wasm-opt -Oz --all-features --strip-debug ../../packages/quickdraw/rust/target/wasm32-unknown-unknown/release/qd.wasm -o src/shell/syntax.wasm",
     "check:wasm": "node ./scripts/check-wasm.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",

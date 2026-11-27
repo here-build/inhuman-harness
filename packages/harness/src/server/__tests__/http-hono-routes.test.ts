@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { connect as netConnect } from "node:net";
 import { tmpdir } from "node:os";
@@ -11,7 +11,6 @@ import { WebSocket } from "ws";
 
 import { createTestExtraRpcPlanes } from "./rpc-test-helper.js";
 import { HarnessDaemon } from "../daemon/server/HarnessDaemon.js";
-import { listenWebApp } from "../listen.js";
 import { createPortableHarnessServer, MultiKernelRegistry } from "../portable-server.js";
 import { classifyPublicUpgrade } from "../transport/routes.js";
 
@@ -378,143 +377,6 @@ describe("Hono HTTP server edges", () => {
       unauthWs: 401,
       remoteRejectedWs: 404,
       localAllowedEvenWithSpoofHeader: true,
-    });
-  });
-
-  it("serves static SPA, hashed assets, authenticated /file with XSS hardening, and rejects Host rebinding (#03/#04)", async () => {
-    const dir = tempDir("hono-listen-static-");
-    const staticDir = join(dir, "dist");
-    const assetsDir = join(staticDir, "assets");
-    const projectDir = join(dir, "project");
-    mkdirSync(assetsDir, { recursive: true });
-    mkdirSync(projectDir, { recursive: true });
-    writeFileSync(join(staticDir, "index.html"), "<title>harness-spa</title>");
-    writeFileSync(join(assetsDir, "main-123.js"), "export default 1;");
-    writeFileSync(join(dir, "secret.txt"), "top-secret");
-    symlinkSync(join(dir, "secret.txt"), join(assetsDir, "evil.js"));
-    writeFileSync(join(projectDir, "xss.html"), "<script>alert(1)</script>");
-    writeFileSync(join(projectDir, "icon.svg"), "<svg onload='alert(1)'/>");
-    writeFileSync(join(projectDir, "notes.txt"), "plain");
-
-    const app = await listenWebApp({
-      sockPath: join(dir, "missing.sock"),
-      port: 0,
-      pages: "static",
-      staticDir,
-      fileRoots: [projectDir],
-    });
-    onTestFinished(() => app.close());
-
-    const index = await fetch(`http://127.0.0.1:${app.port}/`);
-    const spa = await fetch(`http://127.0.0.1:${app.port}/sessions/s1`);
-    const asset = await fetch(`http://127.0.0.1:${app.port}/assets/main-123.js`);
-    const badHostStatus = await new Promise<number>((resolve, reject) => {
-      const req = httpRequest(
-        { host: "127.0.0.1", port: app.port, path: "/", headers: { host: `evil.example:${app.port}` } },
-        (response) => {
-          response.resume();
-          resolve(response.statusCode ?? 0);
-        },
-      );
-      req.on("error", reject);
-      req.end();
-    });
-
-    expect({
-      indexStatus: index.status,
-      indexBody: await index.text(),
-      spaStatus: spa.status,
-      spaBody: await spa.text(),
-      assetStatus: asset.status,
-      assetImmutable: asset.headers.get("cache-control")?.includes("immutable") ?? false,
-      missingAsset: (await fetch(`http://127.0.0.1:${app.port}/assets/missing.js`)).status,
-      symlinkAsset: (await fetch(`http://127.0.0.1:${app.port}/assets/evil.js`)).status,
-      traversal: (await fetch(`http://127.0.0.1:${app.port}/..%2fsecret.txt`)).status,
-      postFile: (await fetch(`http://127.0.0.1:${app.port}/file`, { method: "POST" })).status,
-      unauthRpc: (
-        await fetch(`http://127.0.0.1:${app.port}/rpc/control/kernel/config`, {
-          method: "PATCH",
-          headers: { "content-type": "application/json" },
-          body: "{}",
-        })
-      ).status,
-      badHostStatus,
-      unauthFile: (
-        await fetch(`http://127.0.0.1:${app.port}/file?path=${encodeURIComponent(join(projectDir, "notes.txt"))}`)
-      ).status,
-    }).toEqual({
-      indexStatus: 200,
-      indexBody: "<title>harness-spa</title>",
-      spaStatus: 200,
-      spaBody: "<title>harness-spa</title>",
-      assetStatus: 200,
-      assetImmutable: true,
-      missingAsset: 404,
-      symlinkAsset: 404,
-      traversal: 404,
-      postFile: 405,
-      unauthRpc: 401,
-      badHostStatus: 403,
-      unauthFile: 401,
-    });
-
-    const exchange = await fetch(`http://127.0.0.1:${app.port}/sessions/s1?token=${app.token}&keep=1`, {
-      redirect: "manual",
-    });
-    const setCookie = exchange.headers.get("set-cookie") ?? "";
-    const cookieHeader = setCookie.split(";")[0] ?? "";
-
-    const htmlFile = await fetch(
-      `http://127.0.0.1:${app.port}/file?path=${encodeURIComponent(join(projectDir, "xss.html"))}`,
-      { headers: { cookie: cookieHeader } },
-    );
-    const svgFile = await fetch(
-      `http://127.0.0.1:${app.port}/file?path=${encodeURIComponent(join(projectDir, "icon.svg"))}`,
-      { headers: { authorization: `Bearer ${app.token}` } },
-    );
-
-    expect({
-      exchangeStatus: exchange.status,
-      exchangeLocation: exchange.headers.get("location"),
-      cookieHasToken: setCookie.includes(`harness_web_session=${app.token}`),
-      cookieHttpOnly: setCookie.includes("HttpOnly"),
-      cookieSameSite: setCookie.includes("SameSite=Strict"),
-      html: {
-        status: htmlFile.status,
-        contentType: htmlFile.headers.get("content-type"),
-        nosniff: htmlFile.headers.get("x-content-type-options"),
-        csp: htmlFile.headers.get("content-security-policy"),
-        disposition: htmlFile.headers.get("content-disposition"),
-        body: await htmlFile.text(),
-      },
-      svg: {
-        status: svgFile.status,
-        contentType: svgFile.headers.get("content-type"),
-        nosniff: svgFile.headers.get("x-content-type-options"),
-        csp: svgFile.headers.get("content-security-policy"),
-        disposition: svgFile.headers.get("content-disposition"),
-      },
-    }).toEqual({
-      exchangeStatus: 302,
-      exchangeLocation: "/sessions/s1?keep=1",
-      cookieHasToken: true,
-      cookieHttpOnly: true,
-      cookieSameSite: true,
-      html: {
-        status: 200,
-        contentType: "text/plain; charset=utf-8",
-        nosniff: "nosniff",
-        csp: "default-src 'none'; sandbox",
-        disposition: 'attachment; filename="xss.html"',
-        body: "<script>alert(1)</script>",
-      },
-      svg: {
-        status: 200,
-        contentType: "text/plain; charset=utf-8",
-        nosniff: "nosniff",
-        csp: "default-src 'none'; sandbox",
-        disposition: 'attachment; filename="icon.svg"',
-      },
     });
   });
 });

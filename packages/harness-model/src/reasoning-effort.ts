@@ -1,9 +1,8 @@
 /**
- * Closed effort vocabulary, owned by harness-contract (L0) and re-exported
- * here so the document model depends on neither plugin-sdk nor the dotprompt
- * capability.
+ * Closed effort vocabulary, owned by harness-commons and re-exported
+ * here so the document model depends on neither plugin-sdk, dotprompt, nor harness-contract.
  */
-import { REASONING_EFFORTS, type ReasoningEffort } from "@inhuman.tools/harness-contract";
+import { REASONING_EFFORTS, type ReasoningEffort } from "@inhuman.tools/harness-commons";
 
 /** Type guard for valid reasoning effort values. */
 export function isReasoningEffort(value: unknown): value is ReasoningEffort {
@@ -359,4 +358,4 @@ export function formatReasoningEffortLabel(effort: ReasoningEffort | "" | null):
   return effort;
 }
 
-export { REASONING_EFFORTS, type ReasoningEffort } from "@inhuman.tools/harness-contract";
+export { REASONING_EFFORTS, type ReasoningEffort } from "@inhuman.tools/harness-commons";

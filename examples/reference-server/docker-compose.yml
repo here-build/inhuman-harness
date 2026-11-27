@@ -1,0 +1,151 @@
+services:
+  postgres:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    command:
+      - postgres
+      - -c
+      - wal_level=logical
+      - -c
+      - max_replication_slots=10
+      - -c
+      - max_wal_senders=10
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-harness}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-harness}
+      POSTGRES_DB: ${POSTGRES_DB:-harness}
+    ports:
+      - "127.0.0.1:${PG_PORT:-55432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-harness} -d ${POSTGRES_DB:-harness}"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    volumes:
+      - pg_data:/var/lib/postgresql
+
+  electric:
+    image: electricsql/electric:1.6.6
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-harness}:${POSTGRES_PASSWORD:-harness}@postgres:5432/${POSTGRES_DB:-harness}?sslmode=disable
+      ELECTRIC_INSECURE: "true"
+    ports:
+      - "127.0.0.1:${ELECTRIC_PORT:-53000}:3000"
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:3000/v1/health"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  s3:
+    image: rustfs/rustfs:latest
+    restart: unless-stopped
+    environment:
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ADDRESS: ":9001"
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ACCESS_KEY: ${AGENT_S3_ACCESS_KEY_ID:-minioadmin}
+      RUSTFS_SECRET_KEY: ${AGENT_S3_SECRET_ACCESS_KEY:-minioadmin}
+    ports:
+      - "127.0.0.1:${MINIO_PORT:-59000}:9000"
+      - "127.0.0.1:${MINIO_CONSOLE_PORT:-59001}:9001"
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:9000/health/ready"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    volumes:
+      - s3_data:/data
+
+  s3-init:
+    image: rustfs/rustfs:latest
+    depends_on:
+      s3:
+        condition: service_healthy
+    restart: "no"
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        /usr/bin/rc alias set local http://s3:9000 "${AGENT_S3_ACCESS_KEY_ID:-minioadmin}" "${AGENT_S3_SECRET_ACCESS_KEY:-minioadmin}" &&
+        (/usr/bin/rc mb -p "local/${AGENT_BLOB_BUCKET:-harness-blobs}" || true)
+
+  harness-server:
+    profiles: ["full"]
+    build: .
+    command: ["node", "dist/harness-server.js"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      s3-init:
+        condition: service_completed_successfully
+    environment:
+      HARNESS_HOST: 0.0.0.0
+      HARNESS_PORT: 8799
+      AGENT_DATABASE_URL: postgres://${POSTGRES_USER:-harness}:${POSTGRES_PASSWORD:-harness}@postgres:5432/${POSTGRES_DB:-harness}
+      AGENT_SECRETS_DATABASE_URL: postgres://${POSTGRES_USER:-harness}:${POSTGRES_PASSWORD:-harness}@postgres:5432/${POSTGRES_DB:-harness}
+      AGENT_SCHEMA: ${AGENT_SCHEMA:-harness}
+      AGENT_SECRETS_SCHEMA: ${AGENT_SECRETS_SCHEMA:-vault}
+      AGENT_SECRETS_ACTIVE_KID: ${AGENT_SECRETS_ACTIVE_KID:-k1}
+      AGENT_SECRETS_KEY_K1_HEX: ${AGENT_SECRETS_KEY_K1_HEX:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+      AGENT_BLOB_BUCKET: ${AGENT_BLOB_BUCKET:-harness-blobs}
+      AGENT_S3_ENDPOINT: http://s3:9000
+      AGENT_S3_REGION: ${AGENT_S3_REGION:-us-east-1}
+      AGENT_S3_ACCESS_KEY_ID: ${AGENT_S3_ACCESS_KEY_ID:-minioadmin}
+      AGENT_S3_SECRET_ACCESS_KEY: ${AGENT_S3_SECRET_ACCESS_KEY:-minioadmin}
+      AGENT_GATEWAY_SECRET: ${AGENT_GATEWAY_SECRET:-replace-me-with-32-byte-random-secret}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://127.0.0.1:${CADDY_PORT:-58080},http://localhost:${CADDY_PORT:-58080},http://localhost:8080,https://app.example.com}
+      EGRESS_ALLOWLIST: ${EGRESS_ALLOWLIST:-}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8799/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+    ports:
+      - "127.0.0.1:${HARNESS_PORT:-8799}:8799"
+
+  gateway:
+    profiles: ["full"]
+    build: .
+    command: ["node", "dist/gateway.js"]
+    depends_on:
+      harness-server:
+        condition: service_healthy
+      electric:
+        condition: service_healthy
+    environment:
+      GATEWAY_HOST: 0.0.0.0
+      GATEWAY_PORT: 8788
+      HARNESS_ORIGIN: http://harness-server:8799
+      ELECTRIC_URL: http://electric:3000
+      AGENT_SCHEMA: ${AGENT_SCHEMA:-harness}
+      AGENT_GATEWAY_SECRET: ${AGENT_GATEWAY_SECRET:-replace-me-with-32-byte-random-secret}
+      DEV_AUTH_TOKENS: ${DEV_AUTH_TOKENS:-}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8788/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+    ports:
+      - "127.0.0.1:${GATEWAY_PORT:-8788}:8788"
+
+  caddy:
+    profiles: ["full"]
+    image: caddy:2-alpine
+    depends_on:
+      gateway:
+        condition: service_healthy
+    environment:
+      CADDY_SITE_ADDRESS: ${CADDY_SITE_ADDRESS:-:8080}
+    ports:
+      - "127.0.0.1:${CADDY_PORT:-58080}:8080"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+
+volumes:
+  pg_data:
+  s3_data:

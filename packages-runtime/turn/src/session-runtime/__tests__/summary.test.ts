@@ -19,6 +19,22 @@ describe("sessionColumns", () => {
       permissionMode: "yolo",
       running: false,
       headTurnId: null,
+      parentSessionId: null,
+      parentCallId: null,
+      depth: 0,
+    });
+
+    root.agent.spec.parentSessionId = "parent-1";
+    root.agent.spec.parentCallId = "call-1";
+    root.agent.spec.depth = 2;
+    expect({
+      parentSessionId: sessionColumns(root).parentSessionId,
+      parentCallId: sessionColumns(root).parentCallId,
+      depth: sessionColumns(root).depth,
+    }).toEqual({
+      parentSessionId: "parent-1",
+      parentCallId: "call-1",
+      depth: 2,
     });
 
     const turn = new SessionTurn({ turnTail: new SessionSystemPrompt() });

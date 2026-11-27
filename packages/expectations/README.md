@@ -75,12 +75,15 @@ by a cascade from the parent's stack frame.
 
 ## Extending: kinds and drivers
 
-**Work vocabulary is global.** A product ships `Expectation` subclasses; the `@syncing` registry
+**Work vocabulary is global.** A product ships `WorkExpectation` subclasses; the `@model` registry
 tag IS the kind — derived, never declared. The subclass is the single type carrier:
 
 ```ts
-@syncing("myapp:tool_call")
-class ToolCallExpectation extends Expectation<ToolResult, ToolReport> {
+import { model, state, syncing } from "@inhuman.tools/model";
+import { WorkExpectation } from "@inhuman.tools/expectations";
+
+@model("myapp:tool_call")
+class ToolCallExpectation extends WorkExpectation<ToolResult, ToolReport> {
   @syncing accessor name = "";
   @syncing accessor argsJson = "{}";
 
@@ -104,6 +107,9 @@ mints the actor — which may be a connection-specialized `ExpectationActor` sub
 live runtime directly:
 
 ```ts
+import { ExpectationDriver } from "@inhuman.tools/expectations/driver";
+import { z } from "zod";
+
 export default class MyDriverConnection extends ExpectationDriver<ToolCallExpectation> {
   static override configurationSchema = z.object({ token: z.string() });
   static offers = [];

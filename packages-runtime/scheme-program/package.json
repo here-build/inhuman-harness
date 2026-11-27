@@ -28,7 +28,7 @@
     "!**/__tests__/**"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "test": "vitest run",
@@ -41,7 +41,7 @@
     "@inhuman.tools/error-with-invariant": "workspace:^",
     "@inhuman.tools/harness-model": "workspace:^",
     "@inhuman.tools/substrate": "workspace:^",
-    "mobx": "6.16.1"
+    "mobx": "^6.16.0"
   },
   "devDependencies": {
     "@-internal-/eslint-configs": "workspace:*",

@@ -28,7 +28,7 @@
   ],
   "scripts": {
     "embed": "node scripts/embed-catalog.mjs",
-    "build": "node scripts/embed-catalog.mjs && tsc -p tsconfig.build.json",
+    "build": "rm -rf dist && node scripts/embed-catalog.mjs && tsc -p tsconfig.build.json",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "test": "node scripts/embed-catalog.mjs && tsc -p tsconfig.json --noEmit && vitest run",

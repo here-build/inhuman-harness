@@ -66,7 +66,7 @@
     "./dist/**/*.css"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && node scripts/copy-styles.mjs",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && node scripts/copy-styles.mjs",
     "clean": "rm -rf dist",
     "lint": "eslint .",
     "typecheck": "tsc -p tsconfig.json --noEmit",

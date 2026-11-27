@@ -25,6 +25,14 @@ systems are sound — serialized structure, strict boundaries, knowing when you 
 the old AI now supplies what the new one lacks. Each cures the other's cause of death.
 Together they are the medium.
 
+## Install & Run
+
+```sh
+npm install @inhuman.tools/arrival-manifold
+npx arrival-manifold --config ./mcpServers.json
+npx arrival-manifold --help
+```
+
 ## What it replaces
 
 | | Native per-tool calling | arrival-manifold |
@@ -256,7 +264,7 @@ hide their noise floor is a package whose numbers you can't trust anywhere else 
 
 ## See also
 
-- `@inhuman.tools/substrate` (`../../packages-runtime/substrate`) — the doors-steering
+- [`@inhuman.tools/substrate`](https://www.npmjs.com/package/@inhuman.tools/substrate) — the doors-steering
   runner: session-scoped teaching apparatus (competence window, futility tracking, type-hints
   lens, calibration options). This package constructs one `DoorsRunner` per tool instance and
   delegates every statement-eval / door / session-history mechanism to it.

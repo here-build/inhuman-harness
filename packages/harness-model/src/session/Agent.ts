@@ -49,6 +49,10 @@ export class AgentSpec extends Model {
   @state accessor depth: number = 0;
   /** Bot hops (`bot/ask`) behind this agent. A separate count from {@link depth}. */
   @state accessor botDepth: number = 0;
+  /** Owning caller session that spawned this child worker, if any. */
+  @state accessor parentSessionId: string | null = null;
+  /** Call job UUID in {@link parentSessionId} that spawned this child worker, if any. */
+  @state accessor parentCallId: string | null = null;
   /**
    * Pinned behavior revision: identities, sources, configuration, grants.
    * Empty = standard host environment. Never an executable closure.
@@ -103,6 +107,8 @@ export class AgentSpec extends Model {
           readonly reasoningEffort?: ReasoningEffort | null;
           readonly depth?: number;
           readonly botDepth?: number;
+          readonly parentSessionId?: string | null;
+          readonly parentCallId?: string | null;
           readonly behaviorPinJson?: string;
         }
       | symbol,

@@ -15,6 +15,7 @@ export { splitFrontmatter, type FrontmatterSplit } from "./frontmatter.js";
 const NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const DESCRIPTION_MAX = 1024;
 const PROJECT_DRAWERS = [
+  ".inhuman/skills",
   ".agents/skills",
   ".claude/skills",
   ".cursor/skills",

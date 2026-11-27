@@ -10,6 +10,17 @@ Requires **Node.js 22+**.
 npm install @inhuman.tools/activity
 ```
 
+## Usage
+
+```ts
+import { normalizeMetadata } from "@inhuman.tools/activity";
+
+const meta = normalizeMetadata({
+  current_turn_title: "  Refactor auth flow  ",
+  current_turn_description: "Updating token refresh logic",
+});
+```
+
 ## License
 
 [MIT](./LICENSE.md).

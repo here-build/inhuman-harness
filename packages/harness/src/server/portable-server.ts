@@ -12,10 +12,10 @@ import { WebSocketServer } from "ws";
 import { runWithEgressPolicy, type EgressPolicy } from "#harness/providers/ssrf.js";
 
 import { KernelDaemon } from "./daemon/kernel/KernelDaemon.js";
-import { originAllowed } from "./listen.js";
 import { type KernelLease, MultiKernelRegistry } from "./multi-kernel-registry.js";
 import type { PlaneHost } from "./transport/plane-host.js";
 import { classifyPublicUpgrade, UPGRADE_NOT_FOUND, UPGRADE_ROUTE_FAILED } from "./transport/routes.js";
+import { originAllowed } from "./web-app-routes.js";
 
 const MAX_RPC_BODY_BYTES = 24 * 1024 * 1024;
 

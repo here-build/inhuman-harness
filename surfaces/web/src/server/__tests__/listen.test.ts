@@ -48,6 +48,7 @@ describe("web surface listenWebApp", () => {
     expect(asset.status).toBe(200);
     expect(asset.headers.get("cache-control")).toContain("immutable");
 
+    expect((await fetch(`http://127.0.0.1:${app.port}/favicon.ico`)).status).toBe(204);
     expect((await fetch(`http://127.0.0.1:${app.port}/assets/missing.js`)).status).toBe(404);
     expect((await fetch(`http://127.0.0.1:${app.port}/assets/escape.js`)).status).toBe(404);
     expect((await fetch(`http://127.0.0.1:${app.port}/..%2foutside.txt`)).status).toBe(404);
@@ -224,9 +225,23 @@ describe("web surface listenWebApp", () => {
     expect(spaAsset.status).toBe(200);
     expect(await spaAsset.text()).toBe("export const v = 1;");
 
-    // Unauthenticated /rpc/* and /assets/sessions/* rejected with 401.
-    expect((await fetch(`http://127.0.0.1:${app.port}/rpc/status`)).status).toBe(401);
-    expect((await fetch(`http://127.0.0.1:${app.port}/assets/sessions/s1/blobs/abc`)).status).toBe(401);
+    // Unauthenticated /rpc/* and /assets/sessions/* rejected with aligned 401 JSON.
+    const unauthRpc = await fetch(`http://127.0.0.1:${app.port}/rpc/status`);
+    expect(unauthRpc.status).toBe(401);
+    expect(await unauthRpc.json()).toEqual({
+      defined: true,
+      code: "UNAUTHORIZED",
+      status: 401,
+      message: "Unauthorized",
+    });
+    const unauthAsset = await fetch(`http://127.0.0.1:${app.port}/assets/sessions/s1/blobs/abc`);
+    expect(unauthAsset.status).toBe(401);
+    expect(await unauthAsset.json()).toEqual({
+      defined: true,
+      code: "UNAUTHORIZED",
+      status: 401,
+      message: "Unauthorized",
+    });
 
     // Mutating /rpc/* requires explicit Origin matching allowed loopback/extra origin (403 on missing or wrong Origin).
     expect(

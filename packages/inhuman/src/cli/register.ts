@@ -110,7 +110,19 @@ class HelpCommand extends Command<ShellContext> {
 
   async execute(): Promise<number> {
     if (this.args.length > 0) {
-      return await this.cli.run([...this.args, "--help"], this.context);
+      const cli = makeCli();
+      let command;
+      try {
+        command = cli.process([...this.args, "--help"], this.context);
+      } catch (error) {
+        this.context.stderr.write(
+          cli.error(error instanceof Error ? error : new Error(String(error)), {
+            colored: this.context.colorDepth > 1,
+          }),
+        );
+        return 2;
+      }
+      return await cli.run(command, this.context);
     }
     this.context.stdout.write(this.cli.usage(null, { detailed: true }));
     return 0;

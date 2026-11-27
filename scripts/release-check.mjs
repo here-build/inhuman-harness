@@ -124,8 +124,11 @@ function checkPublicPackageConventions(name, dir, manifest, problems) {
   if (typeof manifest.engines?.node !== "string" || manifest.engines.node.trim() === "") {
     problems.push(`${name} is missing engines.node (${dir})`);
   }
-  if (Array.isArray(manifest.files) && manifest.files.includes("!**/__tests__")) {
-    problems.push(`${name} uses "!**/__tests__" without "/**" (${dir})`);
+  if (Array.isArray(manifest.files)) {
+    const bareDirNegation = manifest.files.find((f) => typeof f === "string" && /^!.*\/__[a-z0-9_-]+__$/i.test(f));
+    if (bareDirNegation !== undefined) {
+      problems.push(`${name} uses "${bareDirNegation}" without "/**" (${dir})`);
+    }
   }
   const pluginJsonPath = join(pkgRoot, "plugin.json");
   if (existsSync(pluginJsonPath)) {
@@ -195,6 +198,34 @@ export function checkRelease({ checkBuiltArtifacts = false } = {}) {
     if (manifest.private) continue;
     checkPublicPackageConventions(name, dir, manifest, problems);
     if (closure.has(name)) continue;
+    if (manifest.publishConfig?.access !== "public") {
+      problems.push(`${name} (public, outside the closure) has no publishConfig.access: public`);
+    }
+    if (!Array.isArray(manifest.files) || manifest.files.length === 0) {
+      problems.push(`${name} (public, outside the closure) has no "files"`);
+    } else {
+      const pkgRoot = join(ROOT, dir);
+      const platformPkg = isPlatformBinaryPackage(manifest);
+      const included = manifest.files
+        .filter((f) => typeof f === "string" && !f.startsWith("!") && !/[*?]/.test(f))
+        .map(normalizeRel)
+        .filter(Boolean);
+      for (const entry of included) {
+        if (!platformPkg && (!isBuildOutputPath(entry) || checkBuiltArtifacts)) {
+          if (!existsSync(join(pkgRoot, entry))) {
+            problems.push(`${name} declares missing "files" entry "${entry}" (${dir})`);
+          }
+        }
+      }
+      for (const [kind, target] of entrypointTargets(manifest)) {
+        if (!coveredByFiles(target, manifest.files)) {
+          problems.push(`${name} ${kind} target "${target}" is not covered by "files"`);
+        }
+        if (checkBuiltArtifacts && !platformPkg && !target.includes("*") && !existsSync(join(pkgRoot, target))) {
+          problems.push(`${name} ${kind} target "${target}" is missing on disk (${dir})`);
+        }
+      }
+    }
     for (const dep of runtimeDeps(manifest, ws)) {
       if (ws.get(dep).manifest.private) problems.push(`${name} (public, outside the closure) depends on private ${dep}`);
     }

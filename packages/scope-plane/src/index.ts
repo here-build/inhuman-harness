@@ -1,5 +1,5 @@
 /**
- * Shared 11-table Agent DB KV store contract, pure document/shape helpers,
+ * Shared 13-table Agent DB KV store contract, pure document/shape helpers,
  * and live-shape protocol primitives. Browser-safe and storage-driver-free.
  */
 export {

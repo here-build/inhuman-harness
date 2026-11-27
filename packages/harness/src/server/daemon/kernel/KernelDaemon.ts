@@ -3513,10 +3513,9 @@ export class KernelDaemon extends PlaneHost {
               permissionMode: row.permissionMode ?? prev?.permissionMode ?? "manual",
               running: row.running ?? prev?.running ?? false,
               headTurnId: row.headTurnId !== undefined ? row.headTurnId : (prev?.headTurnId ?? null),
-              parentSessionId:
-                row.parentSessionId !== undefined ? row.parentSessionId : (prev?.parentSessionId ?? null),
-              parentCallId: row.parentCallId !== undefined ? row.parentCallId : (prev?.parentCallId ?? null),
-              depth: row.depth ?? prev?.depth ?? 0,
+              parentSessionId: row.parentSessionId ?? prev?.parentSessionId ?? null,
+              parentCallId: row.parentCallId ?? prev?.parentCallId ?? null,
+              depth: row.depth || (prev?.depth ?? 0),
               revision: checkpoint.revision,
               createdAtMs: row.createdAtMs ?? prev?.createdAtMs ?? now,
               lastActiveAtMs: row.lastActiveAtMs ?? now,
@@ -3880,10 +3879,10 @@ export class KernelDaemon extends PlaneHost {
       }
       const sessionRow: SessionRow = {
         archivedAtMs: prev?.archivedAtMs ?? null,
-        parentSessionId: prev?.parentSessionId ?? null,
-        parentCallId: prev?.parentCallId ?? null,
-        depth: prev?.depth ?? 0,
         ...face,
+        parentSessionId: face.parentSessionId ?? prev?.parentSessionId ?? null,
+        parentCallId: face.parentCallId ?? prev?.parentCallId ?? null,
+        depth: face.depth || (prev?.depth ?? 0),
         sessionId,
         kernelId: this.kernelId,
         projectId: root.projectId,

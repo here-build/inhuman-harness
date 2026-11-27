@@ -14,8 +14,20 @@ A catalog file holds, for every `serverToolName`:
   Toolkit text tools print `{{text}}`. MCP success is `{{value}}` (a
   string when `content` is one text block). Render lifts JSON strings
   and text-block arrays so named fields print. Image / mixed `content`
-  lifts to `{ images: [{ src }], texts }` and prints `![]({{src}})` —
+  lifts to `{ images: [{ src }], texts }` and prints `` ![]({{src}}) `` —
   a file or URL when the text names one, else a data URL.
+
+## Install & Usage
+
+```sh
+npm install @inhuman.tools/pretty-mcp
+```
+
+```ts
+import { splitIdentity } from "@inhuman.tools/pretty-mcp";
+
+const { line, block } = splitIdentity("Read `src/index.ts`?\nlines 1-40");
+```
 
 `splitIdentity(markdown)` is the compact/expanded cut: `{ line, block }`.
 One template, two presentations. The TUI transcript paints the line

@@ -1109,6 +1109,9 @@ importers:
       mobx:
         specifier: 6.16.1
         version: 6.16.1
+      typescript:
+        specifier: 6.0.3
+        version: 6.0.3
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -1122,9 +1125,6 @@ importers:
       eslint:
         specifier: 10.13.0
         version: 10.13.0(jiti@2.7.0)
-      typescript:
-        specifier: 6.0.3
-        version: 6.0.3
       vitest:
         specifier: 5.0.5
         version: 5.0.5(@opentelemetry/api@1.9.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@7.3.7(@types/node@24.19.2)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))
@@ -1710,9 +1710,6 @@ importers:
       '@inhuman.tools/harness-commons':
         specifier: workspace:^
         version: link:../harness-commons
-      '@inhuman.tools/harness-contract':
-        specifier: workspace:^
-        version: link:../harness-contract
       '@inhuman.tools/model':
         specifier: workspace:^
         version: link:../model
@@ -2880,6 +2877,9 @@ importers:
       '@inhuman.tools/expectations':
         specifier: workspace:^
         version: link:../../packages/expectations
+      '@inhuman.tools/harness-commons':
+        specifier: workspace:^
+        version: link:../../packages/harness-commons
       '@inhuman.tools/harness-contract':
         specifier: workspace:^
         version: link:../../packages/harness-contract
@@ -2935,9 +2935,6 @@ importers:
       '@inhuman.tools/harness':
         specifier: workspace:^
         version: link:../../packages/harness
-      '@inhuman.tools/harness-commons':
-        specifier: workspace:^
-        version: link:../../packages/harness-commons
       '@types/node':
         specifier: ^24.19.2
         version: 24.19.2
