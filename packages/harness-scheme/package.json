@@ -1,6 +1,6 @@
 {
   "name": "@inhuman.tools/harness-scheme",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Scheme faces of a session: catalog description, keywords, the scheme_repl interpreter host, and provenance replay. `./keywords` and `./replay` are browser-safe and the web app bundles them; the root entry reaches node:fs through scheme-program/fs and is for the daemon.",
   "type": "module",
   "main": "./dist/index.js",
@@ -43,9 +43,9 @@
     "test": "tsc -p tsconfig.json --noEmit && vitest run"
   },
   "dependencies": {
-    "@here.build/arrival": "^0.10.2",
-    "@here.build/arrival-modules": "^0.10.0",
-    "@here.build/arrival-serializer": "^0.10.2",
+    "@here.build/arrival": "^0.11.0",
+    "@here.build/arrival-modules": "^0.11.0",
+    "@here.build/arrival-serializer": "^0.11.0",
     "@inhuman.tools/env-capability-module-prompt": "workspace:^",
     "@inhuman.tools/error-with-invariant": "workspace:^",
     "@inhuman.tools/harness-model": "workspace:^",
@@ -61,7 +61,7 @@
   },
   "devDependencies": {
     "@-internal-/eslint-configs": "workspace:*",
-    "@here.build/arrival-provenance": "^0.10.0",
+    "@here.build/arrival-provenance": "^0.11.0",
     "@inhuman.tools/harness-commons": "workspace:^",
     "@types/node": "^24.19.2",
     "eslint": "10.13.0",

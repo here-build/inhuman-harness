@@ -34,15 +34,12 @@
   },
   "pnpm": {
     "overrides": {
-      "@here.build/arrival-syntax": "^0.10.0",
+      "@here.build/arrival-syntax": "^0.11.0",
       "mobx": "6.16.1",
       "nanoid@5": "5.1.16",
       "node-gyp": "^13.1.0",
       "undici@7": "7.30.1",
       "zod": "^4.6.7"
-    },
-    "patchedDependencies": {
-      "@here.build/arrival-provenance@0.10.0": "patches/@here.build__arrival-provenance@0.10.0.patch"
     }
   },
   "license": "MIT"

@@ -34,7 +34,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@here.build/arrival": "^0.10.2",
+    "@here.build/arrival": "^0.11.0",
     "@inhuman.tools/env-capability-decision-structured": "workspace:^",
     "@inhuman.tools/policy": "workspace:^"
   },
@@ -51,5 +51,7 @@
     "url": "https://github.com/here-build/inhuman-harness.git",
     "directory": "packages-policy/crush-auto-mode"
   },
-  "browserslist": ["node >= 22"]
+  "browserslist": [
+    "node >= 22"
+  ]
 }

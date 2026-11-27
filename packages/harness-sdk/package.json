@@ -1,6 +1,6 @@
 {
   "name": "@inhuman.tools/harness-sdk",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Node client for the harness daemon: Client over the unix socket, daemon paths, launch helpers (model flags, terminal continue), and the plain-text projections of work cells shared by the TUI and the headless eval client.",
   "type": "module",
   "main": "./dist/index.js",
@@ -43,9 +43,9 @@
     "test": "tsc -p tsconfig.json --noEmit && vitest run"
   },
   "dependencies": {
-    "@here.build/arrival": "^0.10.2",
-    "@here.build/arrival-serializer": "^0.10.2",
-    "@here.build/arrival-sugarcoat": "^0.10.0",
+    "@here.build/arrival": "^0.11.0",
+    "@here.build/arrival-serializer": "^0.11.0",
+    "@here.build/arrival-sugarcoat": "^0.11.0",
     "@here.build/collections": "^0.10.0",
     "@inhuman.tools/harness-contract": "workspace:^",
     "@inhuman.tools/harness-diagnostics": "workspace:^",

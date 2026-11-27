@@ -1,6 +1,6 @@
 {
   "name": "@inhuman.tools/pretty-mcp",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Mustache + markdown identity for MCP and toolkit tool calls. Per-server catalog, residual coverage.",
   "type": "module",
   "main": "./dist/index.js",

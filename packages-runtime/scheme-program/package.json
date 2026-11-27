@@ -1,6 +1,6 @@
 {
   "name": "@inhuman.tools/scheme-program",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Scheme program tool. Evaluates one ProgrammaticJob. The host passes the EnvCapabilities; this package does not know the catalog or the tool bodies.",
   "type": "module",
   "main": "./dist/index.js",
@@ -35,9 +35,9 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@here.build/arrival": "^0.10.2",
-    "@here.build/arrival-modules": "^0.10.0",
-    "@here.build/arrival-serializer": "^0.10.2",
+    "@here.build/arrival": "^0.11.0",
+    "@here.build/arrival-modules": "^0.11.0",
+    "@here.build/arrival-serializer": "^0.11.0",
     "@inhuman.tools/error-with-invariant": "workspace:^",
     "@inhuman.tools/harness-model": "workspace:^",
     "@inhuman.tools/substrate": "workspace:^",

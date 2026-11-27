@@ -100,7 +100,15 @@ import { z } from "zod";
 
 import { boundToolsOf } from "./bound-tools.js";
 import { stampFilePath } from "./file-path.js";
-import { isKeyword, keywordsOf, type KeywordShape, splitKeywords } from "./keywords.js";
+import {
+  decodedKeywordsOf,
+  isDecodedKeyword,
+  isKeyword,
+  type KeywordShape,
+  keywordsOf,
+  keywordTokenCodec,
+  splitKeywords,
+} from "./keywords.js";
 import { DEFAULT_SCHEME_REPL_LIMITS } from "./limits.js";
 
 /** Wire names intentionally omitted from static imports so `harness-scheme` stays decoupled from plugin packages. */
@@ -363,11 +371,13 @@ function agentLogRef(target: string): string {
 }
 
 function shellCwd(rest: readonly unknown[]): string {
-  if (rest.length === 1 && isPlainRecord(rest[0]) && !isKeyword(rest[0])) {
+  if (rest.length === 1 && isPlainRecord(rest[0]) && !isKeyword(rest[0]) && !isDecodedKeyword(rest[0])) {
     const cwd = rest[0].cwd;
     return cwd === undefined ? "." : stringOf(cwd);
   }
-  const at = rest.findIndex((arg) => isKeyword(arg) && String(arg) === ":cwd");
+  const at = rest.findIndex(
+    (arg) => (isKeyword(arg) && String(arg) === ":cwd") || (isDecodedKeyword(arg) && arg.$kw === ":cwd"),
+  );
   const value = at === -1 ? undefined : rest[at + 1];
   return value === undefined ? "." : stringOf(value);
 }
@@ -1205,7 +1215,7 @@ export const machineRuntimeSchemeCapability = EnvCapability.define("harness/mach
     write_file: symbol.rosetta`write_file: create a file, or replace one with overwriteExisting`(
       {
         input: [sz.string, sz.string],
-        inputRest: sz.dynamic,
+        inputRest: sz.union([keywordTokenCodec, sz.boolean, sz.dict({ overwriteExisting: sz.boolean.optional() })]),
         output: [sz.string],
         provenance: "source",
         queries: (path: string) => fsPath(path),
@@ -1213,8 +1223,8 @@ export const machineRuntimeSchemeCapability = EnvCapability.define("harness/mach
         requiresConfig: ["host", "writable"],
       },
       function (path, content, ...rest: unknown[]) {
-        const { overwriteExisting } = keywordsOf("write_file", rest, {
-          overwriteExisting: sz.boolean.optional(),
+        const { overwriteExisting } = decodedKeywordsOf("write_file", rest, {
+          overwriteExisting: z.boolean().optional(),
         });
         return call(this, "write_file", argsOf({ path, content, overwriteExisting })) as Promise<string>;
       },
@@ -1223,7 +1233,7 @@ export const machineRuntimeSchemeCapability = EnvCapability.define("harness/mach
     edit_file: symbol.rosetta`edit_file: replace an exact stretch of text in a file`(
       {
         input: [sz.string, sz.string, sz.string],
-        inputRest: sz.dynamic,
+        inputRest: sz.union([keywordTokenCodec, sz.boolean, sz.dict({ replace_all: sz.boolean.optional() })]),
         output: [sz.string],
         provenance: "source",
         queries: (path: string) => fsPath(path),
@@ -1231,7 +1241,7 @@ export const machineRuntimeSchemeCapability = EnvCapability.define("harness/mach
         requiresConfig: ["host", "writable"],
       },
       function (path, old_string, new_string, ...rest: unknown[]) {
-        const { replace_all } = keywordsOf("edit_file", rest, { replace_all: sz.boolean.optional() });
+        const { replace_all } = decodedKeywordsOf("edit_file", rest, { replace_all: z.boolean().optional() });
         return call(this, "edit_file", argsOf({ path, old_string, new_string, replace_all })) as Promise<string>;
       },
     ),
@@ -1239,7 +1249,12 @@ export const machineRuntimeSchemeCapability = EnvCapability.define("harness/mach
     shell: symbol.rosetta`shell: run a command in the project workspace`(
       {
         input: [sz.string],
-        inputRest: sz.dynamic,
+        inputRest: sz.union([
+          keywordTokenCodec,
+          sz.string,
+          sz.integer,
+          sz.dict({ cwd: sz.string.optional(), timeoutMs: sz.integer.optional() }),
+        ]),
         output: [sz.box],
         provenance: "source",
         queries: (_command: string, ...rest: unknown[]) => [["shell", shellCwd(rest)]],
@@ -1247,9 +1262,9 @@ export const machineRuntimeSchemeCapability = EnvCapability.define("harness/mach
         requiresConfig: ["host"],
       },
       function (command, ...rest: unknown[]) {
-        const kwargs = keywordsOf("shell", rest, {
-          cwd: sz.string.optional(),
-          timeoutMs: sz.integer.optional(),
+        const kwargs = decodedKeywordsOf("shell", rest, {
+          cwd: z.string().optional(),
+          timeoutMs: z.number().int().optional(),
         });
         return call(this, "shell", argsOf({ command, ...kwargs })) as Promise<object>;
       },

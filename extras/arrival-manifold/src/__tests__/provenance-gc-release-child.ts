@@ -179,7 +179,10 @@ async function manifoldPhase(): Promise<ManifoldPhaseResult> {
   const heapUsedMb: number[] = [];
   let entriesAlwaysZero = true;
   for (let i = 0; i < MANIFOLD_CALLS; i++) {
-    await tool.call({ expr: "(define r (t/fake))" });
+    // Use `let` instead of top-level `define`: arrival 0.11 seals each turn's
+    // `SessionScope` frame immutably so repeated `(define r ...)` retains every
+    // prior turn's 8MB binding in the parent frame chain, masking `trace.clear()`.
+    await tool.call({ expr: "(let ((r (t/fake))) (string-length r))" });
     if (manifoldEnv.trace.stats().entries !== 0) entriesAlwaysZero = false;
     await forceGc();
     heapUsedMb.push(process.memoryUsage().heapUsed / (1024 * 1024));

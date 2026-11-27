@@ -1,6 +1,6 @@
 {
   "name": "@inhuman.tools/plugin-goal",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Single-session goal. /goal calls session methods; the foreground hook continues the loop.",
   "license": "MIT",
   "keywords": [

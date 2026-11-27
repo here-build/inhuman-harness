@@ -1,6 +1,6 @@
 {
   "name": "inhuman",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "inhuman: the agent harness CLI — TUI, web client, daemon, remote access.",
   "keywords": [
     "inhuman",
@@ -47,7 +47,7 @@
     "node": ">=22.13.0"
   },
   "dependencies": {
-    "@here.build/arrival-serializer": "^0.10.2",
+    "@here.build/arrival-serializer": "^0.11.0",
     "@inhuman.tools/harness": "workspace:^",
     "@inhuman.tools/harness-contract": "workspace:^",
     "@inhuman.tools/harness-diagnostics": "workspace:^",
@@ -68,7 +68,7 @@
   },
   "devDependencies": {
     "@-internal-/eslint-configs": "workspace:*",
-    "@here.build/arrival": "^0.10.2",
+    "@here.build/arrival": "^0.11.0",
     "@inhuman.tools/harness-commons": "workspace:^",
     "@inhuman.tools/harness-peer": "workspace:^",
     "@inhuman.tools/expectations": "workspace:^",

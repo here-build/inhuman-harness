@@ -1,6 +1,6 @@
 {
   "name": "@inhuman.tools/plugin-system-bots",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Runtime-independent built-in system bots (web-research).",
   "type": "module",
   "main": "./dist/index.js",

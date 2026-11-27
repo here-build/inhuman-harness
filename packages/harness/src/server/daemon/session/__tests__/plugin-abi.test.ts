@@ -123,7 +123,7 @@ it("task program errors teach recovery before creation and after a program has b
   expect(first).toContain("read_file");
   expect(first).not.toContain("exam/program-syntax");
   const repeated = await create("regex", "const hasPicker = /agent-trigger|Agent \\/ none|chooseAgent/.test(t);");
-  expect(repeated).toContain("unterminated |...| symbol");
+  expect(repeated).toContain("invalid escape '\\\\/' inside |...| symbol");
   expect(repeated).toContain("Retry task__create");
   expect(repeated).not.toContain("1. ");
 

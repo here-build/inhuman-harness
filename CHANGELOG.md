@@ -2,6 +2,13 @@
 
 All notable changes to the public `@inhuman.tools/*` packages and `inhuman` CLI are documented here.
 
+## 0.5.1 (plus `@inhuman.tools/substrate@0.10.1`)
+
+- Upgraded `@here.build/arrival*` dependencies across all workspaces to `^0.11.0` and removed the upstreamed `@here.build/arrival-provenance@0.10.0` patch.
+- Adapted `write_file`, `edit_file`, and `shell` in `@inhuman.tools/harness-scheme` to serializable keyword-rest codecs (`keywordTokenCodec` / `decodedKeywordsOf`) to satisfy `arrival@0.11.0`'s `assertResourcePathContractShape` and `canonicalJson` requirements.
+- Updated `@inhuman.tools/substrate` (`0.10.1`) `importDoor` handling to match `arrival@0.11.0`'s `import @ scheme/r7rs/syntax is not available.` error.
+- Replaced removed `EvalTrace` MobX `entries` observation in `@inhuman.tools/harness-transcript` with `observeTrace` (`enter`/`exit` hooks).
+
 ## 0.5.0 (plus `@inhuman.tools/substrate@0.10.0`, `@inhuman.tools/arrival-manifold@0.9.2`)
 
 ### Release & Packaging

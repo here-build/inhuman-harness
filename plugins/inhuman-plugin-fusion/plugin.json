@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "fusion",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Session planner. One round-end note fuses the plan with a granted memory read.",
   "extensions": {
     "tools.inhuman": {

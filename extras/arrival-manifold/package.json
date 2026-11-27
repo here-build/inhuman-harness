@@ -38,7 +38,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@here.build/arrival": "^0.10.2",
+    "@here.build/arrival": "^0.11.0",
     "@inhuman.tools/substrate": "workspace:^",
     "@modelcontextprotocol/sdk": "1.32.2",
     "@toon-format/toon": "4.4.0",

@@ -1,6 +1,6 @@
 {
   "name": "@inhuman.tools/plugin-sdk",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "InhumanPlugin barrel — tools, actions, optional EnvCapability.",
   "type": "module",
   "main": "./dist/index.js",
@@ -29,7 +29,7 @@
     "zod": "^4.6.7"
   },
   "peerDependencies": {
-    "@here.build/arrival": "^0.10.2"
+    "@here.build/arrival": "^0.11.0"
   },
   "peerDependenciesMeta": {
     "@here.build/arrival": {

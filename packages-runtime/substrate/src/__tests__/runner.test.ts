@@ -181,7 +181,7 @@ describe("createDoorsRunner(...).run(...) — the import-form door (doors.ts's i
       tools: noTools,
     });
     const rendered = result.content.map((b) => (b.type === "text" ? b.text : "")).join("\n");
-    expect(rendered).toContain("Error: Unbound variable");
+    expect(rendered).toContain("Error: import @ scheme/r7rs/syntax is not available.");
     expect(rendered).toContain("standard library is already fully bound");
     expect(rendered).toContain("Drop that form and resend the rest of the program unchanged");
   });

@@ -14,7 +14,9 @@ import { keywordsOf } from "@inhuman.tools/harness-scheme/keywords";
 import type { WorkflowCell } from "@inhuman.tools/harness-transcript/workflow/cell";
 import { type Feed, foldFrame } from "@inhuman.tools/harness-transcript/workflow/feed";
 import { indexRegions } from "@inhuman.tools/harness-transcript/workflow/region-nesting";
-import { observable, reaction, runInAction, type ObservableMap } from "mobx";
+import { observable, runInAction, type ObservableMap } from "mobx";
+
+import { observeTrace } from "../src/workflow/observe-trace.js";
 
 /* Clock: holds, by key, backed by deferreds. */
 
@@ -319,11 +321,7 @@ export function serveWorkflow(
     feed = folded;
     onGraph(folded.graph, folded.done);
   };
-  const stop = reaction(
-    () => run.trace.entries,
-    () => flush(false),
-    { fireImmediately: true },
-  );
+  const stop = observeTrace(run.trace, () => flush(false));
   signal.addEventListener("abort", stop, { once: true });
   void (async () => {
     await run.done;

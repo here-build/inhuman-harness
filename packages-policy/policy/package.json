@@ -1,6 +1,6 @@
 {
   "name": "@inhuman.tools/policy",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "JSON floor and the authorization program. The caller supplies the decide capability.",
   "type": "module",
   "main": "./dist/index.js",
@@ -31,7 +31,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@here.build/arrival": "^0.10.2",
+    "@here.build/arrival": "^0.11.0",
     "@inhuman.tools/error-with-invariant": "workspace:^",
     "@inhuman.tools/policy-bash-disassembler": "workspace:^",
     "brace-expansion": "5.0.12",

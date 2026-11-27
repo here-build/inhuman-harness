@@ -1,6 +1,6 @@
 {
   "name": "@inhuman.tools/harness-web-app",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Loopback server and prebuilt browser client for the harness daemon. The client is bundled; nothing else is installed with it.",
   "type": "module",
   "exports": {
@@ -36,8 +36,8 @@
   "devDependencies": {
     "@-internal-/eslint-configs": "workspace:*",
     "@fontsource/monaspace-krypton": "^5.3.0",
-    "@here.build/arrival": "^0.10.2",
-    "@here.build/arrival-provenance": "^0.10.0",
+    "@here.build/arrival": "^0.11.0",
+    "@here.build/arrival-provenance": "^0.11.0",
     "@inhuman.tools/chunked-websocket": "workspace:^",
     "@inhuman.tools/expectations": "workspace:^",
     "@inhuman.tools/harness-client": "workspace:^",

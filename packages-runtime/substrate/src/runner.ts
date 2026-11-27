@@ -59,6 +59,7 @@ import { unwrapTopLevelBegins } from "./unwrap-begin.js";
 const PARKED_GRACE_MS = 250;
 
 const UNBOUND_VARIABLE = /Unbound variable [`']?([^`'\s]+)/;
+const UNAVAILABLE_IMPORT_SYNTAX = /^(import)\s+@\s+\S+\s+is not available\b/;
 
 const timeoutMessage = (timeoutMs: number): string =>
   `evaluation timed out after ${timeoutMs}ms — the expr did not finish within the evaluation budget. ` +
@@ -631,37 +632,43 @@ export function createDoorsRunner(options: DoorsRunnerOptions): DoorsRunner {
               }
             }
           } else {
-            // THE ARGS-MISUSE PIPELINE (design doc §2.1-§2.4). Gated by the same
-            // signature-echo decision as before (misuse shape + exactly one implicated tool
-            // + a known signature — the strategies.ts seams a positional consumer overrides).
-            // When the failure LOCALIZES to one param (args-misuse.ts, fed by the binder's
-            // membrane metadata via strategies.argsOfError), the L1/L2/L3 teaching replaces
-            // the generic Example line — the model's own call beats a stub — and `Signature:`
-            // still rides below it. When it doesn't, today's Signature + Example fallback is
-            // byte-identical (the do-no-harm guard), with the ⊥ counter escalating a
-            // repeatedly-unlocalizable tool to the full-schema backstop at L2+.
-            const echo = signatureEchoFor(statementText, raw, signatureByName, input.tools, strategies.isMisuseError);
-            if (echo) {
-              const schema = toolSchemas.get(echo.tool);
-              const metadata = strategies.argsOfError?.(error);
-              const sentArgs = metadata?.qualifiedName === echo.tool ? metadata.sentArgs : undefined;
-              const localized = localizeFailingParam(raw, sentArgs, schema);
-              if (localized) {
-                const level = argsTracker.recordFailure(echo.tool, localized.path);
-                const body = renderArgsMisuseTeaching({ qualifiedName: echo.tool, sentArgs, localized, level });
-                text += session.appendArgsTeaching(echo.tool, localized.path.join("."), level, body);
-                text += session.echoSignature(echo.tool, echo.signatureText);
-              } else {
-                const level = argsTracker.recordFailure(echo.tool, undefined);
-                const example = strategies.synthesizeExample(echo.tool, schema);
-                text += session.echoSignature(echo.tool, echo.signatureText, example);
-                if (level >= 2) {
-                  text += session.appendArgsTeaching(
-                    echo.tool,
-                    "⊥",
-                    level,
-                    renderFullSchemaTeaching(echo.tool, schema),
-                  );
+            const unavailableImport = UNAVAILABLE_IMPORT_SYNTAX.exec(raw);
+            if (unavailableImport) {
+              const importForm = importDoor(unavailableImport[1]!);
+              if (importForm) text += session.enrichInline(importForm, unavailableImport[1]!);
+            } else {
+              // THE ARGS-MISUSE PIPELINE (design doc §2.1-§2.4). Gated by the same
+              // signature-echo decision as before (misuse shape + exactly one implicated tool
+              // + a known signature — the strategies.ts seams a positional consumer overrides).
+              // When the failure LOCALIZES to one param (args-misuse.ts, fed by the binder's
+              // membrane metadata via strategies.argsOfError), the L1/L2/L3 teaching replaces
+              // the generic Example line — the model's own call beats a stub — and `Signature:`
+              // still rides below it. When it doesn't, today's Signature + Example fallback is
+              // byte-identical (the do-no-harm guard), with the ⊥ counter escalating a
+              // repeatedly-unlocalizable tool to the full-schema backstop at L2+.
+              const echo = signatureEchoFor(statementText, raw, signatureByName, input.tools, strategies.isMisuseError);
+              if (echo) {
+                const schema = toolSchemas.get(echo.tool);
+                const metadata = strategies.argsOfError?.(error);
+                const sentArgs = metadata?.qualifiedName === echo.tool ? metadata.sentArgs : undefined;
+                const localized = localizeFailingParam(raw, sentArgs, schema);
+                if (localized) {
+                  const level = argsTracker.recordFailure(echo.tool, localized.path);
+                  const body = renderArgsMisuseTeaching({ qualifiedName: echo.tool, sentArgs, localized, level });
+                  text += session.appendArgsTeaching(echo.tool, localized.path.join("."), level, body);
+                  text += session.echoSignature(echo.tool, echo.signatureText);
+                } else {
+                  const level = argsTracker.recordFailure(echo.tool, undefined);
+                  const example = strategies.synthesizeExample(echo.tool, schema);
+                  text += session.echoSignature(echo.tool, echo.signatureText, example);
+                  if (level >= 2) {
+                    text += session.appendArgsTeaching(
+                      echo.tool,
+                      "⊥",
+                      level,
+                      renderFullSchemaTeaching(echo.tool, schema),
+                    );
+                  }
                 }
               }
             }

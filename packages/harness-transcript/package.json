@@ -1,6 +1,6 @@
 {
   "name": "@inhuman.tools/harness-transcript",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "The session transcript: the tape, without a composer or a model picker.",
   "type": "module",
   "exports": {
@@ -160,7 +160,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@here.build/arrival-provenance": "^0.10.0",
+    "@here.build/arrival-provenance": "^0.11.0",
     "@inhuman.tools/harness-contract": "workspace:^",
     "@inhuman.tools/harness-model": "workspace:^",
     "@inhuman.tools/harness-peer": "workspace:^",
@@ -181,7 +181,7 @@
   },
   "devDependencies": {
     "@-internal-/eslint-configs": "workspace:*",
-    "@here.build/arrival": "^0.10.2",
+    "@here.build/arrival": "^0.11.0",
     "@inhuman.tools/expectations": "workspace:^",
     "@inhuman.tools/harness-commons": "workspace:^",
     "@storybook/react-vite": "10.6.3",

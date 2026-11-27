@@ -1,6 +1,6 @@
 {
   "name": "@inhuman.tools/scope-plane-electric",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "PostgreSQL ElectricSQL ShapeSource and LiveShape bindings for @inhuman.tools/scope-plane.",
   "type": "module",
   "main": "./dist/index.js",

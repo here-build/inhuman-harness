@@ -1,16 +1,17 @@
 import { useEffect, useState } from "react";
 import { type EvalTrace, type RegionGraph, TraceRegionFold } from "@here.build/arrival-provenance";
-import { reaction } from "mobx";
+
+import { observeTrace } from "./observe-trace.js";
 
 /**
  * The live RegionGraph of an `EvalTrace`, kept current by an INCREMENTAL FOLD
  * (`TraceRegionFold`) — a stateful twin of `traceToRegions` that ingests only the NEW
  * invocations each tick (O(Δ)) instead of rebuilding from scratch (O(N)). It lives OUTSIDE
- * the reactive render: a mobx `reaction` watches only the cheap `trace.entries` counter
- * (ticks once per invocation) and schedules a rebuild.
+ * the reactive render: `observeTrace` watches `trace.enter`/`trace.exit` notifications
+ * (ticks per invocation) and schedules a rebuild.
  *
  * The ADAPTIVE THROTTLE: each rebuild times itself and schedules the next no sooner than its
- * own cost, so the cadence collapses toward one frame while Δ is small. The reaction fires
+ * own cost, so the cadence collapses toward one frame while Δ is small. The observer fires
  * on every tick, so the trailing edge always lands the final graph once the run settles.
  * Region `id`s are stable across ticks, so per-id view state (tabs, collapse) survives.
  *
@@ -40,7 +41,7 @@ export function useRegionGraph(trace: EvalTrace | null): RegionGraph | null {
       const delay = Math.min(2000, Math.max(16, Math.round(lastBuildMs)));
       timer = window.setTimeout(rebuild, delay);
     };
-    const dispose = reaction(() => trace.entries, schedule, { fireImmediately: true });
+    const dispose = observeTrace(trace, schedule);
     return () => {
       disposed = true;
       dispose();

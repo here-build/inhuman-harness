@@ -1,6 +1,6 @@
 {
   "name": "@inhuman.tools/env-capability-module-prompt",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Arrival ext/prompt: (require \"x.prompt\") pretreats to a scheme lambda; a ProgrammaticJob parents an omitted-spec agent ask.",
   "type": "module",
   "main": "./dist/index.js",
@@ -25,8 +25,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@here.build/arrival": "^0.10.2",
-    "@here.build/arrival-modules": "^0.10.0",
+    "@here.build/arrival": "^0.11.0",
+    "@here.build/arrival-modules": "^0.11.0",
     "@inhuman.tools/env-capability-dotprompt": "workspace:^",
     "@inhuman.tools/error-with-invariant": "workspace:^",
     "@inhuman.tools/harness-commons": "workspace:^",

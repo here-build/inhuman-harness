@@ -1,6 +1,6 @@
 {
   "name": "@inhuman.tools/harness",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Harness core: the daemon (kernel and session planes), runtime, providers and the SQLite reactivity plane. Shells attach over harness-peer or harness-sdk.",
   "type": "module",
   "bin": {
@@ -53,7 +53,7 @@
     "research": "vitest run --project research"
   },
   "dependencies": {
-    "@here.build/arrival": "^0.10.2",
+    "@here.build/arrival": "^0.11.0",
     "@here.build/collections": "^0.10.0",
     "@inhuman.tools/activity": "workspace:^",
     "@inhuman.tools/chunked-websocket": "workspace:^",
@@ -112,7 +112,7 @@
   },
   "devDependencies": {
     "@-internal-/eslint-configs": "workspace:*",
-    "@here.build/arrival-provenance": "^0.10.0",
+    "@here.build/arrival-provenance": "^0.11.0",
     "@inhuman.tools/harness-client": "workspace:^",
     "@inhuman.tools/plugin-machine-runtime": "workspace:^",
     "@inhuman.tools/plugin-system-bots": "workspace:^",

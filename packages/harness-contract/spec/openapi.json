@@ -1,7 +1,7 @@
 {
   "info": {
     "title": "inhuman-harness HTTP oRPC v2",
-    "version": "0.5.0",
+    "version": "0.5.1",
     "license": {
       "name": "MIT"
     },

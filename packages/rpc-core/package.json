@@ -1,6 +1,6 @@
 {
   "name": "@inhuman.tools/rpc-core",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Transport-independent oRPC v2 primitives, error taxonomy, shared Zod domain schemas, typed flow engine, OpenAPI HTTP server adapter, and typed client factory.",
   "type": "module",
   "main": "./dist/index.js",

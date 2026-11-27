@@ -1,6 +1,6 @@
 {
   "name": "@inhuman.tools/qd-darwin-x64",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "type": "commonjs",
   "description": "Prebuilt qd present process for darwin-x64.",
   "scripts": {

@@ -1,6 +1,6 @@
 {
   "name": "@inhuman.tools/harness-peer",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Browser- and React-Native-safe dial onto the harness daemon: Electric LiveShape lanes, structured presence, and HTTP blob asset loading. No node:, no ws.",
   "type": "module",
   "main": "./dist/index.js",
