@@ -449,332 +449,119 @@ describe("ElectricShapeSource", () => {
     });
   });
 
-  it("buffers initial snapshot until up-to-date, normalizes snake_case rows, handles incremental deltas and must-refetch", () => {
-    let pushMessages: ((msgs: readonly ElectricShapeMessage<Record<string, unknown>>[]) => void) | null = null;
-    let aborted = false;
-
+  it("buffers initial snapshot, normalizes partial updates, enforces top-N windowing + active_sessions union, drives LiveShape, and supports evaluateLane", async () => {
+    // 1. Snapshot buffering until up-to-date, incremental update/delete, must-refetch, abort on unsubscribe, and partial updates.
+    const streams = new Map<string, (msgs: readonly ElectricShapeMessage<Record<string, unknown>>[]) => void>();
+    const abortedTables: string[] = [];
     const source = new ElectricShapeSource({
       shapeUrl: "http://electric.local:3000",
       schema: "harness",
-      streamFactory: ({ signal }) => {
-        signal.addEventListener("abort", () => {
-          aborted = true;
-        });
+      streamFactory: ({ table, signal }) => {
+        signal.addEventListener("abort", () => abortedTables.push(table));
         return {
           subscribe(cb) {
-            pushMessages = cb;
+            streams.set(table, cb);
             return () => {
-              pushMessages = null;
+              streams.delete(table);
             };
           },
         };
       },
     });
+    onTestFinished(() => source[Symbol.dispose]());
 
-    const frames: ShapeDeltaFrame[] = [];
-    const unsub = source.subscribe(
+    const mainFrames: ShapeDeltaFrame[] = [];
+    const unsubMain = source.subscribe(
       {
         kind: "shape/subscribe",
         subscriptionId: "sub-sessions",
         lane: "recent_sessions",
         params: { kernelId: "t1", limit: 10 },
       },
-      (frame) => frames.push(frame),
+      (frame) => mainFrames.push(frame),
       "client-1",
     );
-
-    expect(pushMessages).not.toBeNull();
-
-    // Buffered before initial up-to-date control message.
-    pushMessages!([
+    const pushMain = streams.get("sessions")!;
+    pushMain([
       {
         key: '"harness"."sessions"/"sess-1"',
         headers: { operation: "insert" },
-        value: {
-          session_id: "sess-1",
-          kernel_id: "t1",
-          project_id: "proj-1",
-          title: "First chat",
-          workspace_path: "",
-          mode: "assistant",
-          permission_mode: "manual",
+        value: sessionRow("sess-1", {
+          title: "Original",
           running: true,
-          head_turn_id: null,
-          parent_session_id: null,
-          parent_call_id: null,
-          depth: 0,
-          revision: 1,
+          head_turn_id: "turn-9",
           created_at_ms: "1700000000000",
           last_active_at_ms: "1700000000500",
-          archived_at_ms: null,
-        },
+        }),
       },
     ]);
-    expect(frames).toHaveLength(0);
-
-    pushMessages!([{ headers: { control: "up-to-date" } }]);
-    expect(frames).toHaveLength(1);
-    expect(frames[0]?.reset).toBe(true);
-    expect(frames[0]?.upserts).toEqual([
-      expect.objectContaining({
-        sessionId: "sess-1",
-        kernelId: "t1",
-        projectId: "proj-1",
-        running: true,
-        createdAtMs: 1_700_000_000_000,
-        lastActiveAtMs: 1_700_000_000_500,
-        archivedAtMs: null,
-      }),
-    ]);
-
-    // Incremental update + delete after catch-up emit immediately.
-    pushMessages!([
-      {
-        key: '"harness"."sessions"/"sess-2"',
-        headers: { operation: "update" },
-        value: {
-          session_id: "sess-2",
-          kernel_id: "t1",
-          project_id: "proj-1",
-          title: "Second",
-          workspace_path: "",
-          mode: "agentic",
-          permission_mode: "manual",
-          running: false,
-          head_turn_id: null,
-          parent_session_id: null,
-          parent_call_id: null,
-          depth: 0,
-          revision: 2,
-          created_at_ms: 100,
-          last_active_at_ms: 200,
-          archived_at_ms: null,
-        },
-      },
+    const bufferedCountBeforeUpToDate = mainFrames.length;
+    pushMain([{ headers: { control: "up-to-date" } }]);
+    // Partial update (REPLICA IDENTITY DEFAULT) preserves omitted columns while clearing explicit nulls.
+    pushMain([
       {
         key: '"harness"."sessions"/"sess-1"',
-        headers: { operation: "delete" },
-        value: { session_id: "sess-1" },
+        headers: { operation: "update" },
+        value: { session_id: "sess-1", title: "Renamed", head_turn_id: null },
+      },
+      {
+        key: '"harness"."sessions"/"sess-2"',
+        headers: { operation: "insert" },
+        value: sessionRow("sess-2", { title: "Second", last_active_at_ms: 200 }),
       },
     ]);
-
-    expect(frames).toHaveLength(2);
-    expect(frames[1]?.reset).toBeUndefined();
-    expect(frames[1]?.deletes).toEqual(["sess-1"]);
-    expect(frames[1]?.upserts).toHaveLength(1);
-
-    // must-refetch resets and buffers until next up-to-date.
-    pushMessages!([
+    // must-refetch buffers until next up-to-date.
+    pushMain([
       { headers: { control: "must-refetch" } },
       {
         key: '"harness"."sessions"/"sess-3"',
         headers: { operation: "insert" },
-        value: {
-          session_id: "sess-3",
-          kernel_id: "t1",
-          project_id: "proj-1",
-          title: "Refetched",
-          workspace_path: "",
-          mode: "assistant",
-          permission_mode: "manual",
-          running: false,
-          depth: 0,
-          revision: 1,
-          created_at_ms: 300,
-          last_active_at_ms: 300,
-        },
+        value: sessionRow("sess-3", { title: "Refetched", last_active_at_ms: 300 }),
       },
     ]);
-    expect(frames).toHaveLength(2);
+    const countDuringRefetch = mainFrames.length;
+    pushMain([{ headers: { control: "up-to-date" } }]);
+    unsubMain();
 
-    pushMessages!([{ headers: { control: "up-to-date" } }]);
-    expect(frames).toHaveLength(3);
-    expect(frames[2]?.reset).toBe(true);
-    expect(frames[2]?.upserts.map((u) => u.sessionId)).toEqual(["sess-3"]);
-
-    unsub();
-    expect(aborted).toBe(true);
-    source[Symbol.dispose]();
-  });
-
-  it("supports evaluateLane when a backing HarnessKvStore is provided", async () => {
-    const store = new MemoryKvStore();
-    await store.set("session_nodes", {
-      id: "s1:n1",
-      kernelId: "t1",
-      sessionId: "s1",
-      nodeId: "n1",
-      tag: "Root",
-      isRoot: true,
-      revision: 1,
-      rowJson: "{}",
-    });
-
-    const source = new ElectricShapeSource({
-      shapeUrl: "http://electric.local:3000",
-      store,
-    });
-    const rows = await source.evaluateLane({
-      kind: "shape/subscribe",
-      subscriptionId: "eval-1",
-      lane: "session_nodes",
-      params: { kernelId: "t1", sessionId: "s1" },
-    });
-    expect(rows).toHaveLength(1);
-    expect(rows[0]?.nodeId).toBe("n1");
-    await store.close();
-  });
-
-  it("preserves omitted columns on partial REPLICA IDENTITY DEFAULT updates and clears explicit nulls", () => {
-    let pushMessages: ((msgs: readonly ElectricShapeMessage<Record<string, unknown>>[]) => void) | null = null;
-    const source = new ElectricShapeSource({
+    // 2. Top-N ORDER BY lastActiveAtMs DESC + limit windowing with eviction & backfill on delete.
+    let pushWindow: ((msgs: readonly ElectricShapeMessage<Record<string, unknown>>[]) => void) | null = null;
+    const windowSource = new ElectricShapeSource({
       shapeUrl: "http://electric.local:3000",
       streamFactory: () => ({
         subscribe(cb) {
-          pushMessages = cb;
+          pushWindow = cb;
           return () => {
-            pushMessages = null;
+            pushWindow = null;
           };
         },
       }),
     });
-
-    const frames: ShapeDeltaFrame[] = [];
-    source.subscribe(
-      {
-        kind: "shape/subscribe",
-        subscriptionId: "sub-partial",
-        lane: "recent_sessions",
-        params: { kernelId: "t1", limit: 10 },
-      },
-      (frame) => frames.push(frame),
-    );
-
-    pushMessages!([
-      {
-        key: '"sessions"/"s1"',
-        headers: { operation: "insert" },
-        value: sessionRow("s1", {
-          title: "Original",
-          running: true,
-          head_turn_id: "turn-9",
-          last_active_at_ms: 500,
-        }),
-      },
-      { headers: { control: "up-to-date" } },
-    ]);
-
-    pushMessages!([
-      {
-        key: '"sessions"/"s1"',
-        headers: { operation: "update" },
-        value: {
-          session_id: "s1",
-          title: "Renamed",
-          head_turn_id: null,
-        },
-      },
-    ]);
-
-    expect(frames).toHaveLength(2);
-    expect(frames[1]?.upserts).toEqual([
-      expect.objectContaining({
-        sessionId: "s1",
-        kernelId: "t1",
-        projectId: "proj-1",
-        title: "Renamed",
-        running: true,
-        headTurnId: null,
-        mode: "assistant",
-        permissionMode: "manual",
-        lastActiveAtMs: 500,
-      }),
-    ]);
-
-    source[Symbol.dispose]();
-  });
-
-  it("enforces ORDER BY lastActiveAtMs DESC + limit windowing with eviction deletes and backfill on delete", () => {
-    let pushMessages: ((msgs: readonly ElectricShapeMessage<Record<string, unknown>>[]) => void) | null = null;
-    const source = new ElectricShapeSource({
-      shapeUrl: "http://electric.local:3000",
-      streamFactory: () => ({
-        subscribe(cb) {
-          pushMessages = cb;
-          return () => {
-            pushMessages = null;
-          };
-        },
-      }),
-    });
-
-    const frames: ShapeDeltaFrame[] = [];
-    source.subscribe(
+    onTestFinished(() => windowSource[Symbol.dispose]());
+    const windowFrames: ShapeDeltaFrame[] = [];
+    windowSource.subscribe(
       {
         kind: "shape/subscribe",
         subscriptionId: "sub-window",
         lane: "recent_sessions",
         params: { kernelId: "t1", limit: 2 },
       },
-      (frame) => frames.push(frame),
+      (frame) => windowFrames.push(frame),
     );
-
-    pushMessages!([
-      {
-        key: '"sessions"/"s1"',
-        headers: { operation: "insert" },
-        value: sessionRow("s1", { last_active_at_ms: 100 }),
-      },
-      {
-        key: '"sessions"/"s2"',
-        headers: { operation: "insert" },
-        value: sessionRow("s2", { last_active_at_ms: 300 }),
-      },
-      {
-        key: '"sessions"/"s3"',
-        headers: { operation: "insert" },
-        value: sessionRow("s3", { last_active_at_ms: 200 }),
-      },
+    pushWindow!([
+      { key: '"sessions"/"s1"', headers: { operation: "insert" }, value: sessionRow("s1", { last_active_at_ms: 100 }) },
+      { key: '"sessions"/"s2"', headers: { operation: "insert" }, value: sessionRow("s2", { last_active_at_ms: 300 }) },
+      { key: '"sessions"/"s3"', headers: { operation: "insert" }, value: sessionRow("s3", { last_active_at_ms: 200 }) },
       { headers: { control: "up-to-date" } },
     ]);
-
-    expect(frames).toHaveLength(1);
-    expect(frames[0]?.upserts.map((r) => r.sessionId)).toEqual(["s2", "s3"]);
-
-    // Newer s4 pushes s3 out of the top-2 window.
-    pushMessages!([
-      {
-        key: '"sessions"/"s4"',
-        headers: { operation: "insert" },
-        value: sessionRow("s4", { last_active_at_ms: 400 }),
-      },
+    pushWindow!([
+      { key: '"sessions"/"s4"', headers: { operation: "insert" }, value: sessionRow("s4", { last_active_at_ms: 400 }) },
     ]);
+    pushWindow!([{ key: '"sessions"/"s4"', headers: { operation: "delete" }, value: { session_id: "s4" } }]);
 
-    expect(frames).toHaveLength(2);
-    expect(frames[1]?.upserts.map((r) => r.sessionId)).toEqual(["s4"]);
-    expect(frames[1]?.deletes).toEqual(["s3"]);
-
-    // Deleting s4 promotes s3 back into the window.
-    pushMessages!([
-      {
-        key: '"sessions"/"s4"',
-        headers: { operation: "delete" },
-        value: { session_id: "s4" },
-      },
-    ]);
-
-    expect(frames).toHaveLength(3);
-    expect(frames[2]?.deletes).toEqual(["s4"]);
-    expect(frames[2]?.upserts.map((r) => r.sessionId)).toEqual(["s3"]);
-
-    source[Symbol.dispose]();
-  });
-
-  it("unions running sessions and sessions with pending_approvals on active_sessions", () => {
+    // 3. Dual-stream active_sessions (running UNION pending_approvals).
     let pushSessions: ((msgs: readonly ElectricShapeMessage<Record<string, unknown>>[]) => void) | null = null;
     let pushAsks: ((msgs: readonly ElectricShapeMessage<Record<string, unknown>>[]) => void) | null = null;
-
-    const source = new ElectricShapeSource({
+    const activeSource = new ElectricShapeSource({
       shapeUrl: "http://electric.local:3000",
       streamFactory: (spec) => ({
         subscribe(cb) {
@@ -784,22 +571,12 @@ describe("ElectricShapeSource", () => {
         },
       }),
     });
-
-    const frames: ShapeDeltaFrame[] = [];
-    source.subscribe(
-      {
-        kind: "shape/subscribe",
-        subscriptionId: "sub-active",
-        lane: "active_sessions",
-        params: { kernelId: "t1" },
-      },
-      (frame) => frames.push(frame),
+    onTestFinished(() => activeSource[Symbol.dispose]());
+    const activeFrames: ShapeDeltaFrame[] = [];
+    activeSource.subscribe(
+      { kind: "shape/subscribe", subscriptionId: "sub-active", lane: "active_sessions", params: { kernelId: "t1" } },
+      (frame) => activeFrames.push(frame),
     );
-
-    expect(pushSessions).not.toBeNull();
-    expect(pushAsks).not.toBeNull();
-
-    // Sessions stream finishes catch-up first; waits for pending_approvals stream too.
     pushSessions!([
       {
         key: '"sessions"/"s-run"',
@@ -818,9 +595,7 @@ describe("ElectricShapeSource", () => {
       },
       { headers: { control: "up-to-date" } },
     ]);
-    expect(frames).toHaveLength(0);
-
-    // Companion pending_approvals stream catches up with two approvals on s-idle-ask.
+    const activeBeforeCompanion = activeFrames.length;
     pushAsks!([
       {
         key: '"pending_approvals"/"ask-1"',
@@ -829,7 +604,7 @@ describe("ElectricShapeSource", () => {
           approval_id: "ask-1",
           session_id: "s-idle-ask",
           kernel_id: "t1",
-          turn_id: "turn-1",
+          turn_id: "t1",
           kind: "ask",
           object: "bash",
           summary: "run test",
@@ -843,7 +618,7 @@ describe("ElectricShapeSource", () => {
           approval_id: "ask-2",
           session_id: "s-idle-ask",
           kernel_id: "t1",
-          turn_id: "turn-1",
+          turn_id: "t1",
           kind: "ask",
           object: "bash",
           summary: "run lint",
@@ -852,33 +627,13 @@ describe("ElectricShapeSource", () => {
       },
       { headers: { control: "up-to-date" } },
     ]);
-
-    expect(frames).toHaveLength(1);
-    expect(frames[0]?.reset).toBe(true);
-    expect(frames[0]?.upserts.map((r) => r.sessionId)).toEqual(["s-idle-ask", "s-run"]);
-
-    // Resolving one of two approvals keeps s-idle-ask active (no delta emitted).
     pushAsks!([
-      {
-        key: '"pending_approvals"/"ask-1"',
-        headers: { operation: "delete" },
-        value: { approval_id: "ask-1" },
-      },
+      { key: '"pending_approvals"/"ask-1"', headers: { operation: "delete" }, value: { approval_id: "ask-1" } },
     ]);
-    expect(frames).toHaveLength(1);
-
-    // Resolving the final approval removes s-idle-ask from active_sessions.
+    const activeCountWithOneAskLeft = activeFrames.length;
     pushAsks!([
-      {
-        key: '"pending_approvals"/"ask-2"',
-        headers: { operation: "delete" },
-        value: { approval_id: "ask-2" },
-      },
+      { key: '"pending_approvals"/"ask-2"', headers: { operation: "delete" }, value: { approval_id: "ask-2" } },
     ]);
-    expect(frames).toHaveLength(2);
-    expect(frames[1]?.deletes).toEqual(["s-idle-ask"]);
-
-    // A new approval on previously idle s-idle-only brings it into active_sessions.
     pushAsks!([
       {
         key: '"pending_approvals"/"ask-3"',
@@ -887,7 +642,7 @@ describe("ElectricShapeSource", () => {
           approval_id: "ask-3",
           session_id: "s-idle-only",
           kernel_id: "t1",
-          turn_id: "turn-2",
+          turn_id: "t2",
           kind: "ask",
           object: "edit",
           summary: "edit file",
@@ -895,29 +650,37 @@ describe("ElectricShapeSource", () => {
         },
       },
     ]);
-    expect(frames).toHaveLength(3);
-    expect(frames[2]?.upserts.map((r) => r.sessionId)).toEqual(["s-idle-only"]);
 
-    source[Symbol.dispose]();
-  });
-
-  it("drives LiveShape across initial snapshot and must-refetch", () => {
-    let pushMessages: ((msgs: readonly ElectricShapeMessage<Record<string, unknown>>[]) => void) | null = null;
-    const source = new ElectricShapeSource({
+    // 4. LiveShape integration across must-refetch + evaluateLane via backing HarnessKvStore.
+    let pushLive: ((msgs: readonly ElectricShapeMessage<Record<string, unknown>>[]) => void) | null = null;
+    const evalStore = new MemoryKvStore();
+    onTestFinished(() => evalStore.close());
+    await evalStore.set("session_nodes", {
+      id: "s1:n1",
+      kernelId: "t1",
+      sessionId: "s1",
+      nodeId: "n1",
+      tag: "Root",
+      isRoot: true,
+      revision: 1,
+      rowJson: "{}",
+    });
+    const liveSource = new ElectricShapeSource({
       shapeUrl: "http://electric.local:3000",
+      store: evalStore,
       streamFactory: () => ({
         subscribe(cb) {
-          pushMessages = cb;
+          pushLive = cb;
           return () => {
-            pushMessages = null;
+            pushLive = null;
           };
         },
       }),
     });
-
+    onTestFinished(() => liveSource[Symbol.dispose]());
     const live = new LiveShape<string, Record<string, unknown>>((row) => row.id);
-
-    source.subscribe(
+    onTestFinished(() => live.dispose());
+    liveSource.subscribe(
       {
         kind: "shape/subscribe",
         subscriptionId: "sub-nodes",
@@ -926,8 +689,7 @@ describe("ElectricShapeSource", () => {
       },
       (delta) => live.applyDelta(delta),
     );
-
-    pushMessages!([
+    pushLive!([
       {
         headers: { operation: "insert" },
         key: "n1",
@@ -958,16 +720,14 @@ describe("ElectricShapeSource", () => {
       },
       { headers: { control: "up-to-date" } },
     ]);
-
-    expect(live.upToDate).toBe(true);
-    expect(live.rows.size).toBe(2);
-    expect(live.get("sess-e:n1")?.tag).toBe("Root");
-    expect(live.get("sess-e:n2")?.tag).toBe("Child");
-
-    pushMessages!([{ headers: { control: "must-refetch" } }]);
-    expect(live.rows.size).toBe(2);
-
-    pushMessages!([
+    const liveBeforeRefetch = {
+      upToDate: live.upToDate,
+      size: live.rows.size,
+      tags: [live.get("sess-e:n1")?.tag, live.get("sess-e:n2")?.tag],
+    };
+    pushLive!([{ headers: { control: "must-refetch" } }]);
+    const liveSizeDuringRefetch = live.rows.size;
+    pushLive!([
       {
         headers: { operation: "insert" },
         value: {
@@ -983,12 +743,78 @@ describe("ElectricShapeSource", () => {
       },
       { headers: { control: "up-to-date" } },
     ]);
+    const evaluatedRows = await liveSource.evaluateLane({
+      kind: "shape/subscribe",
+      subscriptionId: "eval-1",
+      lane: "session_nodes",
+      params: { kernelId: "t1", sessionId: "s1" },
+    });
 
-    expect(live.rows.size).toBe(1);
-    expect(live.get("sess-e:n1")?.tag).toBe("RootV2");
-
-    live.dispose();
-    source[Symbol.dispose]();
+    expect({
+      mainStream: {
+        bufferedCountBeforeUpToDate,
+        initialReset: mainFrames[0]?.reset,
+        initialTimestamps: [mainFrames[0]?.upserts[0]?.createdAtMs, mainFrames[0]?.upserts[0]?.lastActiveAtMs],
+        partialUpdate: mainFrames[1]?.upserts.find((r) => r.sessionId === "sess-1"),
+        countDuringRefetch,
+        refetchedReset: mainFrames[2]?.reset,
+        refetchedIds: mainFrames[2]?.upserts.map((r) => r.sessionId),
+        abortedTables,
+      },
+      windowing: windowFrames.map((f) => ({ upserts: f.upserts.map((r) => r.sessionId), deletes: f.deletes })),
+      activeUnion: {
+        activeBeforeCompanion,
+        activeCountWithOneAskLeft,
+        frames: activeFrames.map((f) => ({
+          reset: f.reset ?? false,
+          upserts: f.upserts.map((r) => r.sessionId),
+          deletes: f.deletes,
+        })),
+      },
+      liveAndEval: {
+        liveBeforeRefetch,
+        liveSizeDuringRefetch,
+        liveAfterRefetch: { size: live.rows.size, tag: live.get("sess-e:n1")?.tag },
+        evaluatedNodeIds: evaluatedRows.map((r) => r.nodeId),
+      },
+    }).toMatchObject({
+      mainStream: {
+        bufferedCountBeforeUpToDate: 0,
+        initialReset: true,
+        initialTimestamps: [1_700_000_000_000, 1_700_000_000_500],
+        partialUpdate: {
+          sessionId: "sess-1",
+          title: "Renamed",
+          running: true,
+          headTurnId: null,
+          lastActiveAtMs: 1_700_000_000_500,
+        },
+        countDuringRefetch: 2,
+        refetchedReset: true,
+        refetchedIds: ["sess-3"],
+        abortedTables: ["sessions"],
+      },
+      windowing: [
+        { upserts: ["s2", "s3"], deletes: [] },
+        { upserts: ["s4"], deletes: ["s3"] },
+        { upserts: ["s3"], deletes: ["s4"] },
+      ],
+      activeUnion: {
+        activeBeforeCompanion: 0,
+        activeCountWithOneAskLeft: 1,
+        frames: [
+          { reset: true, upserts: ["s-idle-ask", "s-run"], deletes: [] },
+          { reset: false, upserts: [], deletes: ["s-idle-ask"] },
+          { reset: false, upserts: ["s-idle-only"], deletes: [] },
+        ],
+      },
+      liveAndEval: {
+        liveBeforeRefetch: { upToDate: true, size: 2, tags: ["Root", "Child"] },
+        liveSizeDuringRefetch: 2,
+        liveAfterRefetch: { size: 1, tag: "RootV2" },
+        evaluatedNodeIds: ["n1"],
+      },
+    });
   });
 
   it("executes all 11 compiled ElectricSQL lane WHERE predicates against real PostgreSQL 18 with exact CommitDiffShapeSource parity", async () => {

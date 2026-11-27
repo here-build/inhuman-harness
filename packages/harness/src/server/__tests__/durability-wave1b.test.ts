@@ -272,4 +272,72 @@ describe("Wave 1B #23 durability: blob flush/warm, visual persistence, fail-loud
       boundAfterEvict: false,
     });
   });
+
+  it("bounds KernelDaemon[Symbol.asyncDispose] by shutdownDeadlineMs when blob upload and secrets write hang forever", async () => {
+    const neverResolves = new Promise<never>(() => undefined);
+    const hungRemote = {
+      put: () => neverResolves,
+      get: async () => null,
+      head: async () => null,
+      delete: async () => undefined,
+      list: async () => ({ keys: [], next: null }),
+    };
+    const hungBlobCache = new AsyncCachedBlobBucket({ remote: hungRemote, maxCacheBytes: 1024 });
+    const hungSecretsBackend: AsyncSecretsStoreBackend = {
+      async getRecord() {
+        return undefined;
+      },
+      async listConnectionIds() {
+        return [];
+      },
+      async listRecords() {
+        return [];
+      },
+      putRecord: () => neverResolves,
+      deleteRecord: () => neverResolves,
+      async [Symbol.asyncDispose]() {
+        return undefined;
+      },
+    };
+    const hungVault = new EncryptedSecretsVault({
+      backend: hungSecretsBackend,
+      tenantId: "t-hang",
+      kernelId: "k-hang",
+      keyRing: { activeKid: "k1", keys: { k1: randomBytes(32) } },
+      ownsBackend: true,
+    });
+    await hungVault.warm();
+
+    const db = new MemoryKvStore();
+    onTestFinished(() => db.close());
+    const kernel = new KernelDaemon({
+      contour: "server",
+      kernelId: "k-hang",
+      db,
+      ownsDb: false,
+      blobBucket: hungBlobCache,
+      ownsBlobs: true,
+      secrets: hungVault,
+      ownsSecrets: true,
+      shutdownDeadlineMs: 80,
+    });
+    await kernel.ready;
+
+    kernel.blobs.write(Buffer.from("hung-s3-blob"), "text/plain");
+    kernel.secrets.writeConnectionSecrets("c-hang", { apiKey: "hung-pg-secret" });
+
+    const startedAt = Date.now();
+    await kernel[Symbol.asyncDispose]();
+    const elapsedMs = Date.now() - startedAt;
+
+    expect({
+      disposed: kernel.disposed,
+      boundedByDeadline: elapsedMs < 1_500,
+      blobCacheCleared: hungBlobCache.cacheBytes,
+    }).toEqual({
+      disposed: true,
+      boundedByDeadline: true,
+      blobCacheCleared: 0,
+    });
+  });
 });

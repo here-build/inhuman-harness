@@ -1,30 +1,31 @@
+import { rmSync } from "node:fs";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 
 import { packageStrategyPath, resolveCompactStrategyPath } from "../index.js";
 import { shippedPolicyFile } from "../policy-asset.js";
 
 describe("resolveCompactStrategyPath", () => {
-  it("resolves the package name to the shipped strategy", () => {
-    const root = join(tmpdir(), "compact-strategy-unused");
-    const shipped = packageStrategyPath();
-    expect(resolveCompactStrategyPath("@inhuman.tools/harness/compact.scm", root)).toBe(shipped);
-  });
+  it("resolves shipped strategy and policy-processor assets while rejecting judge-processor and unknown package prefixes", async () => {
+    const unusedRoot = join(tmpdir(), "compact-strategy-unused");
+    const tempRoot = await mkdtemp(join(tmpdir(), "compact-strategy-"));
+    onTestFinished(() => rmSync(tempRoot, { recursive: true, force: true }));
+    await writeFile(join(tempRoot, "package.json"), JSON.stringify({ name: "kernel", private: true }));
 
-  it("resolves policy-processor document tokens onto the shipped policy assets", () => {
-    const root = join(tmpdir(), "compact-strategy-unused");
-    const ask = shippedPolicyFile("auto-mode-ask.scm");
-    expect(resolveCompactStrategyPath("@inhuman.tools/policy-processor/auto-mode-ask.scm", root)).toBe(ask);
-    expect(() => resolveCompactStrategyPath("@inhuman.tools/judge-processor/auto-mode-judge.scm", root)).toThrow();
-  });
-
-  it("still fails an unknown package prefix through node resolution", async () => {
-    const root = await mkdtemp(join(tmpdir(), "compact-strategy-"));
-    await writeFile(join(root, "package.json"), JSON.stringify({ name: "kernel", private: true }));
-    expect(() => resolveCompactStrategyPath("@inhuman.tools/not-harness/compact.scm", root)).toThrow(
+    expect({
+      shippedCompact: resolveCompactStrategyPath("@inhuman.tools/harness/compact.scm", unusedRoot),
+      shippedAskPolicy: resolveCompactStrategyPath("@inhuman.tools/policy-processor/auto-mode-ask.scm", unusedRoot),
+    }).toEqual({
+      shippedCompact: packageStrategyPath(),
+      shippedAskPolicy: shippedPolicyFile("auto-mode-ask.scm"),
+    });
+    expect(() =>
+      resolveCompactStrategyPath("@inhuman.tools/judge-processor/auto-mode-judge.scm", unusedRoot),
+    ).toThrow();
+    expect(() => resolveCompactStrategyPath("@inhuman.tools/not-harness/compact.scm", tempRoot)).toThrow(
       expect.objectContaining({ code: "MODULE_NOT_FOUND" }),
     );
   });

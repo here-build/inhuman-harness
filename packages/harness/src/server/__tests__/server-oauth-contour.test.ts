@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 
-import { describe, expect, it, onTestFinished } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { runWithEgressPolicy } from "#harness/providers/ssrf.js";
 
@@ -11,7 +11,11 @@ import { MemorySecretsVault } from "../secrets.js";
 import { attachScriptedModel, scriptedConnectionId } from "../testkit/scripted-model.js";
 
 describe("Server contour OAuth, loopback, and private-connection isolation (#05)", () => {
-  it("forbids chatgpt/grok, skips loopback OAuth on 401 mcp-http adopt, blocks startAuth, and guards private __prv_* connections", async () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("forbids chatgpt/grok, runs openrouter API-key & nous device-code without loopback, skips loopback on 401 mcp-http, and guards __prv_*", async () => {
     const kernel = new KernelDaemon({
       contour: "server",
       kernelId: "server-oauth-test",
@@ -66,11 +70,62 @@ describe("Server contour OAuth, loopback, and private-connection isolation (#05)
       },
     );
 
-    // 2. Real local 401 MCP server advertising OAuth Protected Resource Metadata:
+    // 2. Nous Portal runs RFC 8628 device-code flow (`open-url`, zero loopback listener) for create & startAuth.
+    let nousTokenIssue = 0;
+    const realFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === "https://portal.nousresearch.com/api/oauth/device/code") {
+        return Promise.resolve(
+          Response.json({
+            device_code: "nous-dev-1",
+            user_code: "NOUS-1234",
+            verification_uri: "https://portal.nousresearch.com/manage-subscription",
+            verification_uri_complete: "https://portal.nousresearch.com/manage-subscription?user_code=NOUS-1234",
+            expires_in: 300,
+            interval: 0,
+          }),
+        );
+      }
+      if (url === "https://portal.nousresearch.com/api/oauth/token") {
+        nousTokenIssue += 1;
+        return Promise.resolve(
+          Response.json({
+            access_token: `nous-at-${nousTokenIssue}`,
+            refresh_token: `nous-rt-${nousTokenIssue}`,
+            expires_in: 3600,
+          }),
+        );
+      }
+      return realFetch(input, init);
+    });
+
+    const nousCreateSteps: string[] = [];
+    const nousCreated = await clients.driveFlow(
+      await clients.control.connections.create({ source: { kind: "driver", driver: "nous" }, name: "Server Nous" }),
+      (step) => {
+        nousCreateSteps.push(step.kind);
+        return { kind: "opened", url: step.kind === "open-url" ? step.url : "" };
+      },
+    );
+    const nousSecretsAfterCreate = kernel.secrets.readConnectionSecrets("server-nous");
+
+    const nousReauthSteps: string[] = [];
+    const nousReauth = await clients.driveFlow(
+      await clients.control.connections.startAuth({ connectionId: "server-nous" }),
+      (step) => {
+        nousReauthSteps.push(step.kind);
+        return { kind: "opened", url: step.kind === "open-url" ? step.url : "" };
+      },
+    );
+    const nousSecretsAfterReauth = kernel.secrets.readConnectionSecrets("server-nous");
+    vi.unstubAllGlobals();
+
+    // 3. Real local 401 MCP server advertising OAuth Protected Resource Metadata:
     //    - Blocked by default server SSRF policy without allowlist.
     //    - With 127.0.0.1 allowlisted, server contour adopts via optional token prompt without
-    //      ever probing /.well-known/oauth-protected-resource or opening a loopback callback server.
-    //    - Calling connections.startAuth on that mcp-http connection rejects 403 FORBIDDEN.
+    //      probing /.well-known/oauth-protected-resource or opening a loopback callback server.
+    //    - connections.startAuth on that mcp-http connection rejects 403 FORBIDDEN.
     const oauthServerRequests: string[] = [];
     const oauthMcpServer = createServer((req, res) => {
       oauthServerRequests.push(`${req.method ?? "GET"} ${req.url ?? "/"}`);
@@ -126,7 +181,7 @@ describe("Server contour OAuth, loopback, and private-connection isolation (#05)
       .startAuth({ connectionId: mcpConnId })
       .catch((error: unknown) => error);
 
-    // 3. Private plugin connections (`__prv_*`) cannot be patched, deleted, authenticated, logged out, or probed via RPC.
+    // 4. Private plugin connections (`__prv_*`) cannot be patched, deleted, authenticated, logged out, or probed via RPC.
     const proj = kernel.project("/virtual/private-conn-guard");
     await proj.ready;
     const sess = await proj.session("s-prv");
@@ -146,9 +201,9 @@ describe("Server contour OAuth, loopback, and private-connection isolation (#05)
         .catch((error: unknown) => error),
     };
     const prvCodes = Object.fromEntries(
-      Object.entries(prvOps).map(([op, err]) => [
+      Object.entries(prvOps).map(([op, error]) => [
         op,
-        isRpcContractError(err) ? `${err.code}:${err.status}` : String(err),
+        isRpcContractError(error) ? `${error.code}:${error.status}` : String(error),
       ]),
     );
 
@@ -160,6 +215,20 @@ describe("Server contour OAuth, loopback, and private-connection isolation (#05)
         steps: reauthSteps,
         result: openrouterReauth,
         rotatedKey: kernel.secrets.readConnectionSecrets("prompted-openrouter").apiKey,
+      },
+      nousDeviceOAuth: {
+        createSteps: nousCreateSteps,
+        created: nousCreated,
+        secretsAfterCreate: {
+          apiKey: nousSecretsAfterCreate.apiKey,
+          refreshToken: nousSecretsAfterCreate.refreshToken,
+        },
+        reauthSteps: nousReauthSteps,
+        reauth: nousReauth,
+        secretsAfterReauth: {
+          apiKey: nousSecretsAfterReauth.apiKey,
+          refreshToken: nousSecretsAfterReauth.refreshToken,
+        },
       },
       serverDrivers: {
         chatgpt: kernel.doc.root.drivers["chatgpt"] !== undefined,
@@ -198,6 +267,14 @@ describe("Server contour OAuth, loopback, and private-connection isolation (#05)
         steps: ["input"],
         result: { status: "done", result: { authenticated: true } },
         rotatedKey: "sk-or-server-rotated",
+      },
+      nousDeviceOAuth: {
+        createSteps: ["open-url"],
+        created: { status: "done", result: { connectionId: "server-nous" } },
+        secretsAfterCreate: { apiKey: "nous-at-1", refreshToken: "nous-rt-1" },
+        reauthSteps: ["open-url"],
+        reauth: { status: "done", result: { authenticated: true } },
+        secretsAfterReauth: { apiKey: "nous-at-2", refreshToken: "nous-rt-2" },
       },
       serverDrivers: { chatgpt: false, grok: false, mcpStdio: false, nous: true, openrouter: true },
       mcp401: {

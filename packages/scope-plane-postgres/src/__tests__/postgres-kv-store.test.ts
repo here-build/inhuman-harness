@@ -557,11 +557,22 @@ describe("PostgresKvStore bootstrap & ElectricSQL REPLICA IDENTITY FULL", () => 
         orderBy: [{ column: "sessionId", direction: "asc" }],
       });
 
+      // retainOnly with > PG_IN_CLAUSE_CHUNK (10_000) keepKeys takes the JS-side diff + chunked delete branch.
+      const largeKeepKeys = [ids[0]!, ids[2_000]!, ...Array.from({ length: 10_050 }, (_, i) => `s-phantom-keep-${i}`)];
+      await store.batch((tx) => {
+        tx.retainOnly("sessions", { kernelId: "k-chunk" }, largeKeepKeys);
+      });
+      const remainingAfterRetain = await store.scan("sessions", {
+        where: { kernelId: "k-chunk" },
+        orderBy: [{ column: "sessionId", direction: "asc" }],
+      });
+
       expect({
         countAfter,
         commits,
         boundaryTitles: [firstRow?.title, boundaryRow?.title, lastRow?.title, lastRow?.running],
         scannedIds: scannedSubset.map((r) => r.sessionId),
+        remainingIdsAfterLargeRetain: remainingAfterRetain.map((r) => r.sessionId),
       }).toEqual({
         countAfter: total,
         commits: [
@@ -570,6 +581,7 @@ describe("PostgresKvStore bootstrap & ElectricSQL REPLICA IDENTITY FULL", () => 
         ],
         boundaryTitles: ["Updated 0", "Updated 2000", `Updated ${total - 1}`, true],
         scannedIds: [ids[0]!, ids[1_999]!, ids[2_000]!, ids[total - 1]!],
+        remainingIdsAfterLargeRetain: [ids[0]!, ids[2_000]!],
       });
     } finally {
       await store.close();

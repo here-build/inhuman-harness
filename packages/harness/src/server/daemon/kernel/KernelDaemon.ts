@@ -351,6 +351,8 @@ export type KernelDaemonOptions = {
   readonly extraRpcPlanes?: ExtraRpcPlanesFactory;
   /** Process shutdown hook invoked by host-mounted `local.daemon.shutdown`. */
   readonly onShutdown?: () => void;
+  /** Maximum milliseconds to wait for graceful parks/flushes during `disposeAsync` before forcing teardown. Default: 5000. */
+  readonly shutdownDeadlineMs?: number;
 };
 
 export class KernelDaemon extends PlaneHost {
@@ -375,6 +377,7 @@ export class KernelDaemon extends PlaneHost {
   readonly #egressPolicy: EgressPolicy | undefined;
   readonly #extraRpcPlanes: ExtraRpcPlanesFactory | undefined;
   readonly #onShutdown: (() => void) | undefined;
+  readonly #shutdownDeadlineMs: number;
   readonly #ownsDb: boolean;
   readonly #ownsLaneHub: boolean;
   readonly #ownsSecrets: boolean;
@@ -1785,6 +1788,7 @@ export class KernelDaemon extends PlaneHost {
     this.allowedGrantScopes = options.managedAuthorization?.allowedGrantScopes;
     this.clientPolicy = options.clientPolicy;
     this.describeToolCall = options.describeToolCall;
+    this.#shutdownDeadlineMs = options.shutdownDeadlineMs ?? SHUTDOWN_DEADLINE_MS;
     this.#egressPolicy =
       contour === "server"
         ? {
@@ -4432,55 +4436,75 @@ export class KernelDaemon extends PlaneHost {
       timer = setTimeout(() => {
         expired = true;
         resolve();
-      }, SHUTDOWN_DEADLINE_MS);
+      }, this.#shutdownDeadlineMs);
       timer.unref();
     });
-    const stopConnector = this.#connector?.stop().catch(() => undefined) ?? Promise.resolve();
-    const disposeSessions = Promise.allSettled(
-      [...this.#daemons.values()].map((daemon) => daemon[Symbol.asyncDispose]()),
-    );
-    const projects = [this.#globalHost, ...this.#projects.values()].filter(
-      (project): project is ProjectDaemon => project != null,
-    );
-    const disposeProjects = Promise.allSettled(projects.map((project) => project[Symbol.asyncDispose]()));
-    await Promise.race([Promise.all([stopConnector, disposeSessions, disposeProjects]), deadline]);
-    if (!expired) {
-      await Promise.race([
-        (async () => {
-          await this.#flushAllDirtyBeforeCloseAsync();
-          while (this.#drains.size > 0 && !expired) {
-            await Promise.allSettled(this.#drains);
-          }
-          for (const flush of [
-            () => this.#dbStateStore?.flush(),
-            () => this.secrets.flush?.(),
-            () => this.blobs.flush(),
-          ]) {
-            try {
-              await flush();
-            } catch (error: unknown) {
-              fail("kernel dispose flush", error);
+    try {
+      const stopConnector = this.#connector?.stop().catch(() => undefined) ?? Promise.resolve();
+      const disposeSessions = Promise.allSettled(
+        [...this.#daemons.values()].map((daemon) => daemon[Symbol.asyncDispose]()),
+      );
+      const projects = [this.#globalHost, ...this.#projects.values()].filter(
+        (project): project is ProjectDaemon => project != null,
+      );
+      const disposeProjects = Promise.allSettled(projects.map((project) => project[Symbol.asyncDispose]()));
+      await Promise.race([Promise.all([stopConnector, disposeSessions, disposeProjects]), deadline]);
+      if (!expired) {
+        await Promise.race([
+          (async () => {
+            await this.#flushAllDirtyBeforeCloseAsync();
+            while (this.#drains.size > 0 && !expired) {
+              await Promise.allSettled(this.#drains);
             }
-          }
-        })(),
-        deadline,
-      ]);
-    }
-    clearTimeout(timer);
-    this.#disposeInternal(true);
-    if (this.#ownsBlobs) {
-      await this.blobs[Symbol.asyncDispose]().catch((error: unknown) => fail("kernel blobs dispose", error));
-    }
-    if (this.#ownsSecrets) {
-      const asyncDisposeSecrets = this.secrets[Symbol.asyncDispose];
-      if (asyncDisposeSecrets !== undefined) {
-        await asyncDisposeSecrets.call(this.secrets).catch(() => undefined);
-      } else {
-        this.secrets[Symbol.dispose]();
+            for (const flush of [
+              () => this.#dbStateStore?.flush(),
+              () => this.secrets.flush?.(),
+              () => this.blobs.flush(),
+            ]) {
+              if (expired) break;
+              try {
+                await flush();
+              } catch (error: unknown) {
+                fail("kernel dispose flush", error);
+              }
+            }
+          })(),
+          deadline,
+        ]);
       }
-    }
-    if (this.#ownsDb) {
-      await this.db.close().catch(() => undefined);
+      this.#disposeInternal(true);
+
+      // Final owned resource teardown must also respect the shutdown deadline so a hung
+      // S3 upload or database write cannot hang SIGTERM / eviction indefinitely.
+      const ownedAsyncClose = (async () => {
+        if (this.#ownsBlobs) {
+          await this.blobs[Symbol.asyncDispose]().catch((error: unknown) => fail("kernel blobs dispose", error));
+        }
+        if (this.#ownsSecrets) {
+          const asyncDisposeSecrets = this.secrets[Symbol.asyncDispose];
+          if (asyncDisposeSecrets !== undefined) {
+            await asyncDisposeSecrets.call(this.secrets).catch(() => undefined);
+          } else {
+            this.secrets[Symbol.dispose]();
+          }
+        }
+        if (this.#ownsDb) {
+          await this.db.close().catch(() => undefined);
+        }
+      })();
+      if (expired) {
+        if (this.#ownsBlobs) this.blobs[Symbol.dispose]();
+        if (this.#ownsSecrets) this.secrets[Symbol.dispose]();
+        void ownedAsyncClose.catch(() => undefined);
+      } else {
+        await Promise.race([ownedAsyncClose, deadline]);
+        if (expired) {
+          if (this.#ownsBlobs) this.blobs[Symbol.dispose]();
+          if (this.#ownsSecrets) this.secrets[Symbol.dispose]();
+        }
+      }
+    } finally {
+      clearTimeout(timer);
     }
     await super.disposeAsync();
   }

@@ -143,293 +143,223 @@ void _pgSqliteParity;
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
 
 describe("schema and wire contract", () => {
-  describe("Drizzle table metadata vs SQLite & Postgres DDL", () => {
-    const allTables = [
-      kernelStateTable,
-      projectsTable,
-      connectionsTable,
-      scopeNodesTable,
-      sessionsTable,
-      pendingApprovalsTable,
-      grantsTable,
-      sessionTurnsTable,
-      sessionNodesTable,
-      sessionEffectsTable,
-      sessionBlobsTable,
-      scmResourcesTable,
-      pluginStateLogsTable,
-    ];
-
-    it("initializes SQLite cleanly with bootstrapHarnessSqliteSql and matches Drizzle table metadata", () => {
-      const db = new DatabaseSync(":memory:");
-      db.exec(bootstrapHarnessSqliteSql);
-
-      const tableRows = db
+  it("keeps SQLite & Postgres Drizzle metadata, DDL, REPLICA IDENTITY FULL, views, and rowPairId in parity", () => {
+    const db = new DatabaseSync(":memory:");
+    db.exec(bootstrapHarnessSqliteSql);
+    const actualTableNames = (
+      db
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
-        .all() as { name: string }[];
-      const actualTableNames = tableRows.map((r) => r.name);
+        .all() as { name: string }[]
+    ).map((r) => r.name);
 
-      const drizzleConfigs = allTables.map((t) => getTableConfig(t));
-      const expectedTableNames = drizzleConfigs.map((c) => c.name).sort();
+    const sqliteCfgs = ALL_SQLITE_TABLES.map((t) => getTableConfig(t));
+    const pgCfgs = ALL_PG_TABLES.map((t) => getPgTableConfig(t));
+    const expectedTableNames = sqliteCfgs.map((c) => c.name).toSorted();
+    const pgCreatedTables = [...bootstrapHarnessPostgresSql.matchAll(/CREATE TABLE IF NOT EXISTS ([a-z_]+)/g)]
+      .map((m) => m[1]!)
+      .toSorted();
 
-      expect(actualTableNames).toEqual(expectedTableNames);
-
-      for (const config of drizzleConfigs) {
-        const columnsInfo = db.prepare(`PRAGMA table_info(${config.name})`).all() as {
-          name: string;
-          pk: number;
-        }[];
-
-        const actualColNames = columnsInfo.map((c) => c.name);
-        const expectedColNames = config.columns.map((c) => c.name);
-        expect(actualColNames, `Columns for ${config.name}`).toEqual(expectedColNames);
-
-        const actualPkCols = columnsInfo
-          .filter((c) => c.pk > 0)
-          .sort((a, b) => a.pk - b.pk)
-          .map((c) => c.name);
-
-        const singlePkCols = config.columns.filter((c) => c.primary).map((c) => c.name);
-        expect(singlePkCols, `Single-column PK for ${config.name}`).toHaveLength(1);
-        expect(actualPkCols, `Primary key for ${config.name}`).toEqual(singlePkCols);
-
-        const userIndexes = (
-          db.prepare(`PRAGMA index_list(${config.name})`).all() as { name: string; origin: string }[]
-        ).filter((idx) => idx.origin === "c");
-
-        const actualIndexes = userIndexes
-          .map((idx) => {
-            const cols = db.prepare(`PRAGMA index_info(${idx.name})`).all() as { name: string; seqno: number }[];
-            return {
-              name: idx.name,
-              columns: cols.sort((a, b) => a.seqno - b.seqno).map((c) => c.name),
-            };
-          })
-          .sort((a, b) => a.name.localeCompare(b.name));
-
-        const expectedIndexes = config.indexes
-          .map((idx) => ({
-            name: idx.config.name,
-            columns: idx.config.columns.map((c) => ("name" in c ? c.name : String(c))),
-          }))
-          .sort((a, b) => a.name.localeCompare(b.name));
-
-        expect(actualIndexes, `Indexes for ${config.name}`).toEqual(expectedIndexes);
+    const misses: string[] = [];
+    for (let i = 0; i < sqliteCfgs.length; i += 1) {
+      const sCfg = sqliteCfgs[i]!;
+      const pCfg = pgCfgs[i]!;
+      const columnsInfo = db.prepare(`PRAGMA table_info(${sCfg.name})`).all() as { name: string; pk: number }[];
+      const actualColNames = columnsInfo.map((c) => c.name);
+      const expectedColNames = sCfg.columns.map((c) => c.name);
+      if (JSON.stringify(actualColNames) !== JSON.stringify(expectedColNames)) {
+        misses.push(`sqlite cols ${sCfg.name}`);
       }
-    });
-
-    it("HARNESS_SQLITE_DDL and HARNESS_POSTGRES_DDL cover the exact same canonical table set", () => {
-      expect(HARNESS_SQLITE_DDL.length).toBeGreaterThan(0);
-      expect(HARNESS_POSTGRES_DDL.length).toBeGreaterThan(0);
-
-      const expectedNames = allTables.map((t) => getTableConfig(t).name).sort();
-      const pgCreatedTables = [...bootstrapHarnessPostgresSql.matchAll(/CREATE TABLE IF NOT EXISTS ([a-z_]+)/g)]
-        .map((m) => m[1]!)
-        .sort();
-      expect(pgCreatedTables).toEqual(expectedNames);
-      expect(schemaSql()).toBe(bootstrapHarnessPostgresSql);
-      expect([...HARNESS_TABLE_NAMES].sort()).toEqual(expectedNames);
-      for (const table of allTables) {
-        const cfg = getTableConfig(table);
-        const def = tables[cfg.name as keyof typeof tables];
-        expect(def).toBeDefined();
-        expect(def.sql).toBe(cfg.name);
-        const pk = cfg.columns.find((col) => col.primary);
-        expect(pk).toBeDefined();
-        expect(def.keySql).toBe(pk!.name);
-        expect(def.columns.map((col) => col.sql)).toEqual(
-          cfg.columns.filter((col) => !col.primary).map((col) => col.name),
-        );
+      const actualPkCols = columnsInfo
+        .filter((c) => c.pk > 0)
+        .toSorted((a, b) => a.pk - b.pk)
+        .map((c) => c.name);
+      const singlePkCols = sCfg.columns.filter((c) => c.primary).map((c) => c.name);
+      if (singlePkCols.length !== 1 || JSON.stringify(actualPkCols) !== JSON.stringify(singlePkCols)) {
+        misses.push(`sqlite pk ${sCfg.name}`);
       }
-      for (const table of HARNESS_TABLE_NAMES) {
-        expect(bootstrapHarnessPostgresSql).toContain(`ALTER TABLE ${table} REPLICA IDENTITY FULL;`);
+      const userIndexes = (
+        db.prepare(`PRAGMA index_list(${sCfg.name})`).all() as { name: string; origin: string }[]
+      ).filter((idx) => idx.origin === "c");
+      const actualIndexes = userIndexes
+        .map((idx) => ({
+          name: idx.name,
+          columns: (db.prepare(`PRAGMA index_info(${idx.name})`).all() as { name: string; seqno: number }[])
+            .toSorted((a, b) => a.seqno - b.seqno)
+            .map((c) => c.name),
+        }))
+        .toSorted((a, b) => a.name.localeCompare(b.name));
+      const expectedIndexes = sCfg.indexes
+        .map((idx) => ({
+          name: idx.config.name,
+          columns: idx.config.columns.map((c) => ("name" in c ? c.name : String(c))),
+        }))
+        .toSorted((a, b) => a.name.localeCompare(b.name));
+      if (JSON.stringify(actualIndexes) !== JSON.stringify(expectedIndexes)) {
+        misses.push(`sqlite indexes ${sCfg.name}`);
       }
 
-      const sqliteCfgs = ALL_SQLITE_TABLES.map((t) => getTableConfig(t));
-      const pgCfgs = ALL_PG_TABLES.map((t) => getPgTableConfig(t));
-      expect(pgCfgs.map((c) => c.name)).toEqual(sqliteCfgs.map((c) => c.name));
-      for (let i = 0; i < sqliteCfgs.length; i++) {
-        const sCfg = sqliteCfgs[i]!;
-        const pCfg = pgCfgs[i]!;
-        expect(pCfg.columns.map((c) => c.name)).toEqual(sCfg.columns.map((c) => c.name));
-        expect(pCfg.columns.map((c) => c.notNull)).toEqual(sCfg.columns.map((c) => c.notNull));
-        expect(pCfg.columns.filter((c) => c.primary).map((c) => c.name)).toEqual(
-          sCfg.columns.filter((c) => c.primary).map((c) => c.name),
-        );
-        expect(pCfg.indexes.map((idx) => idx.config.name)).toEqual(sCfg.indexes.map((idx) => idx.config.name));
+      const def = tables[sCfg.name as keyof typeof tables];
+      if (
+        def === undefined ||
+        def.sql !== sCfg.name ||
+        def.keySql !== singlePkCols[0] ||
+        JSON.stringify(def.columns.map((col) => col.sql)) !==
+          JSON.stringify(sCfg.columns.filter((col) => !col.primary).map((col) => col.name))
+      ) {
+        misses.push(`tables metadata ${sCfg.name}`);
       }
-
-      const tenantPg = createHarnessPgTables("tenant_alpha");
-      expect(getPgTableConfig(tenantPg.sessions).schema).toBe("tenant_alpha");
-      expect(HARNESS_ROW_DEFAULTS.kernel_state.id).toBe("local");
-      expect(HARNESS_ROW_DEFAULTS.session_effects.phase).toBe("committed");
-
-      const projectsSqliteIdx = sqliteCfgs
-        .find((c) => c.name === "projects")!
-        .indexes.find((idx) => idx.config.name === "idx_projects_kernel_workspace");
-      const projectsPgIdx = pgCfgs
-        .find((c) => c.name === "projects")!
-        .indexes.find((idx) => idx.config.name === "idx_projects_kernel_workspace");
-      expect(projectsSqliteIdx?.config.unique).toBe(true);
-      expect(projectsPgIdx?.config.unique).toBe(true);
-
-      expect(HARNESS_SQLITE_VIEW_DDL).toHaveLength(HARNESS_VIEW_NAMES.length);
-      expect(HARNESS_POSTGRES_VIEW_DDL).toHaveLength(HARNESS_VIEW_NAMES.length);
-      for (const view of HARNESS_VIEW_NAMES) {
-        expect(bootstrapHarnessSqliteSql).toContain(`CREATE VIEW IF NOT EXISTS ${view}`);
-        expect(bootstrapHarnessPostgresSql).toContain(`CREATE OR REPLACE VIEW ${view}`);
+      if (!bootstrapHarnessPostgresSql.includes(`ALTER TABLE ${sCfg.name} REPLICA IDENTITY FULL;`)) {
+        misses.push(`pg replica identity ${sCfg.name}`);
       }
-    });
-
-    it("keeps drizzle-kit SQLite & Postgres migrations in sync with canonical Drizzle tables and views", async () => {
-      const sqliteSnapshot = JSON.parse(
-        readFileSync(join(packageRoot, "drizzle/sqlite/meta/0002_snapshot.json"), "utf8"),
-      ) as Parameters<typeof generateSQLiteMigration>[0];
-      const currentSqlite = await generateSQLiteDrizzleJson({ ...harnessSqliteSchema, ...harnessSqliteViews });
-      const pendingSqlite = await generateSQLiteMigration(sqliteSnapshot, currentSqlite);
-      expect(pendingSqlite).toEqual([]);
-
-      const sqliteMig2 = readFileSync(join(packageRoot, "drizzle/sqlite/0002_cqrs_rpc_v2.sql"), "utf8");
-      expect(sqliteMig2).toContain("connections");
-      expect(sqliteMig2).toContain("pending_approvals");
-      expect(sqliteMig2).toContain("grants");
-      for (const view of HARNESS_VIEW_NAMES) {
-        expect(sqliteMig2).toContain(view);
+      if (
+        pCfg.name !== sCfg.name ||
+        JSON.stringify(pCfg.columns.map((c) => c.name)) !== JSON.stringify(expectedColNames) ||
+        JSON.stringify(pCfg.columns.map((c) => c.notNull)) !== JSON.stringify(sCfg.columns.map((c) => c.notNull)) ||
+        JSON.stringify(pCfg.columns.filter((c) => c.primary).map((c) => c.name)) !== JSON.stringify(singlePkCols) ||
+        JSON.stringify(pCfg.indexes.map((idx) => idx.config.name)) !==
+          JSON.stringify(sCfg.indexes.map((idx) => idx.config.name))
+      ) {
+        misses.push(`pg/sqlite drift ${sCfg.name}`);
       }
+    }
 
-      const pgSnapshot = JSON.parse(
-        readFileSync(join(packageRoot, "drizzle/pg/meta/0003_snapshot.json"), "utf8"),
-      ) as Parameters<typeof generateMigration>[0];
-      const currentPg = generateDrizzleJson({ ...harnessPgSchema, ...harnessPgViews });
-      const pendingPg = await generateMigration(pgSnapshot, currentPg);
-      expect(pendingPg).toEqual([]);
+    for (const view of HARNESS_VIEW_NAMES) {
+      if (!bootstrapHarnessSqliteSql.includes(`CREATE VIEW IF NOT EXISTS ${view}`)) misses.push(`sqlite view ${view}`);
+      if (!bootstrapHarnessPostgresSql.includes(`CREATE OR REPLACE VIEW ${view}`)) misses.push(`pg view ${view}`);
+    }
 
-      const pgMig3 = readFileSync(join(packageRoot, "drizzle/pg/0003_cqrs_rpc_v2.sql"), "utf8");
-      for (const table of ["connections", "pending_approvals", "grants"]) {
-        expect(pgMig3).toContain(`ALTER TABLE "${table}" REPLICA IDENTITY FULL;`);
-      }
-      for (const view of HARNESS_VIEW_NAMES) {
-        expect(pgMig3).toContain(view);
-      }
-    });
-
-    it("applies sequential SQLite migrations 0000 -> 0001 -> 0002 without errors", () => {
-      const db = new DatabaseSync(":memory:");
-      const runSql = (file: string) => {
-        const raw = readFileSync(join(packageRoot, "drizzle/sqlite", file), "utf8");
-        for (const stmt of raw.split("--> statement-breakpoint")) {
-          const trimmed = stmt.trim();
-          if (trimmed !== "") db.exec(trimmed);
-        }
-      };
-      runSql("0000_initial.sql");
-      runSql("0001_projects_unique_and_views.sql");
-      runSql("0002_cqrs_rpc_v2.sql");
-      const names = (
-        db
-          .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
-          .all() as { name: string }[]
-      ).map((r) => r.name);
-      expect(names).toEqual([...HARNESS_TABLE_NAMES].sort());
-    });
-
-    it("encodes and decodes NUL-free composite keys via rowPairId / splitRowPairId", () => {
-      const id = rowPairId("sess-1", "node-abc");
-      expect(id.includes("\0")).toBe(false);
-      expect(splitRowPairId(id)).toEqual(["sess-1", "node-abc"]);
-      expect(() => rowPairId("bad\0id", "node")).toThrow(/NUL/);
+    const pairId = rowPairId("sess-1", "node-abc");
+    expect(() => rowPairId("bad\0id", "node")).toThrow(/NUL/);
+    expect({
+      ddlNonEmpty: HARNESS_SQLITE_DDL.length > 0 && HARNESS_POSTGRES_DDL.length > 0,
+      sqliteTablesMatch: JSON.stringify(actualTableNames) === JSON.stringify(expectedTableNames),
+      pgTablesMatch: JSON.stringify(pgCreatedTables) === JSON.stringify(expectedTableNames),
+      canonicalNamesMatch: JSON.stringify([...HARNESS_TABLE_NAMES].toSorted()) === JSON.stringify(expectedTableNames),
+      schemaSqlMatches: schemaSql() === bootstrapHarnessPostgresSql,
+      viewDdlCounts: [HARNESS_SQLITE_VIEW_DDL.length, HARNESS_POSTGRES_VIEW_DDL.length],
+      tenantPgSchema: getPgTableConfig(createHarnessPgTables("tenant_alpha").sessions).schema,
+      defaults: [HARNESS_ROW_DEFAULTS.kernel_state.id, HARNESS_ROW_DEFAULTS.session_effects.phase],
+      uniqueWorkspaceIdx: [
+        sqliteCfgs
+          .find((c) => c.name === "projects")
+          ?.indexes.find((idx) => idx.config.name === "idx_projects_kernel_workspace")?.config.unique,
+        pgCfgs
+          .find((c) => c.name === "projects")
+          ?.indexes.find((idx) => idx.config.name === "idx_projects_kernel_workspace")?.config.unique,
+      ],
+      pair: { hasNul: pairId.includes("\0"), split: splitRowPairId(pairId) },
+      misses,
+    }).toEqual({
+      ddlNonEmpty: true,
+      sqliteTablesMatch: true,
+      pgTablesMatch: true,
+      canonicalNamesMatch: true,
+      schemaSqlMatches: true,
+      viewDdlCounts: [HARNESS_VIEW_NAMES.length, HARNESS_VIEW_NAMES.length],
+      tenantPgSchema: "tenant_alpha",
+      defaults: ["local", "committed"],
+      uniqueWorkspaceIdx: [true, true],
+      pair: { hasNul: false, split: ["sess-1", "node-abc"] },
+      misses: [],
     });
   });
 
-  describe("Update Lane live shapes and unified wire frames", () => {
-    it("parses valid lane parameters for all 11 update lanes", () => {
-      expect(kernelMetaLaneParamsSchema.parse({})).toEqual({});
-      expect(projectsLaneParamsSchema.parse({ kernelId: "tenant-a" })).toEqual({ kernelId: "tenant-a" });
-      expect(connectionsLaneParamsSchema.parse({})).toEqual({});
-      expect(scopeNodesLaneParamsSchema.parse({ kernelId: "tenant-a", scopeId: "kernel" })).toEqual({
-        kernelId: "tenant-a",
-        scopeId: "kernel",
-      });
-      expect(sessionNodesLaneParamsSchema.parse({ kernelId: "tenant-a", sessionId: "sess-1" })).toEqual({
-        kernelId: "tenant-a",
-        sessionId: "sess-1",
-      });
-      expect(
-        activeSessionsLaneParamsSchema.parse({ kernelId: "tenant-a", projectId: "proj-1", workspacePath: "/test/ws" }),
-      ).toEqual({
-        kernelId: "tenant-a",
-        projectId: "proj-1",
-        workspacePath: "/test/ws",
-      });
-      expect(
-        recentSessionsLaneParamsSchema.parse({
+  it("keeps drizzle-kit SQLite & Postgres migrations in sync with Drizzle tables/views and applies sequential SQLite upgrades", async () => {
+    const sqliteSnapshot = JSON.parse(
+      readFileSync(join(packageRoot, "drizzle/sqlite/meta/0002_snapshot.json"), "utf8"),
+    ) as Parameters<typeof generateSQLiteMigration>[0];
+    const pendingSqlite = await generateSQLiteMigration(
+      sqliteSnapshot,
+      await generateSQLiteDrizzleJson({ ...harnessSqliteSchema, ...harnessSqliteViews }),
+    );
+    const sqliteMig2 = readFileSync(join(packageRoot, "drizzle/sqlite/0002_cqrs_rpc_v2.sql"), "utf8");
+
+    const pgSnapshot = JSON.parse(
+      readFileSync(join(packageRoot, "drizzle/pg/meta/0003_snapshot.json"), "utf8"),
+    ) as Parameters<typeof generateMigration>[0];
+    const pendingPg = await generateMigration(
+      pgSnapshot,
+      generateDrizzleJson({ ...harnessPgSchema, ...harnessPgViews }),
+    );
+    const pgMig3 = readFileSync(join(packageRoot, "drizzle/pg/0003_cqrs_rpc_v2.sql"), "utf8");
+
+    const db = new DatabaseSync(":memory:");
+    for (const file of ["0000_initial.sql", "0001_projects_unique_and_views.sql", "0002_cqrs_rpc_v2.sql"]) {
+      const raw = readFileSync(join(packageRoot, "drizzle/sqlite", file), "utf8");
+      for (const stmt of raw.split("--> statement-breakpoint")) {
+        const trimmed = stmt.trim();
+        if (trimmed !== "") db.exec(trimmed);
+      }
+    }
+    const migratedSqliteTables = (
+      db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+        .all() as { name: string }[]
+    ).map((r) => r.name);
+
+    expect({
+      pendingSqlite,
+      pendingPg,
+      sqliteMig2CoversTablesAndViews: ["connections", "pending_approvals", "grants", ...HARNESS_VIEW_NAMES].every(
+        (token) => sqliteMig2.includes(token),
+      ),
+      pgMig3CoversReplicaAndViews:
+        ["connections", "pending_approvals", "grants"].every((table) =>
+          pgMig3.includes(`ALTER TABLE "${table}" REPLICA IDENTITY FULL;`),
+        ) && HARNESS_VIEW_NAMES.every((view) => pgMig3.includes(view)),
+      migratedSqliteTables,
+    }).toEqual({
+      pendingSqlite: [],
+      pendingPg: [],
+      sqliteMig2CoversTablesAndViews: true,
+      pgMig3CoversReplicaAndViews: true,
+      migratedSqliteTables: [...HARNESS_TABLE_NAMES].toSorted(),
+    });
+  });
+
+  it("validates all 11 lane parameter schemas, rejects invalid inputs, and parses shape/presence/keepalive frames", () => {
+    expect({
+      validParams: {
+        kernelMeta: kernelMetaLaneParamsSchema.parse({}),
+        projects: projectsLaneParamsSchema.parse({ kernelId: "tenant-a" }),
+        connections: connectionsLaneParamsSchema.parse({}),
+        scopeNodes: scopeNodesLaneParamsSchema.parse({ kernelId: "tenant-a", scopeId: "kernel" }),
+        sessionNodes: sessionNodesLaneParamsSchema.parse({ kernelId: "tenant-a", sessionId: "sess-1" }),
+        activeSessions: activeSessionsLaneParamsSchema.parse({
+          kernelId: "tenant-a",
+          projectId: "proj-1",
+          workspacePath: "/test/ws",
+        }),
+        recentSessions: recentSessionsLaneParamsSchema.parse({
           kernelId: "tenant-a",
           projectId: "proj-1",
           limit: 25,
           workspacePath: "/ws",
           beforeMs: 5000,
         }),
-      ).toEqual({
-        kernelId: "tenant-a",
-        projectId: "proj-1",
-        limit: 25,
-        workspacePath: "/ws",
-        beforeMs: 5000,
-      });
-      expect(childSessionsLaneParamsSchema.parse({ kernelId: "tenant-a", parentSessionId: "parent-123" })).toEqual({
-        kernelId: "tenant-a",
-        parentSessionId: "parent-123",
-      });
-      expect(pendingApprovalsLaneParamsSchema.parse({ kernelId: "tenant-a", sessionId: "sess-456" })).toEqual({
-        kernelId: "tenant-a",
-        sessionId: "sess-456",
-      });
-      expect(grantsLaneParamsSchema.parse({ kind: "ack", scope: "project", scopeKey: "/p" })).toEqual({
-        kind: "ack",
-        scope: "project",
-        scopeKey: "/p",
-      });
-      expect(scmResourcesLaneParamsSchema.parse({ scope: "project", scopeId: "proj-1", kind: "skill" })).toEqual({
-        scope: "project",
-        scopeId: "proj-1",
-        kind: "skill",
-      });
-    });
-
-    it("rejects invalid lane parameters", () => {
-      expect(kernelMetaLaneParamsSchema.safeParse({ unexpected: 1 }).success).toBe(false);
-      expect(scopeNodesLaneParamsSchema.safeParse({}).success).toBe(false);
-      expect(sessionNodesLaneParamsSchema.safeParse({ sessionId: "  " }).success).toBe(false);
-      expect(recentSessionsLaneParamsSchema.safeParse({ limit: 0 }).success).toBe(false);
-      expect(recentSessionsLaneParamsSchema.safeParse({}).success).toBe(false);
-      expect(childSessionsLaneParamsSchema.safeParse({}).success).toBe(false);
-    });
-
-    it("parses shape, presence, and keepalive frames", () => {
-      const subscribeFrame = shapeSubscribeFrameSchema.parse({
-        kind: "shape/subscribe",
-        subscriptionId: "sub-1",
-        lane: "pending_approvals",
-        params: { sessionId: "sess-1" },
-        offset: 12,
-      });
-      expect(subscribeFrame).toMatchObject({
-        kind: "shape/subscribe",
-        lane: "pending_approvals",
-      });
-
-      expect(
-        shapeUnsubscribeFrameSchema.parse({
-          kind: "shape/unsubscribe",
+        childSessions: childSessionsLaneParamsSchema.parse({ kernelId: "tenant-a", parentSessionId: "parent-123" }),
+        pendingApprovals: pendingApprovalsLaneParamsSchema.parse({ kernelId: "tenant-a", sessionId: "sess-456" }),
+        grants: grantsLaneParamsSchema.parse({ kind: "ack", scope: "project", scopeKey: "/p" }),
+        scmResources: scmResourcesLaneParamsSchema.parse({ scope: "project", scopeId: "proj-1", kind: "skill" }),
+      },
+      invalidParamsAccepted: [
+        kernelMetaLaneParamsSchema.safeParse({ unexpected: 1 }).success,
+        scopeNodesLaneParamsSchema.safeParse({}).success,
+        sessionNodesLaneParamsSchema.safeParse({ sessionId: "  " }).success,
+        recentSessionsLaneParamsSchema.safeParse({ limit: 0 }).success,
+        recentSessionsLaneParamsSchema.safeParse({}).success,
+        childSessionsLaneParamsSchema.safeParse({}).success,
+      ],
+      frames: {
+        subscribe: shapeSubscribeFrameSchema.parse({
+          kind: "shape/subscribe",
           subscriptionId: "sub-1",
+          lane: "pending_approvals",
+          params: { sessionId: "sess-1" },
+          offset: 12,
         }),
-      ).toEqual({
-        kind: "shape/unsubscribe",
-        subscriptionId: "sub-1",
-      });
-
-      expect(
-        shapeDeltaFrameSchema.parse({
+        unsubscribe: shapeUnsubscribeFrameSchema.parse({ kind: "shape/unsubscribe", subscriptionId: "sub-1" }),
+        delta: shapeDeltaFrameSchema.parse({
           kind: "shape/delta",
           subscriptionId: "sub-1",
           offset: 13,
@@ -437,22 +367,50 @@ describe("schema and wire contract", () => {
           deletes: ['["s1","n0"]'],
           reset: false,
         }),
-      ).toMatchObject({ kind: "shape/delta", subscriptionId: "sub-1" });
-
-      expect(
-        presenceFrameSchema.parse({
+        presence: presenceFrameSchema.parse({
           kind: "presence/update",
           room: "session:s1",
           entries: [[1, { occupied: true }, 2]],
         }),
-      ).toEqual({
-        kind: "presence/update",
-        room: "session:s1",
-        entries: [[1, { occupied: true }, 2]],
-      });
-
-      expect(planeWireFrameSchema.parse({ kind: "ping", ts: 123 })).toEqual({ kind: "ping", ts: 123 });
-      expect(planeWireFrameSchema.parse({ kind: "pong", ts: 123 })).toEqual({ kind: "pong", ts: 123 });
+        ping: planeWireFrameSchema.parse({ kind: "ping", ts: 123 }),
+        pong: planeWireFrameSchema.parse({ kind: "pong", ts: 123 }),
+      },
+    }).toEqual({
+      validParams: {
+        kernelMeta: {},
+        projects: { kernelId: "tenant-a" },
+        connections: {},
+        scopeNodes: { kernelId: "tenant-a", scopeId: "kernel" },
+        sessionNodes: { kernelId: "tenant-a", sessionId: "sess-1" },
+        activeSessions: { kernelId: "tenant-a", projectId: "proj-1", workspacePath: "/test/ws" },
+        recentSessions: { kernelId: "tenant-a", projectId: "proj-1", limit: 25, workspacePath: "/ws", beforeMs: 5000 },
+        childSessions: { kernelId: "tenant-a", parentSessionId: "parent-123" },
+        pendingApprovals: { kernelId: "tenant-a", sessionId: "sess-456" },
+        grants: { kind: "ack", scope: "project", scopeKey: "/p" },
+        scmResources: { scope: "project", scopeId: "proj-1", kind: "skill" },
+      },
+      invalidParamsAccepted: [false, false, false, false, false, false],
+      frames: {
+        subscribe: {
+          kind: "shape/subscribe",
+          subscriptionId: "sub-1",
+          lane: "pending_approvals",
+          params: { sessionId: "sess-1" },
+          offset: 12,
+        },
+        unsubscribe: { kind: "shape/unsubscribe", subscriptionId: "sub-1" },
+        delta: {
+          kind: "shape/delta",
+          subscriptionId: "sub-1",
+          offset: 13,
+          upserts: [{ id: '["s1","n1"]', nodeId: "n1" }],
+          deletes: ['["s1","n0"]'],
+          reset: false,
+        },
+        presence: { kind: "presence/update", room: "session:s1", entries: [[1, { occupied: true }, 2]] },
+        ping: { kind: "ping", ts: 123 },
+        pong: { kind: "pong", ts: 123 },
+      },
     });
   });
 });
