@@ -1,11 +1,23 @@
+import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
-import type { ShapeDeltaFrame } from "@inhuman.tools/harness-contract/schema";
-import { LiveShape, MemoryKvStore } from "@inhuman.tools/scope-plane";
+import {
+  HARNESS_POSTGRES_DDL,
+  type ShapeDeltaFrame,
+  type ShapeSubscribeFrame,
+} from "@inhuman.tools/harness-contract/schema";
+import { CommitDiffShapeSource, LiveShape, MemoryKvStore } from "@inhuman.tools/scope-plane";
+import { Pool } from "pg";
 import { describe, expect, it, onTestFinished } from "vitest";
 
 import { compileElectricLaneQuery, ElectricShapeSource, type ElectricShapeMessage } from "../index.js";
+
+const POSTGRES_URL =
+  process.env.HARNESS_TEST_POSTGRES_URL ??
+  process.env.INHUMAN_TEST_POSTGRES_URL ??
+  process.env.DATABASE_URL ??
+  "postgres://kley:kley@127.0.0.1:5432/postgres";
 
 function sessionRow(sessionId: string, overrides: Partial<Record<string, unknown>> = {}): Record<string, unknown> {
   return {
@@ -423,7 +435,7 @@ describe("ElectricShapeSource", () => {
       },
       () => undefined,
     );
-    await waitFor(() => errors.length >= 1, "onError on HTTP 403");
+    await waitFor(() => errors.length > 0, "onError on HTTP 403");
     unsubErr();
 
     expect({
@@ -977,5 +989,528 @@ describe("ElectricShapeSource", () => {
 
     live.dispose();
     source[Symbol.dispose]();
+  });
+
+  it("executes all 11 compiled ElectricSQL lane WHERE predicates against real PostgreSQL 18 with exact CommitDiffShapeSource parity", async () => {
+    const schema = `electric_parity_${randomUUID().replaceAll("-", "_")}`;
+    const pool = new Pool({ connectionString: POSTGRES_URL, max: 2 });
+    const mem = new MemoryKvStore();
+    const commitSource = new CommitDiffShapeSource(mem);
+    onTestFinished(async () => {
+      commitSource[Symbol.dispose]();
+      await mem.close();
+      await pool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`).catch(() => undefined);
+      await pool.end();
+    });
+
+    const client = await pool.connect();
+    try {
+      await client.query(`CREATE SCHEMA "${schema}"`);
+      await client.query(`SET search_path TO "${schema}"`);
+      for (const stmt of HARNESS_POSTGRES_DDL) {
+        await client.query(stmt);
+      }
+
+      // Seed identical rows into PostgreSQL 18 and MemoryKvStore across tenants t1 & t2.
+      await client.query(
+        `INSERT INTO "${schema}"."kernel_state" (id, kernel_id, updated_at_ms) VALUES ($1, $2, $3), ($4, $5, $6)`,
+        ["t1", "t1", 100, "t2", "t2", 200],
+      );
+      await mem.set("kernel_state", { id: "t1", kernelId: "t1", updatedAtMs: 100 });
+      await mem.set("kernel_state", { id: "t2", kernelId: "t2", updatedAtMs: 200 });
+
+      await client.query(
+        `INSERT INTO "${schema}"."projects" (project_id, kernel_id, title, updated_at_ms)
+         VALUES ($1, $2, $3, $4), ($5, $6, $7, $8), ($9, $10, $11, $12)`,
+        ["p1", "t1", "Alpha", 100, "p2", "t1", "Beta", 200, "p3", "t2", "Other", 300],
+      );
+      await mem.set("projects", { projectId: "p1", kernelId: "t1", title: "Alpha", updatedAtMs: 100 });
+      await mem.set("projects", { projectId: "p2", kernelId: "t1", title: "Beta", updatedAtMs: 200 });
+      await mem.set("projects", { projectId: "p3", kernelId: "t2", title: "Other", updatedAtMs: 300 });
+
+      await client.query(
+        `INSERT INTO "${schema}"."connections" (id, kernel_id, connection_id, name, driver, updated_at_ms)
+         VALUES ($1, $2, $3, $4, $5, $6), ($7, $8, $9, $10, $11, $12)`,
+        ["t1:c1", "t1", "c1", "OpenRouter", "openrouter", 100, "t2:c2", "t2", "c2", "Other", "openrouter", 200],
+      );
+      await mem.set("connections", {
+        id: "t1:c1",
+        kernelId: "t1",
+        connectionId: "c1",
+        name: "OpenRouter",
+        driver: "openrouter",
+        updatedAtMs: 100,
+      });
+      await mem.set("connections", {
+        id: "t2:c2",
+        kernelId: "t2",
+        connectionId: "c2",
+        name: "Other",
+        driver: "openrouter",
+        updatedAtMs: 200,
+      });
+
+      await client.query(
+        `INSERT INTO "${schema}"."scope_nodes" (id, kernel_id, scope_id, node_id, tag, is_root, revision, row_json)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8), ($9, $10, $11, $12, $13, $14, $15, $16), ($17, $18, $19, $20, $21, $22, $23, $24)`,
+        [
+          "t1:kernel:n1",
+          "t1",
+          "kernel",
+          "n1",
+          "Kernel",
+          true,
+          1,
+          "{}",
+          "t1:proj:n2",
+          "t1",
+          "project:p1",
+          "n2",
+          "Project",
+          true,
+          1,
+          "{}",
+          "t2:kernel:n3",
+          "t2",
+          "kernel",
+          "n3",
+          "Kernel",
+          true,
+          1,
+          "{}",
+        ],
+      );
+      await mem.set("scope_nodes", {
+        id: "t1:kernel:n1",
+        kernelId: "t1",
+        scopeId: "kernel",
+        nodeId: "n1",
+        tag: "Kernel",
+        isRoot: true,
+        revision: 1,
+        rowJson: "{}",
+      });
+      await mem.set("scope_nodes", {
+        id: "t1:proj:n2",
+        kernelId: "t1",
+        scopeId: "project:p1",
+        nodeId: "n2",
+        tag: "Project",
+        isRoot: true,
+        revision: 1,
+        rowJson: "{}",
+      });
+      await mem.set("scope_nodes", {
+        id: "t2:kernel:n3",
+        kernelId: "t2",
+        scopeId: "kernel",
+        nodeId: "n3",
+        tag: "Kernel",
+        isRoot: true,
+        revision: 1,
+        rowJson: "{}",
+      });
+
+      const sessions = [
+        {
+          sessionId: "s-run",
+          kernelId: "t1",
+          projectId: "p1",
+          workspacePath: "/ws/a",
+          running: true,
+          parentSessionId: null,
+          createdAtMs: 100,
+          lastActiveAtMs: 500,
+          archivedAtMs: null,
+        },
+        {
+          sessionId: "s-ask",
+          kernelId: "t1",
+          projectId: "p1",
+          workspacePath: "/ws/a",
+          running: false,
+          parentSessionId: null,
+          createdAtMs: 110,
+          lastActiveAtMs: 600,
+          archivedAtMs: null,
+        },
+        {
+          sessionId: "s-idle",
+          kernelId: "t1",
+          projectId: "p1",
+          workspacePath: "/ws/a",
+          running: false,
+          parentSessionId: null,
+          createdAtMs: 120,
+          lastActiveAtMs: 900,
+          archivedAtMs: null,
+        },
+        {
+          sessionId: "s-arch",
+          kernelId: "t1",
+          projectId: "p1",
+          workspacePath: "/ws/a",
+          running: false,
+          parentSessionId: null,
+          createdAtMs: 130,
+          lastActiveAtMs: 400,
+          archivedAtMs: 450,
+        },
+        {
+          sessionId: "s-child",
+          kernelId: "t1",
+          projectId: "p1",
+          workspacePath: "/ws/a",
+          running: false,
+          parentSessionId: "s-run",
+          createdAtMs: 140,
+          lastActiveAtMs: 300,
+          archivedAtMs: null,
+        },
+        {
+          sessionId: "s-other",
+          kernelId: "t2",
+          projectId: "p3",
+          workspacePath: "/ws/b",
+          running: true,
+          parentSessionId: null,
+          createdAtMs: 150,
+          lastActiveAtMs: 800,
+          archivedAtMs: null,
+        },
+      ] as const;
+      for (const s of sessions) {
+        await client.query(
+          `INSERT INTO "${schema}"."sessions"
+           (session_id, kernel_id, project_id, workspace_path, running, parent_session_id, created_at_ms, last_active_at_ms, archived_at_ms)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+          [
+            s.sessionId,
+            s.kernelId,
+            s.projectId,
+            s.workspacePath,
+            s.running,
+            s.parentSessionId,
+            s.createdAtMs,
+            s.lastActiveAtMs,
+            s.archivedAtMs,
+          ],
+        );
+        await mem.set("sessions", { ...s });
+      }
+
+      await client.query(
+        `INSERT INTO "${schema}"."session_nodes" (id, kernel_id, session_id, node_id, tag, is_root, revision, row_json)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8), ($9, $10, $11, $12, $13, $14, $15, $16)`,
+        [
+          "s-run:r1",
+          "t1",
+          "s-run",
+          "r1",
+          "Session",
+          true,
+          1,
+          "{}",
+          "s-other:r2",
+          "t2",
+          "s-other",
+          "r2",
+          "Session",
+          true,
+          1,
+          "{}",
+        ],
+      );
+      await mem.set("session_nodes", {
+        id: "s-run:r1",
+        kernelId: "t1",
+        sessionId: "s-run",
+        nodeId: "r1",
+        tag: "Session",
+        isRoot: true,
+        revision: 1,
+        rowJson: "{}",
+      });
+      await mem.set("session_nodes", {
+        id: "s-other:r2",
+        kernelId: "t2",
+        sessionId: "s-other",
+        nodeId: "r2",
+        tag: "Session",
+        isRoot: true,
+        revision: 1,
+        rowJson: "{}",
+      });
+
+      await client.query(
+        `INSERT INTO "${schema}"."pending_approvals" (approval_id, kernel_id, session_id, turn_id, kind, object, summary, created_at_ms)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8), ($9, $10, $11, $12, $13, $14, $15, $16)`,
+        [
+          "pa-1",
+          "t1",
+          "s-ask",
+          "turn-1",
+          "ask",
+          "shell",
+          "run",
+          100,
+          "pa-2",
+          "t2",
+          "s-other",
+          "turn-2",
+          "ask",
+          "shell",
+          "run",
+          200,
+        ],
+      );
+      await mem.set("pending_approvals", {
+        approvalId: "pa-1",
+        kernelId: "t1",
+        sessionId: "s-ask",
+        turnId: "turn-1",
+        kind: "ask",
+        object: "shell",
+        summary: "run",
+        createdAtMs: 100,
+      });
+      await mem.set("pending_approvals", {
+        approvalId: "pa-2",
+        kernelId: "t2",
+        sessionId: "s-other",
+        turnId: "turn-2",
+        kind: "ask",
+        object: "shell",
+        summary: "run",
+        createdAtMs: 200,
+      });
+
+      await client.query(
+        `INSERT INTO "${schema}"."grants" (id, kernel_id, kind, scope, scope_key, session_id, subject_json, created_at_ms)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8), ($9, $10, $11, $12, $13, $14, $15, $16)`,
+        [
+          "g-1",
+          "t1",
+          "grant",
+          "session",
+          "s-run",
+          "s-run",
+          "{}",
+          100,
+          "g-2",
+          "t2",
+          "grant",
+          "global",
+          "",
+          null,
+          "{}",
+          200,
+        ],
+      );
+      await mem.set("grants", {
+        id: "g-1",
+        kernelId: "t1",
+        kind: "grant",
+        scope: "session",
+        scopeKey: "s-run",
+        sessionId: "s-run",
+        subjectJson: "{}",
+        createdAtMs: 100,
+      });
+      await mem.set("grants", {
+        id: "g-2",
+        kernelId: "t2",
+        kind: "grant",
+        scope: "global",
+        scopeKey: "",
+        sessionId: null,
+        subjectJson: "{}",
+        createdAtMs: 200,
+      });
+
+      await client.query(
+        `INSERT INTO "${schema}"."scm_resources" (id, kernel_id, scope, scope_id, kind, name, source, sha256, updated_at_ms)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9), ($10, $11, $12, $13, $14, $15, $16, $17, $18)`,
+        [
+          "r-1",
+          "t1",
+          "project",
+          "p1",
+          "skill",
+          "deploy",
+          "(skill)",
+          "aaa",
+          100,
+          "r-2",
+          "t2",
+          "kernel",
+          "t2",
+          "bot",
+          "ops",
+          "(bot)",
+          "bbb",
+          200,
+        ],
+      );
+      await mem.set("scm_resources", {
+        id: "r-1",
+        kernelId: "t1",
+        scope: "project",
+        scopeId: "p1",
+        kind: "skill",
+        name: "deploy",
+        source: "(skill)",
+        sha256: "aaa",
+        updatedAtMs: 100,
+      });
+      await mem.set("scm_resources", {
+        id: "r-2",
+        kernelId: "t2",
+        scope: "kernel",
+        scopeId: "t2",
+        kind: "bot",
+        name: "ops",
+        source: "(bot)",
+        sha256: "bbb",
+        updatedAtMs: 200,
+      });
+
+      const laneCases: readonly {
+        readonly sub: ShapeSubscribeFrame;
+        readonly pgPk: string;
+        readonly jsPk: string;
+      }[] = [
+        {
+          sub: { kind: "shape/subscribe", subscriptionId: "1", lane: "kernel_meta", params: { kernelId: "t1" } },
+          pgPk: "id",
+          jsPk: "id",
+        },
+        {
+          sub: { kind: "shape/subscribe", subscriptionId: "2", lane: "projects", params: { kernelId: "t1" } },
+          pgPk: "project_id",
+          jsPk: "projectId",
+        },
+        {
+          sub: { kind: "shape/subscribe", subscriptionId: "3", lane: "connections", params: { kernelId: "t1" } },
+          pgPk: "id",
+          jsPk: "id",
+        },
+        {
+          sub: {
+            kind: "shape/subscribe",
+            subscriptionId: "4",
+            lane: "scope_nodes",
+            params: { kernelId: "t1", scopeId: "kernel" },
+          },
+          pgPk: "id",
+          jsPk: "id",
+        },
+        {
+          sub: {
+            kind: "shape/subscribe",
+            subscriptionId: "5",
+            lane: "session_nodes",
+            params: { kernelId: "t1", sessionId: "s-run" },
+          },
+          pgPk: "id",
+          jsPk: "id",
+        },
+        {
+          sub: {
+            kind: "shape/subscribe",
+            subscriptionId: "6",
+            lane: "active_sessions",
+            params: { kernelId: "t1", projectId: "p1", workspacePath: "/ws/a" },
+          },
+          pgPk: "session_id",
+          jsPk: "sessionId",
+        },
+        {
+          sub: {
+            kind: "shape/subscribe",
+            subscriptionId: "7",
+            lane: "recent_sessions",
+            params: { kernelId: "t1", projectId: "p1", workspacePath: "/ws/a", limit: 2, beforeMs: 800 },
+          },
+          pgPk: "session_id",
+          jsPk: "sessionId",
+        },
+        {
+          sub: {
+            kind: "shape/subscribe",
+            subscriptionId: "8",
+            lane: "child_sessions",
+            params: { kernelId: "t1", parentSessionId: "s-run" },
+          },
+          pgPk: "session_id",
+          jsPk: "sessionId",
+        },
+        {
+          sub: {
+            kind: "shape/subscribe",
+            subscriptionId: "9",
+            lane: "pending_approvals",
+            params: { kernelId: "t1", sessionId: "s-ask" },
+          },
+          pgPk: "approval_id",
+          jsPk: "approvalId",
+        },
+        {
+          sub: {
+            kind: "shape/subscribe",
+            subscriptionId: "10",
+            lane: "grants",
+            params: { kernelId: "t1", kind: "grant", scope: "session", scopeKey: "s-run", sessionId: "s-run" },
+          },
+          pgPk: "id",
+          jsPk: "id",
+        },
+        {
+          sub: {
+            kind: "shape/subscribe",
+            subscriptionId: "11",
+            lane: "scm_resources",
+            params: { kernelId: "t1", scope: "project", scopeId: "p1", kind: "skill" },
+          },
+          pgPk: "id",
+          jsPk: "id",
+        },
+      ];
+
+      const mismatches: string[] = [];
+      for (const { sub, pgPk, jsPk } of laneCases) {
+        const spec = compileElectricLaneQuery(sub, { schema });
+        const pgRes = await client.query<Record<string, unknown>>(
+          `SELECT * FROM "${schema}"."${spec.table}" WHERE ${spec.where}`,
+          [...spec.params],
+        );
+        let pgRows = pgRes.rows;
+
+        if (sub.lane === "active_sessions" && spec.companion !== undefined) {
+          const compRes = await client.query<Record<string, unknown>>(
+            `SELECT * FROM "${schema}"."${spec.companion.table}" WHERE ${spec.companion.where}`,
+            [...spec.companion.params],
+          );
+          const askSessionIds = new Set(compRes.rows.map((r) => String(r["session_id"])));
+          pgRows = pgRows.filter((r) => r["running"] === true || askSessionIds.has(String(r["session_id"])));
+        }
+        if (spec.orderBy !== undefined && spec.orderBy.length > 0 && spec.limit !== undefined) {
+          // ElectricShapeSource applies ORDER BY + LIMIT client-side over the WHERE slice (recent_sessions).
+          pgRows = [...pgRows]
+            .sort((a, b) => Number(b["last_active_at_ms"]) - Number(a["last_active_at_ms"]))
+            .slice(0, spec.limit);
+        }
+
+        const pgIds = pgRows.map((r) => String(r[pgPk])).toSorted();
+        const kvIds = (await commitSource.evaluateLane(sub)).map((r) => String(r[jsPk])).toSorted();
+        if (JSON.stringify(pgIds) !== JSON.stringify(kvIds) || pgIds.length === 0) {
+          mismatches.push(`${sub.lane}: pg=${JSON.stringify(pgIds)} kv=${JSON.stringify(kvIds)}`);
+        }
+      }
+
+      expect({ checkedLanes: laneCases.length, mismatches }).toEqual({ checkedLanes: 11, mismatches: [] });
+    } finally {
+      client.release();
+    }
   });
 });

@@ -922,6 +922,11 @@ export class KernelDaemon extends PlaneHost {
 
   async patchConnection(input: ControlInputs["connections"]["patch"]): Promise<ControlOutputs["connections"]["patch"]> {
     await this.ready;
+    rpcInvariant(
+      !isPrivatePluginConnection(input.connectionId),
+      "connections.patch: cannot modify private plugin connection",
+      "FORBIDDEN",
+    );
     this.adjustConfig((config) => {
       const row = config.connections[input.connectionId];
       rpcInvariant(row !== undefined, `connections.patch: unknown connection ${input.connectionId}`, "NOT_FOUND");
@@ -972,6 +977,11 @@ export class KernelDaemon extends PlaneHost {
 
   async deleteConnection(connectionId: string): Promise<ControlOutputs["connections"]["delete"]> {
     await this.ready;
+    rpcInvariant(
+      !isPrivatePluginConnection(connectionId),
+      "connections.delete: cannot delete private plugin connection",
+      "FORBIDDEN",
+    );
     if (this.connections[connectionId] === undefined && !(connectionId in this.#config().connections)) {
       return { deleted: false };
     }
@@ -993,6 +1003,11 @@ export class KernelDaemon extends PlaneHost {
     signal: AbortSignal,
   ): Promise<{ readonly authenticated: true }> {
     await this.ready;
+    rpcInvariant(
+      !isPrivatePluginConnection(connectionId),
+      "connections.startAuth: cannot authenticate private plugin connection",
+      "FORBIDDEN",
+    );
     step(`connections.startAuth ${connectionId}`);
     let attempt: object | undefined;
     try {
@@ -1086,6 +1101,11 @@ export class KernelDaemon extends PlaneHost {
 
   async logoutConnection(connectionId: string): Promise<ControlOutputs["connections"]["logout"]> {
     await this.ready;
+    rpcInvariant(
+      !isPrivatePluginConnection(connectionId),
+      "connections.logout: cannot log out private plugin connection",
+      "FORBIDDEN",
+    );
     step(`connections.logout ${connectionId}`);
     requireConnection(this.connections, connectionId, "connections.logout");
     logoutMcpHttp(connectionId, {
@@ -1099,6 +1119,11 @@ export class KernelDaemon extends PlaneHost {
 
   async refreshConnectionModels(connectionId: string): Promise<ControlOutputs["connections"]["refreshModels"]> {
     await this.ready;
+    rpcInvariant(
+      !isPrivatePluginConnection(connectionId),
+      "connections.refreshModels: cannot probe private plugin connection",
+      "FORBIDDEN",
+    );
     step(`connections.refreshModels ${connectionId}`);
     await probeCompletionCatalog(this, this, connectionId);
     await this.#syncConnectionsToDbAsync();

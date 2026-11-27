@@ -1,179 +1,166 @@
 /**
- * ProductionRuntime + HarnessDatabase SQLite storage: node rows round-trip
- * through flushSession, and sessionDoc stays memory-only.
+ * SQLite/runtime durability integration: node checkpoints (delayed-ack deltas,
+ * detached-node reattachment, overlapping flushSession / stale checkpoints),
+ * cold-to-warm restore, read-only failure retention, multi-runtime isolation,
+ * and pending_approvals projection.
  */
-import { mkdtemp, realpath } from "node:fs/promises";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { prompt } from "@inhuman.tools/harness-commons";
-import { SessionDocument, SessionSystemPrompt, SessionTurn, SystemToolJob } from "@inhuman.tools/harness-model";
-import { loadSessionNodesFromKv } from "@inhuman.tools/scope-plane";
+import {
+  SessionDocument,
+  SessionSystemPrompt,
+  SessionTurn,
+  SkillSpec,
+  SystemToolJob,
+} from "@inhuman.tools/harness-model";
+import {
+  commitSessionNodesInBatch,
+  loadSessionNodesFromKv,
+  loadSessionRuntimeMetaFromKv,
+} from "@inhuman.tools/scope-plane";
 import { SqliteKvStore } from "@inhuman.tools/scope-plane-sqlite";
+import { SessionRuntime } from "@inhuman.tools/turn/session-runtime";
 import { runInAction } from "mobx";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { KernelDaemon } from "../kernel/KernelDaemon.js";
 import { ProjectDaemon } from "../project/ProjectDaemon.js";
 
-async function openKernel(label: string): Promise<string> {
-  return realpath(await mkdtemp(join(tmpdir(), `harness-i1-${label}-`)));
+async function tempDir(label: string): Promise<string> {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), `harness-i1-${label}-`)));
+  onTestFinished(() => rm(dir, { recursive: true, force: true }));
+  return dir;
 }
 
 describe("local SQLite/runtime integration", () => {
-  it("bind/activate still has no catalog observers until activate()", async () => {
-    const kernel = new KernelDaemon(await openKernel("bind"));
-    onTestFinished(() => kernel[Symbol.dispose]());
-    expect({
+  it("defers catalog activation, round-trips sessions/overviews through SQLite, retains dirty nodes on failed flush, and tears down awareness", async () => {
+    const system = await tempDir("lifecycle-k");
+    const workspace = await tempDir("lifecycle-p");
+
+    const kernel = new KernelDaemon(system);
+    const beforeReady = {
       activated: kernel.runtime.activated,
       host: kernel.catalog.connectionHost,
-    }).toEqual({ activated: false, host: undefined });
+    };
     await kernel.ready;
-    expect({
+    const afterReady = {
       activated: kernel.runtime.activated,
       host: kernel.catalog.connectionHost === undefined ? "missing" : "bound",
-    }).toEqual({ activated: true, host: "bound" });
-  });
+    };
 
-  it("kernel and session documents round-trip through SQLite flush", async () => {
-    const system = await openKernel("flush-k");
-    const workspace = await openKernel("flush-p");
-    const kernel = new KernelDaemon(system);
-    await kernel.ready;
     const project = new ProjectDaemon(kernel, workspace);
     await project.ready;
     const session = await project.session("s1");
     await session.park();
     session.root.applyKvs([{ form: "kv-set", key: "mark", value: "hello" }]);
+    const seated = await project.session("seated");
+    seated.root.agent.spec.resident = true;
     await kernel.flushSession(session.doc);
-    kernel[Symbol.dispose]();
+    await kernel.flushSession(seated.doc);
+    await kernel.flushKernel();
+    const overviewBeforeDispose = kernel.doc.root.sessions.seated?.resident;
 
-    const restored = new KernelDaemon(system);
-    onTestFinished(() => restored[Symbol.dispose]());
-    await restored.ready;
-    expect(restored.sessionDoc("s1")).toBeUndefined();
-    const acquired = await restored.acquireSession("s1");
-    expect({
-      mark: acquired?.root.kvs.mark,
-      live: restored.liveSession("s1"),
-      loaded: restored.sessionDoc("s1") === acquired,
-    }).toEqual({ mark: "hello", live: undefined, loaded: true });
-  });
-
-  it("failed flush is not success and keeps the dirty nodes uncommitted", async () => {
-    const system = await openKernel("fail-k");
-    const workspace = await openKernel("fail-p");
-    const kernel = new KernelDaemon(system);
-    onTestFinished(() => kernel[Symbol.dispose]());
-    await kernel.ready;
-    const project = new ProjectDaemon(kernel, workspace);
-    await project.ready;
-    const session = await project.session("s1");
-    await kernel.flushSession(session.doc);
+    // Failed flush on read-only DB throws, leaves SQLite at "hello", and keeps dirty nodes uncommitted so later flush recovers them.
     (kernel.db as SqliteKvStore).setReadOnly(true);
-    onTestFinished(() => {
-      try {
-        (kernel.db as SqliteKvStore).setReadOnly(false);
-      } catch {}
-    });
     session.root.applyKvs([{ form: "kv-set", key: "mark", value: "dirty" }]);
-    await expect(kernel.flushSession(session.doc)).rejects.toThrow();
+    const failedFlush = await kernel.flushSession(session.doc).then(
+      () => false,
+      () => true,
+    );
+    const loadedWhileReadOnly = await loadSessionNodesFromKv(kernel.db, "s1");
+    const persistedDuringFailure =
+      loadedWhileReadOnly === undefined
+        ? undefined
+        : (() => {
+            const snap = SessionDocument.fromNodeRows(loadedWhileReadOnly.rows, {
+              rootId: loadedWhileReadOnly.rootId,
+              sessionId: "s1",
+              revision: loadedWhileReadOnly.revision,
+            });
+            const value = snap.root.kvs.mark;
+            snap.destroy();
+            return value;
+          })();
     (kernel.db as SqliteKvStore).setReadOnly(false);
-    expect({
+    const dirtyState = {
+      failedFlush,
+      persistedDuringFailure,
       mark: session.root.kvs.mark,
       loaded: kernel.sessionDoc("s1") === session.doc,
       dirty: session.doc.peekNodeDelta().upserts.length > 0,
-    }).toEqual({ mark: "dirty", loaded: true, dirty: true });
-  });
+    };
 
-  it("sessionDoc does not intern a cold session; acquireSession hydrates without SessionDaemon", async () => {
-    const system = await openKernel("cold-k");
-    const workspace = await openKernel("cold-p");
-    const kernel = new KernelDaemon(system);
-    await kernel.ready;
-    const project = new ProjectDaemon(kernel, workspace);
-    await project.ready;
-    const session = await project.session("idle");
-    await kernel.flushSession(session.doc);
-    kernel[Symbol.dispose]();
-
-    const restored = new KernelDaemon(system);
-    onTestFinished(() => restored[Symbol.dispose]());
-    await restored.ready;
-    expect({
-      doc: restored.sessionDoc("idle"),
-      live: restored.liveSession("idle"),
-    }).toEqual({ doc: undefined, live: undefined });
-    const acquired = await restored.acquireSession("idle");
-    expect({
-      id: acquired?.root.sessionId,
-      live: restored.liveSession("idle"),
-      loaded: restored.sessionDoc("idle") === acquired,
-    }).toEqual({ id: "idle", live: undefined, loaded: true });
-  });
-
-  it("kernel overviews survive dispose through SQLite", async () => {
-    const system = await openKernel("glance-k");
-    const workspace = await openKernel("glance-p");
-    const kernel = new KernelDaemon(system);
-    await kernel.ready;
-    const project = new ProjectDaemon(kernel, workspace);
-    await project.ready;
-    const session = await project.session("seated");
-    session.root.agent.spec.resident = true;
-    await kernel.flushSession(session.doc);
-    await kernel.flushKernel();
-    expect(kernel.doc.root.sessions.seated?.resident).toBe(true);
-    kernel[Symbol.dispose]();
-
-    const restored = new KernelDaemon(system);
-    onTestFinished(() => restored[Symbol.dispose]());
-    await restored.ready;
-    expect({
-      resident: restored.doc.root.sessions.seated?.resident,
-      ids: Object.keys(restored.doc.root.sessions),
-    }).toEqual({
-      resident: true,
-      ids: ["seated"],
-    });
-  });
-
-  it("kernel teardown stops awareness and releases pins of a dropped project host", async () => {
-    const system = await openKernel("drop-k");
-    const workspace = await openKernel("drop-p");
-    const kernel = new KernelDaemon(system);
-    await kernel.ready;
-    const project = new ProjectDaemon(kernel, workspace);
-    await project.ready;
+    // Dropping ProjectDaemon keeps awareness pinned until KernelDaemon teardown stops it.
     const awareness = project.doc.awareness;
     const doc = project.doc;
-    let stopped = false;
+    let awarenessStopped = false;
     awareness.on("destroy", () => {
-      stopped = true;
+      awarenessStopped = true;
     });
     project[Symbol.dispose]();
-    expect({
-      awarenessDoc: awareness.doc === doc,
-      stopped,
-    }).toEqual({ awarenessDoc: true, stopped: false });
+    const afterProjectDispose = { awarenessDoc: awareness.doc === doc, stopped: awarenessStopped };
     kernel[Symbol.dispose]();
-    expect(stopped).toBe(true);
+    const afterKernelDispose = awarenessStopped;
+
+    // Cold restore: sessionDoc does not intern cold session; acquireSession hydrates persisted snapshot without SessionDaemon.
+    const restored = new KernelDaemon(system);
+    onTestFinished(() => restored[Symbol.dispose]());
+    await restored.ready;
+    const beforeAcquire = {
+      doc: restored.sessionDoc("s1"),
+      live: restored.liveSession("s1"),
+      overviewResident: restored.doc.root.sessions.seated?.resident,
+      overviewIds: Object.keys(restored.doc.root.sessions).toSorted(),
+    };
+    const acquired = await restored.acquireSession("s1");
+
+    expect({
+      beforeReady,
+      afterReady,
+      overviewBeforeDispose,
+      dirtyState,
+      afterProjectDispose,
+      afterKernelDispose,
+      beforeAcquire,
+      acquired: {
+        id: acquired?.root.sessionId,
+        mark: acquired?.root.kvs.mark,
+        live: restored.liveSession("s1"),
+        loaded: restored.sessionDoc("s1") === acquired,
+      },
+    }).toEqual({
+      beforeReady: { activated: false, host: undefined },
+      afterReady: { activated: true, host: "bound" },
+      overviewBeforeDispose: true,
+      dirtyState: {
+        failedFlush: true,
+        persistedDuringFailure: "hello",
+        mark: "dirty",
+        loaded: true,
+        dirty: true,
+      },
+      afterProjectDispose: { awarenessDoc: true, stopped: false },
+      afterKernelDispose: true,
+      beforeAcquire: { doc: undefined, live: undefined, overviewResident: true, overviewIds: ["s1", "seated"] },
+      acquired: { id: "s1", mark: "dirty", live: undefined, loaded: true },
+    });
   });
 
-  it("two runtime instances stay isolated", async () => {
-    const workspace = await openKernel("shared-ws");
-    const k1 = new KernelDaemon(await openKernel("iso-a"));
-    const k2 = new KernelDaemon(await openKernel("iso-b"));
+  it("keeps two KernelDaemon runtime instances fully isolated", async () => {
+    const workspace = await tempDir("shared-ws");
+    const k1 = new KernelDaemon(await tempDir("iso-a"));
+    const k2 = new KernelDaemon(await tempDir("iso-b"));
     onTestFinished(() => {
       k1[Symbol.dispose]();
       k2[Symbol.dispose]();
     });
-    await k1.ready;
-    await k2.ready;
+    await Promise.all([k1.ready, k2.ready]);
     const p1 = new ProjectDaemon(k1, workspace);
     const p2 = new ProjectDaemon(k2, workspace);
-    await p1.ready;
-    await p2.ready;
+    await Promise.all([p1.ready, p2.ready]);
     const s1 = await p1.session("same");
     const s2 = await p2.session("same");
     s1.root.applyKvs([{ form: "kv-set", key: "mark", value: "left" }]);
@@ -195,13 +182,78 @@ describe("local SQLite/runtime integration", () => {
     });
   });
 
-  it("overlapping flushSession and stale checkpoint commit never regress humanApprove or pending_approvals", async () => {
-    const system = await openKernel("race-k");
-    const workspace = await openKernel("race-p");
-    const kernel = new KernelDaemon(system);
+  it("preserves checkpoint deltas across delayed acks, detached-node reattachment, overlapping flushSession, and stale checkpoints", async () => {
+    // 1. SessionRuntime delayed-ack checkpoint delta + detached-node reattachment.
+    const memDb = new SqliteKvStore();
+    onTestFinished(() => memDb.close());
+    await memDb.set("sessions", { sessionId: "sql-delta", workspacePath: "", createdAtMs: 1, lastActiveAtMs: 1 });
+    const ackEntered = Promise.withResolvers<void>();
+    const ackRelease = Promise.withResolvers<void>();
+    let firstCommit = true;
+    const runtime = SessionRuntime.create("sql-delta", {
+      kind: "durable",
+      async commit(checkpoint) {
+        await memDb.batch((tx) => {
+          commitSessionNodesInBatch(tx, checkpoint.sessionId, {
+            rootId: checkpoint.rootNodeId,
+            revision: checkpoint.revision,
+            upserts: checkpoint.upsertedNodes,
+            deletes: checkpoint.deletedNodeIds,
+          });
+        });
+        if (firstCommit) {
+          firstCommit = false;
+          ackEntered.resolve();
+          await ackRelease.promise;
+        }
+        return { sessionId: checkpoint.sessionId, incarnation: checkpoint.incarnation, revision: checkpoint.revision };
+      },
+    });
+    runtime.recover();
+    runtime.activate();
+    onTestFinished(async () => {
+      ackRelease.resolve();
+      await runtime[Symbol.asyncDispose]();
+      runtime.session.destroy();
+    });
+
+    const skill = new SkillSpec({ name: "remembered", description: "versioned definition" });
+    runtime.root.skills.push(skill);
+    runtime.root.kvs.before = "first";
+    const pendingAck = runtime.flush();
+    await ackEntered.promise;
+    runtime.root.kvs.during = "second";
+    ackRelease.resolve();
+    await pendingAck;
+
+    const deltaLoaded = await loadSessionNodesFromKv(memDb, "sql-delta");
+    if (deltaLoaded === undefined) throw new Error("missing checkpoint");
+    const restoredRuntime = SessionRuntime.restore(
+      "sql-delta",
+      {
+        rootId: deltaLoaded.rootId,
+        revision: deltaLoaded.revision,
+        rows: deltaLoaded.rows,
+        meta: await loadSessionRuntimeMetaFromKv(memDb, "sql-delta"),
+      },
+      { kind: "memory" },
+    );
+    const duringValue = restoredRuntime.root.kvs.during;
+    await restoredRuntime[Symbol.asyncDispose]();
+    restoredRuntime.session.destroy();
+
+    runtime.root.skills.splice(0);
+    await runtime.flush();
+    runtime.root.skills.push(skill);
+    await runtime.flush();
+    const reattached = await loadSessionNodesFromKv(memDb, "sql-delta");
+    const reattachedSkillName = reattached?.rows.find((row) => row.uuid === skill.uuid)?.state.name;
+
+    // 2. Overlapping flushSession + stale checkpoint commit never regress humanApprove or pending_approvals.
+    const kernel = new KernelDaemon(await tempDir("race-k"));
     onTestFinished(() => kernel[Symbol.dispose]());
     await kernel.ready;
-    const project = new ProjectDaemon(kernel, workspace);
+    const project = new ProjectDaemon(kernel, await tempDir("race-p"));
     await project.ready;
     const session = await project.session("race");
 
@@ -242,8 +294,6 @@ describe("local SQLite/runtime integration", () => {
     const flush1 = kernel.flushSession(session.doc);
     await entered.promise;
 
-    // While flush1 holds the batch gate, queue flush2, capture a pre-approval checkpoint,
-    // and then approve the leaf so flush2 sees live state and staleCheckpoint is older.
     session.root.applyKvs([{ form: "kv-set", key: "step", value: "2" }]);
     const flush2 = kernel.flushSession(session.doc);
     const staleCheckpoint = session.sessionRuntime.checkpoint();
@@ -253,7 +303,6 @@ describe("local SQLite/runtime integration", () => {
 
     release.resolve();
     await Promise.all([flush1, flush2]);
-
     await kernel.flushSession(session.doc, { checkpoint: staleCheckpoint });
 
     const pendingApprovals = await kernel.db.scan("pending_approvals", { where: { sessionId: "race" } });
@@ -266,18 +315,27 @@ describe("local SQLite/runtime integration", () => {
     });
     onTestFinished(() => restored.destroy());
     const restoredLeaf = restored.getNode(leaf.uuid);
-    expect(pendingApprovals).toEqual([]);
-    expect(restoredLeaf instanceof SystemToolJob ? restoredLeaf.humanApprove : undefined).toBe(true);
-    expect(restored.root.findRunningTurn()?.approvalHead ?? null).toBeNull();
+
+    expect({
+      duringValue,
+      reattachedSkillName,
+      pendingApprovals,
+      humanApprove: restoredLeaf instanceof SystemToolJob ? restoredLeaf.humanApprove : undefined,
+      approvalHead: restored.root.findRunningTurn()?.approvalHead ?? null,
+    }).toEqual({
+      duringValue: "second",
+      reattachedSkillName: "remembered",
+      pendingApprovals: [],
+      humanApprove: true,
+      approvalHead: null,
+    });
   });
 
   it("collectPendingApprovals / flushSession publishes soft-deny leaves and judge-escalated asks while excluding blocks", async () => {
-    const system = await openKernel("soft-deny-k");
-    const workspace = await openKernel("soft-deny-p");
-    const kernel = new KernelDaemon(system);
+    const kernel = new KernelDaemon(await tempDir("soft-deny-k"));
     onTestFinished(() => kernel[Symbol.dispose]());
     await kernel.ready;
-    const project = new ProjectDaemon(kernel, workspace);
+    const project = new ProjectDaemon(kernel, await tempDir("soft-deny-p"));
     await project.ready;
     const session = await project.session("soft-deny-sess");
 
@@ -338,26 +396,29 @@ describe("local SQLite/runtime integration", () => {
     });
 
     await kernel.flushSession(session.doc);
-    let pendingApprovals = await kernel.db.scan("pending_approvals", { where: { sessionId: "soft-deny-sess" } });
-    // softDenyLeaf is queued for human confirmation; blockLeaf, grantedAskLeaf, and judgeAskLeaf are NOT yet escalated.
-    expect(pendingApprovals.map((row) => ({ approvalId: row.approvalId, kind: row.kind }))).toEqual([
-      { approvalId: softDenyLeaf.uuid, kind: "ask" },
-    ]);
+    const initialPending = (await kernel.db.scan("pending_approvals", { where: { sessionId: "soft-deny-sess" } })).map(
+      (row) => ({ approvalId: row.approvalId, kind: row.kind }),
+    );
 
-    // Judge denies the pending ask -> escalates to human in pending_approvals.
     runInAction(() => {
       judgeAskLeaf.classifierResult = "deny";
     });
     await kernel.flushSession(session.doc);
-    pendingApprovals = await kernel.db.scan("pending_approvals", { where: { sessionId: "soft-deny-sess" } });
-    expect(pendingApprovals.map((row) => row.approvalId).sort()).toEqual([judgeAskLeaf.uuid, softDenyLeaf.uuid].sort());
+    const escalatedIds = (await kernel.db.scan("pending_approvals", { where: { sessionId: "soft-deny-sess" } }))
+      .map((row) => row.approvalId)
+      .toSorted();
 
     runInAction(() => {
       softDenyLeaf.humanApprove = true;
       judgeAskLeaf.humanApprove = false;
     });
     await kernel.flushSession(session.doc);
-    pendingApprovals = await kernel.db.scan("pending_approvals", { where: { sessionId: "soft-deny-sess" } });
-    expect(pendingApprovals).toEqual([]);
+    const cleared = await kernel.db.scan("pending_approvals", { where: { sessionId: "soft-deny-sess" } });
+
+    expect({ initialPending, escalatedIds, cleared }).toEqual({
+      initialPending: [{ approvalId: softDenyLeaf.uuid, kind: "ask" }],
+      escalatedIds: [judgeAskLeaf.uuid, softDenyLeaf.uuid].toSorted(),
+      cleared: [],
+    });
   });
 });

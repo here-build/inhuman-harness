@@ -132,24 +132,29 @@ describe("PostgresKvStore bootstrap & ElectricSQL REPLICA IDENTITY FULL", () => 
         [schema],
       );
       const tableNames = res.rows.map((r) => r.relname);
-      expect(tableNames).toContain("__drizzle_migrations");
       const harnessTables = res.rows.filter((r) => r.relname !== "__drizzle_migrations");
-      expect(harnessTables.map((r) => r.relname)).toEqual([...HARNESS_TABLE_NAMES].sort());
-      for (const row of harnessTables) {
-        expect(row.relreplident, `REPLICA IDENTITY FULL for ${row.relname}`).toBe("f");
-      }
-
       const migRes = await sharedPool.query<{ readonly hash: string; readonly created_at: string }>(
         `SELECT hash, created_at FROM "${schema}"."__drizzle_migrations" ORDER BY id`,
       );
-      expect(migRes.rows.length).toBeGreaterThanOrEqual(2);
 
       // Re-running bootstrap() is strictly idempotent.
       await store.bootstrap();
       const migResAfter = await sharedPool.query<{ readonly hash: string }>(
         `SELECT hash FROM "${schema}"."__drizzle_migrations" ORDER BY id`,
       );
-      expect(migResAfter.rows).toEqual(migRes.rows.map((r) => ({ hash: r.hash })));
+      expect({
+        hasMigrationsTable: tableNames.includes("__drizzle_migrations"),
+        harnessTables: harnessTables.map((r) => r.relname),
+        nonFullReplica: harnessTables.filter((r) => r.relreplident !== "f").map((r) => r.relname),
+        migrationsAtLeast2: migRes.rows.length >= 2,
+        idempotentHashes: migResAfter.rows,
+      }).toEqual({
+        hasMigrationsTable: true,
+        harnessTables: [...HARNESS_TABLE_NAMES].sort(),
+        nonFullReplica: [],
+        migrationsAtLeast2: true,
+        idempotentHashes: migRes.rows.map((r) => ({ hash: r.hash })),
+      });
     } finally {
       await store.close();
       await sharedPool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
@@ -489,6 +494,83 @@ describe("PostgresKvStore bootstrap & ElectricSQL REPLICA IDENTITY FULL", () => 
         { project_id: "p-null-1", session_count: 0, active_session_count: 0, last_active_at_ms: null },
         { project_id: "p-null-2", session_count: 0, active_session_count: 0, last_active_at_ms: null },
       ]);
+    } finally {
+      await store.close();
+      await sharedPool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+    }
+  });
+
+  it("chunks large multi-thousand-row batch() upserts/updates and in-array scans cleanly past PG_INSERT_PARAM_BUDGET", async () => {
+    const schema = `chunk_test_${randomUUID().replaceAll("-", "_")}`;
+    const store = new PostgresKvStore(pgPoolDriver(sharedPool), { schema });
+    try {
+      await store.bootstrap();
+
+      // sessions has 16 columns -> insertChunkSize = floor(32000 / 16) = 2000.
+      // 2_050 rows forces multi-chunk INSERT and multi-chunk ON CONFLICT DO UPDATE.
+      const total = 2_050;
+      const ids = Array.from({ length: total }, (_, i) => `s-chunk-${String(i).padStart(4, "0")}`);
+      const commits: Array<{ readonly upserts: number; readonly deletes: number }> = [];
+      const unsub = store.onCommit((batch) => {
+        const diff = batch.spaces.find((space) => space.table === "sessions");
+        commits.push({ upserts: diff?.upserts.length ?? 0, deletes: diff?.deletes.length ?? 0 });
+      });
+
+      await store.batch((tx) => {
+        for (let i = 0; i < total; i += 1) {
+          tx.set("sessions", {
+            sessionId: ids[i]!,
+            kernelId: "k-chunk",
+            projectId: "p-chunk",
+            title: `Initial ${i}`,
+            workspacePath: "/ws/chunk",
+            running: false,
+            createdAtMs: 1_000 + i,
+            lastActiveAtMs: 2_000 + i,
+          });
+        }
+      });
+
+      // Second multi-chunk batch updates all rows in place and verifies ON CONFLICT DO UPDATE across chunk boundaries.
+      await store.batch((tx) => {
+        for (let i = 0; i < total; i += 1) {
+          tx.set("sessions", {
+            sessionId: ids[i]!,
+            kernelId: "k-chunk",
+            projectId: "p-chunk",
+            title: `Updated ${i}`,
+            workspacePath: "/ws/chunk",
+            running: i === total - 1,
+            createdAtMs: 1_000 + i,
+            lastActiveAtMs: 5_000 + i,
+          });
+        }
+      });
+      unsub();
+
+      const countAfter = await store.count("sessions", { kernelId: "k-chunk" });
+      const firstRow = await store.get("sessions", ids[0]!);
+      const boundaryRow = await store.get("sessions", ids[2_000]!);
+      const lastRow = await store.get("sessions", ids[total - 1]!);
+      const scannedSubset = await store.scan("sessions", {
+        where: { sessionId: { in: [ids[0]!, ids[1_999]!, ids[2_000]!, ids[total - 1]!] } },
+        orderBy: [{ column: "sessionId", direction: "asc" }],
+      });
+
+      expect({
+        countAfter,
+        commits,
+        boundaryTitles: [firstRow?.title, boundaryRow?.title, lastRow?.title, lastRow?.running],
+        scannedIds: scannedSubset.map((r) => r.sessionId),
+      }).toEqual({
+        countAfter: total,
+        commits: [
+          { upserts: total, deletes: 0 },
+          { upserts: total, deletes: 0 },
+        ],
+        boundaryTitles: ["Updated 0", "Updated 2000", `Updated ${total - 1}`, true],
+        scannedIds: [ids[0]!, ids[1_999]!, ids[2_000]!, ids[total - 1]!],
+      });
     } finally {
       await store.close();
       await sharedPool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);

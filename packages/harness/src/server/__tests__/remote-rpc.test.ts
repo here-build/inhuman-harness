@@ -2,7 +2,7 @@
  * `local.remote.*` + `flow.*` over the kernel daemon, against a fake WorkOS on global fetch,
  * plus remote/server/client contour gates and `kernel_state` DB projection.
  */
-import { mkdtemp, readFile, realpath, stat } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -32,10 +32,11 @@ async function open(): Promise<{
     remote: false,
     rpc,
   });
-  onTestFinished(() => {
+  onTestFinished(async () => {
     clients.dispose();
     rpc.dispose();
-    kernel[Symbol.dispose]();
+    await kernel[Symbol.asyncDispose]();
+    await rm(root, { recursive: true, force: true });
   });
   return { kernel, root, rpc, clients };
 }
@@ -72,81 +73,24 @@ describe("local.remote over the kernel", () => {
     vi.unstubAllEnvs();
   });
 
-  it("status is logged out with a stable machine id", async () => {
-    const { kernel } = await open();
+  it("runs WorkOS device-flow lifecycle: initial state, missing client id, open-url flow + remote submit 403, 0600 secrets, logout, and dismiss cancel", async () => {
+    const { kernel, root, rpc, clients } = await open();
     const first = kernel.remoteStatus();
     const second = kernel.remoteStatus();
-    expect(first).toMatchObject({ loggedIn: false, connected: false });
-    expect(second.machineId).toBe(first.machineId);
-
     await kernel.flushKernel();
-    const row = await kernel.db.get("kernel_state", kernel.kernelId);
-    expect(JSON.parse(row?.remoteStatusJson ?? "{}")).toMatchObject({
-      loggedIn: false,
-      connected: false,
-      machineId: first.machineId,
-    });
-  });
+    const initialRow = await kernel.db.get("kernel_state", kernel.kernelId);
 
-  it("rejects remote, server-contour, and client-role callers on local.remote.*", async () => {
-    const { kernel } = await open();
-    const extraRpcPlanes = createTestExtraRpcPlanes();
-    const remoteClients = createKernelTestClients(kernel, {
-      contour: "local",
-      remote: true,
-      role: "operator",
-      extraRpcPlanes,
-    });
-    const serverClients = createKernelTestClients(kernel, {
-      contour: "server",
-      remote: false,
-      role: "operator",
-      extraRpcPlanes,
-    });
-    const clientRole = createKernelTestClients(kernel, {
-      contour: "local",
-      remote: false,
-      role: "client",
-      extraRpcPlanes,
-    });
-    onTestFinished(() => {
-      remoteClients.dispose();
-      serverClients.dispose();
-      clientRole.dispose();
-    });
-
-    for (const denied of [remoteClients, serverClients, clientRole]) {
-      const loginErr = await denied.local.remote.startLogin({}).catch((error: unknown) => error);
-      expect(isRpcContractError(loginErr)).toBe(true);
-      expect(loginErr).toMatchObject({ code: "FORBIDDEN", status: 403 });
-
-      const logoutErr = await denied.local.remote.logout({}).catch((error: unknown) => error);
-      expect(isRpcContractError(logoutErr)).toBe(true);
-      expect(logoutErr).toMatchObject({ code: "FORBIDDEN", status: 403 });
-    }
-  });
-
-  it("login fails with a clear message when the relay publishes no client id", async () => {
+    // Missing client id fails loudly before issuing any device flow.
     vi.stubEnv("HARNESS_REMOTE_WORKOS_CLIENT_ID", "");
     vi.stubGlobal("fetch", () => Promise.resolve(Response.json({ workosClientId: "" })));
-    const { clients } = await open();
-    await expect(clients.local.remote.startLogin({})).rejects.toThrow(/HARNESS_REMOTE_WORKOS_CLIENT_ID/);
-  });
+    const missingClientErr = await clients.local.remote.startLogin({}).catch((error: unknown) => error);
 
-  it("login emits open-url flow step, stores tokens on driveFlow, logout drops them", async () => {
+    // Real WorkOS device flow + remote caller rejected from submitting local flow.
     vi.stubEnv("HARNESS_REMOTE_WORKOS_CLIENT_ID", "client_test");
     fakeWorkos();
-    const { kernel, root, rpc, clients } = await open();
     const initial = await clients.local.remote.startLogin({ machineName: "Studio" });
-    expect(initial.status).toBe("needs_input");
     if (initial.status !== "needs_input") throw new Error("expected needs_input");
-    expect(initial.step).toMatchObject({
-      kind: "open-url",
-      url: "https://auth.example/device?user_code=AAAA-BBBB",
-      code: "AAAA-BBBB",
-    });
 
-    // Remote caller cannot resume a local flow.
     const remoteClients = createKernelTestClients(kernel, {
       contour: "local",
       remote: true,
@@ -157,60 +101,102 @@ describe("local.remote over the kernel", () => {
     const remoteFlowErr = await remoteClients.flow
       .submit({ flowId: initial.flowId, answer: { kind: "opened", url: "https://auth.example/device" } })
       .catch((error: unknown) => error);
-    expect(remoteFlowErr).toMatchObject({ code: "FORBIDDEN", status: 403 });
 
     const completed = await clients.driveFlow(initial, () => ({
       kind: "opened",
       url: "https://auth.example/device?user_code=AAAA-BBBB",
     }));
-    expect(completed).toEqual({
-      status: "done",
-      result: { email: "v@example.com", machineId: expect.any(String) },
-    });
-    if (
-      completed.status !== "done" ||
-      typeof completed.result !== "object" ||
-      completed.result === null ||
-      !("machineId" in completed.result) ||
-      typeof completed.result.machineId !== "string"
-    ) {
-      throw new Error("expected done");
-    }
-
-    expect(kernel.remoteStatus()).toMatchObject({
-      loggedIn: true,
-      email: "v@example.com",
-      machineId: completed.result.machineId,
-      machineName: "Studio",
-      connected: false,
-    });
     await kernel.flushKernel();
     const loggedInRow = await kernel.db.get("kernel_state", kernel.kernelId);
-    expect(JSON.parse(loggedInRow?.remoteStatusJson ?? "{}")).toMatchObject({
-      loggedIn: true,
-      email: "v@example.com",
-      machineName: "Studio",
-    });
+    const loggedInStatus = kernel.remoteStatus();
 
-    const file = join(root, "secrets.json");
-    expect(JSON.parse(await readFile(file, "utf8")).connections["remote:tokens"].refreshToken).toBe("r1");
-    expect((await stat(file)).mode & 0o777).toBe(0o600);
+    const secretsFile = join(root, "secrets.json");
+    const refreshToken = JSON.parse(await readFile(secretsFile, "utf8")).connections["remote:tokens"].refreshToken;
+    const secretsMode = (await stat(secretsFile)).mode & 0o777;
 
-    expect(await clients.local.remote.logout({})).toEqual({ wasLoggedIn: true });
-    expect(kernel.remoteStatus()).toMatchObject({
-      loggedIn: false,
-      machineId: completed.result.machineId,
+    const logoutRes = await clients.local.remote.logout({});
+    const afterLogout = kernel.remoteStatus();
+
+    // Cancelling an open-url flow leaves remote status logged out.
+    const cancelInit = await clients.local.remote.startLogin({});
+    const cancelled = await clients.driveFlow(cancelInit, () => ({ kind: "dismiss" }));
+
+    expect({
+      initialLoggedIn: first.loggedIn,
+      initialConnected: first.connected,
+      machineIdStable: second.machineId === first.machineId,
+      initialProjected: JSON.parse(initialRow?.remoteStatusJson ?? "{}"),
+      missingClientIdError:
+        missingClientErr instanceof Error && /HARNESS_REMOTE_WORKOS_CLIENT_ID/.test(missingClientErr.message),
+      step: initial.step,
+      remoteFlowErr: isRpcContractError(remoteFlowErr)
+        ? { code: remoteFlowErr.code, status: remoteFlowErr.status }
+        : null,
+      completed,
+      loggedInStatus,
+      loggedInProjected: JSON.parse(loggedInRow?.remoteStatusJson ?? "{}"),
+      refreshToken,
+      secretsMode,
+      logoutRes,
+      afterLogout: { loggedIn: afterLogout.loggedIn, machineId: afterLogout.machineId },
+      cancelled,
+      loggedInAfterCancel: kernel.remoteStatus().loggedIn,
+    }).toMatchObject({
+      initialLoggedIn: false,
+      initialConnected: false,
+      machineIdStable: true,
+      initialProjected: { loggedIn: false, connected: false, machineId: first.machineId },
+      missingClientIdError: true,
+      step: {
+        kind: "open-url",
+        url: "https://auth.example/device?user_code=AAAA-BBBB",
+        code: "AAAA-BBBB",
+      },
+      remoteFlowErr: { code: "FORBIDDEN", status: 403 },
+      completed: { status: "done", result: { email: "v@example.com", machineId: first.machineId } },
+      loggedInStatus: {
+        loggedIn: true,
+        email: "v@example.com",
+        machineId: first.machineId,
+        machineName: "Studio",
+        connected: false,
+      },
+      loggedInProjected: { loggedIn: true, email: "v@example.com", machineName: "Studio" },
+      refreshToken: "r1",
+      secretsMode: 0o600,
+      logoutRes: { wasLoggedIn: true },
+      afterLogout: { loggedIn: false, machineId: first.machineId },
+      cancelled: { status: "cancelled" },
+      loggedInAfterCancel: false,
     });
   });
 
-  it("cancelling the open-url flow cancels without logging in", async () => {
-    vi.stubEnv("HARNESS_REMOTE_WORKOS_CLIENT_ID", "client_test");
-    fakeWorkos();
-    const { kernel, clients } = await open();
-    const initial = await clients.local.remote.startLogin({});
-    expect(initial.status).toBe("needs_input");
-    const cancelled = await clients.driveFlow(initial, () => ({ kind: "dismiss" }));
-    expect(cancelled).toEqual({ status: "cancelled" });
-    expect(kernel.remoteStatus()).toMatchObject({ loggedIn: false });
+  it("rejects remote, server-contour, and client-role callers on local.remote.*", async () => {
+    const { kernel } = await open();
+    const extraRpcPlanes = createTestExtraRpcPlanes();
+    const callers = {
+      remote: createKernelTestClients(kernel, { contour: "local", remote: true, role: "operator", extraRpcPlanes }),
+      server: createKernelTestClients(kernel, { contour: "server", remote: false, role: "operator", extraRpcPlanes }),
+      client: createKernelTestClients(kernel, { contour: "local", remote: false, role: "client", extraRpcPlanes }),
+    };
+    onTestFinished(() => {
+      for (const caller of Object.values(callers)) caller.dispose();
+    });
+
+    const outcome: Record<string, { login: string; logout: string }> = {};
+    for (const [label, caller] of Object.entries(callers)) {
+      const loginErr = await caller.local.remote.startLogin({}).catch((error: unknown) => error);
+      const logoutErr = await caller.local.remote.logout({}).catch((error: unknown) => error);
+      outcome[label] = {
+        login: isRpcContractError(loginErr) ? `${loginErr.code}:${loginErr.status}` : String(loginErr),
+        logout: isRpcContractError(logoutErr) ? `${logoutErr.code}:${logoutErr.status}` : String(logoutErr),
+      };
+    }
+
+    expect(outcome).toEqual({
+      remote: { login: "FORBIDDEN:403", logout: "FORBIDDEN:403" },
+      server: { login: "FORBIDDEN:403", logout: "FORBIDDEN:403" },
+      client: { login: "FORBIDDEN:403", logout: "FORBIDDEN:403" },
+    });
   });
 });

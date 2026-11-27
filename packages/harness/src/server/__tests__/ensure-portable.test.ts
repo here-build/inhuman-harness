@@ -27,7 +27,7 @@ describe("portable ensure (#27)", () => {
     }
   });
 
-  it("parses Linux /proc/net/unix socket inode for an exact socket path", () => {
+  it("parses Linux /proc/net/unix socket inodes and validates daemon.pid liveness & inode", () => {
     const table = [
       "Num       RefCount Protocol Flags    Type St Inode Path",
       "0000000000000000: 00000002 00000000 00010000 0001 01 12345 /tmp/other/daemon.sock",
@@ -35,33 +35,37 @@ describe("portable ensure (#27)", () => {
       "0000000000000000: 00000002 00000000 00010000 0001 01 554433 /var/run/harness/daemon.sock",
     ].join("\n");
 
-    expect(parseProcNetUnixInode(table, "/var/run/harness/daemon.sock")).toBe("554433");
-    expect(parseProcNetUnixInode(table, "/var/run/harness/missing.sock")).toBeNull();
-  });
-
-  it("validates daemon.pid against PID liveness and socket inode", () => {
     const root = tempRoot();
     const sock = daemonSocketPath(root);
     const pidFile = daemonPidPath(root);
     writeFileSync(sock, "");
     const ino = lstatSync(sock).ino;
-
-    // Own PID is never treated as the foreign daemon owner.
-    writeFileSync(pidFile, JSON.stringify({ pid: process.pid, startedAtMs: 1, sockIno: ino }));
-    expect(readDaemonPid(root, sock)).toBeNull();
-
-    // Non-existent PID is rejected.
-    writeFileSync(pidFile, JSON.stringify({ pid: 999_999_999, startedAtMs: 1, sockIno: ino }));
-    expect(readDaemonPid(root, sock)).toBeNull();
-
-    // Spawn a real live PID only? Easier: use parent pid if alive & !== process.pid & > 1.
     const foreignAlivePid = process.ppid > 1 && process.ppid !== process.pid ? process.ppid : 1;
-    writeFileSync(pidFile, JSON.stringify({ pid: foreignAlivePid, startedAtMs: 1, sockIno: ino }));
-    expect(readDaemonPid(root, sock)).toBe(foreignAlivePid);
 
-    // Mismatched socket inode invalidates stale pidfile.
+    writeFileSync(pidFile, JSON.stringify({ pid: process.pid, startedAtMs: 1, sockIno: ino }));
+    const ownPid = readDaemonPid(root, sock);
+    writeFileSync(pidFile, JSON.stringify({ pid: 999_999_999, startedAtMs: 1, sockIno: ino }));
+    const deadPid = readDaemonPid(root, sock);
+    writeFileSync(pidFile, JSON.stringify({ pid: foreignAlivePid, startedAtMs: 1, sockIno: ino }));
+    const alivePid = readDaemonPid(root, sock);
     writeFileSync(pidFile, JSON.stringify({ pid: foreignAlivePid, startedAtMs: 1, sockIno: ino + 999 }));
-    expect(readDaemonPid(root, sock)).toBeNull();
+    const staleInode = readDaemonPid(root, sock);
+
+    expect({
+      procFound: parseProcNetUnixInode(table, "/var/run/harness/daemon.sock"),
+      procMissing: parseProcNetUnixInode(table, "/var/run/harness/missing.sock"),
+      ownPid,
+      deadPid,
+      alivePid,
+      staleInode,
+    }).toEqual({
+      procFound: "554433",
+      procMissing: null,
+      ownPid: null,
+      deadPid: null,
+      alivePid: foreignAlivePid,
+      staleInode: null,
+    });
   });
 
   it("stops local HTTPServer gracefully via POST /rpc/local/daemon/shutdown and rejects remote/missing bearer tokens", async () => {
@@ -84,12 +88,7 @@ describe("portable ensure (#27)", () => {
           ...(bearer === undefined ? {} : { authorization: `Bearer ${bearer}` }),
         };
         const req = httpRequest(
-          {
-            socketPath: sock,
-            path: "/rpc/local/daemon/shutdown",
-            method: "POST",
-            headers,
-          },
+          { socketPath: sock, path: "/rpc/local/daemon/shutdown", method: "POST", headers },
           (res) => {
             res.resume();
             res.on("end", () => resolve(res.statusCode ?? 0));
@@ -100,23 +99,31 @@ describe("portable ensure (#27)", () => {
       });
 
     try {
-      // Missing bearer token must be rejected with 401.
-      expect(await postShutdown()).toBe(401);
-      expect(shutdownRequested).toBe(0);
-
-      // Remote token over UDS HTTP must be rejected for local-only plane (403).
-      expect(await postShutdown(daemon.server.remoteToken)).toBe(403);
-      expect(shutdownRequested).toBe(0);
-
-      // Valid local token triggers onShutdown via requestDaemonShutdown.
+      const noTokenStatus = await postShutdown();
+      const remoteTokenStatus = await postShutdown(daemon.server.remoteToken);
+      const countBeforeValid = shutdownRequested;
       const rpcPid = await requestDaemonShutdown(sock);
-      // requestDaemonShutdown skips self-pid (which equals process.pid in same-process test), so verify callback fired!
-      expect(rpcPid).toBeNull();
-      expect(shutdownRequested).toBe(1);
+      const countAfterHelper = shutdownRequested;
+      const directStatus = await postShutdown(daemon.server.localToken);
+      const countAfterDirect = shutdownRequested;
 
-      // Direct POST with local token returns 200 and invokes shutdown again.
-      expect(await postShutdown(daemon.server.localToken)).toBe(200);
-      expect(shutdownRequested).toBe(2);
+      expect({
+        noTokenStatus,
+        remoteTokenStatus,
+        countBeforeValid,
+        rpcPid,
+        countAfterHelper,
+        directStatus,
+        countAfterDirect,
+      }).toEqual({
+        noTokenStatus: 401,
+        remoteTokenStatus: 403,
+        countBeforeValid: 0,
+        rpcPid: null,
+        countAfterHelper: 1,
+        directStatus: 200,
+        countAfterDirect: 2,
+      });
     } finally {
       await daemon[Symbol.asyncDispose]();
     }

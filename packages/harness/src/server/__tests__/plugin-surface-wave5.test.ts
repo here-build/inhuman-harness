@@ -1,9 +1,8 @@
 /**
  * Wave 5A (#51) plugin surface integration tests:
- * 1. Plugin skills (`surface.skills`) discovery & expansion on `local` (CUA) and `server` (warmed bundle, 0 disk reads).
- * 2. Plugin `envCapabilities` (static + `activateProject`) callable in `scheme_repl`.
- * 3. Plugin `InhumanAction` invocation via `runtime.plugins.invoke` and enable gating.
- * 4. `exclusiveSlots` collision captured into `InstalledPlugin.problem` without crashing `KernelDaemon`.
+ * 1. Local & server plugin skills (0 disk reads on server), static + project envCapabilities in scheme_repl,
+ *    and InhumanAction invocation + enable gating.
+ * 2. `exclusiveSlots` collision captured into `InstalledPlugin.problem` without crashing `KernelDaemon`.
  */
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -42,18 +41,15 @@ function tempDir(prefix: string): string {
 }
 
 describe("Wave 5A plugin surface integration (#51)", () => {
-  it("discovers and expands /cua on local contour and warmed bundled plugin skills on server contour with 0 disk reads", async () => {
+  it("expands local /cua and warmed server plugin skills (0 disk reads), injects static+project envCapabilities into scheme_repl, and gates InhumanAction", async () => {
+    // 1. Local contour: CUA plugin skill discovery & prompt expansion.
     const localKernelDir = tempDir("w5-cua-k-");
     const localWorkspace = tempDir("w5-cua-ws-");
     mkdirSync(join(localKernelDir, "node_modules", "@inhuman.tools"), { recursive: true });
     symlinkSync(CUA_ROOT, join(localKernelDir, "node_modules", "@inhuman.tools", "plugin-cua"));
     writeFileSync(
       join(localKernelDir, "package.json"),
-      JSON.stringify({
-        name: "harness-kernel",
-        private: true,
-        dependencies: { "@inhuman.tools/plugin-cua": "0.0.0" },
-      }),
+      JSON.stringify({ name: "harness-kernel", private: true, dependencies: { "@inhuman.tools/plugin-cua": "0.0.0" } }),
     );
     writeFileSync(join(localKernelDir, "config.json"), JSON.stringify({ connections: {} }));
 
@@ -78,9 +74,6 @@ describe("Wave 5A plugin surface integration (#51)", () => {
       model: "grok-4.6",
     });
 
-    const cuaSkill = localSession.root.skills.find((skill) => skill.name === "cua");
-    expect(cuaSkill?.location).toMatch(/^plugin:\/\/cua\//);
-
     cuaModel.reply({ text: "ok" });
     await localClients.runtime.turns.start({ sessionId: "s-cua", prompt: "/cua click save" });
     await when(() => localSession.root.head?.reducerExited === true, { timeout: TIMEOUT });
@@ -88,11 +81,8 @@ describe("Wave 5A plugin surface integration (#51)", () => {
     const cuaRaw = readFileSync(join(CUA_ROOT, "skills", "cua", "SKILL.md"), "utf8");
     const cuaBody = cuaRaw.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "").trim();
     const cuaDerived = String(localSession.root.head?.derivedMessage ?? "");
-    expect(cuaDerived).toContain('<skill name="cua" location="plugin://cua/');
-    expect(cuaDerived).toContain(cuaBody);
-    expect(cuaDerived).toContain("click save");
 
-    // Server contour: warmed bundled plugin skills expand with 0 disk reads.
+    // 2. Server contour: warmed bundled skills (0 disk reads) + static/dynamic envCapabilities + InhumanAction gating.
     const serverDir = tempDir("w5-srv-");
     const bundledDir = join(serverDir, "w5-bundled");
     mkdirSync(join(bundledDir, "skills", "w5-skill"), { recursive: true });
@@ -102,77 +92,13 @@ describe("Wave 5A plugin surface integration (#51)", () => {
       JSON.stringify({
         name: "w5-bundled",
         description: "Bundled server skill test",
-        extensions: {
-          "tools.inhuman": {
-            skills: ["./skills/w5-skill"],
-          },
-        },
+        extensions: { "tools.inhuman": { skills: ["./skills/w5-skill"] } },
       }),
     );
     writeFileSync(
       join(bundledDir, "skills", "w5-skill", "SKILL.md"),
       "---\nname: w5-skill\ndescription: Cached server skill\n---\nSERVER_SKILL_BODY_MARKER\n",
     );
-
-    const hostCatalog = await new HostRuntimePluginCatalog({
-      bundledPlugins: [{ npmName: "@test/w5-bundled", rootPath: bundledDir }],
-    }).warm();
-    const db = new SqliteKvStore(join(serverDir, "harness.db"));
-    onTestFinished(() => db.close());
-
-    hostCatalog.cache.resetDiskReadCount();
-    const serverKernel = new KernelDaemon({
-      contour: "server",
-      kernelId: "srv-w5-skills",
-      db,
-      ownsDb: false,
-      secrets: new MemorySecretsVault(),
-      ...hostCatalog.kernelOptions(),
-    });
-    const serverClients = createKernelTestClients(serverKernel);
-    onTestFinished(() => {
-      serverClients.dispose();
-      return serverKernel[Symbol.asyncDispose]();
-    });
-    await serverKernel.ready;
-
-    await serverClients.control.projects.create({
-      projectId: "proj-srv-skill",
-      workspacePath: "/virtual/srv-skill",
-      kind: "virtual",
-      enabledPlugins: ["w5-bundled"],
-    });
-    const serverProject = serverKernel.project("/virtual/srv-skill");
-    await serverProject.ready;
-
-    const serverSession = await serverProject.session("s-srv-skill");
-    onTestFinished(() => serverSession[Symbol.dispose]());
-    const srvModel = attachScriptedModel(serverKernel, serverSession);
-    await serverClients.runtime.sessions.patchSettings({
-      sessionId: "s-srv-skill",
-      connectionId: scriptedConnectionId(),
-      model: "grok-4.6",
-    });
-
-    expect(serverSession.root.skills.find((skill) => skill.name === "w5-skill")?.location).toMatch(
-      /^plugin:\/\/w5-bundled\//,
-    );
-
-    srvModel.reply({ text: "done" });
-    await serverClients.runtime.turns.start({ sessionId: "s-srv-skill", prompt: "/w5-skill verify cache" });
-    await when(() => serverSession.root.head?.reducerExited === true, { timeout: TIMEOUT });
-
-    const srvDerived = String(serverSession.root.head?.derivedMessage ?? "");
-    expect(srvDerived).toContain('<skill name="w5-skill" location="plugin://w5-bundled/');
-    expect(srvDerived).toContain("SERVER_SKILL_BODY_MARKER");
-    expect(srvDerived).toContain("verify cache");
-    expect(hostCatalog.cache.diskReadCount).toBe(0);
-  }, 20_000);
-
-  it("injects static and activateProject envCapabilities into scheme_repl inside a session", async () => {
-    const dir = tempDir("w5-envcap-");
-    const db = new SqliteKvStore(join(dir, "harness.db"));
-    onTestFinished(() => db.close());
 
     const staticCap = EnvCapability.define("wave5/static-cap", {
       symbols: (symbol, sz) => ({
@@ -190,152 +116,136 @@ describe("Wave 5A plugin surface integration (#51)", () => {
         ),
       }),
     });
-
-    const envPlugin = new InhumanPlugin({
+    const surfacePlugin = new InhumanPlugin({
       envCapabilities: [staticCap],
+      actions: [
+        new InhumanAction({
+          name: "greet",
+          description: "Greet caller",
+          input: z.object({ who: z.string() }),
+          run: (args, ctx) => ({ greeting: `hello ${args.who}`, sessionId: ctx.sessionId, scope: ctx.scope }),
+        }),
+      ],
       activateProject: async () => ({
         envCapabilities: [dynamicCap],
         [Symbol.dispose]() {},
       }),
     });
 
-    const kernel = new KernelDaemon({
+    const hostCatalog = await new HostRuntimePluginCatalog({
+      bundledPlugins: [{ npmName: "@test/w5-bundled", rootPath: bundledDir }],
+    }).warm();
+    const db = new SqliteKvStore(join(serverDir, "harness.db"));
+    onTestFinished(() => db.close());
+
+    hostCatalog.cache.resetDiskReadCount();
+    const catalogOpts = hostCatalog.kernelOptions();
+    const serverKernel = new KernelDaemon({
       contour: "server",
-      kernelId: "srv-envcap",
+      kernelId: "srv-w5-surface",
       db,
       ownsDb: false,
       secrets: new MemorySecretsVault(),
-      runtimePlugins: { "envcap-plugin": envPlugin },
+      ...catalogOpts,
+      runtimePlugins: { ...catalogOpts.runtimePlugins, "surface-plugin": surfacePlugin },
     });
-    const clients = createKernelTestClients(kernel);
+    const serverClients = createKernelTestClients(serverKernel);
     onTestFinished(() => {
-      clients.dispose();
-      return kernel[Symbol.asyncDispose]();
+      serverClients.dispose();
+      return serverKernel[Symbol.asyncDispose]();
     });
-    await kernel.ready;
+    await serverKernel.ready;
 
-    await clients.control.projects.create({
-      projectId: "proj-envcap",
-      workspacePath: "/virtual/envcap",
+    await serverClients.control.projects.create({
+      projectId: "proj-srv-surface",
+      workspacePath: "/virtual/srv-surface",
       kind: "virtual",
-      enabledPlugins: ["envcap-plugin"],
+      enabledPlugins: ["w5-bundled", "surface-plugin"],
     });
-    const project = kernel.project("/virtual/envcap");
-    await project.ready;
+    const serverProject = serverKernel.project("/virtual/srv-surface");
+    await serverProject.ready;
 
-    const session = await project.session("s-envcap");
-    onTestFinished(() => session[Symbol.dispose]());
-    attachScriptedModel(kernel, session);
-    await clients.runtime.sessions.patchSettings({
-      sessionId: "s-envcap",
+    const serverSession = await serverProject.session("s-srv-surface");
+    onTestFinished(() => serverSession[Symbol.dispose]());
+    const srvModel = attachScriptedModel(serverKernel, serverSession);
+    await serverClients.runtime.sessions.patchSettings({
+      sessionId: "s-srv-surface",
       connectionId: scriptedConnectionId(),
       model: "grok-4.6",
     });
 
-    const turn = new SessionTurn({
+    // 2a. Warmed skill expansion (0 disk reads).
+    srvModel.reply({ text: "done" });
+    await serverClients.runtime.turns.start({ sessionId: "s-srv-surface", prompt: "/w5-skill verify cache" });
+    await when(() => serverSession.root.head?.reducerExited === true, { timeout: TIMEOUT });
+    const srvDerived = String(serverSession.root.head?.derivedMessage ?? "");
+    const diskReadsAfterSkill = hostCatalog.cache.diskReadCount;
+
+    // 2b. Static + activateProject envCapabilities inside scheme_repl.
+    const capTurn = new SessionTurn({
       turnTail: new SessionSystemPrompt(),
       prompt: prompt.user`run env capabilities`,
     });
     runInAction(() => {
-      session.root.head = turn;
+      serverSession.root.head = capTurn;
     });
-
-    await when(() => reactChunks(turn).length > 0, { timeout: TIMEOUT });
-    modelOf(session).reply({
+    await when(() => reactChunks(capTurn).length > 0, { timeout: TIMEOUT });
+    modelOf(serverSession).reply({
       calls: [
         responseCall(
           "repl-1",
           "scheme_repl",
-          JSON.stringify({
-            expr: '(string-append (wave5/static "ab") "|" (wave5/dynamic "cd"))',
-          }),
+          JSON.stringify({ expr: '(string-append (wave5/static "ab") "|" (wave5/dynamic "cd"))' }),
         ),
       ],
     });
-    const program = () => reactChunks(turn).find((chunk): chunk is ProgrammaticJob => chunk instanceof ProgrammaticJob);
+    const program = () =>
+      reactChunks(capTurn).find((chunk): chunk is ProgrammaticJob => chunk instanceof ProgrammaticJob);
     await when(() => program()?.completed === true, { timeout: TIMEOUT });
-    modelOf(session).reply({ text: "finished" });
-    await when(() => turn.reducerExited === true, { timeout: TIMEOUT });
+    modelOf(serverSession).reply({ text: "finished" });
+    await when(() => capTurn.reducerExited === true, { timeout: TIMEOUT });
 
-    expect(program()?.resultText()).toContain("STATIC:ab|DYNAMIC:cd");
-  }, 15_000);
-
-  it("invokes InhumanAction via runtime.plugins.invoke and respects plugin enable gating", async () => {
-    const dir = tempDir("w5-action-");
-    const db = new SqliteKvStore(join(dir, "harness.db"));
-    onTestFinished(() => db.close());
-
-    const actionPlugin = new InhumanPlugin({
-      actions: [
-        new InhumanAction({
-          name: "greet",
-          description: "Greet caller",
-          input: z.object({ who: z.string() }),
-          run: (args, ctx) => ({
-            greeting: `hello ${args.who}`,
-            sessionId: ctx.sessionId,
-            scope: ctx.scope,
-          }),
-        }),
-      ],
-    });
-
-    const kernel = new KernelDaemon({
-      contour: "server",
-      kernelId: "srv-action",
-      db,
-      ownsDb: false,
-      secrets: new MemorySecretsVault(),
-      runtimePlugins: { "action-plugin": actionPlugin },
-    });
-    const clients = createKernelTestClients(kernel);
-    onTestFinished(() => {
-      clients.dispose();
-      return kernel[Symbol.asyncDispose]();
-    });
-    await kernel.ready;
-
-    await clients.control.projects.create({
-      projectId: "proj-action",
-      workspacePath: "/virtual/action",
-      kind: "virtual",
-      enabledPlugins: ["action-plugin"],
-    });
-    const project = kernel.project("/virtual/action");
-    await project.ready;
-    const session = await project.session("s-act");
-    onTestFinished(() => session[Symbol.dispose]());
-
-    const okRes = await clients.runtime.plugins.invoke({
-      sessionId: "s-act",
-      plugin: "action-plugin",
+    // 2c. InhumanAction invocation before & after disabling the plugin.
+    const actionEnabledRes = await serverClients.runtime.plugins.invoke({
+      sessionId: "s-srv-surface",
+      plugin: "surface-plugin",
       action: "greet",
       input: { who: "world" },
     });
-    expect(okRes).toEqual({
-      ok: true,
-      value: {
-        greeting: "hello world",
-        sessionId: "s-act",
-        scope: "session",
-      },
-    });
-
-    await clients.control.projects.patch({
-      projectId: "proj-action",
-      enabledPlugins: [],
-    });
-    const disabledRes = await clients.runtime.plugins.invoke({
-      sessionId: "s-act",
-      plugin: "action-plugin",
+    await serverClients.control.projects.patch({ projectId: "proj-srv-surface", enabledPlugins: [] });
+    const actionDisabledRes = await serverClients.runtime.plugins.invoke({
+      sessionId: "s-srv-surface",
+      plugin: "surface-plugin",
       action: "greet",
       input: { who: "world" },
     });
-    expect(disabledRes).toEqual({
-      ok: false,
-      error: "plugin action-plugin is not enabled",
+
+    expect({
+      localCuaLocation: localSession.root.skills.find((s) => s.name === "cua")?.location ?? "",
+      localCuaExpanded:
+        cuaDerived.includes('<skill name="cua" location="plugin://cua/') &&
+        cuaDerived.includes(cuaBody) &&
+        cuaDerived.includes("click save"),
+      serverSkillLocation: serverSession.root.skills.find((s) => s.name === "w5-skill")?.location ?? "",
+      serverSkillExpanded:
+        srvDerived.includes('<skill name="w5-skill" location="plugin://w5-bundled/') &&
+        srvDerived.includes("SERVER_SKILL_BODY_MARKER") &&
+        srvDerived.includes("verify cache"),
+      diskReadsAfterSkill,
+      envCapOutputMatches: (program()?.resultText() ?? "").includes("STATIC:ab|DYNAMIC:cd"),
+      actionEnabledRes,
+      actionDisabledRes,
+    }).toEqual({
+      localCuaLocation: expect.stringMatching(/^plugin:\/\/cua\//),
+      localCuaExpanded: true,
+      serverSkillLocation: expect.stringMatching(/^plugin:\/\/w5-bundled\//),
+      serverSkillExpanded: true,
+      diskReadsAfterSkill: 0,
+      envCapOutputMatches: true,
+      actionEnabledRes: { ok: true, value: { greeting: "hello world", sessionId: "s-srv-surface", scope: "session" } },
+      actionDisabledRes: { ok: false, error: "plugin surface-plugin is not enabled" },
     });
-  }, 15_000);
+  }, 20_000);
 
   it("captures exclusiveSlots conflicts into InstalledPlugin.problem without crashing KernelDaemon", async () => {
     const system = tempDir("w5-slots-");
@@ -350,10 +260,7 @@ describe("Wave 5A plugin surface integration (#51)", () => {
         JSON.stringify({
           name: pluginName,
           extensions: {
-            "tools.inhuman": {
-              exclusiveSlots: ["memory-slot"],
-              plugins: [{ importPath: "./plugin.js" }],
-            },
+            "tools.inhuman": { exclusiveSlots: ["memory-slot"], plugins: [{ importPath: "./plugin.js" }] },
           },
         }),
       );
@@ -370,10 +277,7 @@ describe("Wave 5A plugin surface integration (#51)", () => {
       JSON.stringify({
         name: "harness-kernel",
         private: true,
-        dependencies: {
-          "slot-alpha": "0.0.0",
-          "slot-beta": "0.0.0",
-        },
+        dependencies: { "slot-alpha": "0.0.0", "slot-beta": "0.0.0" },
       }),
     );
     writeFileSync(join(system, "config.json"), JSON.stringify({ connections: {} }));
@@ -389,9 +293,10 @@ describe("Wave 5A plugin surface integration (#51)", () => {
       { timeout: TIMEOUT },
     );
 
-    const alphaProblem = kernel.doc.root.plugins["slot-alpha"]?.problem ?? "";
-    const betaProblem = kernel.doc.root.plugins["slot-beta"]?.problem ?? "";
-    expect(`${alphaProblem}\n${betaProblem}`).toContain("memory-slot");
-    expect(kernel.doc.isDestroyed).toBe(false);
+    const problems = `${kernel.doc.root.plugins["slot-alpha"]?.problem ?? ""}\n${kernel.doc.root.plugins["slot-beta"]?.problem ?? ""}`;
+    expect({ hasConflict: problems.includes("memory-slot"), destroyed: kernel.doc.isDestroyed }).toEqual({
+      hasConflict: true,
+      destroyed: false,
+    });
   }, 15_000);
 });

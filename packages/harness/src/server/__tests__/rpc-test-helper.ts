@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { controlContract } from "@inhuman.tools/rpc-control";
-import { flowContract, type RpcContour } from "@inhuman.tools/rpc-core";
+import { flowContract, isRpcContractError as rawIsRpcContractError, type RpcContour } from "@inhuman.tools/rpc-core";
 import { createRpcClient } from "@inhuman.tools/rpc-core/client";
 import type { FlowAnswer, FlowResult, FlowStep } from "@inhuman.tools/rpc-core/flow";
 import type { PrincipalRole, RpcRequestContext } from "@inhuman.tools/rpc-core/server";
@@ -193,4 +193,8 @@ export function createKernelTestClients(
   };
 }
 
-export { isRpcContractError } from "@inhuman.tools/rpc-core";
+export function isRpcContractError(
+  error: unknown,
+): error is Error & { readonly code: string; readonly status: number; readonly data?: unknown } {
+  return rawIsRpcContractError(error);
+}

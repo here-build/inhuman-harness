@@ -1,11 +1,17 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+
 import { describe, expect, it, onTestFinished } from "vitest";
+
+import { runWithEgressPolicy } from "#harness/providers/ssrf.js";
 
 import { createKernelTestClients, isRpcContractError } from "./rpc-test-helper.js";
 import { KernelDaemon } from "../daemon/kernel/KernelDaemon.js";
 import { MemorySecretsVault } from "../secrets.js";
+import { attachScriptedModel, scriptedConnectionId } from "../testkit/scripted-model.js";
 
-describe("Server contour OAuth & loopback isolation (#05)", () => {
-  it("forbids chatgpt/grok connections.create and mcp-http startAuth on server contour while allowing API-key openrouter", async () => {
+describe("Server contour OAuth, loopback, and private-connection isolation (#05)", () => {
+  it("forbids chatgpt/grok, skips loopback OAuth on 401 mcp-http adopt, blocks startAuth, and guards private __prv_* connections", async () => {
     const kernel = new KernelDaemon({
       contour: "server",
       kernelId: "server-oauth-test",
@@ -19,11 +25,14 @@ describe("Server contour OAuth & loopback isolation (#05)", () => {
     });
     await kernel.ready;
 
-    await expect(clients.control.connections.create({ source: { kind: "driver", driver: "chatgpt" } })).rejects.toThrow(
-      /not allowed on server contour/,
-    );
-    await expect(clients.control.connections.create({ source: { kind: "driver", driver: "grok" } })).rejects.toThrow(
-      /not allowed on server contour/,
+    // 1. Blocked local-only completion drivers and API-key / interactive OpenRouter flows on server contour.
+    const blockedDrivers = await Promise.all(
+      (["chatgpt", "grok"] as const).map((driver) =>
+        clients.control.connections.create({ source: { kind: "driver", driver } }).then(
+          () => "ALLOWED",
+          (error: unknown) => (error instanceof Error ? error.message : String(error)),
+        ),
+      ),
     );
 
     const openrouterAdopted = await clients.driveFlow(
@@ -34,9 +43,7 @@ describe("Server contour OAuth & loopback isolation (#05)", () => {
       }),
       () => ({ kind: "dismiss" }),
     );
-    expect(openrouterAdopted).toEqual({ status: "done", result: { connectionId: "work-openrouter" } });
 
-    // OpenRouter without preset apiKey on server contour prompts for secret input (never opens loopback OAuth).
     const openrouterPromptSteps: string[] = [];
     const openrouterInteractive = await clients.driveFlow(
       await clients.control.connections.create({
@@ -48,17 +55,8 @@ describe("Server contour OAuth & loopback isolation (#05)", () => {
         return { kind: "text", input: "sk-or-server-pasted" };
       },
     );
-    expect({
-      steps: openrouterPromptSteps,
-      result: openrouterInteractive,
-      storedKey: kernel.secrets.readConnectionSecrets("prompted-openrouter").apiKey,
-    }).toEqual({
-      steps: ["input"],
-      result: { status: "done", result: { connectionId: "prompted-openrouter" } },
-      storedKey: "sk-or-server-pasted",
-    });
+    const keyAfterCreate = kernel.secrets.readConnectionSecrets("prompted-openrouter").apiKey;
 
-    // Re-authenticating OpenRouter on server contour also prompts for an API key instead of loopback OAuth.
     const reauthSteps: string[] = [];
     const openrouterReauth = await clients.driveFlow(
       await clients.control.connections.startAuth({ connectionId: "prompted-openrouter" }),
@@ -67,10 +65,102 @@ describe("Server contour OAuth & loopback isolation (#05)", () => {
         return { kind: "text", input: "sk-or-server-rotated" };
       },
     );
+
+    // 2. Real local 401 MCP server advertising OAuth Protected Resource Metadata:
+    //    - Blocked by default server SSRF policy without allowlist.
+    //    - With 127.0.0.1 allowlisted, server contour adopts via optional token prompt without
+    //      ever probing /.well-known/oauth-protected-resource or opening a loopback callback server.
+    //    - Calling connections.startAuth on that mcp-http connection rejects 403 FORBIDDEN.
+    const oauthServerRequests: string[] = [];
+    const oauthMcpServer = createServer((req, res) => {
+      oauthServerRequests.push(`${req.method ?? "GET"} ${req.url ?? "/"}`);
+      const addr = oauthMcpServer.address() as AddressInfo;
+      res.writeHead(401, {
+        "content-type": "application/json",
+        "www-authenticate": `Bearer resource_metadata="http://127.0.0.1:${addr.port}/.well-known/oauth-protected-resource"`,
+      });
+      res.end(JSON.stringify({ error: "unauthorized" }));
+    });
+    await new Promise<void>((resolve) => oauthMcpServer.listen(0, "127.0.0.1", () => resolve()));
+    onTestFinished(
+      () =>
+        new Promise<void>((resolve) => {
+          oauthMcpServer.close(() => resolve());
+          oauthMcpServer.closeAllConnections?.();
+        }),
+    );
+    const mcpPort = (oauthMcpServer.address() as AddressInfo).port;
+    const mcp401Url = `http://127.0.0.1:${mcpPort}/mcp`;
+
+    const ssrfBlocked = await runWithEgressPolicy({ blockPrivateNetwork: true }, () =>
+      clients.control.connections
+        .create({ source: { kind: "mcp", input: mcp401Url }, name: "blocked-loopback-mcp" })
+        .then(
+          () => "ALLOWED",
+          (error: unknown) => (error instanceof Error ? error.message : String(error)),
+        ),
+    );
+
+    const mcpPromptSteps: Array<{ kind: string; description?: string; secret?: boolean }> = [];
+    const mcpAdopted = await runWithEgressPolicy(
+      { blockPrivateNetwork: true, allowlist: ["127.0.0.1"] },
+      async () =>
+        await clients.driveFlow(
+          await clients.control.connections.create({
+            source: { kind: "mcp", input: mcp401Url },
+            name: "remote-401-mcp",
+          }),
+          (step) => {
+            mcpPromptSteps.push({
+              kind: step.kind,
+              ...(step.kind === "input" ? { description: step.description, secret: step.secret } : {}),
+            });
+            return { kind: "text", input: "" };
+          },
+        ),
+    );
+    if (mcpAdopted.status !== "done") throw new Error("expected mcp adopt to complete");
+    const mcpConnId = (mcpAdopted.result as { connectionId: string }).connectionId;
+
+    const startAuthErr = await clients.control.connections
+      .startAuth({ connectionId: mcpConnId })
+      .catch((error: unknown) => error);
+
+    // 3. Private plugin connections (`__prv_*`) cannot be patched, deleted, authenticated, logged out, or probed via RPC.
+    const proj = kernel.project("/virtual/private-conn-guard");
+    await proj.ready;
+    const sess = await proj.session("s-prv");
+    attachScriptedModel(kernel, sess);
+    const prvId = scriptedConnectionId();
+    kernel.secrets.writeConnectionSecrets(prvId, { token: "ephemeral-prv-token" });
+
+    const prvOps = {
+      patch: await clients.control.connections
+        .patch({ connectionId: prvId, name: "hijacked" })
+        .catch((error: unknown) => error),
+      delete: await clients.control.connections.delete({ connectionId: prvId }).catch((error: unknown) => error),
+      startAuth: await clients.control.connections.startAuth({ connectionId: prvId }).catch((error: unknown) => error),
+      logout: await clients.control.connections.logout({ connectionId: prvId }).catch((error: unknown) => error),
+      refreshModels: await clients.control.connections
+        .refreshModels({ connectionId: prvId })
+        .catch((error: unknown) => error),
+    };
+    const prvCodes = Object.fromEntries(
+      Object.entries(prvOps).map(([op, err]) => [
+        op,
+        isRpcContractError(err) ? `${err.code}:${err.status}` : String(err),
+      ]),
+    );
+
     expect({
-      reauthSteps,
-      reauthResult: openrouterReauth,
-      rotatedKey: kernel.secrets.readConnectionSecrets("prompted-openrouter").apiKey,
+      blockedDrivers: blockedDrivers.map((msg) => /not allowed on server contour/.test(msg)),
+      openrouterAdopted,
+      openrouterInteractive: { steps: openrouterPromptSteps, result: openrouterInteractive, keyAfterCreate },
+      openrouterReauth: {
+        steps: reauthSteps,
+        result: openrouterReauth,
+        rotatedKey: kernel.secrets.readConnectionSecrets("prompted-openrouter").apiKey,
+      },
       serverDrivers: {
         chatgpt: kernel.doc.root.drivers["chatgpt"] !== undefined,
         grok: kernel.doc.root.drivers["grok"] !== undefined,
@@ -78,36 +168,62 @@ describe("Server contour OAuth & loopback isolation (#05)", () => {
         nous: kernel.doc.root.drivers["nous"] !== undefined,
         openrouter: kernel.doc.root.drivers["openrouter"] !== undefined,
       },
+      mcp401: {
+        ssrfBlocked: /private|loopback|not allowed|blocked/i.test(ssrfBlocked),
+        oauthProbeCount: oauthServerRequests.length,
+        promptSteps: mcpPromptSteps,
+        adopted: mcpAdopted,
+        startAuthErr: isRpcContractError(startAuthErr)
+          ? {
+              code: startAuthErr.code,
+              status: startAuthErr.status,
+              localOnly: /only available in local contour/.test(startAuthErr.message),
+            }
+          : null,
+      },
+      privateGuard: {
+        codes: prvCodes,
+        stillRegistered: kernel.connections[prvId] !== undefined,
+        secretIntact: kernel.secrets.readConnectionSecrets(prvId).token,
+      },
     }).toEqual({
-      reauthSteps: ["input"],
-      reauthResult: { status: "done", result: { authenticated: true } },
-      rotatedKey: "sk-or-server-rotated",
-      serverDrivers: {
-        chatgpt: false,
-        grok: false,
-        mcpStdio: false,
-        nous: true,
-        openrouter: true,
+      blockedDrivers: [true, true],
+      openrouterAdopted: { status: "done", result: { connectionId: "work-openrouter" } },
+      openrouterInteractive: {
+        steps: ["input"],
+        result: { status: "done", result: { connectionId: "prompted-openrouter" } },
+        keyAfterCreate: "sk-or-server-pasted",
+      },
+      openrouterReauth: {
+        steps: ["input"],
+        result: { status: "done", result: { authenticated: true } },
+        rotatedKey: "sk-or-server-rotated",
+      },
+      serverDrivers: { chatgpt: false, grok: false, mcpStdio: false, nous: true, openrouter: true },
+      mcp401: {
+        ssrfBlocked: true,
+        oauthProbeCount: 0,
+        promptSteps: [
+          {
+            kind: "input",
+            description: "Optional. Empty to skip. OAuth browser callback is local-only.",
+            secret: true,
+          },
+        ],
+        adopted: { status: "done", result: { connectionId: "remote-401-mcp" } },
+        startAuthErr: { code: "FORBIDDEN", status: 403, localOnly: true },
+      },
+      privateGuard: {
+        codes: {
+          patch: "FORBIDDEN:403",
+          delete: "FORBIDDEN:403",
+          startAuth: "FORBIDDEN:403",
+          logout: "FORBIDDEN:403",
+          refreshModels: "FORBIDDEN:403",
+        },
+        stillRegistered: true,
+        secretIntact: "ephemeral-prv-token",
       },
     });
-
-    const mcpAdopted = await clients.driveFlow(
-      await clients.control.connections.create({
-        source: { kind: "driver", driver: "mcp-http" },
-        name: "remote-mcp",
-        settings: { url: "https://mcp.example.com/mcp" },
-      }),
-      () => ({ kind: "dismiss" }),
-    );
-    expect(mcpAdopted).toEqual({ status: "done", result: { connectionId: "remote-mcp" } });
-    if (mcpAdopted.status !== "done") throw new Error("expected done");
-
-    const authErr = await clients.control.connections
-      .startAuth({ connectionId: mcpAdopted.result.connectionId })
-      .catch((error: unknown) => error);
-    expect(isRpcContractError(authErr)).toBe(true);
-    expect(authErr).toMatchObject({ code: "FORBIDDEN", status: 403 });
-    expect(authErr).toBeInstanceOf(Error);
-    expect((authErr as Error).message).toMatch(/only available in local contour/);
   });
 });

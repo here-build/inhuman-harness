@@ -266,4 +266,62 @@ describe("S3BlobBucket", () => {
     await cached[Symbol.asyncDispose]();
     backing[Symbol.dispose]();
   });
+
+  it("pins dirty blobs against mutation, enforces clean LRU maxCacheBytes on flush, and warms cold caches", async () => {
+    const remote = new MemoryAsyncBlobBucket();
+    const gate = Promise.withResolvers<void>();
+    const gatedRemote: BlobBucket = {
+      async put(bytes, mime) {
+        await gate.promise;
+        return await remote.put(bytes, mime);
+      },
+      get: (key) => remote.get(key),
+      head: (key) => remote.head(key),
+      delete: (key) => remote.delete(key),
+      list: (options) => remote.list(options),
+    };
+
+    const cache = new AsyncCachedBlobBucket({ remote: gatedRemote, maxCacheBytes: 100 });
+    const b1 = new Uint8Array(60).fill(1);
+    const b2 = new Uint8Array(60).fill(2);
+    const b3 = new Uint8Array(60).fill(3);
+    const r1 = cache.putSync(b1, "application/octet-stream");
+    b1[0] = (b1[0] ?? 1) ^ 0xff;
+    const r2 = cache.putSync(b2, "application/octet-stream");
+    const r3 = cache.putSync(b3, "application/octet-stream");
+
+    const k1 = blobKeyOf(r1.sha256);
+    const k2 = blobKeyOf(r2.sha256);
+    const k3 = blobKeyOf(r3.sha256);
+    const whileDirty = {
+      dirtyCount: cache.dirtyCount,
+      cacheBytes: cache.cacheBytes,
+      bytes: [cache.getSync(k1)?.[0], cache.getSync(k2)?.[0], cache.getSync(k3)?.[0]],
+    };
+
+    gate.resolve();
+    await cache.flush();
+    const afterFlush = {
+      dirtyCount: cache.dirtyCount,
+      cacheBytes: cache.cacheBytes,
+      remoteSize: remote.size,
+      bytes: [cache.getSync(k1), cache.getSync(k2), cache.getSync(k3)?.[0]],
+    };
+
+    const cold = new AsyncCachedBlobBucket({ remote, maxCacheBytes: 100 });
+    const coldBeforeWarm = cold.getSync(k1);
+    await cold.warm([k1]);
+    const coldAfterWarm = cold.getSync(k1)?.[0];
+
+    await cache[Symbol.asyncDispose]();
+    cold[Symbol.dispose]();
+    remote[Symbol.dispose]();
+
+    expect({ whileDirty, afterFlush, coldBeforeWarm, coldAfterWarm }).toEqual({
+      whileDirty: { dirtyCount: 3, cacheBytes: 180, bytes: [1, 2, 3] },
+      afterFlush: { dirtyCount: 0, cacheBytes: 60, remoteSize: 3, bytes: [null, null, 3] },
+      coldBeforeWarm: null,
+      coldAfterWarm: 1,
+    });
+  });
 });

@@ -51,10 +51,7 @@ describe("environment split regression", () => {
       "utf8",
     );
 
-    const serverKernel = new KernelDaemon({
-      contour: "server",
-      kernelId: "env-split-server",
-    });
+    const serverKernel = new KernelDaemon({ contour: "server", kernelId: "env-split-server" });
     const clients = createKernelTestClients(serverKernel);
     onTestFinished(() => {
       clients.dispose();
@@ -62,35 +59,23 @@ describe("environment split regression", () => {
     });
     await serverKernel.ready;
 
-    await expect(clients.control.kernel.patchConfig({ statusline: "echo leaked" })).rejects.toThrow(
-      /not allowed on server contour/,
-    );
-    await expect(clients.control.kernel.patchConfig({ statuslineRefresh: "turn" })).rejects.toThrow(
-      /not allowed on server contour/,
-    );
+    const statuslineErr = await clients.control.kernel
+      .patchConfig({ statusline: "echo leaked" })
+      .catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
+    const refreshErr = await clients.control.kernel
+      .patchConfig({ statuslineRefresh: "turn" })
+      .catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
     const badCompact = await clients.control.kernel
       .patchConfig({ compact: "../outside.scm" })
       .catch((error: unknown) => error);
-    expect(isRpcContractError(badCompact)).toBe(true);
-    expect(badCompact).toMatchObject({ code: "BAD_REQUEST" });
-
     const badClassifier = await clients.control.kernel
       .patchConfig({ autoModeClassifier: join(outsideDir, "classifier.txt") })
       .catch((error: unknown) => error);
-    expect(isRpcContractError(badClassifier)).toBe(true);
-    expect(badClassifier).toMatchObject({ code: "BAD_REQUEST" });
-
-    expect(() => resolveCompactStrategyPath("../outside.scm", hostDir, { allowExternalPaths: false })).toThrow();
     const blockedCompact = loadCompactProgram("../outside.scm", hostDir, { allowExternalPaths: false });
-    expect(blockedCompact.sourcePath).toBe(packageStrategyPath());
-    expect(blockedCompact.source).not.toContain("OUTSIDE_EXTERNAL_MARKER");
 
     const project = serverKernel.project(hostDir);
     await project.ready;
-    expect(project.kind).toBe("virtual");
-
     const session = await project.session("s-srv-require");
-    expect(workspaceEnvOf(session.root)?.readModuleFile).toBeUndefined();
 
     await clients.control.sessions.eval({
       sessionId: "s-srv-require",
@@ -101,8 +86,6 @@ describe("environment split regression", () => {
     const reqTurn = findEvalTurnByRequestId(session.root, "req-srv-req")!;
     const reqProgram = evalProgramOf(reqTurn)!;
     await when(() => reqProgram.completed && reqTurn.reducerExited, { timeout: 10_000 });
-    expect(reqProgram.outcomeSnap?.ok).toBe(false);
-    expect(reqProgram.modules).toEqual({});
 
     await clients.control.sessions.eval({
       sessionId: "s-srv-require",
@@ -113,8 +96,35 @@ describe("environment split regression", () => {
     const loadTurn = findEvalTurnByRequestId(session.root, "req-srv-load")!;
     const loadProgram = evalProgramOf(loadTurn)!;
     await when(() => loadProgram.completed && loadTurn.reducerExited, { timeout: 10_000 });
-    expect(loadProgram.outcomeSnap?.ok).toBe(false);
-    expect(loadProgram.modules).toEqual({});
+
+    expect(() => resolveCompactStrategyPath("../outside.scm", hostDir, { allowExternalPaths: false })).toThrow();
+    expect({
+      statuslineBlocked: /not allowed on server contour/.test(String(statuslineErr)),
+      refreshBlocked: /not allowed on server contour/.test(String(refreshErr)),
+      badCompact: isRpcContractError(badCompact) ? badCompact.code : null,
+      badClassifier: isRpcContractError(badClassifier) ? badClassifier.code : null,
+      compactFallback: blockedCompact.sourcePath === packageStrategyPath(),
+      compactLeakedExternal: blockedCompact.source.includes("OUTSIDE_EXTERNAL_MARKER"),
+      projectKind: project.kind,
+      readModuleFile: workspaceEnvOf(session.root)?.readModuleFile,
+      requireOk: reqProgram.outcomeSnap?.ok,
+      requireModules: reqProgram.modules,
+      loadOk: loadProgram.outcomeSnap?.ok,
+      loadModules: loadProgram.modules,
+    }).toEqual({
+      statuslineBlocked: true,
+      refreshBlocked: true,
+      badCompact: "BAD_REQUEST",
+      badClassifier: "BAD_REQUEST",
+      compactFallback: true,
+      compactLeakedExternal: false,
+      projectKind: "virtual",
+      readModuleFile: undefined,
+      requireOk: false,
+      requireModules: {},
+      loadOk: false,
+      loadModules: {},
+    });
   });
 
   it("boots bare KernelDaemon with 0 local tools/bots, virtual workspaceEnv, neutral addendum, and clean eval", async () => {
@@ -132,26 +142,9 @@ describe("environment split regression", () => {
 
     await bareClients.control.kernel.patchConfig({ statusline: "echo SHOULD_NOT_RUN" });
 
-    for (const toolName of MACHINE_RUNTIME_TOOL_NAMES) {
-      expect(bare.catalog.catalogEntry(toolName)).toBeUndefined();
-    }
-    for (const bot of [...MACHINE_RUNTIME_BOTS.map((b) => b.name), "web-research"]) {
-      expect(bare.catalog.recipe(bot)).toBeUndefined();
-    }
-    expect(bare.catalog.TOOLS_SYSTEM_ADDENDUM).toContain("After the tools you need have answered");
-    expect(bare.catalog.TOOLS_SYSTEM_ADDENDUM).not.toContain("File paths resolve from the project root");
-    expect(bare.catalog.TOOLS_SYSTEM_ADDENDUM).not.toContain("write_file");
-    expect(bare.catalog.TOOLS_SYSTEM_ADDENDUM).not.toContain("shell");
-
     const project = bare.project(ws);
     await project.ready;
-    expect(project.workspaceEnv?.readModuleFile).toBeUndefined();
-    expect(project.workspaceEnv?.probeWriteTarget).toBeUndefined();
-    expect(project.workspaceEnv?.runStatusline).toBeUndefined();
-
     const session = await project.session("s-bare");
-    expect(workspaceEnvOf(session.root)?.readModuleFile).toBeUndefined();
-    expect(session.root.statuslineLeft).toBe("");
 
     await bareClients.control.sessions.eval({
       sessionId: "s-bare",
@@ -162,7 +155,37 @@ describe("environment split regression", () => {
     const turn = findEvalTurnByRequestId(session.root, "req-bare-math")!;
     const program = evalProgramOf(turn)!;
     await when(() => program.completed && turn.reducerExited, { timeout: 10_000 });
-    expect(program.outcomeSnap).toEqual({ ok: true, value: ["42"] });
+
+    const leakedTools = MACHINE_RUNTIME_TOOL_NAMES.filter((name) => bare.catalog.catalogEntry(name) !== undefined);
+    const leakedBots = [...MACHINE_RUNTIME_BOTS.map((b) => b.name), "web-research"].filter(
+      (bot) => bare.catalog.recipe(bot) !== undefined,
+    );
+    const addendum = bare.catalog.TOOLS_SYSTEM_ADDENDUM;
+    expect({
+      leakedTools,
+      leakedBots,
+      addendumNeutral:
+        addendum.includes("After the tools you need have answered") &&
+        !addendum.includes("File paths resolve from the project root") &&
+        !addendum.includes("write_file") &&
+        !addendum.includes("shell"),
+      projectHooks: {
+        readModuleFile: project.workspaceEnv?.readModuleFile,
+        probeWriteTarget: project.workspaceEnv?.probeWriteTarget,
+        runStatusline: project.workspaceEnv?.runStatusline,
+      },
+      sessionReadModuleFile: workspaceEnvOf(session.root)?.readModuleFile,
+      statuslineLeft: session.root.statuslineLeft,
+      evalOutcome: program.outcomeSnap,
+    }).toEqual({
+      leakedTools: [],
+      leakedBots: [],
+      addendumNeutral: true,
+      projectHooks: { readModuleFile: undefined, probeWriteTarget: undefined, runStatusline: undefined },
+      sessionReadModuleFile: undefined,
+      statuslineLeft: "",
+      evalOutcome: { ok: true, value: ["42"] },
+    });
   });
 
   it("wires machine-runtime + system-bots locally, confines modules, cleans spills, and supports toggling", async () => {
@@ -173,10 +196,7 @@ describe("environment split regression", () => {
     writeFileSync(join(ws, "helper.scm"), "(define helper-val 7)\n", "utf8");
     writeFileSync(join(outside, "escape.scm"), "(define escaped 1)\n", "utf8");
 
-    const local = new KernelDaemon({
-      root: kernelRoot,
-      runtimePlugins: localRuntimePlugins(),
-    });
+    const local = new KernelDaemon({ root: kernelRoot, runtimePlugins: localRuntimePlugins() });
     const localClients = createKernelTestClients(local);
     onTestFinished(() => {
       localClients.dispose();
@@ -184,55 +204,84 @@ describe("environment split regression", () => {
     });
     await local.ready;
 
-    for (const toolName of MACHINE_RUNTIME_TOOL_NAMES) {
-      expect(local.catalog.catalogEntry(toolName)).toBeDefined();
-    }
-    const internalBots = local.catalog.compiledRecipes.filter((r) => r.category === "internal").map((r) => r.spec.name);
-    expect(internalBots.toSorted()).toEqual([...MACHINE_RUNTIME_BOTS.map((b) => b.name), "web-research"].toSorted());
-    const botsHome = defaultBotsHome(kernelRoot);
-    expect(existsSync(join(botsHome, "explore.md"))).toBe(true);
-    expect(existsSync(join(botsHome, "web-research.md"))).toBe(true);
-
     const project = local.project(ws);
     await project.ready;
-    expect(project.workspaceEnv?.readModuleFile).toBeDefined();
-    await expect(project.workspaceEnv!.readModuleFile!(ws, "helper.scm")).resolves.toContain("helper-val");
+    const helperContent = await project.workspaceEnv?.readModuleFile?.(ws, "helper.scm");
     await expect(project.workspaceEnv!.readModuleFile!(ws, "../escape.scm")).rejects.toThrow(/escapes|no such file/);
-
-    const instructions = project.workspaceEnv?.loadInstructions?.() ?? [];
-    expect(instructions.some((row) => row.path.endsWith("AGENTS.md"))).toBe(true);
-    expect(project.workspaceEnv?.captureEnv?.()?.cwd).toBe(ws);
 
     const sessionId = "s-local-spill-check";
     const session = await project.session(sessionId);
     const spillDir = join(tmpdir(), "harness-shell", sessionId);
     mkdirSync(spillDir, { recursive: true });
     writeFileSync(join(spillDir, "call_1.stdout"), "output", "utf8");
-    expect(existsSync(spillDir)).toBe(true);
+    const spillExistedBeforeDispose = existsSync(spillDir);
     await session[Symbol.asyncDispose]();
-    expect(existsSync(spillDir)).toBe(false);
+    const spillExistsAfterDispose = existsSync(spillDir);
 
-    // Toggle machine-runtime off globally, leaving system-bots enabled.
+    const missingTools = MACHINE_RUNTIME_TOOL_NAMES.filter((name) => local.catalog.catalogEntry(name) === undefined);
+    const botsHome = defaultBotsHome(kernelRoot);
+    const initialState = {
+      missingTools,
+      internalBots: local.catalog.compiledRecipes
+        .filter((r) => r.category === "internal")
+        .map((r) => r.spec.name)
+        .toSorted(),
+      botFiles: [existsSync(join(botsHome, "explore.md")), existsSync(join(botsHome, "web-research.md"))],
+      helperHasVal: helperContent?.includes("helper-val") ?? false,
+      loadedAgentsMd: (project.workspaceEnv?.loadInstructions?.() ?? []).some((row) => row.path.endsWith("AGENTS.md")),
+      capturedCwd: project.workspaceEnv?.captureEnv?.()?.cwd,
+      spillExistedBeforeDispose,
+      spillExistsAfterDispose,
+    };
+
+    // Toggle machine-runtime off globally, then back on globally + off per-project.
     await localClients.control.plugins.patch({ plugin: MACHINE_RUNTIME_PLUGIN_NAME, enabled: false });
-    expect(local.catalog.catalogEntry("read_file")).toBeUndefined();
-    expect(local.catalog.catalogEntry("shell")).toBeUndefined();
-    expect(local.catalog.compiledRecipes.some((r) => r.spec.name === "explore")).toBe(false);
-    expect(local.catalog.compiledRecipes.some((r) => r.spec.name === "web-research")).toBe(true);
-    expect(local.catalog.TOOLS_SYSTEM_ADDENDUM).not.toContain("File paths resolve from the project root");
+    const globalOff = {
+      readFile: local.catalog.catalogEntry("read_file") !== undefined,
+      shell: local.catalog.catalogEntry("shell") !== undefined,
+      exploreBot: local.catalog.compiledRecipes.some((r) => r.spec.name === "explore"),
+      webResearchBot: local.catalog.compiledRecipes.some((r) => r.spec.name === "web-research"),
+      hasFsAddendum: local.catalog.TOOLS_SYSTEM_ADDENDUM.includes("File paths resolve from the project root"),
+    };
 
-    // Re-enable globally, then disable machine-runtime per-project via control.projects.create.
     await localClients.control.plugins.patch({ plugin: MACHINE_RUNTIME_PLUGIN_NAME, enabled: true });
-    expect(local.catalog.catalogEntry("read_file")).toBeDefined();
-
     await localClients.control.projects.create({
       workspacePath: ws,
       kind: "local",
       enabledPlugins: [METADATA_PLUGIN_NAME, SYSTEM_BOTS_PLUGIN_NAME],
     });
-    expect(project.effectiveCatalog.catalogEntry("read_file")).toBeUndefined();
-    expect(project.effectiveCatalog.compiledRecipes.some((r) => r.spec.name === "explore")).toBe(false);
-    expect(project.effectiveCatalog.compiledRecipes.some((r) => r.spec.name === "web-research")).toBe(true);
-    expect(local.catalog.catalogEntry("read_file")).toBeDefined();
+    const projectOverride = {
+      projectReadFile: project.effectiveCatalog.catalogEntry("read_file") !== undefined,
+      projectExploreBot: project.effectiveCatalog.compiledRecipes.some((r) => r.spec.name === "explore"),
+      projectWebResearchBot: project.effectiveCatalog.compiledRecipes.some((r) => r.spec.name === "web-research"),
+      globalReadFile: local.catalog.catalogEntry("read_file") !== undefined,
+    };
+
+    expect({ initialState, globalOff, projectOverride }).toEqual({
+      initialState: {
+        missingTools: [],
+        internalBots: [...MACHINE_RUNTIME_BOTS.map((b) => b.name), "web-research"].toSorted(),
+        botFiles: [true, true],
+        helperHasVal: true,
+        loadedAgentsMd: true,
+        capturedCwd: ws,
+        spillExistedBeforeDispose: true,
+        spillExistsAfterDispose: false,
+      },
+      globalOff: {
+        readFile: false,
+        shell: false,
+        exploreBot: false,
+        webResearchBot: true,
+        hasFsAddendum: false,
+      },
+      projectOverride: {
+        projectReadFile: false,
+        projectExploreBot: false,
+        projectWebResearchBot: true,
+        globalReadFile: true,
+      },
+    });
   });
 
   it("replayScheme replays a recorded ProgrammaticJob without a live catalog or Node FS", async () => {
@@ -240,10 +289,7 @@ describe("environment split regression", () => {
     const ws = tempDir("env-split-replay-ws-");
     writeFileSync(join(ws, "note.txt"), "from-replay\n", "utf8");
 
-    const local = new KernelDaemon({
-      root: kernelRoot,
-      runtimePlugins: localRuntimePlugins(),
-    });
+    const local = new KernelDaemon({ root: kernelRoot, runtimePlugins: localRuntimePlugins() });
     const clients = createKernelTestClients(local);
     await local.ready;
     const project = local.project(ws);
@@ -258,7 +304,6 @@ describe("environment split regression", () => {
     const turn = findEvalTurnByRequestId(session.root, "req-replay")!;
     const program = evalProgramOf(turn)!;
     await when(() => program.completed && turn.reducerExited, { timeout: 10_000 });
-    expect(program.outcomeSnap?.ok).toBe(true);
 
     // Tear down live daemon/project and delete files before replaying.
     clients.dispose();
@@ -281,12 +326,15 @@ describe("environment split regression", () => {
         ...collectLeaves((node.iterations ?? []).flat()),
       ]);
     const leaves = collectLeaves(traceToRegions(trace).roots as readonly WalkNode[]);
-    expect(leaves.length).toBeGreaterThanOrEqual(2);
-    expect(
-      leaves
+    expect({
+      ok: program.outcomeSnap?.ok,
+      leafNames: leaves
         .map((leaf) => leaf.meta)
         .filter(isWorkflowLeafMeta)
         .map((meta) => meta.name),
-    ).toEqual(["read_file", "glob"]);
+    }).toEqual({
+      ok: true,
+      leafNames: ["read_file", "glob"],
+    });
   });
 });

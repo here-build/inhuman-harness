@@ -1,7 +1,8 @@
 /* eslint-disable security/detect-non-literal-fs-filename -- temp dirs */
 /**
  * Session blobs over HTTP `/assets/sessions/:sessionId/blobs/:sha256`: GET, HEAD,
- * ETag/If-None-Match -> 304, session membership 404/403, and tamper rejection.
+ * ETag/If-None-Match -> 304, BOM & binary preservation, session membership 404,
+ * stored XSS MIME neutralization, tamper detection, and malformed hash / method guards.
  */
 import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { mkdtemp, realpath } from "node:fs/promises";
@@ -41,7 +42,6 @@ async function open() {
 
 const PRIOR = "export const answer = 42; // a line of prior text\n".repeat(400);
 
-/** Stamps a prior the way admit does, through the kernel's store context for `sessionId`, and returns the hash it names. */
 function stamp(kernel: KernelDaemon, text: string, sessionId = "s1"): string {
   const stamped = kernel.runInStoreContext(() => externalizePrior(text), sessionId);
   const blob = parseStoredBlob("priorBlobJson" in stamped ? stamped.priorBlobJson : null);
@@ -50,79 +50,88 @@ function stamp(kernel: KernelDaemon, text: string, sessionId = "s1"): string {
 }
 
 describe("HTTP /assets/sessions/:sessionId/blobs/:sha256", () => {
-  it("returns a prior stamped through the kernel's writer as text with ETag and 304/HEAD support", async () => {
+  it("serves text (GET/HEAD/304 + security headers), preserves UTF-8 BOM + multibyte text, and serves binary bytes", async () => {
     const { kernel, clients } = await open();
     const sha256 = stamp(kernel, PRIOR);
     const assetPath = `/assets/sessions/s1/blobs/${sha256}`;
 
     const res = await clients.fetchAsset(assetPath);
-    expect({
-      status: res.status,
-      contentType: res.headers.get("content-type"),
-      contentLength: res.headers.get("content-length"),
-      etag: res.headers.get("etag"),
-      cacheControl: res.headers.get("cache-control"),
-      nosniff: res.headers.get("x-content-type-options"),
-      csp: res.headers.get("content-security-policy"),
-      disposition: res.headers.get("content-disposition"),
-      text: await res.text(),
-      onDisk: existsSync(join(kernel.root, "blobs", "sha256", sha256.slice(0, 2), sha256)),
-    }).toEqual({
-      status: 200,
-      contentType: "text/plain",
-      contentLength: String(Buffer.byteLength(PRIOR, "utf8")),
-      etag: `"sha256-${sha256}"`,
-      cacheControl: "private, max-age=31536000, immutable",
-      nosniff: "nosniff",
-      csp: SAFE_FILE_CSP,
-      disposition: null,
-      text: PRIOR,
-      onDisk: true,
-    });
-
     const headRes = await clients.fetchAsset(assetPath, { method: "HEAD" });
-    expect(headRes.status).toBe(200);
-    expect(headRes.headers.get("etag")).toBe(`"sha256-${sha256}"`);
-    expect(await headRes.text()).toBe("");
-
     const notModified = await clients.fetchAsset(assetPath, {
       headers: { "if-none-match": `"sha256-${sha256}"` },
     });
-    expect(notModified.status).toBe(304);
-    expect(await notModified.text()).toBe("");
+
+    const bomText = `\uFEFF${"héllo wörld 😀\n".repeat(700)}`;
+    const bomSha = stamp(kernel, bomText);
+    const bomRes = await clients.fetchAsset(`/assets/sessions/s1/blobs/${bomSha}`);
+
+    const binBody = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0, 1, 2, 255, 254]);
+    const { sha256: binSha } = new FsBlobBucket(kernel.root).putSync(binBody, "image/png");
+    kernel.recordSessionBlob("s1", binSha, binBody.byteLength);
+    const binRes = await clients.fetchAsset(`/assets/sessions/s1/blobs/${binSha}`);
+
+    expect({
+      textGet: {
+        status: res.status,
+        contentType: res.headers.get("content-type"),
+        contentLength: res.headers.get("content-length"),
+        etag: res.headers.get("etag"),
+        cacheControl: res.headers.get("cache-control"),
+        nosniff: res.headers.get("x-content-type-options"),
+        csp: res.headers.get("content-security-policy"),
+        disposition: res.headers.get("content-disposition"),
+        matches: (await res.text()) === PRIOR,
+        onDisk: existsSync(join(kernel.root, "blobs", "sha256", sha256.slice(0, 2), sha256)),
+      },
+      head: { status: headRes.status, etag: headRes.headers.get("etag"), body: await headRes.text() },
+      notModified: { status: notModified.status, body: await notModified.text() },
+      bom: { status: bomRes.status, exact: Buffer.from(await bomRes.arrayBuffer()).toString("utf8") === bomText },
+      binary: {
+        status: binRes.status,
+        contentType: binRes.headers.get("content-type"),
+        contentLength: binRes.headers.get("content-length"),
+        bytes: new Uint8Array(await binRes.arrayBuffer()),
+      },
+    }).toEqual({
+      textGet: {
+        status: 200,
+        contentType: "text/plain",
+        contentLength: String(Buffer.byteLength(PRIOR, "utf8")),
+        etag: `"sha256-${sha256}"`,
+        cacheControl: "private, max-age=31536000, immutable",
+        nosniff: "nosniff",
+        csp: SAFE_FILE_CSP,
+        disposition: null,
+        matches: true,
+        onDisk: true,
+      },
+      head: { status: 200, etag: `"sha256-${sha256}"`, body: "" },
+      notModified: { status: 304, body: "" },
+      bom: { status: 200, exact: true },
+      binary: { status: 200, contentType: "application/octet-stream", contentLength: "9", bytes: binBody },
+    });
   });
 
-  it("keeps a byte-order mark and multi-byte text exactly", async () => {
-    const { kernel, clients } = await open();
-    const text = `\uFEFF${"héllo wörld 😀\n".repeat(700)}`;
-    const sha256 = stamp(kernel, text);
-    const res = await clients.fetchAsset(`/assets/sessions/s1/blobs/${sha256}`);
-    expect(res.status).toBe(200);
-    const decoded = Buffer.from(await res.arrayBuffer()).toString("utf8");
-    expect(decoded === text).toBe(true);
-  });
-
-  it("returns binary bytes cleanly", async () => {
-    const { kernel, clients } = await open();
-    const body = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0, 1, 2, 255, 254]);
-    const { sha256 } = new FsBlobBucket(kernel.root).putSync(body, "image/png");
-    kernel.recordSessionBlob("s1", sha256, body.byteLength);
-
-    const res = await clients.fetchAsset(`/assets/sessions/s1/blobs/${sha256}`);
-    expect(res.status).toBe(200);
-    expect(res.headers.get("content-type")).toBe("application/octet-stream");
-    expect(res.headers.get("content-length")).toBe("9");
-    expect(new Uint8Array(await res.arrayBuffer())).toEqual(body);
-  });
-
-  it("enforces session membership (404 for other sessions), neutralizes active HTML/SVG MIME types, and rejects unknown hashes", async () => {
+  it("enforces session membership, XSS MIME neutralization, tamper detection, malformed hash 404s, and 405 method guard", async () => {
     const { kernel, clients } = await open();
     const sha256 = stamp(kernel, PRIOR, "s1");
 
     const otherSession = await clients.fetchAsset(`/assets/sessions/other-session/blobs/${sha256}`);
     const unknown = await clients.fetchAsset(`/assets/sessions/s1/blobs/${"0".repeat(64)}`);
 
-    // Active web MIME payloads served from a remote/cached bucket must be neutralized against stored XSS.
+    // Tamper on disk -> 404
+    writeFileSync(join(kernel.root, "blobs", "sha256", sha256.slice(0, 2), sha256), "tampered");
+    const tampered = await clients.fetchAsset(`/assets/sessions/s1/blobs/${sha256}`);
+
+    // Malformed hashes -> 404; POST -> 405
+    const malformedHashes = ["nope", "../../etc/passwd", "A".repeat(64), "a".repeat(63)];
+    const malformedStatuses = await Promise.all(
+      malformedHashes.map(async (bad) => (await clients.fetchAsset(`/assets/sessions/s1/blobs/${bad}`)).status),
+    );
+    const postStatus = (await clients.fetchAsset(`/assets/sessions/s1/blobs/${"a".repeat(64)}`, { method: "POST" }))
+      .status;
+
+    // Active HTML/SVG payloads served from a cached remote bucket must be neutralized against stored XSS.
     const kernelRoot = await realpath(await mkdtemp(join(tmpdir(), "harness-blob-xss-")));
     const remote = new MemoryAsyncBlobBucket();
     const bucket = new AsyncCachedBlobBucket({ remote, maxCacheBytes: 1024 * 1024 });
@@ -149,6 +158,9 @@ describe("HTTP /assets/sessions/:sessionId/blobs/:sha256", () => {
     expect({
       otherSession: { status: otherSession.status, body: await otherSession.json() },
       unknown: { status: unknown.status, body: await unknown.json() },
+      tampered: tampered.status,
+      malformedStatuses,
+      postStatus,
       html: {
         status: htmlRes.status,
         contentType: htmlRes.headers.get("content-type"),
@@ -168,6 +180,9 @@ describe("HTTP /assets/sessions/:sessionId/blobs/:sha256", () => {
     }).toEqual({
       otherSession: { status: 404, body: { error: "unknown blob" } },
       unknown: { status: 404, body: { error: "unknown blob" } },
+      tampered: 404,
+      malformedStatuses: [404, 404, 404, 404],
+      postStatus: 405,
       html: {
         status: 200,
         contentType: "text/plain; charset=utf-8",
@@ -185,23 +200,5 @@ describe("HTTP /assets/sessions/:sessionId/blobs/:sha256", () => {
         body: '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>',
       },
     });
-  });
-
-  it("a blob whose file was edited on disk is unknown, not another fact", async () => {
-    const { kernel, clients } = await open();
-    const sha256 = stamp(kernel, PRIOR);
-    writeFileSync(join(kernel.root, "blobs", "sha256", sha256.slice(0, 2), sha256), "tampered");
-    const res = await clients.fetchAsset(`/assets/sessions/s1/blobs/${sha256}`);
-    expect(res.status).toBe(404);
-  });
-
-  it("a malformed hash or unsupported method is refused", async () => {
-    const { clients } = await open();
-    for (const sha256 of ["nope", "../../etc/passwd", "A".repeat(64), "a".repeat(63)]) {
-      const res = await clients.fetchAsset(`/assets/sessions/s1/blobs/${sha256}`);
-      expect(res.status).toBe(404);
-    }
-    const postRes = await clients.fetchAsset(`/assets/sessions/s1/blobs/${"a".repeat(64)}`, { method: "POST" });
-    expect(postRes.status).toBe(405);
   });
 });

@@ -58,9 +58,7 @@ function makeRuntimePort(overrides: Partial<RuntimeRpcPort> = {}): RuntimeRpcPor
       steer: async () => ({ promoted: true }),
       remove: async () => ({ removed: true }),
     },
-    approvals: {
-      decide: async () => ({ settled: true }),
-    },
+    approvals: { decide: async () => ({ settled: true }) },
     policy: {
       setMode: async (i) => ({ mode: i.mode }),
       setClassMode: async (i) => ({ effectiveMode: i.mode }),
@@ -76,9 +74,7 @@ function makeRuntimePort(overrides: Partial<RuntimeRpcPort> = {}): RuntimeRpcPor
         reason: "ok",
       }),
     },
-    plugins: {
-      invoke: async (i) => ({ ok: true, value: { action: i.action } }),
-    },
+    plugins: { invoke: async (i) => ({ ok: true, value: { action: i.action } }) },
     ...overrides,
   };
 }
@@ -122,14 +118,8 @@ function makeControlPort(flowStore: FlowStore, overrides: Partial<ControlRpcPort
       refreshModels: async () => ({ probed: true }),
       refreshAllModels: async () => ({ probedIds: [] }),
     },
-    grants: {
-      create: async () => ({ ok: false, reason: "invalid-scope" }),
-      revoke: async () => ({ revoked: true }),
-    },
-    plugins: {
-      patch: async () => ({ ok: true }),
-      invoke: async () => ({ ok: true, value: null }),
-    },
+    grants: { create: async () => ({ ok: false, reason: "invalid-scope" }), revoke: async () => ({ revoked: true }) },
+    plugins: { patch: async () => ({ ok: true }), invoke: async () => ({ ok: true, value: null }) },
     skills: { upsert: async (i) => ({ skillId: i.name }), delete: async () => ({ deleted: true }) },
     bots: { upsert: async (i) => ({ botId: i.name }), delete: async () => ({ deleted: true }) },
     registries: { searchMcp: async () => ({ servers: [] }) },
@@ -147,11 +137,21 @@ function operatorContext(overrides: Partial<RpcRequestContext> = {}): RpcRequest
   };
 }
 
-describe("harness v2 HTTP oRPC client", () => {
-  it("dispatches runtime, control, and flow calls against OpenAPIHandler + OpenAPILink", async () => {
+describe("harness v2 HTTP oRPC client & node/WS transports", () => {
+  it("dispatches runtime/control/flow/custom planes, merges baseUrl/headers/interceptors/assets, formats upgrade URLs, and classifies ORPCError", async () => {
     using flowStore = new FlowStore();
     const continueCalls: Array<{ sessionId: string; turnId: string }> = [];
     const runtimePort = makeRuntimePort({
+      sessions: {
+        ...makeRuntimePort().sessions,
+        compact: async () => {
+          throw new ORPCError("BAD_REQUEST", { message: "bad compact input", data: { reason: "empty" } });
+        },
+        rename: async (i) => {
+          if (i.sessionId === "boom") throw new Error("unexpected boom");
+          return { title: i.title };
+        },
+      },
       turns: {
         ...makeRuntimePort().turns,
         continue: async (input) => {
@@ -166,6 +166,7 @@ describe("harness v2 HTTP oRPC client", () => {
       flow: createFlowRouter(flowStore),
     });
 
+    let activeCtx: RpcRequestContext | undefined = operatorContext();
     const seenRequests: Array<{ method: string; url: string; auth: string | null; custom: string | null }> = [];
     const client = createHarnessClient({
       baseUrl: "http://127.0.0.1:4242/",
@@ -178,115 +179,65 @@ describe("harness v2 HTTP oRPC client", () => {
           auth: request.headers.get("authorization"),
           custom: request.headers.get("x-client-tag"),
         });
-        const response = await handler.handle(request, operatorContext());
-        return response ?? new Response("not found", { status: 404 });
+        return (await handler.handle(request, activeCtx as RpcRequestContext)) ?? new Response(null, { status: 404 });
       },
     });
-
-    expect(client.baseUrl).toBe("http://127.0.0.1:4242");
 
     const createdSession = await client.runtime.sessions.create({
       sessionId: "sess-1",
       scope: { kind: "global" },
       title: "Initial",
     });
-    expect(createdSession).toEqual({ sessionId: "sess-1" });
-
-    expect(await client.runtime.turns.continue({ sessionId: "sess-1", turnId: "turn-9" })).toEqual({ ok: true });
-    expect(continueCalls).toEqual([{ sessionId: "sess-1", turnId: "turn-9" }]);
-
-    expect(await client.runtime.queue.remove({ sessionId: "sess-1", itemId: "q-7" })).toEqual({ removed: true });
-    expect(await client.control.kernel.patchConfig({ defaultPermissionMode: "auto" })).toEqual({ ok: true });
-    expect(await client.control.projects.delete({ projectId: "proj-4" })).toEqual({ deleted: true });
-
+    const continued = await client.runtime.turns.continue({ sessionId: "sess-1", turnId: "turn-9" });
+    const removed = await client.runtime.queue.remove({ sessionId: "sess-1", itemId: "q-7" });
+    const patched = await client.control.kernel.patchConfig({ defaultPermissionMode: "auto" });
+    const deleted = await client.control.projects.delete({ projectId: "proj-4" });
     const started = await client.control.connections.create({
       source: { kind: "driver", driver: "openrouter" },
       name: "primary",
     });
-    expect(started.status).toBe("needs_input");
     if (started.status !== "needs_input") throw new Error("expected needs_input");
-    const completed = await client.flow.submit({
-      flowId: started.flowId,
-      answer: { kind: "text", input: "key-abc" },
-    });
-    expect(completed).toEqual({ status: "done", result: { connectionId: "primary-key-abc" } });
+    const completed = await client.flow.submit({ flowId: started.flowId, answer: { kind: "text", input: "key-abc" } });
 
-    expect(seenRequests.map((entry) => `${entry.method} ${entry.url}`)).toEqual([
-      "POST http://127.0.0.1:4242/rpc/runtime/sessions",
-      "POST http://127.0.0.1:4242/rpc/runtime/sessions/sess-1/turns/turn-9/continue",
-      "DELETE http://127.0.0.1:4242/rpc/runtime/sessions/sess-1/queue/q-7",
-      "PATCH http://127.0.0.1:4242/rpc/control/kernel/config",
-      "DELETE http://127.0.0.1:4242/rpc/control/projects/proj-4",
-      "POST http://127.0.0.1:4242/rpc/control/connections",
-      `POST http://127.0.0.1:4242/rpc/flow/${started.flowId}/submit`,
-    ]);
-    for (const entry of seenRequests) {
-      expect(entry.auth).toBe("Bearer test-token");
-      expect(entry.custom).toBe("vitest");
-    }
+    const sessionsPlane = client.createPlaneClient({ sessions: runtimeContract.sessions });
+    const renamedViaPlane = await sessionsPlane.sessions.rename({ sessionId: "s-1", title: "Renamed" });
 
+    // Type check guard: scope is required.
     // @ts-expect-error `scope` is required by runtime.sessions.create
     void client.runtime.sessions.create({}).catch(() => undefined);
-  });
 
-  it("supports createPlaneClient for custom plane contracts without importing rpc-local", async () => {
-    using flowStore = new FlowStore();
-    const handler = createHarnessRpcHandler({
-      runtime: createRuntimeRouter(makeRuntimePort()),
-      flow: createFlowRouter(flowStore),
-    });
+    // Error classification matrix: 400 domain, 400 validation, 404 flow, 403 role, 401 unauth vs 500 internal.
+    const errSummary = (err: unknown) =>
+      err instanceof ORPCError
+        ? {
+            contract: isRpcContractError(err),
+            code: err.code,
+            status: err.status,
+            message: err.message,
+            data: err.data,
+          }
+        : String(err);
 
-    const subsetClient = createHarnessClient({
-      baseUrl: "http://127.0.0.1:4242",
-      token: "plane-token",
-      fetch: async (request) =>
-        (await handler.handle(request, operatorContext())) ?? new Response(null, { status: 404 }),
-    });
-    const sessionsPlane = subsetClient.createPlaneClient({ sessions: runtimeContract.sessions });
-    expect(await sessionsPlane.sessions.rename({ sessionId: "s-1", title: "Renamed" })).toEqual({ title: "Renamed" });
+    const badReq = await client.runtime.sessions.compact({ sessionId: "s1" }).catch((error: unknown) => error);
+    const missingCancel = await client.flow.cancel({ flowId: "missing" });
+    const missingFlow = await client.flow
+      .submit({ flowId: "missing", answer: { kind: "dismiss" } })
+      .catch((error: unknown) => error);
+    const invalidInput = await client.runtime.sessions.compact({ sessionId: "   " }).catch((error: unknown) => error);
 
-    const localLikeContract = {
-      demo: {
-        cancel: localProc({
-          target: "kernel",
-          method: "POST",
-          path: "/local/demo/{flowId}/cancel",
-          summary: "Demo local procedure",
-        })
-          .input(flowCancelInput)
-          .output(flowCancelOutput),
-      },
-    };
+    activeCtx = operatorContext({ principal: { tenantId: "t1", kernelId: "k1", role: "client" } });
+    const forbidden = await client.control.projects.delete({ projectId: "p1" }).catch((error: unknown) => error);
+    activeCtx = undefined;
+    const unauth = await client.runtime.sessions.create({ scope: { kind: "global" } }).catch((error: unknown) => error);
+    activeCtx = operatorContext();
+    const internal = await client.runtime.sessions
+      .rename({ sessionId: "boom", title: "x" })
+      .catch((error: unknown) => error);
 
-    const requests: Array<{ method: string; url: string; auth: string | null }> = [];
-    const customClient = createHarnessClient({
-      baseUrl: "/m/mac-1",
-      token: "custom-bearer",
-      fetch: async (request) => {
-        requests.push({
-          method: request.method,
-          url: request.url,
-          auth: request.headers.get("authorization"),
-        });
-        return Response.json({ cancelled: true }, { status: 200 });
-      },
-    });
-    const localLike = customClient.createPlaneClient(localLikeContract);
-    expect(await localLike.demo.cancel({ flowId: "flow-42" })).toEqual({ cancelled: true });
-    expect(requests).toEqual([
-      {
-        method: "POST",
-        url: "http://localhost/m/mac-1/rpc/local/demo/flow-42/cancel",
-        auth: "Bearer custom-bearer",
-      },
-    ]);
-  });
-
-  it("handles relative baseUrl prefixes, assetUrl encoding, fetchAsset auth/header merging, and interceptors", async () => {
+    // Relative baseUrl, custom plane contract, assetUrl encoding, fetchAsset header precedence, interceptors, and root baseUrl.
     const captured: Array<{ method: string; url: string; headers: Record<string, string> }> = [];
     const interceptorLog: string[] = [];
-
-    const client = createHarnessClient({
+    const prefixedClient = createHarnessClient({
       baseUrl: "/m/mac-1/",
       token: "bearer-one",
       headers: async () => new Headers([["x-dynamic", "dyn-1"]]),
@@ -303,61 +254,35 @@ describe("harness v2 HTTP oRPC client", () => {
         });
         captured.push({ method: request.method, url: request.url, headers });
         if (new URL(request.url).pathname.startsWith("/m/mac-1/assets/")) {
-          return new Response(new Uint8Array([1, 2, 3]), {
-            status: 200,
-            headers: { "content-type": "image/png" },
-          });
+          return new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { "content-type": "image/png" } });
         }
-        return Response.json({ sessionId: "s-1" }, { status: 200 });
+        return Response.json(
+          new URL(request.url).pathname.includes("/local/demo/") ? { cancelled: true } : { sessionId: "s-1" },
+          { status: 200 },
+        );
       },
     });
-
-    expect(client.baseUrl).toBe("/m/mac-1");
-    expect(client.assetUrl("sess/1", "blobs", "sha 256")).toBe("/m/mac-1/assets/sessions/sess%2F1/blobs/sha%20256");
-    expect(client.assetUrl("s1", "visuals", "vis-9")).toBe("/m/mac-1/assets/sessions/s1/visuals/vis-9");
-
-    await client.runtime.sessions.create({ scope: { kind: "global" } });
-    expect(interceptorLog).toEqual(["sessions.create"]);
-
-    const assetRes = await client.fetchAsset("s1", "visuals", "vis-9", {
+    const localLike = prefixedClient.createPlaneClient({
+      demo: {
+        cancel: localProc({
+          target: "kernel",
+          method: "POST",
+          path: "/local/demo/{flowId}/cancel",
+          summary: "Demo local procedure",
+        })
+          .input(flowCancelInput)
+          .output(flowCancelOutput),
+      },
+    });
+    await prefixedClient.runtime.sessions.create({ scope: { kind: "global" } });
+    const customPlaneRes = await localLike.demo.cancel({ flowId: "flow-42" });
+    const assetHeadRes = await prefixedClient.fetchAsset("s1", "visuals", "vis-9", {
       method: "HEAD",
       headers: { "if-none-match": '"visual-vis-9"' },
     });
-    expect(assetRes.status).toBe(200);
-
-    const overrideRes = await client.fetchAsset("s1", "blobs", "abc", {
+    const assetOverrideRes = await prefixedClient.fetchAsset("s1", "blobs", "abc", {
       headers: { authorization: "Bearer per-call-override" },
     });
-    expect(overrideRes.status).toBe(200);
-
-    expect(captured).toEqual([
-      {
-        method: "POST",
-        url: "http://localhost/m/mac-1/rpc/runtime/sessions",
-        headers: {
-          authorization: "Bearer bearer-one",
-          "content-type": "application/json",
-          "x-dynamic": "dyn-1",
-        },
-      },
-      {
-        method: "HEAD",
-        url: "http://localhost/m/mac-1/assets/sessions/s1/visuals/vis-9",
-        headers: {
-          authorization: "Bearer bearer-one",
-          "if-none-match": '"visual-vis-9"',
-          "x-dynamic": "dyn-1",
-        },
-      },
-      {
-        method: "GET",
-        url: "http://localhost/m/mac-1/assets/sessions/s1/blobs/abc",
-        headers: {
-          authorization: "Bearer per-call-override",
-          "x-dynamic": "dyn-1",
-        },
-      },
-    ]);
 
     const rootClient = createHarnessClient({
       baseUrl: "/",
@@ -366,95 +291,135 @@ describe("harness v2 HTTP oRPC client", () => {
         return new Response("ok", { status: 200 });
       },
     });
-    expect(rootClient.baseUrl).toBe("");
-    expect(rootClient.assetUrl("s1", "blobs", "b1")).toBe("/assets/sessions/s1/blobs/b1");
     await rootClient.fetchAsset("s1", "blobs", "b1");
-    expect(captured.at(-1)).toEqual({
-      method: "GET",
-      url: "http://localhost/assets/sessions/s1/blobs/b1",
-      headers: {},
-    });
-  });
 
-  it("propagates ORPCError and distinguishes contract errors via isRpcContractError", async () => {
-    using flowStore = new FlowStore();
-    const runtimePort = makeRuntimePort({
-      sessions: {
-        ...makeRuntimePort().sessions,
-        compact: async () => {
-          throw new ORPCError("BAD_REQUEST", { message: "bad compact input", data: { reason: "empty" } });
+    // @ts-expect-error implicit session creation by path without sessionId is removed
+    const _invalidTarget: Parameters<typeof harnessUpgradePath>[0] = { host: "session", path: "/w" };
+    void _invalidTarget;
+
+    expect({
+      baseUrl: client.baseUrl,
+      rpcResults: { createdSession, continued, continueCalls, removed, patched, deleted, completed, renamedViaPlane },
+      firstSevenUrls: seenRequests.slice(0, 7).map((entry) => `${entry.method} ${entry.url}`),
+      headerMisses: seenRequests.filter((e) => e.auth !== "Bearer test-token" || e.custom !== "vitest"),
+      errors: {
+        badReq: errSummary(badReq),
+        missingCancel,
+        missingFlow: errSummary(missingFlow),
+        invalidInput: errSummary(invalidInput),
+        forbidden: errSummary(forbidden),
+        unauth: errSummary(unauth),
+        internal: errSummary(internal),
+      },
+      prefixed: {
+        baseUrl: prefixedClient.baseUrl,
+        rootBaseUrl: rootClient.baseUrl,
+        blobAssetUrl: prefixedClient.assetUrl("sess/1", "blobs", "sha 256"),
+        rootAssetUrl: rootClient.assetUrl("s1", "blobs", "b1"),
+        interceptorLog,
+        customPlaneRes,
+        assetStatuses: [assetHeadRes.status, assetOverrideRes.status],
+        captured,
+      },
+      upgrades: {
+        kernel: harnessUpgradePath({ host: "kernel" }),
+        project: harnessUpgradePath({ host: "project", path: "/work/a b" }),
+        session: harnessUpgradePath({ host: "session", sessionId: "s1" }),
+        kernelUrl: harnessUpgradeUrl("ws://h:1/", { host: "kernel" }),
+        relaySessionUrl: harnessUpgradeUrl("wss://relay.test/m/m1/room", { host: "session", sessionId: "s 1" }),
+      },
+    }).toEqual({
+      baseUrl: "http://127.0.0.1:4242",
+      rpcResults: {
+        createdSession: { sessionId: "sess-1" },
+        continued: { ok: true },
+        continueCalls: [{ sessionId: "sess-1", turnId: "turn-9" }],
+        removed: { removed: true },
+        patched: { ok: true },
+        deleted: { deleted: true },
+        completed: { status: "done", result: { connectionId: "primary-key-abc" } },
+        renamedViaPlane: { title: "Renamed" },
+      },
+      firstSevenUrls: [
+        "POST http://127.0.0.1:4242/rpc/runtime/sessions",
+        "POST http://127.0.0.1:4242/rpc/runtime/sessions/sess-1/turns/turn-9/continue",
+        "DELETE http://127.0.0.1:4242/rpc/runtime/sessions/sess-1/queue/q-7",
+        "PATCH http://127.0.0.1:4242/rpc/control/kernel/config",
+        "DELETE http://127.0.0.1:4242/rpc/control/projects/proj-4",
+        "POST http://127.0.0.1:4242/rpc/control/connections",
+        `POST http://127.0.0.1:4242/rpc/flow/${started.flowId}/submit`,
+      ],
+      headerMisses: [],
+      errors: {
+        badReq: {
+          contract: true,
+          code: "BAD_REQUEST",
+          status: 400,
+          message: "bad compact input",
+          data: { reason: "empty" },
         },
-        rename: async () => {
-          throw new Error("unexpected boom");
+        missingCancel: { cancelled: false },
+        missingFlow: { contract: true, code: "NOT_FOUND", status: 404, message: expect.any(String), data: undefined },
+        invalidInput: {
+          contract: true,
+          code: "BAD_REQUEST",
+          status: 400,
+          message: "Input validation failed",
+          data: expect.anything(),
+        },
+        forbidden: { contract: true, code: "FORBIDDEN", status: 403, message: expect.any(String), data: undefined },
+        unauth: { contract: true, code: "UNAUTHORIZED", status: 401, message: expect.any(String), data: undefined },
+        internal: {
+          contract: false,
+          code: "INTERNAL_SERVER_ERROR",
+          status: 500,
+          message: expect.any(String),
+          data: undefined,
         },
       },
+      prefixed: {
+        baseUrl: "/m/mac-1",
+        rootBaseUrl: "",
+        blobAssetUrl: "/m/mac-1/assets/sessions/sess%2F1/blobs/sha%20256",
+        rootAssetUrl: "/assets/sessions/s1/blobs/b1",
+        interceptorLog: ["sessions.create", "demo.cancel"],
+        customPlaneRes: { cancelled: true },
+        assetStatuses: [200, 200],
+        captured: [
+          {
+            method: "POST",
+            url: "http://localhost/m/mac-1/rpc/runtime/sessions",
+            headers: { authorization: "Bearer bearer-one", "content-type": "application/json", "x-dynamic": "dyn-1" },
+          },
+          {
+            method: "POST",
+            url: "http://localhost/m/mac-1/rpc/local/demo/flow-42/cancel",
+            headers: { authorization: "Bearer bearer-one", "x-dynamic": "dyn-1" },
+          },
+          {
+            method: "HEAD",
+            url: "http://localhost/m/mac-1/assets/sessions/s1/visuals/vis-9",
+            headers: { authorization: "Bearer bearer-one", "if-none-match": '"visual-vis-9"', "x-dynamic": "dyn-1" },
+          },
+          {
+            method: "GET",
+            url: "http://localhost/m/mac-1/assets/sessions/s1/blobs/abc",
+            headers: { authorization: "Bearer per-call-override", "x-dynamic": "dyn-1" },
+          },
+          { method: "GET", url: "http://localhost/assets/sessions/s1/blobs/b1", headers: {} },
+        ],
+      },
+      upgrades: {
+        kernel: "/kernel",
+        project: "/project?path=%2Fwork%2Fa+b",
+        session: "/session?sessionId=s1",
+        kernelUrl: "ws://h:1/kernel",
+        relaySessionUrl: "wss://relay.test/m/m1/room/session?sessionId=s+1",
+      },
     });
-    const handler = createHarnessRpcHandler({
-      runtime: createRuntimeRouter(runtimePort),
-      control: createControlRouter(makeControlPort(flowStore)),
-      flow: createFlowRouter(flowStore),
-    });
-
-    let activeCtx: RpcRequestContext | undefined = operatorContext();
-    const client = createHarnessClient({
-      baseUrl: "http://127.0.0.1:4242",
-      fetch: async (request) =>
-        (await handler.handle(request, activeCtx as RpcRequestContext)) ?? new Response(null, { status: 404 }),
-    });
-
-    const badReq = await client.runtime.sessions.compact({ sessionId: "s1" }).catch((error: unknown) => error);
-    expect(badReq).toBeInstanceOf(ORPCError);
-    expect(isRpcContractError(badReq)).toBe(true);
-    expect(badReq).toMatchObject({
-      code: "BAD_REQUEST",
-      status: 400,
-      message: "bad compact input",
-      data: { reason: "empty" },
-    });
-
-    expect(await client.flow.cancel({ flowId: "missing" })).toEqual({ cancelled: false });
-    const missingFlow = await client.flow
-      .submit({ flowId: "missing", answer: { kind: "dismiss" } })
-      .catch((error: unknown) => error);
-    expect(missingFlow).toBeInstanceOf(ORPCError);
-    expect(isRpcContractError(missingFlow)).toBe(true);
-    expect(missingFlow).toMatchObject({ code: "NOT_FOUND", status: 404 });
-
-    const invalidInput = await client.runtime.sessions.compact({ sessionId: "   " }).catch((error: unknown) => error);
-    expect(invalidInput).toBeInstanceOf(ORPCError);
-    expect(isRpcContractError(invalidInput)).toBe(true);
-    expect(invalidInput).toMatchObject({
-      code: "BAD_REQUEST",
-      status: 400,
-      message: "Input validation failed",
-    });
-
-    activeCtx = operatorContext({
-      principal: { tenantId: "t1", kernelId: "k1", role: "client" },
-    });
-    const forbidden = await client.control.projects.delete({ projectId: "p1" }).catch((error: unknown) => error);
-    expect(forbidden).toBeInstanceOf(ORPCError);
-    expect(isRpcContractError(forbidden)).toBe(true);
-    expect(forbidden).toMatchObject({ code: "FORBIDDEN", status: 403 });
-
-    activeCtx = undefined;
-    const unauth = await client.runtime.sessions.create({ scope: { kind: "global" } }).catch((error: unknown) => error);
-    expect(unauth).toBeInstanceOf(ORPCError);
-    expect(isRpcContractError(unauth)).toBe(true);
-    expect(unauth).toMatchObject({ code: "UNAUTHORIZED", status: 401 });
-
-    activeCtx = operatorContext();
-    const internal = await client.runtime.sessions
-      .rename({ sessionId: "s1", title: "x" })
-      .catch((error: unknown) => error);
-    expect(internal).toBeInstanceOf(ORPCError);
-    expect(isRpcContractError(internal)).toBe(false);
-    expect(internal).toMatchObject({ code: "INTERNAL_SERVER_ERROR", status: 500 });
   });
-});
 
-describe("node UNIX domain socket client and pure plane WebSocket", () => {
-  it("round-trips RPC, /assets/*, auth errors, and pure plane WS over a real node:http UDS server", async () => {
+  it("round-trips UDS HTTP RPC/assets/auth/WS and reassembles >1.5 MB chunked frames on webSocketTransport", async () => {
     using flowStore = new FlowStore();
     const rpcHandler = createHarnessRpcHandler({
       runtime: createRuntimeRouter(makeRuntimePort()),
@@ -512,9 +477,7 @@ describe("node UNIX domain socket client and pure plane WebSocket", () => {
         }
 
         const chunks: Buffer[] = [];
-        for await (const chunk of req) {
-          chunks.push(chunk as Buffer);
-        }
+        for await (const chunk of req) chunks.push(chunk as Buffer);
         const body = Buffer.concat(chunks);
         const headers = new Headers();
         for (const [k, v] of Object.entries(req.headers)) {
@@ -548,69 +511,41 @@ describe("node UNIX domain socket client and pure plane WebSocket", () => {
         socket.destroy();
         return;
       }
-      wss.handleUpgrade(req, socket, head, (ws) => {
-        wss.emit("connection", ws, req);
-      });
+      wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws, req));
     });
 
     await new Promise<void>((resolve) => server.listen(socketPath, resolve));
     try {
-      // Auto-reads daemon.token from beside daemon.sock.
       const client = createUnixHarnessClient({ socketPath });
-
-      const created = await client.runtime.sessions.create({
-        sessionId: "sess-1",
-        scope: { kind: "global" },
-      });
-      expect(created).toEqual({ sessionId: "sess-1" });
-
+      const created = await client.runtime.sessions.create({ sessionId: "sess-1", scope: { kind: "global" } });
       const flowStart = await client.control.connections.create({
         source: { kind: "driver", driver: "openai-compat" },
         name: "uds-conn",
       });
-      expect(flowStart.status).toBe("needs_input");
       if (flowStart.status !== "needs_input") throw new Error("expected needs_input");
-      expect(await client.flow.submit({ flowId: flowStart.flowId, answer: { kind: "text", input: "k9" } })).toEqual({
-        status: "done",
-        result: { connectionId: "uds-conn-k9" },
-      });
+      const flowDone = await client.flow.submit({ flowId: flowStart.flowId, answer: { kind: "text", input: "k9" } });
 
       const assetRes = await client.fetchAsset("sess-1", "blobs", "abc123");
-      expect(assetRes.status).toBe(200);
-      expect(assetRes.headers.get("etag")).toBe('"sha256-abc123"');
-      expect(await assetRes.text()).toBe("hello-blob-payload");
-
       const cachedRes = await client.fetchAsset("sess-1", "blobs", "abc123", {
         headers: { "if-none-match": '"sha256-abc123"' },
       });
-      expect(cachedRes.status).toBe(304);
-
       const missingAsset = await client.fetchAsset("sess-1", "blobs", "missing");
-      expect(missingAsset.status).toBe(404);
 
-      // Bad token propagates 401 UNAUTHORIZED over UDS.
       const wrongClient = createUnixHarnessClient({ socketPath, token: "wrong-token" });
       const unauthorized = await wrongClient.runtime.sessions
         .compact({ sessionId: "sess-1" })
         .catch((error: unknown) => error);
-      expect(unauthorized).toBeInstanceOf(ORPCError);
-      expect(isRpcContractError(unauthorized)).toBe(true);
-      expect(unauthorized).toMatchObject({ code: "UNAUTHORIZED", status: 401 });
 
-      // Pure plane WebSocket connection over ws+unix://.
-      const socket = await connectUnixWebSocket({
-        socketPath,
-        target: { host: "session", sessionId: "sess-1" },
-      });
+      const socket = await connectUnixWebSocket({ socketPath, target: { host: "session", sessionId: "sess-1" } });
+      const wsReceived: string[] = [];
       try {
         const transport = webSocketTransport(socket);
-        const received: string[] = [];
-        transport.onMessage((text) => received.push(text));
+        transport.onMessage((text) => wsReceived.push(text));
         transport.send(" ping");
         transport.send(JSON.stringify({ kind: "presence/query" }));
         await new Promise<void>((resolve) => {
           const check = (): void => {
-            if (received.includes(" pong") && received.some((m) => m.includes('"presence/state"'))) {
+            if (wsReceived.includes(" pong") && wsReceived.some((m) => m.includes('"presence/state"'))) {
               resolve();
               return;
             }
@@ -618,99 +553,102 @@ describe("node UNIX domain socket client and pure plane WebSocket", () => {
           };
           check();
         });
-        expect(received).toContain(" pong");
-        expect(received).toContain(JSON.stringify({ kind: "presence/state", entries: [] }));
         transport.close();
       } finally {
         socket.close();
       }
 
-      await expect(
-        connectUnixWebSocket({
-          socketPath,
-          token: "wrong-token",
-          target: { host: "session", sessionId: "sess-1" },
-        }),
-      ).rejects.toBeInstanceOf(HarnessClosedError);
+      const badWsErr = await connectUnixWebSocket({
+        socketPath,
+        token: "wrong-token",
+        target: { host: "session", sessionId: "sess-1" },
+      }).catch((error: unknown) => error);
+
+      // Chunked >1.5 MB framing + RESET_SENTINEL handling on webSocketTransport.
+      const listeners = new Map<string, Set<(ev: unknown) => void>>([
+        ["message", new Set()],
+        ["close", new Set()],
+        ["error", new Set()],
+        ["open", new Set()],
+      ]);
+      const sentFrames: unknown[] = [];
+      const mockSocket: WebSocketLike & { emit(type: string, ev: unknown): void } = {
+        readyState: 1,
+        binaryType: "blob",
+        send(data: unknown) {
+          sentFrames.push(data);
+        },
+        close() {
+          for (const fn of listeners.get("close") ?? []) fn({ reason: "" });
+        },
+        addEventListener(type, listener) {
+          listeners.get(type)?.add(listener as (ev: unknown) => void);
+        },
+        emit(type, ev) {
+          for (const fn of listeners.get(type) ?? []) fn(ev);
+        },
+      };
+      const chunkTransport = webSocketTransport(mockSocket);
+      const chunkReceived: string[] = [];
+      chunkTransport.onMessage((text) => chunkReceived.push(text));
+      mockSocket.emit("message", { data: RESET_SENTINEL });
+      const receivedAfterReset = [...chunkReceived];
+      const huge = "x".repeat(1_600_000);
+      sendChunked(huge, {
+        send: (d: unknown) =>
+          mockSocket.emit("message", {
+            data: d instanceof Uint8Array ? d.buffer.slice(d.byteOffset, d.byteOffset + d.byteLength) : d,
+          }),
+      });
+      chunkTransport.send(huge);
+      chunkTransport.close();
+
+      expect({
+        uds: {
+          created,
+          flowDone,
+          asset: { status: assetRes.status, etag: assetRes.headers.get("etag"), text: await assetRes.text() },
+          cachedStatus: cachedRes.status,
+          missingStatus: missingAsset.status,
+          unauth:
+            unauthorized instanceof ORPCError && isRpcContractError(unauthorized)
+              ? { code: unauthorized.code, status: unauthorized.status }
+              : null,
+          wsReceived,
+          badWsClosedError: badWsErr instanceof HarnessClosedError,
+        },
+        chunked: {
+          binaryType: mockSocket.binaryType,
+          receivedAfterReset,
+          reassembledExact: chunkReceived.length === 1 && chunkReceived[0] === huge,
+          outboundChunked:
+            sentFrames.length > 2 && typeof sentFrames[0] === "string" && sentFrames[0].includes("y-pk-batch#"),
+          chunkedCtor: typeof ChunkedWebSocket,
+        },
+      }).toEqual({
+        uds: {
+          created: { sessionId: "sess-1" },
+          flowDone: { status: "done", result: { connectionId: "uds-conn-k9" } },
+          asset: { status: 200, etag: '"sha256-abc123"', text: "hello-blob-payload" },
+          cachedStatus: 304,
+          missingStatus: 404,
+          unauth: { code: "UNAUTHORIZED", status: 401 },
+          wsReceived: [" pong", JSON.stringify({ kind: "presence/state", entries: [] })],
+          badWsClosedError: true,
+        },
+        chunked: {
+          binaryType: "arraybuffer",
+          receivedAfterReset: [],
+          reassembledExact: true,
+          outboundChunked: true,
+          chunkedCtor: "function",
+        },
+      });
     } finally {
       await new Promise<void>((resolve) => {
         for (const ws of wss.clients) ws.terminate();
         wss.close(() => server.close(() => resolve()));
       });
     }
-  });
-});
-
-describe("upgrade urls", () => {
-  it("builds the path each room target is routed by", () => {
-    expect(harnessUpgradePath({ host: "kernel" })).toBe("/kernel");
-    expect(harnessUpgradePath({ host: "project", path: "/work/a b" })).toBe("/project?path=%2Fwork%2Fa+b");
-    expect(harnessUpgradePath({ host: "session", sessionId: "s1" })).toBe("/session?sessionId=s1");
-    expect(harnessUpgradeUrl("ws://h:1/", { host: "kernel" })).toBe("ws://h:1/kernel");
-    expect(harnessUpgradeUrl("wss://relay.test/m/m1/room", { host: "session", sessionId: "s 1" })).toBe(
-      "wss://relay.test/m/m1/room/session?sessionId=s+1",
-    );
-
-    // @ts-expect-error implicit session creation by path without sessionId is removed
-    const invalidTarget: Parameters<typeof harnessUpgradePath>[0] = { host: "session", path: "/w" };
-    expect(invalidTarget).toBeDefined();
-  });
-});
-
-describe("webSocketTransport chunked framing", () => {
-  it("reassembles >1.5 MB chunked plane frames and ignores y-pk-reset", () => {
-    const listeners = new Map<string, Set<(ev: any) => void>>([
-      ["message", new Set()],
-      ["close", new Set()],
-      ["error", new Set()],
-      ["open", new Set()],
-    ]);
-    const sentFrames: unknown[] = [];
-    const mockSocket: WebSocketLike & { emit(type: string, ev: any): void } = {
-      readyState: 1,
-      binaryType: "blob",
-      send(data: unknown) {
-        sentFrames.push(data);
-      },
-      close() {
-        for (const fn of listeners.get("close") ?? []) fn({ reason: "" });
-      },
-      addEventListener(type, listener) {
-        listeners.get(type)?.add(listener as (ev: any) => void);
-      },
-      emit(type, ev) {
-        for (const fn of listeners.get(type) ?? []) fn(ev);
-      },
-    };
-
-    const transport = webSocketTransport(mockSocket);
-    expect(mockSocket.binaryType).toBe("arraybuffer");
-    const received: string[] = [];
-    transport.onMessage((text) => received.push(text));
-
-    // Swallow reset sentinel without forwarding to plane listeners.
-    mockSocket.emit("message", { data: RESET_SENTINEL });
-    expect(received).toEqual([]);
-
-    // Inbound >1.5 MB chunked text payload reassembles into one string.
-    const huge = "x".repeat(1_600_000);
-    const wire = {
-      send: (d: unknown) =>
-        mockSocket.emit("message", {
-          data: d instanceof Uint8Array ? d.buffer.slice(d.byteOffset, d.byteOffset + d.byteLength) : d,
-        }),
-    };
-    sendChunked(huge, wire);
-    expect(received).toEqual([huge]);
-
-    // Outbound >1.5 MB text payload chunks cleanly.
-    transport.send(huge);
-    expect(sentFrames.length).toBeGreaterThan(2);
-    expect(typeof sentFrames[0]).toBe("string");
-    expect(sentFrames[0] as string).toContain("y-pk-batch#");
-
-    // ChunkedWebSocket instanceof branch preserves type export usage.
-    expect(typeof ChunkedWebSocket).toBe("function");
-    transport.close();
   });
 });

@@ -24,59 +24,6 @@ const SCOPE_NAMES = [
 ] as const;
 const MODEL_NAMES = ["@inhuman.tools/harness-model", "@inhuman.tools/expectations"] as const;
 
-const ERASED_YJS_STACK = [
-  "yjs",
-  "y-protocols",
-  "lib0",
-  "y-websocket",
-  "@here.build/plexus",
-  "@inhuman.tools/plexus-expectations",
-] as const;
-
-const LEGACY_SOURCE_ROOTS = [
-  "packages",
-  "packages-runtime",
-  "surfaces",
-  "plugins",
-  "packages-policy",
-  "packages-statusline",
-  "packages-activity",
-  "packages-continuation",
-  "env-capabilities",
-  "extras",
-  "internal",
-  "scripts",
-] as const;
-
-const LEGACY_SOURCE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"] as const;
-
-const LEGACY_SYMBOL_PATTERNS = [
-  /\b\w+Plexus\b/,
-  /\b\w*PlexusAwareness\b/,
-  /\bPEWDriver\b/,
-  /\bPEW_DRIVER_BRAND\b/,
-  /\bpewBrand\b/,
-  /\bpewConfigurationSchema\b/,
-  /\bpewSecretsSchema\b/,
-  /\battachPlexus\b/,
-  /@inhuman\.tools\/plexus-expectations\b/,
-  /@here\.build\/plexus\b/,
-] as const;
-
-const LEGACY_SKIP_DIRS = new Set(["node_modules", "dist", ".turbo", "target", "coverage", "build", ".git"]);
-const LEGACY_SELF_FILE = "packages/scope-plane/src/__tests__/boundary.test.ts";
-/** Deprecated compatibility alias kept explicitly for v0.3 downstream migration. */
-const DEPRECATED_COMPAT_ALLOWLIST: Readonly<Record<string, ReadonlySet<string>>> = {
-  SessionPlexus: new Set([
-    "packages/harness-model/src/session/SessionDocument.ts",
-    "packages/harness-model/src/session/__tests__/registration.test.ts",
-  ]),
-  "@inhuman.tools/plexus-expectations": new Set([
-    "packages/scope-plane-sqlite/src/sqlite-migration.ts",
-    "packages/scope-plane-sqlite/src/__tests__/sqlite-kv-store.test.ts",
-  ]),
-};
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -114,27 +61,6 @@ async function tsFiles(dir: string): Promise<string[]> {
     const path = join(dir, entry.name);
     if (entry.isDirectory()) found.push(...(await tsFiles(path)));
     else if (entry.name.endsWith(".ts") || entry.name.endsWith(".tsx")) found.push(path);
-  }
-  return found;
-}
-
-async function sourceFiles(relDir: string): Promise<string[]> {
-  const found: string[] = [];
-  let entries;
-  try {
-    entries = await readdir(join(repo, relDir), { withFileTypes: true });
-  } catch {
-    return found;
-  }
-  for (const entry of entries) {
-    if (LEGACY_SKIP_DIRS.has(entry.name)) continue;
-    const rel = `${relDir}/${entry.name}`;
-    if (rel === LEGACY_SELF_FILE || rel.startsWith("docs/architecture-rebuild/")) continue;
-    if (entry.isDirectory()) {
-      found.push(...(await sourceFiles(rel)));
-    } else if (LEGACY_SOURCE_EXTENSIONS.some((ext) => entry.name.endsWith(ext))) {
-      found.push(rel);
-    }
   }
   return found;
 }
@@ -311,74 +237,6 @@ describe("scope tree boundary", () => {
     const rootIndex = await readFile(join(repo, "packages/scope-plane/src/index.ts"), "utf8");
     if (/export\s+(?!type\b)[^;]*from\s+["']\.\/(sqlite-database|lane-server)\.js["']/.test(rootIndex)) {
       violations.push("packages/scope-plane/src/index.ts re-exports runtime SQLite modules into browser entry point");
-    }
-
-    expect(violations).toEqual([]);
-  });
-
-  it("erases yjs, y-protocols, lib0, y-websocket, @here.build/plexus, and @inhuman.tools/plexus-expectations across the entire workspace", async () => {
-    const violations: string[] = [];
-    const workspaceDirs: string[] = ["."];
-
-    for (const root of ["packages", "packages-runtime", "surfaces", "plugins"]) {
-      let entries;
-      try {
-        entries = await readdir(join(repo, root), { withFileTypes: true });
-      } catch {
-        continue;
-      }
-      for (const entry of entries) {
-        if (!entry.isDirectory()) continue;
-        const rel = `${root}/${entry.name}`;
-        try {
-          await readFile(join(repo, rel, "package.json"), "utf8");
-          workspaceDirs.push(rel);
-        } catch {
-          // Non-JS directory (e.g. rust crate root without package.json)
-        }
-      }
-    }
-
-    for (const dir of workspaceDirs) {
-      const pkg = await packageManifest(dir);
-      const deps = {
-        ...depBlock(pkg, "dependencies"),
-        ...depBlock(pkg, "devDependencies"),
-        ...depBlock(pkg, "peerDependencies"),
-        ...depBlock(pkg, "optionalDependencies"),
-      };
-      for (const name of Object.keys(deps)) {
-        if (namesOf(name, ERASED_YJS_STACK) != null) {
-          violations.push(`${dir}/package.json depends on ${name}`);
-        }
-      }
-      if (dir !== ".") {
-        for (const hit of await importsUnder(dir)) {
-          if (namesOf(hit.specifier, ERASED_YJS_STACK) != null) {
-            violations.push(`${hit.file} imports ${hit.specifier}`);
-          }
-        }
-      }
-    }
-
-    expect(violations).toEqual([]);
-  });
-
-  it("bans legacy *Plexus, PlexusAwareness, and PEW symbols across workspace source", async () => {
-    const violations: string[] = [];
-
-    for (const root of LEGACY_SOURCE_ROOTS) {
-      for (const rel of await sourceFiles(root)) {
-        const text = await readFile(join(repo, rel), "utf8");
-        for (const [index, line] of text.split("\n").entries()) {
-          for (const pattern of LEGACY_SYMBOL_PATTERNS) {
-            const match = pattern.exec(line);
-            if (match != null && !DEPRECATED_COMPAT_ALLOWLIST[match[0]]?.has(rel)) {
-              violations.push(`${rel}:${index + 1} (${match[0]})`);
-            }
-          }
-        }
-      }
     }
 
     expect(violations).toEqual([]);

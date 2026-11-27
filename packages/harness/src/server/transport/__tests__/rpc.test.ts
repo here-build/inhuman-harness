@@ -17,7 +17,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
 
 import { acceptPlane } from "../accept.js";
-import { attachPlane, PresenceRoom, type PlaneSocket } from "../plane.js";
+import { attachPlane, keepPlaneAlive, PLANE_PING_MS, PresenceRoom, type PlaneSocket } from "../plane.js";
 
 function createFakePlaneSocket(): {
   readonly socket: PlaneSocket;
@@ -31,7 +31,7 @@ function createFakePlaneSocket(): {
   const textHandlers = new Set<(text: string) => void>();
   const closeHandlers = new Set<() => void>();
   const emitClose = (): void => {
-    for (const handler of closeHandlers) handler();
+    for (const handler of [...closeHandlers]) handler();
   };
   const socket: PlaneSocket = {
     sendText: (text) => {
@@ -108,14 +108,40 @@ describe("WebSocket LiveShape + presence plane transport", () => {
     return { port, store, laneHub, room };
   }
 
-  it("attachPlane handles shape/subscribe, live shape/delta, unsubscribe, presence, ping/pong, and rejects WS-RPC frames", async () => {
+  it("attachPlane handles keepPlaneAlive, shape/subscribe/unsubscribe, hub presence relay + disconnect cleanup, and rejects WS-RPC", async () => {
+    // RFC 6455 keep-alive timer fires once per interval and stops cleanly on socket close.
+    vi.useFakeTimers();
+    let keepAlivePings = 0;
+    try {
+      let onClose = (): void => undefined;
+      keepPlaneAlive(
+        {
+          readyState: 1,
+          ping: () => {
+            keepAlivePings += 1;
+          },
+          on: (_event: "close", listener: () => void) => {
+            onClose = listener;
+          },
+        },
+        PLANE_PING_MS,
+      );
+      vi.advanceTimersByTime(PLANE_PING_MS);
+      onClose();
+      vi.advanceTimersByTime(PLANE_PING_MS);
+    } finally {
+      vi.useRealTimers();
+    }
+
     const store = new MemoryKvStore();
     await store.set("projects", { projectId: "p1", title: "Alpha", updatedAtMs: 10 });
     const laneHub = new CommitDiffShapeSource(store);
-    const room = new PresenceRoom();
+    const hub = new ReactiveAwareness();
+    const room = new PresenceRoom(hub);
     cleanups.push(async () => {
       laneHub[Symbol.dispose]();
       room.close(1000, "done");
+      hub.destroy();
       await store.close();
     });
 
@@ -127,44 +153,57 @@ describe("WebSocket LiveShape + presence plane transport", () => {
     b.socket.onText(consumeB);
 
     // Zero WS-RPC or legacy frame acceptance.
-    expect(consumeA("not-json")).toBe(false);
-    expect(consumeA('{"i":"1","p":{"u":"/ping","b":{"json":{}}}}')).toBe(false);
-    expect(consumeA('{"jsonrpc":"2.0","id":1,"method":"eval"}')).toBe(false);
-    expect(consumeA('{"kind":"rpc/request","id":"1"}')).toBe(false);
-    expect(consumeA.consumeRecord?.({ i: "1", p: { u: "/ping" } })).toBe(false);
-    expect(a.sent).toEqual([]);
+    const rejectedFrames = [
+      consumeA("not-json"),
+      consumeA('{"i":"1","p":{"u":"/ping","b":{"json":{}}}}'),
+      consumeA('{"jsonrpc":"2.0","id":1,"method":"eval"}'),
+      consumeA('{"kind":"rpc/request","id":"1"}'),
+      consumeA.consumeRecord?.({ i: "1", p: { u: "/ping" } }),
+    ];
+    expect({ keepAlivePings, rejectedFrames, sentBeforeValid: a.sent }).toEqual({
+      keepAlivePings: 1,
+      rejectedFrames: [false, false, false, false, false],
+      sentBeforeValid: [],
+    });
 
-    // Ping/pong and presence query.
+    // Ping/pong, presence query, hub broadcast, peer relay without sender echo, and disconnect null-state cleanup.
     a.deliver(encodePing(42));
     a.deliver(encodePresenceQuery());
-    expect(a.sent.map((text) => decodePlaneFrame(text)?.kind)).toEqual(["pong", "presence/state"]);
+    const pingAndQueryKinds = a.sent.map((text) => decodePlaneFrame(text)?.kind);
 
-    // Presence update relays to peer without echoing to sender.
+    hub.setLocalStateField("role:expectation:live", { text: "stream", thought: "" });
     const peerAwareness = new ReactiveAwareness();
     peerAwareness.setLocalStateField("cursor", { line: 3 });
     const beforeA = a.sent.length;
     const beforeB = b.sent.length;
     a.deliver(encodePresenceUpdate(peerAwareness.toPresenceEntries()));
     peerAwareness.destroy();
-    expect(a.sent.length).toBe(beforeA);
-    expect(b.sent.length).toBe(beforeB + 1);
-    expect(decodePlaneFrame(b.sent.at(-1))?.kind).toBe("presence/update");
+    expect({
+      pingAndQueryKinds,
+      hubBroadcastToA: a.sent.some((text) => decodePlaneFrame(text)?.kind === "presence/update"),
+      hubBroadcastToB: b.sent.some((text) => decodePlaneFrame(text)?.kind === "presence/update"),
+      senderEchoed: a.sent.length !== beforeA,
+      relayedToPeer: b.sent.length === beforeB + 1 && decodePlaneFrame(b.sent.at(-1))?.kind === "presence/update",
+    }).toEqual({
+      pingAndQueryKinds: ["pong", "presence/state"],
+      hubBroadcastToA: true,
+      hubBroadcastToB: true,
+      senderEchoed: false,
+      relayedToPeer: true,
+    });
 
     // Subscribe receives initial reset delta + incremental commit delta, then stops after unsubscribe.
     a.deliver(
       encodeShapeSubscribe({ kind: "shape/subscribe", subscriptionId: "sub-proj", lane: "projects", params: {} }),
     );
-    await vi.waitFor(() => {
-      const deltas = a.sent
+    const shapeDeltas = () =>
+      a.sent
         .map((text) => decodePlaneFrame(text))
         .filter((frame): frame is ShapeDeltaFrame => frame?.kind === "shape/delta");
-      expect(deltas.length).toBeGreaterThanOrEqual(1);
+    await vi.waitFor(() => {
+      expect(shapeDeltas().length).toBeGreaterThanOrEqual(1);
     });
-
-    const initialDelta = a.sent
-      .map((text) => decodePlaneFrame(text))
-      .find((frame): frame is ShapeDeltaFrame => frame?.kind === "shape/delta");
-    expect(initialDelta).toMatchObject({
+    expect(shapeDeltas()[0]).toMatchObject({
       kind: "shape/delta",
       subscriptionId: "sub-proj",
       reset: true,
@@ -174,20 +213,18 @@ describe("WebSocket LiveShape + presence plane transport", () => {
 
     await store.set("projects", { projectId: "p2", title: "Beta", updatedAtMs: 20 });
     await vi.waitFor(() => {
-      const deltas = a.sent
-        .map((text) => decodePlaneFrame(text))
-        .filter((frame): frame is ShapeDeltaFrame => frame?.kind === "shape/delta");
-      expect(deltas).toHaveLength(2);
+      expect(shapeDeltas()).toHaveLength(2);
     });
 
     a.deliver(encodeShapeUnsubscribe("sub-proj"));
-    expect(laneHub.hasSubscription("sub-proj", "conn-a")).toBe(false);
     await store.set("projects", { projectId: "p3", title: "Gamma", updatedAtMs: 30 });
     await new Promise((resolve) => setTimeout(resolve, 25));
-    const finalDeltas = a.sent
-      .map((text) => decodePlaneFrame(text))
-      .filter((frame): frame is ShapeDeltaFrame => frame?.kind === "shape/delta");
-    expect(finalDeltas).toHaveLength(2);
+
+    a.closeNow();
+    const peerSawDisconnectCleanup = b.sent.some((text) => {
+      const parsed = decodePlaneFrame(text);
+      return parsed?.kind === "presence/update" && parsed.entries.some(([, state]) => state === null);
+    });
 
     // authorizeSubscribe returning null closes the socket with 1008.
     const unauthorized = createFakePlaneSocket();
@@ -198,12 +235,22 @@ describe("WebSocket LiveShape + presence plane transport", () => {
       authorizeSubscribe: () => null,
     });
     unauthorized.socket.onText(consumeUnauthorized);
-    expect(
-      consumeUnauthorized(
-        encodeShapeSubscribe({ kind: "shape/subscribe", subscriptionId: "sub-denied", lane: "projects", params: {} }),
-      ),
-    ).toBe(false);
-    expect(unauthorized.closed).toEqual([{ code: 1008, reason: "forbidden kernel subscription" }]);
+    const deniedAccepted = consumeUnauthorized(
+      encodeShapeSubscribe({ kind: "shape/subscribe", subscriptionId: "sub-denied", lane: "projects", params: {} }),
+    );
+    expect({
+      stillSubscribed: laneHub.hasSubscription("sub-proj", "conn-a"),
+      deltaCountAfterUnsub: shapeDeltas().length,
+      peerSawDisconnectCleanup,
+      deniedAccepted,
+      deniedClose: unauthorized.closed,
+    }).toEqual({
+      stillSubscribed: false,
+      deltaCountAfterUnsub: 2,
+      peerSawDisconnectCleanup: true,
+      deniedAccepted: false,
+      deniedClose: [{ code: 1008, reason: "forbidden kernel subscription" }],
+    });
   });
 
   it("acceptPlane + attachPlane answers keepalives, single-parses plane frames, relays deltas, and ignores WS-RPC", async () => {
@@ -232,21 +279,18 @@ describe("WebSocket LiveShape + presence plane transport", () => {
 
     const parseSpy = vi.spyOn(JSON, "parse");
     try {
-      // Legacy text ping/pong keepalive.
       ws.send(" ping");
       await vi.waitFor(() => {
         expect(received).toContain(" pong");
       });
 
-      // Single JSON.parse inside acceptPlane -> consumeRecord for presence/query.
       const beforePresence = parseSpy.mock.calls.length;
       ws.send(encodePresenceQuery());
       await vi.waitFor(() => {
         expect(received.some((msg) => msg.includes('"kind":"presence/state"'))).toBe(true);
       });
-      expect(parseSpy.mock.calls.length - beforePresence).toBe(1);
+      const presenceParses = parseSpy.mock.calls.length - beforePresence;
 
-      // WS-RPC & legacy frames produce zero replies and keep the connection open.
       const beforeIgnored = received.length;
       ws.send("not-json");
       ws.send('{"i":"1","p":{"u":"/ping","b":{"json":{}}}}');
@@ -256,15 +300,14 @@ describe("WebSocket LiveShape + presence plane transport", () => {
       await vi.waitFor(() => {
         expect(received.slice(beforeIgnored).some((msg) => msg.includes('"kind":"pong"'))).toBe(true);
       });
-      expect(received.slice(beforeIgnored).map((msg) => decodePlaneFrame(msg)?.kind)).toEqual(["pong"]);
+      const ignoredReplyKinds = received.slice(beforeIgnored).map((msg) => decodePlaneFrame(msg)?.kind);
 
-      // LiveShape subscribe + live update over WS.
       const beforeSubscribe = parseSpy.mock.calls.length;
       ws.send(encodeShapeSubscribe({ kind: "shape/subscribe", subscriptionId: "sub-1", lane: "projects", params: {} }));
       await vi.waitFor(() => {
         expect(received.some((msg) => msg.includes('"kind":"shape/delta"'))).toBe(true);
       });
-      expect(parseSpy.mock.calls.length - beforeSubscribe).toBe(1);
+      const subscribeParses = parseSpy.mock.calls.length - beforeSubscribe;
 
       await store.set("projects", { projectId: "p2", title: "LiveUpdate", updatedAtMs: 2 });
       await vi.waitFor(() => {
@@ -279,6 +322,12 @@ describe("WebSocket LiveShape + presence plane transport", () => {
       await vi.waitFor(() => {
         expect(closedIds).toHaveLength(1);
         expect(laneHub.subscriptionCount).toBe(0);
+      });
+
+      expect({ presenceParses, subscribeParses, ignoredReplyKinds }).toEqual({
+        presenceParses: 1,
+        subscribeParses: 1,
+        ignoredReplyKinds: ["pong"],
       });
     } finally {
       parseSpy.mockRestore();
@@ -312,7 +361,6 @@ describe("WebSocket LiveShape + presence plane transport", () => {
       const delta = received
         .map((msg) => decodePlaneFrame(msg))
         .find((frame): frame is ShapeDeltaFrame => frame?.kind === "shape/delta");
-      expect(delta).toBeDefined();
       expect(delta?.upserts[0]?.title).toBe(bigTitle);
     });
   });

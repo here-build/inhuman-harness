@@ -1,5 +1,6 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
+import { connect as netConnect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -12,6 +13,7 @@ import { createTestExtraRpcPlanes } from "./rpc-test-helper.js";
 import { HarnessDaemon } from "../daemon/server/HarnessDaemon.js";
 import { listenWebApp } from "../listen.js";
 import { createPortableHarnessServer, MultiKernelRegistry } from "../portable-server.js";
+import { classifyPublicUpgrade } from "../transport/routes.js";
 
 function tempDir(prefix: string): string {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
@@ -19,11 +21,47 @@ function tempDir(prefix: string): string {
   return dir;
 }
 
+function wsUpgradeStatus(url: string, headers?: Record<string, string>): Promise<number> {
+  return new Promise<number>((resolve, reject) => {
+    const ws = new WebSocket(url, headers === undefined ? undefined : { headers });
+    ws.on("error", () => undefined);
+    ws.once("unexpected-response", (_req, response) => {
+      response.resume();
+      resolve(response.statusCode ?? 0);
+      ws.terminate();
+    });
+    ws.once("open", () => {
+      ws.terminate();
+      reject(new Error(`expected upgrade refusal for ${url}`));
+    });
+  });
+}
+
 describe("Hono HTTP server edges", () => {
-  it("enforces portable server body limits, /assets/* validation, oRPC JSON/404s, and HTTP prepareRequest rewrites", async () => {
+  it("enforces portable server routing, body limits, hook throw resilience, upgrade routes, and graceful shutdown", async () => {
+    expect({
+      kernel: classifyPublicUpgrade("/kernel"),
+      project: classifyPublicUpgrade("/project?path=%2Ftmp%2Fp"),
+      missingProjectPath: classifyPublicUpgrade("/project"),
+      restore: classifyPublicUpgrade("/session?sessionId=s1"),
+      sessionWithPath: classifyPublicUpgrade("/session?path=%2Ftmp%2Fp&sessionId=s1"),
+      missingSessionId: classifyPublicUpgrade("/session"),
+      pathOnlySession: classifyPublicUpgrade("/session?path=%2Ftmp%2Fp"),
+      missing: classifyPublicUpgrade("/unknown"),
+    }).toEqual({
+      kernel: { action: "open", key: { kind: "kernel" } },
+      project: { action: "open", key: { kind: "projects", id: "/tmp/p" } },
+      missingProjectPath: { action: "refuse", status: 400, reason: "missing path" },
+      restore: { action: "open", key: { kind: "sessions", id: "s1" } },
+      sessionWithPath: { action: "open", key: { kind: "sessions", id: "s1" } },
+      missingSessionId: { action: "refuse", status: 400, reason: "missing sessionId" },
+      pathOnlySession: { action: "refuse", status: 400, reason: "missing sessionId" },
+      missing: { action: "refuse", status: 404, reason: "not found" },
+    });
+
     const dir = tempDir("hono-portable-edge-");
     const db = new SqliteKvStore(join(dir, "harness.db"));
-    const registry = new MultiKernelRegistry({ db, ownsDb: true });
+    const registry = new MultiKernelRegistry({ db, ownsDb: true, idleEvictMs: 0 });
 
     const lease = await registry.acquire("k1");
     const blobBytes = Buffer.from("portable-blob-content", "utf8");
@@ -31,12 +69,28 @@ describe("Hono HTTP server edges", () => {
     lease.kernel.recordSessionBlob("s1", blobRef.sha256, blobBytes.byteLength);
     lease[Symbol.dispose]();
 
+    const holdEntered = Promise.withResolvers<void>();
+    const holdRelease = Promise.withResolvers<void>();
+
     const server = createPortableHarnessServer({
       registry,
-      authenticate: (req) =>
-        req.headers.authorization === "Bearer tok" ? { tenantId: "t1", kernelId: "k1", role: "operator" } : null,
-      prepareRequest({ kind, req }) {
+      authenticate: (req) => {
+        if (req.headers.authorization === "Bearer throw-auth") {
+          throw new Error("auth backend unavailable");
+        }
+        return req.headers.authorization === "Bearer tok" ? { tenantId: "t1", kernelId: "k1", role: "operator" } : null;
+      },
+      async prepareRequest({ kind, req }) {
+        if (req.headers["x-throw-prepare"] === "1") {
+          throw new Error(`prepare boom (${kind})`);
+        }
         if (kind !== "http") return;
+        if (req.url === "/hold-inflight") {
+          holdEntered.resolve();
+          await holdRelease.promise;
+          req.url = "/rpc/control/kernel/config";
+          return;
+        }
         if (req.url === "/alias-asset") req.url = `/assets/sessions/s1/blobs/${blobRef.sha256}`;
         if (req.url === "/alias-rpc") req.url = "/rpc/control/kernel/config";
       },
@@ -46,72 +100,186 @@ describe("Hono HTTP server edges", () => {
     const addr = await server.listen(0, "127.0.0.1");
     const headers = { authorization: "Bearer tok" };
 
-    // Unknown and removed legacy routes return 404
-    expect((await fetch(`${addr.url}/unknown`, { headers })).status).toBe(404);
-    expect((await fetch(`${addr.url}/sessions`, { headers })).status).toBe(404);
-    expect((await fetch(`${addr.url}/sessions/s1`, { headers })).status).toBe(404);
-    expect(
-      (
+    // Unknown, removed legacy, and malformed /assets/* routes
+    const routeStatuses = {
+      unknown: (await fetch(`${addr.url}/unknown`, { headers })).status,
+      legacySessions: (await fetch(`${addr.url}/sessions`, { headers })).status,
+      legacySessionById: (await fetch(`${addr.url}/sessions/s1`, { headers })).status,
+      legacyRpc: (
         await fetch(`${addr.url}/rpc/kernel/connect/list`, {
           method: "POST",
           headers: { ...headers, "content-type": "application/json" },
           body: "{}",
         })
       ).status,
-    ).toBe(404);
+      badPercentAsset: (await fetch(`${addr.url}/assets/sessions/%ZZ/blobs/${blobRef.sha256}`, { headers })).status,
+      encodedSlashAsset: (await fetch(`${addr.url}/assets/sessions/a%2Fb/blobs/${blobRef.sha256}`, { headers })).status,
+      incompleteAsset: (await fetch(`${addr.url}/assets/sessions/`, { headers })).status,
+      postAsset: (await fetch(`${addr.url}/assets/sessions/s1/blobs/${blobRef.sha256}`, { method: "POST", headers }))
+        .status,
+      badJson: (
+        await fetch(`${addr.url}/rpc/control/kernel/config`, {
+          method: "PATCH",
+          headers: { ...headers, "content-type": "application/json" },
+          body: "{not-json",
+        })
+      ).status,
+      unknownProc: (
+        await fetch(`${addr.url}/rpc/control/unknown/method`, {
+          method: "POST",
+          headers: { ...headers, "content-type": "application/json" },
+          body: "{}",
+        })
+      ).status,
+    };
+    expect(routeStatuses).toEqual({
+      unknown: 404,
+      legacySessions: 404,
+      legacySessionById: 404,
+      legacyRpc: 404,
+      badPercentAsset: 400,
+      encodedSlashAsset: 404,
+      incompleteAsset: 404,
+      postAsset: 404,
+      badJson: 400,
+      unknownProc: 404,
+    });
 
-    // /assets/* path & encoding validation
-    expect((await fetch(`${addr.url}/assets/sessions/%ZZ/blobs/${blobRef.sha256}`, { headers })).status).toBe(400);
-    expect((await fetch(`${addr.url}/assets/sessions/a%2Fb/blobs/${blobRef.sha256}`, { headers })).status).toBe(404);
-    expect((await fetch(`${addr.url}/assets/sessions/`, { headers })).status).toBe(404);
-    expect(
-      (await fetch(`${addr.url}/assets/sessions/s1/blobs/${blobRef.sha256}`, { method: "POST", headers })).status,
-    ).toBe(404);
-
-    // prepareRequest URL rewrite for /assets/*
+    // prepareRequest rewrites + ETag 304 + 24 MiB body limit
     const aliasedAsset = await fetch(`${addr.url}/alias-asset`, { headers });
-    expect(aliasedAsset.status).toBe(200);
-    expect(aliasedAsset.headers.get("etag")).toBe(`"sha256-${blobRef.sha256}"`);
-    expect(await aliasedAsset.text()).toBe("portable-blob-content");
-
     const notModifiedAsset = await fetch(`${addr.url}/alias-asset`, {
       headers: { ...headers, "if-none-match": `"sha256-${blobRef.sha256}"` },
     });
-    expect(notModifiedAsset.status).toBe(304);
-
-    // prepareRequest URL rewrite for v2 HTTP oRPC
     const aliasedRpc = await fetch(`${addr.url}/alias-rpc`, {
       method: "PATCH",
       headers: { ...headers, "content-type": "application/json" },
       body: JSON.stringify({ defaultPermissionMode: "auto" }),
     });
-    expect(aliasedRpc.status).toBe(200);
-    expect(await aliasedRpc.json()).toEqual({ ok: true });
-
-    // Malformed JSON -> 400
-    const badJson = await fetch(`${addr.url}/rpc/control/kernel/config`, {
-      method: "PATCH",
-      headers: { ...headers, "content-type": "application/json" },
-      body: "{not-json",
-    });
-    expect(badJson.status).toBe(400);
-
-    // Unknown oRPC procedure -> 404
-    const unknownProc = await fetch(`${addr.url}/rpc/control/unknown/method`, {
-      method: "POST",
-      headers: { ...headers, "content-type": "application/json" },
-      body: "{}",
-    });
-    expect(unknownProc.status).toBe(404);
-
-    // Body size limit -> 413
     const tooLarge = await fetch(`${addr.url}/rpc/runtime/sessions`, {
       method: "POST",
       headers: { ...headers, "content-type": "application/json" },
       body: "x".repeat(24 * 1024 * 1024 + 64),
     });
-    expect(tooLarge.status).toBe(413);
-    expect(await tooLarge.json()).toEqual({ error: "request body exceeds limit" });
+    expect({
+      assetStatus: aliasedAsset.status,
+      assetEtag: aliasedAsset.headers.get("etag"),
+      assetBody: await aliasedAsset.text(),
+      notModifiedStatus: notModifiedAsset.status,
+      rpcStatus: aliasedRpc.status,
+      rpcBody: await aliasedRpc.json(),
+      tooLargeStatus: tooLarge.status,
+      tooLargeBody: await tooLarge.json(),
+    }).toEqual({
+      assetStatus: 200,
+      assetEtag: `"sha256-${blobRef.sha256}"`,
+      assetBody: "portable-blob-content",
+      notModifiedStatus: 304,
+      rpcStatus: 200,
+      rpcBody: { ok: true },
+      tooLargeStatus: 413,
+      tooLargeBody: { error: "request body exceeds limit" },
+    });
+
+    // Hook throw resilience: authenticate() -> 401, prepareRequest() -> 500, and zero leaked kernel leases.
+    const authThrowHttp = await fetch(`${addr.url}/rpc/control/kernel/config`, {
+      method: "PATCH",
+      headers: { authorization: "Bearer throw-auth", "content-type": "application/json" },
+      body: "{}",
+    });
+    const authThrowWs = await wsUpgradeStatus(`${addr.wsUrl}/kernel`, { authorization: "Bearer throw-auth" });
+    const prepareThrowHttp = await fetch(`${addr.url}/rpc/control/kernel/config`, {
+      method: "PATCH",
+      headers: { ...headers, "x-throw-prepare": "1", "content-type": "application/json" },
+      body: "{}",
+    });
+    const prepareThrowWs = await wsUpgradeStatus(`${addr.wsUrl}/kernel`, { ...headers, "x-throw-prepare": "1" });
+    const evictedAfterErrors = await registry.evict("k1");
+    expect({
+      authThrowHttp: authThrowHttp.status,
+      authThrowWs,
+      prepareThrowHttp: prepareThrowHttp.status,
+      prepareThrowWs,
+      evictedAfterErrors,
+    }).toEqual({
+      authThrowHttp: 401,
+      authThrowWs: 401,
+      prepareThrowHttp: 500,
+      prepareThrowWs: 500,
+      evictedAfterErrors: true,
+    });
+
+    // Graceful shutdown: in-flight request completes before dispose finishes, pre-connected HTTP/WS
+    // requests arriving once disposed receive 503, and listen() after dispose throws.
+    const inflightPromise = fetch(`${addr.url}/hold-inflight`, {
+      method: "PATCH",
+      headers: { ...headers, "content-type": "application/json" },
+      body: JSON.stringify({ defaultPermissionMode: "manual" }),
+    });
+    await holdEntered.promise;
+
+    const rawHttp = netConnect(addr.port, addr.host);
+    const rawWs = netConnect(addr.port, addr.host);
+    onTestFinished(() => {
+      rawHttp.destroy();
+      rawWs.destroy();
+    });
+    await Promise.all([
+      new Promise<void>((resolve) => rawHttp.once("connect", resolve)),
+      new Promise<void>((resolve) => rawWs.once("connect", resolve)),
+    ]);
+    // Begin partial request headers so Node does not treat these sockets as idle before dispose().
+    rawHttp.write("GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\n");
+    rawWs.write(
+      "GET /kernel HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n",
+    );
+    await new Promise((resolve) => setTimeout(resolve, 15));
+
+    let disposeCompleted = false;
+    const disposePromise = (async () => {
+      await server[Symbol.asyncDispose]();
+      disposeCompleted = true;
+    })();
+
+    const readRawResponse = (sock: ReturnType<typeof netConnect>): Promise<string> =>
+      new Promise((resolve) => {
+        const chunks: Buffer[] = [];
+        sock.on("data", (chunk: Buffer) => chunks.push(chunk));
+        sock.on("error", () => resolve(Buffer.concat(chunks).toString("utf8")));
+        sock.once("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+        sock.once("close", () => resolve(Buffer.concat(chunks).toString("utf8")));
+      });
+
+    const rawHttpResponsePromise = readRawResponse(rawHttp);
+    const rawWsResponsePromise = readRawResponse(rawWs);
+    rawHttp.write("Connection: close\r\n\r\n");
+    rawWs.write("\r\n");
+
+    const [rawHttpResp, rawWsResp] = await Promise.all([rawHttpResponsePromise, rawWsResponsePromise]);
+    const stillWaitingForInflight = !disposeCompleted;
+
+    holdRelease.resolve();
+    const inflightRes = await inflightPromise;
+    await disposePromise;
+
+    expect({
+      stillWaitingForInflight,
+      inflightStatus: inflightRes.status,
+      inflightBody: await inflightRes.json(),
+      http503: rawHttpResp.startsWith("HTTP/1.1 503"),
+      http503Body: rawHttpResp.includes("server shutting down"),
+      ws503: rawWsResp.startsWith("HTTP/1.1 503"),
+      registryDisposed: registry.disposed,
+    }).toEqual({
+      stillWaitingForInflight: true,
+      inflightStatus: 200,
+      inflightBody: { ok: true },
+      http503: true,
+      http503Body: true,
+      ws503: true,
+      registryDisposed: true,
+    });
+    await expect(server.listen(0, "127.0.0.1")).rejects.toThrow(/disposed/);
   });
 
   it("returns 426 upgrade required for non-RPC plain HTTP on daemon UDS and enforces HTTP/WS auth", async () => {
@@ -121,22 +289,6 @@ describe("Hono HTTP server edges", () => {
     onTestFinished(() => daemon[Symbol.asyncDispose]());
 
     const sockPath = daemonSocketPath(root);
-    const res = await new Promise<{ readonly status: number; readonly body: string }>((resolve, reject) => {
-      const req = httpRequest({ socketPath: sockPath, path: "/healthz", method: "GET" }, (response) => {
-        const chunks: Buffer[] = [];
-        response.on("data", (c: Buffer) => chunks.push(c));
-        response.on("end", () => {
-          resolve({ status: response.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") });
-        });
-      });
-      req.on("error", reject);
-      req.end();
-    });
-    expect(res).toEqual({ status: 426, body: "upgrade required" });
-    expect(statSync(root).mode & 0o777).toBe(0o700);
-    expect(statSync(sockPath).mode & 0o777).toBe(0o600);
-    expect(statSync(daemonTokenPath(root)).mode & 0o777).toBe(0o600);
-
     const unixHttp = (
       path: string,
       method: string,
@@ -156,59 +308,33 @@ describe("Hono HTTP server edges", () => {
         req.end();
       });
 
-    // Unauthenticated /rpc/* and /assets/* return 401
-    expect(
-      (await unixHttp("/rpc/control/kernel/config", "PATCH", { "content-type": "application/json" }, "{}")).status,
-    ).toBe(401);
-    expect((await unixHttp(`/assets/sessions/s1/blobs/${"a".repeat(64)}`, "GET")).status).toBe(401);
-
-    // Local bearer can call control RPCs; remote bearer is forbidden from local plane (403)
+    const plainHealth = await unixHttp("/healthz", "GET");
+    const unauthRpc = await unixHttp(
+      "/rpc/control/kernel/config",
+      "PATCH",
+      { "content-type": "application/json" },
+      "{}",
+    );
+    const unauthAsset = await unixHttp(`/assets/sessions/s1/blobs/${"a".repeat(64)}`, "GET");
     const okRpc = await unixHttp(
       "/rpc/control/kernel/config",
       "PATCH",
       { authorization: `Bearer ${daemon.server.localToken}`, "content-type": "application/json" },
       JSON.stringify({ defaultPermissionMode: "auto" }),
     );
-    expect(okRpc.status).toBe(200);
-    expect(JSON.parse(okRpc.body)).toEqual({ ok: true });
-
     const remoteLocalRpc = await unixHttp(
       "/rpc/local/daemon/shutdown",
       "POST",
       { authorization: `Bearer ${daemon.server.remoteToken}`, "content-type": "application/json" },
       "{}",
     );
-    expect(remoteLocalRpc.status).toBe(403);
 
-    // Unauthenticated upgrade is rejected with 401 (#03).
-    const unauthStatus = await new Promise<number>((resolve, reject) => {
-      const ws = new WebSocket(`ws+unix://${sockPath}:/kernel`);
-      ws.on("error", () => undefined);
-      ws.once("unexpected-response", (_req, response) => {
-        response.resume();
-        resolve(response.statusCode ?? 0);
-        ws.terminate();
-      });
-      ws.once("open", () => reject(new Error("unexpected unauthenticated open")));
-    });
-    expect(unauthStatus).toBe(401);
-
-    // Spoofing x-harness-remote with localToken keeps remote=false; remoteToken enables remote gating.
     const unregisteredProject = tempDir("hono-unregistered-proj-");
-    const remoteRejected = await new Promise<number>((resolve, reject) => {
-      const ws = new WebSocket(`ws+unix://${sockPath}:/project?path=${encodeURIComponent(unregisteredProject)}`, {
-        headers: { authorization: `Bearer ${daemon.server.remoteToken}` },
-      });
-      ws.on("error", () => undefined);
-      ws.once("unexpected-response", (_req, response) => {
-        response.resume();
-        resolve(response.statusCode ?? 0);
-        ws.terminate();
-      });
-      ws.once("open", () => reject(new Error("expected remote unregistered project 404")));
-    });
-    expect(remoteRejected).toBe(404);
-
+    const unauthWs = await wsUpgradeStatus(`ws+unix://${sockPath}:/kernel`);
+    const remoteRejectedWs = await wsUpgradeStatus(
+      `ws+unix://${sockPath}:/project?path=${encodeURIComponent(unregisteredProject)}`,
+      { authorization: `Bearer ${daemon.server.remoteToken}` },
+    );
     const localAllowedEvenWithSpoofHeader = await new Promise<boolean>((resolve, reject) => {
       const ws = new WebSocket(`ws+unix://${sockPath}:/project?path=${encodeURIComponent(unregisteredProject)}`, {
         headers: {
@@ -225,7 +351,34 @@ describe("Hono HTTP server edges", () => {
         reject(new Error(`unexpected status ${response.statusCode}`));
       });
     });
-    expect(localAllowedEvenWithSpoofHeader).toBe(true);
+
+    expect({
+      plainHealth,
+      modes: {
+        root: statSync(root).mode & 0o777,
+        sock: statSync(sockPath).mode & 0o777,
+        token: statSync(daemonTokenPath(root)).mode & 0o777,
+      },
+      unauthRpc: unauthRpc.status,
+      unauthAsset: unauthAsset.status,
+      okRpcStatus: okRpc.status,
+      okRpcBody: JSON.parse(okRpc.body),
+      remoteLocalRpc: remoteLocalRpc.status,
+      unauthWs,
+      remoteRejectedWs,
+      localAllowedEvenWithSpoofHeader,
+    }).toEqual({
+      plainHealth: { status: 426, body: "upgrade required" },
+      modes: { root: 0o700, sock: 0o600, token: 0o600 },
+      unauthRpc: 401,
+      unauthAsset: 401,
+      okRpcStatus: 200,
+      okRpcBody: { ok: true },
+      remoteLocalRpc: 403,
+      unauthWs: 401,
+      remoteRejectedWs: 404,
+      localAllowedEvenWithSpoofHeader: true,
+    });
   });
 
   it("serves static SPA, hashed assets, authenticated /file with XSS hardening, and rejects Host rebinding (#03/#04)", async () => {
@@ -253,34 +406,8 @@ describe("Hono HTTP server edges", () => {
     onTestFinished(() => app.close());
 
     const index = await fetch(`http://127.0.0.1:${app.port}/`);
-    expect(index.status).toBe(200);
-    expect(await index.text()).toBe("<title>harness-spa</title>");
-
     const spa = await fetch(`http://127.0.0.1:${app.port}/sessions/s1`);
-    expect(spa.status).toBe(200);
-    expect(await spa.text()).toBe("<title>harness-spa</title>");
-
     const asset = await fetch(`http://127.0.0.1:${app.port}/assets/main-123.js`);
-    expect(asset.status).toBe(200);
-    expect(asset.headers.get("cache-control")).toContain("immutable");
-
-    expect((await fetch(`http://127.0.0.1:${app.port}/assets/missing.js`)).status).toBe(404);
-    expect((await fetch(`http://127.0.0.1:${app.port}/assets/evil.js`)).status).toBe(404);
-    expect((await fetch(`http://127.0.0.1:${app.port}/..%2fsecret.txt`)).status).toBe(404);
-    expect((await fetch(`http://127.0.0.1:${app.port}/file`, { method: "POST" })).status).toBe(405);
-
-    // Unauthenticated /rpc/* proxy request is refused (401)
-    expect(
-      (
-        await fetch(`http://127.0.0.1:${app.port}/rpc/control/kernel/config`, {
-          method: "PATCH",
-          headers: { "content-type": "application/json" },
-          body: "{}",
-        })
-      ).status,
-    ).toBe(401);
-
-    // DNS rebinding Host header rejected with 403.
     const badHostStatus = await new Promise<number>((resolve, reject) => {
       const req = httpRequest(
         { host: "127.0.0.1", port: app.port, path: "/", headers: { host: `evil.example:${app.port}` } },
@@ -292,46 +419,102 @@ describe("Hono HTTP server edges", () => {
       req.on("error", reject);
       req.end();
     });
-    expect(badHostStatus).toBe(403);
 
-    // Unauthenticated /file is refused (401).
-    const unauthFile = await fetch(
-      `http://127.0.0.1:${app.port}/file?path=${encodeURIComponent(join(projectDir, "notes.txt"))}`,
-    );
-    expect(unauthFile.status).toBe(401);
+    expect({
+      indexStatus: index.status,
+      indexBody: await index.text(),
+      spaStatus: spa.status,
+      spaBody: await spa.text(),
+      assetStatus: asset.status,
+      assetImmutable: asset.headers.get("cache-control")?.includes("immutable") ?? false,
+      missingAsset: (await fetch(`http://127.0.0.1:${app.port}/assets/missing.js`)).status,
+      symlinkAsset: (await fetch(`http://127.0.0.1:${app.port}/assets/evil.js`)).status,
+      traversal: (await fetch(`http://127.0.0.1:${app.port}/..%2fsecret.txt`)).status,
+      postFile: (await fetch(`http://127.0.0.1:${app.port}/file`, { method: "POST" })).status,
+      unauthRpc: (
+        await fetch(`http://127.0.0.1:${app.port}/rpc/control/kernel/config`, {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: "{}",
+        })
+      ).status,
+      badHostStatus,
+      unauthFile: (
+        await fetch(`http://127.0.0.1:${app.port}/file?path=${encodeURIComponent(join(projectDir, "notes.txt"))}`)
+      ).status,
+    }).toEqual({
+      indexStatus: 200,
+      indexBody: "<title>harness-spa</title>",
+      spaStatus: 200,
+      spaBody: "<title>harness-spa</title>",
+      assetStatus: 200,
+      assetImmutable: true,
+      missingAsset: 404,
+      symlinkAsset: 404,
+      traversal: 404,
+      postFile: 405,
+      unauthRpc: 401,
+      badHostStatus: 403,
+      unauthFile: 401,
+    });
 
-    // Exchange ?token= for HttpOnly SameSite=Strict cookie + 302 redirect stripping token.
     const exchange = await fetch(`http://127.0.0.1:${app.port}/sessions/s1?token=${app.token}&keep=1`, {
       redirect: "manual",
     });
-    expect(exchange.status).toBe(302);
-    expect(exchange.headers.get("location")).toBe("/sessions/s1?keep=1");
     const setCookie = exchange.headers.get("set-cookie") ?? "";
-    expect(setCookie).toContain(`harness_web_session=${app.token}`);
-    expect(setCookie).toContain("HttpOnly");
-    expect(setCookie).toContain("SameSite=Strict");
     const cookieHeader = setCookie.split(";")[0] ?? "";
 
-    // Cookie unlocks /file and neutralizes active HTML/SVG payloads (#04).
     const htmlFile = await fetch(
       `http://127.0.0.1:${app.port}/file?path=${encodeURIComponent(join(projectDir, "xss.html"))}`,
       { headers: { cookie: cookieHeader } },
     );
-    expect(htmlFile.status).toBe(200);
-    expect(htmlFile.headers.get("content-type")).toBe("text/plain; charset=utf-8");
-    expect(htmlFile.headers.get("x-content-type-options")).toBe("nosniff");
-    expect(htmlFile.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");
-    expect(htmlFile.headers.get("content-disposition")).toBe('attachment; filename="xss.html"');
-    expect(await htmlFile.text()).toBe("<script>alert(1)</script>");
-
     const svgFile = await fetch(
       `http://127.0.0.1:${app.port}/file?path=${encodeURIComponent(join(projectDir, "icon.svg"))}`,
       { headers: { authorization: `Bearer ${app.token}` } },
     );
-    expect(svgFile.status).toBe(200);
-    expect(svgFile.headers.get("content-type")).toBe("text/plain; charset=utf-8");
-    expect(svgFile.headers.get("x-content-type-options")).toBe("nosniff");
-    expect(svgFile.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");
-    expect(svgFile.headers.get("content-disposition")).toBe('attachment; filename="icon.svg"');
+
+    expect({
+      exchangeStatus: exchange.status,
+      exchangeLocation: exchange.headers.get("location"),
+      cookieHasToken: setCookie.includes(`harness_web_session=${app.token}`),
+      cookieHttpOnly: setCookie.includes("HttpOnly"),
+      cookieSameSite: setCookie.includes("SameSite=Strict"),
+      html: {
+        status: htmlFile.status,
+        contentType: htmlFile.headers.get("content-type"),
+        nosniff: htmlFile.headers.get("x-content-type-options"),
+        csp: htmlFile.headers.get("content-security-policy"),
+        disposition: htmlFile.headers.get("content-disposition"),
+        body: await htmlFile.text(),
+      },
+      svg: {
+        status: svgFile.status,
+        contentType: svgFile.headers.get("content-type"),
+        nosniff: svgFile.headers.get("x-content-type-options"),
+        csp: svgFile.headers.get("content-security-policy"),
+        disposition: svgFile.headers.get("content-disposition"),
+      },
+    }).toEqual({
+      exchangeStatus: 302,
+      exchangeLocation: "/sessions/s1?keep=1",
+      cookieHasToken: true,
+      cookieHttpOnly: true,
+      cookieSameSite: true,
+      html: {
+        status: 200,
+        contentType: "text/plain; charset=utf-8",
+        nosniff: "nosniff",
+        csp: "default-src 'none'; sandbox",
+        disposition: 'attachment; filename="xss.html"',
+        body: "<script>alert(1)</script>",
+      },
+      svg: {
+        status: 200,
+        contentType: "text/plain; charset=utf-8",
+        nosniff: "nosniff",
+        csp: "default-src 'none'; sandbox",
+        disposition: 'attachment; filename="icon.svg"',
+      },
+    });
   });
 });

@@ -1,9 +1,11 @@
 /* eslint-disable security/detect-non-literal-fs-filename -- temp dirs */
 /**
- * control.sessions.vacuumBlobs over HTTP oRPC v2: a stored session's large text goes to the kernel's
- * bucket and the stored image shrinks to one snapshot. A dry run counts and writes nothing, and a second
- * run finds nothing. Vacuumed blobs read back via HTTP `/assets/sessions/:sessionId/blobs/:sha256`.
+ * control.sessions.vacuumBlobs over HTTP oRPC v2: dry-run leaves the session untouched,
+ * execution externalizes large text into the bucket and shrinks the stored image,
+ * vacuumed blobs read back via `/assets/*` and restore cleanly, a second run is a no-op,
+ * and client-role callers receive 403 FORBIDDEN.
  */
+import { rmSync } from "node:fs";
 import { mkdtemp, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,23 +28,6 @@ import { createKernelTestClients, isRpcContractError } from "./rpc-test-helper.j
 import { KernelDaemon } from "../daemon/kernel/KernelDaemon.js";
 import { ProjectDaemon } from "../daemon/project/ProjectDaemon.js";
 
-async function open() {
-  const kernel = new KernelDaemon(await realpath(await mkdtemp(join(tmpdir(), "harness-vacuum-k-"))));
-  await kernel.ready;
-  const path = await realpath(await mkdtemp(join(tmpdir(), "harness-vacuum-p-")));
-  const project = new ProjectDaemon(kernel, path);
-  await project.ready;
-  const session = await project.session("s-vacuum");
-  const clients = createKernelTestClients(kernel);
-  onTestFinished(() => {
-    clients.dispose();
-    session[Symbol.dispose]();
-    project[Symbol.dispose]();
-    kernel[Symbol.dispose]();
-  });
-  return { session, kernel, clients };
-}
-
 function body(label: string, chars: number): string {
   let text = "";
   for (let line = 1; text.length < chars; line += 1) text += `${label} line ${String(line).padStart(5, "0")}\n`;
@@ -52,7 +37,6 @@ function body(label: string, chars: number): string {
 const PRIOR = body("prior", 12_000);
 const TRANSCRIPT = body("transcript", 600_000);
 
-/** What an older build left in the session: a file's prior text inline, and a summarizer holding its prefix twice. */
 function seed(doc: SessionDocument) {
   const prior = new FileMutateToolJob({
     toolCallId: "p1",
@@ -81,79 +65,51 @@ function seed(doc: SessionDocument) {
   return { prior, summarizer };
 }
 
-function imageSize(kernel: KernelDaemon): number {
-  return kernel.sessionStoredBytes("s-vacuum");
-}
-
 describe("control.sessions.vacuumBlobs", () => {
-  it("a dry run counts what would move and leaves the document and the image alone", async () => {
-    const { session, kernel, clients } = await open();
-    const { prior, summarizer } = seed(session.doc);
-    await kernel.flushSession(session.doc);
-    const size = imageSize(kernel);
-    const reply = await clients.control.sessions.vacuumBlobs({ sessionId: "s-vacuum", dryRun: true });
-    expect({
-      reply,
-      image: imageSize(kernel),
-      prior: prior.priorContent === PRIOR,
-      line: summarizer.promptText === TRANSCRIPT,
-    }).toEqual({
-      reply: {
-        dryRun: true,
-        fileMutates: 1,
-        promptMessages: 1,
-        promptTexts: 1,
-        bytesMoved: PRIOR.length + 2 * TRANSCRIPT.length,
-        imageBytesBefore: size,
-        imageBytesAfter: size,
-      },
-      image: size,
-      prior: true,
-      line: true,
-    });
-  });
-
-  it("moves the text to the bucket and rewrites the image as one snapshot that reads back over /assets/*", async () => {
-    const { session, kernel, clients } = await open();
-    const { prior, summarizer } = seed(session.doc);
-    await kernel.flushSession(session.doc);
-    const size = imageSize(kernel);
-    const reply = await clients.control.sessions.vacuumBlobs({ sessionId: "s-vacuum" });
-    const after = imageSize(kernel);
-    expect({
-      counts: [reply.fileMutates, reply.bytesMoved],
-      before: reply.imageBytesBefore === size,
-      after: reply.imageBytesAfter === after,
-      shrank: size - after > 1_000_000,
-      // A session with nothing in it is about 35 KB; the 1.2 MB of text is what was dropped.
-      small: after < 60_000,
-    }).toEqual({
-      counts: [1, PRIOR.length + 2 * TRANSCRIPT.length],
-      before: true,
-      after: true,
-      shrank: true,
-      small: true,
+  it("supports dryRun, shrinks & externalizes to /assets/*, restores cleanly, is idempotent, and rejects role: client", async () => {
+    const kernelRoot = await realpath(await mkdtemp(join(tmpdir(), "harness-vacuum-k-")));
+    const projectPath = await realpath(await mkdtemp(join(tmpdir(), "harness-vacuum-p-")));
+    const kernel = new KernelDaemon(kernelRoot);
+    await kernel.ready;
+    const project = new ProjectDaemon(kernel, projectPath);
+    await project.ready;
+    const session = await project.session("s-vacuum");
+    const clients = createKernelTestClients(kernel);
+    const clientRole = createKernelTestClients(kernel, { role: "client" });
+    onTestFinished(() => {
+      clientRole.dispose();
+      clients.dispose();
+      session[Symbol.dispose]();
+      project[Symbol.dispose]();
+      kernel[Symbol.dispose]();
+      rmSync(projectPath, { recursive: true, force: true });
+      rmSync(kernelRoot, { recursive: true, force: true });
     });
 
-    // The live document holds heads and references; HTTP /assets/* answers for the whole text.
+    const { prior, summarizer } = seed(session.doc);
+    await kernel.flushSession(session.doc);
+    const initialBytes = kernel.sessionStoredBytes("s-vacuum");
+    const expectedMoved = PRIOR.length + 2 * TRANSCRIPT.length;
+
+    // 1. Dry run reports exact counts without modifying document or stored image.
+    const dryRunReply = await clients.control.sessions.vacuumBlobs({ sessionId: "s-vacuum", dryRun: true });
+    const dryRunState = {
+      reply: dryRunReply,
+      imageUnchanged: kernel.sessionStoredBytes("s-vacuum") === initialBytes,
+      priorStillInline: prior.priorContent === PRIOR,
+      promptStillInline: summarizer.promptText === TRANSCRIPT,
+    };
+
+    // 2. Real vacuum externalizes text, shrinks stored image, and serves blobs via /assets/*.
+    const execReply = await clients.control.sessions.vacuumBlobs({ sessionId: "s-vacuum" });
+    const afterBytes = kernel.sessionStoredBytes("s-vacuum");
     const priorBlob = parseStoredBlob(prior.priorBlobJson);
     const lineBlob = parseStoredBlob(summarizer.promptTextBlobJson);
     if (priorBlob === null || lineBlob === null) throw new Error("the vacuum left no reference");
+
     const priorRes = await clients.fetchAsset(`/assets/sessions/s-vacuum/blobs/${priorBlob.sha256}`);
     const lineRes = await clients.fetchAsset(`/assets/sessions/s-vacuum/blobs/${lineBlob.sha256}`);
-    expect(priorRes.status).toBe(200);
-    expect(lineRes.status).toBe(200);
-    expect({
-      prior: (await priorRes.text()) === PRIOR,
-      line: (await lineRes.text()) === TRANSCRIPT,
-      same: lineBlob.sha256,
-    }).toEqual({
-      prior: true,
-      line: true,
-      same: parseStoredBlob(summarizer.promptMessages[1]?.contentBlobJson ?? null)?.sha256,
-    });
 
-    // What is in the store is normalized rows of the vacuumed document, and it opens as a session.
     const loaded = await kernel.loadSessionNodes("s-vacuum");
     if (loaded === undefined) throw new Error("the session nodes did not read");
     const restored = SessionDocument.fromNodeRows(loaded.rows, {
@@ -162,52 +118,85 @@ describe("control.sessions.vacuumBlobs", () => {
       revision: loaded.revision,
       meta: await loadSessionRuntimeMetaFromKv(kernel.db, "s-vacuum"),
     });
-    try {
-      const jobs = restored.getAllOfType(FileMutateToolJob);
-      const rounds = restored.getAllOfType(CompletionExpectation);
-      expect({
-        priorContent: jobs.map((job) => job.priorContent),
-        priorReference: jobs.map((job) => parseStoredBlob(job.priorBlobJson)?.sha256),
-        lineHead: rounds.map((round) => round.promptText.length),
-        messageBodies: rounds.flatMap((round) => round.promptMessages.map((message) => message.body.kind)),
-      }).toEqual({
+    const restoredState = (() => {
+      try {
+        const jobs = restored.getAllOfType(FileMutateToolJob);
+        const rounds = restored.getAllOfType(CompletionExpectation);
+        return {
+          priorContent: jobs.map((job) => job.priorContent),
+          priorReference: jobs.map((job) => parseStoredBlob(job.priorBlobJson)?.sha256),
+          lineHead: rounds.map((round) => round.promptText.length),
+          messageBodies: rounds.flatMap((round) => round.promptMessages.map((message) => message.body.kind)),
+        };
+      } finally {
+        restored.destroy();
+      }
+    })();
+
+    // 3. Second run is a no-op; client role is rejected with 403 FORBIDDEN.
+    const secondRunReply = await clients.control.sessions.vacuumBlobs({ sessionId: "s-vacuum" });
+    const clientErr = await clientRole.control.sessions
+      .vacuumBlobs({ sessionId: "s-vacuum" })
+      .catch((error: unknown) => error);
+
+    expect({
+      dryRunState,
+      exec: {
+        counts: [execReply.fileMutates, execReply.bytesMoved],
+        beforeMatches: execReply.imageBytesBefore === initialBytes,
+        afterMatches: execReply.imageBytesAfter === afterBytes,
+        shrankOver1Mb: initialBytes - afterBytes > 1_000_000,
+        smallAfter: afterBytes < 60_000,
+      },
+      assets: {
+        priorStatus: priorRes.status,
+        lineStatus: lineRes.status,
+        priorMatches: (await priorRes.text()) === PRIOR,
+        lineMatches: (await lineRes.text()) === TRANSCRIPT,
+        dedupedSha: lineBlob.sha256 === parseStoredBlob(summarizer.promptMessages[1]?.contentBlobJson ?? null)?.sha256,
+      },
+      restoredState,
+      secondRunReply,
+      clientForbidden: isRpcContractError(clientErr) ? clientErr.code : null,
+    }).toEqual({
+      dryRunState: {
+        reply: {
+          dryRun: true,
+          fileMutates: 1,
+          promptMessages: 1,
+          promptTexts: 1,
+          bytesMoved: expectedMoved,
+          imageBytesBefore: initialBytes,
+          imageBytesAfter: initialBytes,
+        },
+        imageUnchanged: true,
+        priorStillInline: true,
+        promptStillInline: true,
+      },
+      exec: {
+        counts: [1, expectedMoved],
+        beforeMatches: true,
+        afterMatches: true,
+        shrankOver1Mb: true,
+        smallAfter: true,
+      },
+      assets: { priorStatus: 200, lineStatus: 200, priorMatches: true, lineMatches: true, dedupedSha: true },
+      restoredState: {
         priorContent: [null],
         priorReference: [priorBlob.sha256],
         lineHead: [512],
         messageBodies: ["inline", "blob"],
-      });
-    } finally {
-      restored.destroy();
-    }
-  });
-
-  it("a second run finds nothing to move", async () => {
-    const { session, kernel, clients } = await open();
-    seed(session.doc);
-    await kernel.flushSession(session.doc);
-    await clients.control.sessions.vacuumBlobs({ sessionId: "s-vacuum" });
-    const settled = imageSize(kernel);
-    const reply = await clients.control.sessions.vacuumBlobs({ sessionId: "s-vacuum" });
-    expect(reply).toEqual({
-      dryRun: false,
-      fileMutates: 0,
-      promptMessages: 0,
-      promptTexts: 0,
-      bytesMoved: 0,
-      imageBytesBefore: settled,
-      imageBytesAfter: expect.any(Number),
+      },
+      secondRunReply: {
+        dryRun: false,
+        fileMutates: 0,
+        promptMessages: 0,
+        promptTexts: 0,
+        bytesMoved: 0,
+        imageBytesBefore: afterBytes,
+        imageBytesAfter: expect.any(Number),
+      },
+      clientForbidden: "FORBIDDEN",
     });
-  });
-
-  it("enforces operator role on vacuumBlobs and keeps /assets/* non-blocking", async () => {
-    const { kernel } = await open();
-    const clientRole = createKernelTestClients(kernel, { role: "client" });
-    onTestFinished(() => clientRole.dispose());
-
-    const err = await clientRole.control.sessions
-      .vacuumBlobs({ sessionId: "s-vacuum" })
-      .catch((error: unknown) => error);
-    expect(isRpcContractError(err)).toBe(true);
-    expect(err).toMatchObject({ code: "FORBIDDEN" });
   });
 });

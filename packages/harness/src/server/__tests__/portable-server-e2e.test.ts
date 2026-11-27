@@ -13,7 +13,6 @@ import { WebSocket } from "ws";
 import { z } from "zod";
 
 import { createKernelTestClients, createTestExtraRpcPlanes } from "./rpc-test-helper.js";
-import { blobKeyOf } from "../blobs/bucket.js";
 import {
   AsyncCachedBlobBucket,
   createPortableHarnessServer,
@@ -272,64 +271,68 @@ describe("Wave 5: EncryptedSecretsVault, HostRuntimePluginCatalog, AsyncCachedBl
     expect(k2OnlyVault.readConnectionSecrets("openai-2")).toEqual({ token: "tok-rot-2" });
   });
 
-  it("warms HostRuntimePluginCatalog so server kernels boot with zero plugin disk reads and reject local plugin installs", async () => {
+  it("warms HostRuntimePluginCatalog with zero plugin disk reads, isolates per-catalog caches, and rejects local plugin installs", async () => {
     const dir = tempDir("w5-plugins-");
-    const bundledDir = join(dir, "bundled-plugin");
-    mkdirSync(join(bundledDir, "skills", "demo-skill"), { recursive: true });
-    writeFileSync(join(bundledDir, "package.json"), JSON.stringify({ name: "@test/w5-bundled", version: "0.1.0" }));
-    writeFileSync(
-      join(bundledDir, "plugin.json"),
-      JSON.stringify({
-        name: "w5-bundled",
-        version: "0.1.0",
-        description: "Wave 5 bundled test plugin",
-        extensions: {
-          "tools.inhuman": {
-            skills: ["./skills/demo-skill"],
-          },
-        },
-      }),
-    );
-    writeFileSync(join(bundledDir, "skills", "demo-skill", "SKILL.md"), "---\nname: demo-skill\n---\nHello\n");
+    const writeBundled = (rootDir: string, name: string) => {
+      mkdirSync(join(rootDir, "skills", "demo-skill"), { recursive: true });
+      writeFileSync(join(rootDir, "package.json"), JSON.stringify({ name: `@test/${name}`, version: "0.1.0" }));
+      writeFileSync(
+        join(rootDir, "plugin.json"),
+        JSON.stringify({
+          name,
+          version: "0.1.0",
+          description: `Bundled ${name}`,
+          extensions: { "tools.inhuman": { skills: ["./skills/demo-skill"] } },
+        }),
+      );
+      writeFileSync(join(rootDir, "skills", "demo-skill", "SKILL.md"), `---\nname: s-${name}\n---\nHello\n`);
+    };
 
-    const catalog = await new HostRuntimePluginCatalog({
-      bundledPlugins: [{ npmName: "@test/w5-bundled", rootPath: bundledDir }],
+    const pkgA = join(dir, "pack-a");
+    const pkgB = join(dir, "pack-b");
+    writeBundled(pkgA, "w5-pack-a");
+    writeBundled(pkgB, "w5-pack-b");
+
+    const catalogA = await new HostRuntimePluginCatalog({
+      includeSeedPackages: false,
+      bundledPlugins: [{ npmName: "@test/w5-pack-a", rootPath: pkgA }],
     }).warm();
-    expect(catalog.warmed).toBe(true);
-    expect(catalog.has("w5-bundled")).toBe(true);
+    const catalogB = await new HostRuntimePluginCatalog({
+      includeSeedPackages: false,
+      bundledPlugins: [{ npmName: "@test/w5-pack-b", rootPath: pkgB }],
+    }).warm();
 
     const db = new SqliteKvStore(join(dir, "harness.db"));
     onTestFinished(() => db.close());
 
-    catalog.cache.resetDiskReadCount();
+    catalogA.cache.resetDiskReadCount();
+    catalogB.cache.resetDiskReadCount();
     const k1 = new KernelDaemon({
       contour: "server",
       kernelId: "srv-1",
       db,
       ownsDb: false,
       secrets: new MemorySecretsVault(),
-      ...catalog.kernelOptions(),
+      ...catalogA.kernelOptions(),
     });
-    onTestFinished(() => k1[Symbol.asyncDispose]());
-
     const k2 = new KernelDaemon({
       contour: "server",
       kernelId: "srv-2",
       db,
       ownsDb: false,
       secrets: new MemorySecretsVault(),
-      ...catalog.kernelOptions(),
+      ...catalogB.kernelOptions(),
     });
-    onTestFinished(() => k2[Symbol.asyncDispose]());
-
+    onTestFinished(async () => {
+      await Promise.all([k1[Symbol.asyncDispose](), k2[Symbol.asyncDispose]()]);
+    });
     await Promise.all([k1.ready, k2.ready]);
-    expect(catalog.cache.diskReadCount).toBe(0);
 
     const defaultHttpRes = await k1.httpRpc().handleRpc(
       new Request("http://harness.local/rpc/local/plugins/install", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ json: { spec: bundledDir } }),
+        body: JSON.stringify({ json: { spec: pkgA } }),
       }),
       {
         requestId: "req-local-test",
@@ -338,67 +341,37 @@ describe("Wave 5: EncryptedSecretsVault, HostRuntimePluginCatalog, AsyncCachedBl
         principal: { tenantId: "local", kernelId: k1.kernelId, role: "operator" },
       },
     );
-    expect(defaultHttpRes?.status ?? 404).toBe(404);
 
     const clients = createKernelTestClients(k1, {
       contour: "server",
       extraRpcPlanes: createTestExtraRpcPlanes(),
     });
     onTestFinished(() => clients.dispose());
-    await expect(clients.local.plugins.install({ spec: bundledDir })).rejects.toThrow(/"server" contour/);
-  });
+    const installErr = await clients.local.plugins.install({ spec: pkgA }).then(
+      () => "ALLOWED",
+      (error: unknown) => (error instanceof Error ? error.message : String(error)),
+    );
 
-  it("pins dirty blobs in AsyncCachedBlobBucket, enforces clean LRU maxCacheBytes on flush, and warms cold caches", async () => {
-    const remote = new MemoryAsyncBlobBucket();
-    const gate = Promise.withResolvers<void>();
-    const gatedRemote = {
-      async put(bytes: Uint8Array, mime: string) {
-        await gate.promise;
-        return await remote.put(bytes, mime);
-      },
-      get: (key: string) => remote.get(key),
-      head: (key: string) => remote.head(key),
-      delete: (key: string) => remote.delete(key),
-      list: (options?: { readonly after?: string; readonly limit?: number }) => remote.list(options),
-    };
-
-    const cache = new AsyncCachedBlobBucket({ remote: gatedRemote, maxCacheBytes: 100 });
-    onTestFinished(() => cache[Symbol.asyncDispose]());
-
-    const b1 = new Uint8Array(60).fill(1);
-    const b2 = new Uint8Array(60).fill(2);
-    const b3 = new Uint8Array(60).fill(3);
-    const r1 = cache.putSync(b1, "application/octet-stream");
-    const b1First = b1[0];
-    b1[0] = (b1First ?? 1) ^ 0xff;
-    const r2 = cache.putSync(b2, "application/octet-stream");
-    const r3 = cache.putSync(b3, "application/octet-stream");
-
-    const k1 = blobKeyOf(r1.sha256);
-    const k2 = blobKeyOf(r2.sha256);
-    const k3 = blobKeyOf(r3.sha256);
-
-    expect(cache.dirtyCount).toBe(3);
-    expect(cache.cacheBytes).toBe(180);
-    expect(cache.getSync(k1)?.[0]).toBe(1);
-    expect(cache.getSync(k2)?.[0]).toBe(2);
-    expect(cache.getSync(k3)?.[0]).toBe(3);
-
-    gate.resolve();
-    await cache.flush();
-
-    expect(cache.dirtyCount).toBe(0);
-    expect(cache.cacheBytes).toBe(60);
-    expect(remote.size).toBe(3);
-    expect(cache.getSync(k1)).toBeNull();
-    expect(cache.getSync(k2)).toBeNull();
-    expect(cache.getSync(k3)?.[0]).toBe(3);
-
-    const cold = new AsyncCachedBlobBucket({ remote, maxCacheBytes: 100 });
-    onTestFinished(() => cold[Symbol.dispose]());
-    expect(cold.getSync(k1)).toBeNull();
-    await cold.warm([k1]);
-    expect(cold.getSync(k1)?.[0]).toBe(1);
+    expect({
+      warmed: [catalogA.warmed, catalogA.has("w5-pack-a"), catalogB.warmed, catalogB.has("w5-pack-b")],
+      distinctCaches: catalogA.cache !== catalogB.cache,
+      crossCacheReads: [
+        catalogA.cache.fileTextCache.has(join(pkgB, "plugin.json")),
+        catalogB.cache.fileTextCache.has(join(pkgA, "plugin.json")),
+      ],
+      diskReads: [catalogA.cache.diskReadCount, catalogB.cache.diskReadCount],
+      kernelCacheRefs: [k1.pluginCache === catalogA.cache, k2.pluginCache === catalogB.cache],
+      defaultLocalStatus: defaultHttpRes?.status ?? 404,
+      installRejectedServerContour: /"server" contour/.test(installErr),
+    }).toEqual({
+      warmed: [true, true, true, true],
+      distinctCaches: true,
+      crossCacheReads: [false, false],
+      diskReads: [0, 0],
+      kernelCacheRefs: [true, true],
+      defaultLocalStatus: 404,
+      installRejectedServerContour: true,
+    });
   });
 
   it("isolates tenants across HTTP oRPC v2, WebSocket planes, Electric lanes, and /assets/* while decrypting secrets and supporting eviction/rehydration", async () => {
@@ -906,63 +879,4 @@ describe("Wave 5: EncryptedSecretsVault, HostRuntimePluginCatalog, AsyncCachedBl
       }),
     ).resolves.toMatchObject({ projectId: "proj-aliased" });
   }, 15_000);
-
-  it("isolates PluginArtifactCache instances across separate catalogs and kernels (#26)", async () => {
-    const dir = realpathSync(mkdtempSync(join(tmpdir(), "harness-cache-iso-")));
-    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
-
-    const pkgA = join(dir, "pack-a");
-    const pkgB = join(dir, "pack-b");
-    for (const [rootDir, name] of [
-      [pkgA, "cache-pack-a"],
-      [pkgB, "cache-pack-b"],
-    ] as const) {
-      mkdirSync(join(rootDir, "skills", "s"), { recursive: true });
-      writeFileSync(join(rootDir, "package.json"), JSON.stringify({ name: `@test/${name}`, version: "0.0.1" }));
-      writeFileSync(
-        join(rootDir, "plugin.json"),
-        JSON.stringify({
-          name,
-          description: name,
-          extensions: { "tools.inhuman": { skills: ["./skills/s"] } },
-        }),
-      );
-      writeFileSync(join(rootDir, "skills", "s", "SKILL.md"), `---\nname: s-${name}\n---\nhi\n`);
-    }
-
-    const catalogA = await new HostRuntimePluginCatalog({
-      includeSeedPackages: false,
-      bundledPlugins: [{ npmName: "@test/cache-pack-a", rootPath: pkgA }],
-    }).warm();
-    const catalogB = await new HostRuntimePluginCatalog({
-      includeSeedPackages: false,
-      bundledPlugins: [{ npmName: "@test/cache-pack-b", rootPath: pkgB }],
-    }).warm();
-
-    expect(catalogA.cache).not.toBe(catalogB.cache);
-    expect(catalogA.cache.fileTextCache.has(join(pkgB, "plugin.json"))).toBe(false);
-    expect(catalogB.cache.fileTextCache.has(join(pkgA, "plugin.json"))).toBe(false);
-
-    const kA = new KernelDaemon({
-      contour: "server",
-      kernelId: "cache-iso-a",
-      secrets: new MemorySecretsVault(),
-      ...catalogA.kernelOptions(),
-    });
-    const kB = new KernelDaemon({
-      contour: "server",
-      kernelId: "cache-iso-b",
-      secrets: new MemorySecretsVault(),
-      ...catalogB.kernelOptions(),
-    });
-    onTestFinished(async () => {
-      await Promise.all([kA[Symbol.asyncDispose](), kB[Symbol.asyncDispose]()]);
-    });
-    await Promise.all([kA.ready, kB.ready]);
-
-    expect(kA.pluginCache).toBe(catalogA.cache);
-    expect(kB.pluginCache).toBe(catalogB.cache);
-    expect(kA.pluginCache.fileTextCache.has(join(pkgB, "plugin.json"))).toBe(false);
-    expect(kB.pluginCache.fileTextCache.has(join(pkgA, "plugin.json"))).toBe(false);
-  });
 });

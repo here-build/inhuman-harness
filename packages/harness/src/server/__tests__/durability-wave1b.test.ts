@@ -18,6 +18,8 @@ import { attachScriptedModel, modelOf, scriptedConnectionId } from "../testkit/s
 
 describe("Wave 1B #23 durability: blob flush/warm, visual persistence, fail-loudly queues, and boundTenant cleanup", () => {
   it("flushes AsyncCachedBlobBucket write-behind uploads during KernelDaemon[Symbol.asyncDispose] for both ownsBlobs true and false", async () => {
+    const results: Record<string, { putStarted: boolean; disposedBeforeRelease: boolean; persisted: string | null }> =
+      {};
     for (const ownsBlobs of [true, false] as const) {
       let releasePut: () => void = () => undefined;
       let putStarted = false;
@@ -53,7 +55,6 @@ describe("Wave 1B #23 durability: blob flush/warm, visual persistence, fail-loud
 
       const payload = Buffer.from(`hello-blob-${ownsBlobs}`, "utf8");
       const ref = kernel.blobs.write(payload, "text/plain");
-      expect(putStarted).toBe(true);
 
       let disposed = false;
       const disposePromise = (async () => {
@@ -61,15 +62,23 @@ describe("Wave 1B #23 durability: blob flush/warm, visual persistence, fail-loud
         disposed = true;
       })();
       await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(disposed).toBe(false);
+      const disposedBeforeRelease = disposed;
 
       releasePut();
       await disposePromise;
 
       const persisted = await remoteInner.get(`sha256/${ref.sha256}`);
-      expect(persisted).not.toBeNull();
-      expect(Buffer.from(persisted!).toString("utf8")).toBe(`hello-blob-${ownsBlobs}`);
+      results[String(ownsBlobs)] = {
+        putStarted,
+        disposedBeforeRelease,
+        persisted: persisted === null ? null : Buffer.from(persisted).toString("utf8"),
+      };
     }
+
+    expect(results).toEqual({
+      true: { putStarted: true, disposedBeforeRelease: false, persisted: "hello-blob-true" },
+      false: { putStarted: true, disposedBeforeRelease: false, persisted: "hello-blob-false" },
+    });
   });
 
   it("persists server visuals across MultiKernelRegistry.evict via BlobBackedVisualStore + warm on acquireSession", async () => {
@@ -89,16 +98,13 @@ describe("Wave 1B #23 durability: blob flush/warm, visual persistence, fail-loud
         return bucket;
       },
     });
-    onTestFinished(async () => {
-      await registry[Symbol.asyncDispose]();
-    });
+    onTestFinished(() => registry[Symbol.asyncDispose]());
 
     const pngBytes = await sharp({
       create: { width: 2, height: 2, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 1 } },
     })
       .png()
       .toBuffer();
-    const pngBase64 = pngBytes.toString("base64");
 
     const lease1 = await registry.acquire("tenant-vis");
     const k1 = lease1.kernel;
@@ -118,28 +124,25 @@ describe("Wave 1B #23 durability: blob flush/warm, visual persistence, fail-loud
     await clients1.runtime.turns.start({
       sessionId: "sess-vis-1",
       prompt: "inspect this",
-      visuals: [{ mime: "image/png", bytesBase64: pngBase64 }],
+      visuals: [{ mime: "image/png", bytesBase64: pngBytes.toString("base64") }],
     });
     const turn = sess1.root.head;
     if (!(turn instanceof SessionTurn)) throw new TypeError("expected SessionTurn");
     await when(() => turn.reducerExited, { timeout: 4_000 });
     const visualId = turn.visuals[0]?.id;
-    expect(typeof visualId).toBe("string");
+    if (typeof visualId !== "string") throw new TypeError("expected persisted visual id");
 
     await sess1.park();
     await k1.flushSession(sess1.doc, { force: true });
     lease1[Symbol.dispose]();
-    expect(await registry.evict("tenant-vis")).toBe(true);
-    expect(remote.size).toBeGreaterThanOrEqual(1);
+    const evicted = await registry.evict("tenant-vis");
+    const remoteSizeAfterEvict = remote.size;
 
-    // Cold kernel with a fresh empty AsyncCachedBlobBucket warms visuals from remote on re-acquisition.
     const lease2 = await registry.acquire("tenant-vis");
     const k2 = lease2.kernel;
     const restored = await k2.acquireSession("sess-vis-1");
-    expect(restored).toBeDefined();
-    expect(Buffer.from(k2.visuals.read("sess-vis-1", visualId!) ?? []).equals(pngBytes)).toBe(true);
+    const warmedMatch = Buffer.from(k2.visuals.read("sess-vis-1", visualId) ?? []).equals(pngBytes);
 
-    // Cold bucket HTTP GET /assets/sessions/:sessionId/visuals/:visualId also warms lazily when cache had not loaded a key yet.
     buckets.at(-1)?.[Symbol.dispose]();
     const freshRemoteCache = new AsyncCachedBlobBucket({ remote, maxCacheBytes: 1024 * 1024 });
     const lease3Kernel = new KernelDaemon({
@@ -161,10 +164,24 @@ describe("Wave 1B #23 durability: blob flush/warm, visual persistence, fail-loud
     const p3 = lease3Kernel.project("/virtual/vis-ws");
     await p3.ready;
     await p3.session("sess-vis-1");
-    const fetched = await clients3.fetchAsset(`/assets/sessions/sess-vis-1/visuals/${visualId!}`);
-    expect(fetched.status).toBe(200);
-    expect(Buffer.from(await fetched.arrayBuffer()).equals(pngBytes)).toBe(true);
+    const fetched = await clients3.fetchAsset(`/assets/sessions/sess-vis-1/visuals/${visualId}`);
     lease2[Symbol.dispose]();
+
+    expect({
+      evicted,
+      remoteHasVisual: remoteSizeAfterEvict >= 1,
+      restored: restored !== undefined,
+      warmedMatch,
+      httpStatus: fetched.status,
+      httpBytesMatch: Buffer.from(await fetched.arrayBuffer()).equals(pngBytes),
+    }).toEqual({
+      evicted: true,
+      remoteHasVisual: true,
+      restored: true,
+      warmedMatch: true,
+      httpStatus: 200,
+      httpBytesMatch: true,
+    });
   });
 
   it("propagates async write errors from EncryptedSecretsVault.flush/asyncDispose and DbStateStore.flush", async () => {
@@ -203,7 +220,6 @@ describe("Wave 1B #23 durability: blob flush/warm, visual persistence, fail-loud
 
     vault.writeConnectionSecrets("c2", { apiKey: "secret-2" });
     await expect(vault[Symbol.asyncDispose]()).rejects.toThrow(/secrets DB write failed/);
-    expect(backendClosed).toBe(true);
 
     const backingDb = new MemoryKvStore();
     onTestFinished(() => backingDb.close());
@@ -222,8 +238,8 @@ describe("Wave 1B #23 durability: blob flush/warm, visual persistence, fail-loud
     const owner: OwnerParts = { plugin: "memo", scope: "global", scopeId: "kernel", namespace: "ns" };
     stateStore.save(owner, []);
     await expect(stateStore.flush()).rejects.toThrow(/plugin_state_logs write failed/);
-    // Error is cleared after surfacing via flush.
     await expect(stateStore.flush()).resolves.toBeUndefined();
+    expect(backendClosed).toBe(true);
   });
 
   it("clears tenant bindings in MultiKernelRegistry.evict while blocking cross-tenant impostors (#23)", async () => {
@@ -232,14 +248,28 @@ describe("Wave 1B #23 durability: blob flush/warm, visual persistence, fail-loud
     const registry = new MultiKernelRegistry({ db, ownsDb: false });
     onTestFinished(() => registry[Symbol.asyncDispose]());
 
-    expect(registry.bindTenant("k-1", "tenant-a")).toBe(true);
-    expect(registry.bindTenant("k-1", "tenant-a")).toBe(true);
-    expect(registry.bindTenant("k-1", "tenant-b")).toBe(false);
-    expect(registry.hasBoundTenant("k-1")).toBe(true);
+    const bindInitial = registry.bindTenant("k-1", "tenant-a");
+    const bindRepeat = registry.bindTenant("k-1", "tenant-a");
+    const bindImpostor = registry.bindTenant("k-1", "tenant-b");
+    const boundBeforeEvict = registry.hasBoundTenant("k-1");
 
     const lease = await registry.acquire("k-1");
     lease[Symbol.dispose]();
-    expect(await registry.evict("k-1")).toBe(true);
-    expect(registry.hasBoundTenant("k-1")).toBe(false);
+    const evicted = await registry.evict("k-1");
+    expect({
+      bindInitial,
+      bindRepeat,
+      bindImpostor,
+      boundBeforeEvict,
+      evicted,
+      boundAfterEvict: registry.hasBoundTenant("k-1"),
+    }).toEqual({
+      bindInitial: true,
+      bindRepeat: true,
+      bindImpostor: false,
+      boundBeforeEvict: true,
+      evicted: true,
+      boundAfterEvict: false,
+    });
   });
 });
