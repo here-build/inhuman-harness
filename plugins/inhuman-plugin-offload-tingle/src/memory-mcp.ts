@@ -1,23 +1,19 @@
 #!/usr/bin/env node
 /**
- * Private workspace memory MCP stdio server (child process only).
+ * Private workspace memory MCP stdio server backed by `SqliteUniversalStore`.
  */
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 
+import type { CoreRow } from "./schemas/memory.js";
+import { SqliteUniversalStore } from "./storage/sqlite-store.js";
 import {
-  citedPackSchema,
-  commitInputSchema,
-  coreRowSchema,
-  episodeRowSchema,
-  findInputSchema,
-  getCoreInputSchema,
-  memoryCommitRowSchema,
-  readCommitInputSchema,
-  readInputSchema,
-} from "./schemas/memory.js";
-import { MemoryStore } from "./store.js";
+  dispatchUniversalMemoryTool,
+  UNIVERSAL_MEMORY_MCP_TOOLS,
+  type EmbedDocumentsFn,
+  type EmbedQueryFn,
+} from "./universal-mcp-dispatcher.js";
 import { assertWorkspaceDirectory } from "./workspace.js";
 
 function workspaceFromEnv(): string {
@@ -31,106 +27,102 @@ function jsonText(value: unknown): { content: [{ type: "text"; text: string }] }
   return { content: [{ type: "text", text: JSON.stringify(value) }] };
 }
 
-export async function startMemoryMcpServer(workspacePath = workspaceFromEnv()): Promise<MemoryStore> {
-  const store = new MemoryStore(workspacePath);
-  const server = new Server({ name: "offload-tingle-memory", version: "0.0.1" }, { capabilities: { tools: {} } });
+function normalizeVector(raw: readonly number[]): number[] {
+  let sq = 0;
+  for (const v of raw) sq += v * v;
+  if (sq <= 0) return [...raw];
+  const inv = 1 / Math.sqrt(sq);
+  return raw.map((v) => v * inv);
+}
+
+async function fetchHttpEmbeddings(
+  baseUrl: string,
+  modelId: string,
+  apiKey: string | undefined,
+  inputs: readonly string[],
+): Promise<number[][] | null> {
+  const cleanUrl = baseUrl.trim().replace(/\/+$/, "");
+  if (cleanUrl === "" || modelId.trim() === "" || inputs.length === 0) return null;
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    Accept: "application/json",
+  };
+  if (apiKey !== undefined && apiKey.trim() !== "") {
+    headers.Authorization = `Bearer ${apiKey.trim()}`;
+  }
+  const res = await fetch(`${cleanUrl}/embeddings`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ model: modelId.trim(), input: inputs }),
+  });
+  if (!res.ok) return null;
+  const body = (await res.json()) as {
+    data?: Array<{ index?: number; embedding?: number[] }>;
+    vectors?: number[][];
+  };
+  if (Array.isArray(body.data)) {
+    return [...body.data]
+      .sort((a, b) => (a.index ?? 0) - (b.index ?? 0))
+      .map((row) => normalizeVector(row.embedding ?? []));
+  }
+  if (Array.isArray(body.vectors)) {
+    return body.vectors.map((vec) => normalizeVector(vec));
+  }
+  return null;
+}
+
+function envEmbedders(): { embedQuery?: EmbedQueryFn; embedDocuments?: EmbedDocumentsFn } {
+  const baseUrl = process.env.MEMORY_EMBED_URL?.trim() ?? "";
+  const modelId = process.env.MEMORY_EMBED_MODEL?.trim() ?? "";
+  const apiKey = process.env.MEMORY_EMBED_KEY?.trim() || undefined;
+  if (baseUrl === "" || modelId === "") return {};
+  return {
+    embedQuery: async (query) => {
+      const vecs = await fetchHttpEmbeddings(baseUrl, modelId, apiKey, [query]);
+      const first = vecs?.[0];
+      return first && first.length > 0 ? { vector: first, modelId } : null;
+    },
+    embedDocuments: async (texts) => {
+      const vecs = await fetchHttpEmbeddings(baseUrl, modelId, apiKey, texts);
+      return vecs && vecs.length === texts.length ? { vectors: vecs, modelId } : null;
+    },
+  };
+}
+
+export async function startMemoryMcpServer(workspacePath = workspaceFromEnv()): Promise<SqliteUniversalStore> {
+  const store = new SqliteUniversalStore(workspacePath);
+  await store.bootstrap();
+
+  const coreMap = new Map<string, CoreRow>();
+  const { embedQuery, embedDocuments } = envEmbedders();
+
+  const server = new Server({ name: "offload-tingle-memory", version: "0.2.0" }, { capabilities: { tools: {} } });
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: [
-      {
-        name: "find",
-        description: "Lexical search over retained facts.",
-        inputSchema: {
-          type: "object",
-          properties: { query: { type: "string" }, limit: { type: "number" } },
-          required: ["query"],
-        },
-      },
-      {
-        name: "read",
-        description: "Read a retained episode by id.",
-        inputSchema: {
-          type: "object",
-          properties: { episodeId: { type: "string" } },
-          required: ["episodeId"],
-        },
-      },
-      {
-        name: "commit",
-        description: "Commit retention candidate for a request id.",
-        inputSchema: {
-          type: "object",
-          properties: {
-            requestId: { type: "string" },
-            inputDigest: { type: "string" },
-            candidate: { type: "object" },
-          },
-          required: ["requestId", "inputDigest", "candidate"],
-        },
-      },
-      {
-        name: "read_commit",
-        description: "Read commit evidence for a request id.",
-        inputSchema: {
-          type: "object",
-          properties: { requestId: { type: "string" } },
-          required: ["requestId"],
-        },
-      },
-      {
-        name: "get_core",
-        description: "Read session core at current revision.",
-        inputSchema: {
-          type: "object",
-          properties: { scopeSessionId: { type: "string" } },
-          required: ["scopeSessionId"],
-        },
-      },
-    ],
+    tools: [...UNIVERSAL_MEMORY_MCP_TOOLS],
   }));
 
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const name = request.params.name;
-    const args = request.params.arguments ?? {};
+    const args = (request.params.arguments ?? {}) as Record<string, unknown>;
     try {
-      switch (name) {
-        case "find": {
-          const input = findInputSchema.parse(args);
-          const lookup = store.find.bind(store);
-          return jsonText(citedPackSchema.parse(lookup(input.query, input.limit)));
-        }
-        case "read": {
-          const input = readInputSchema.parse(args);
-          const episode = store.readEpisode(input.episodeId);
-          return jsonText(episode == null ? null : episodeRowSchema.parse(episode));
-        }
-        case "commit": {
-          const input = commitInputSchema.parse(args);
-          const revision = input.contributionRevision?.trim() || process.env.MEMORY_CONTRIBUTION_REVISION?.trim() || "";
-          if (revision === "") throw new Error("contributionRevision is required");
-          const row = store.commit(input.requestId, input.inputDigest, revision, input.candidate);
-          return jsonText(memoryCommitRowSchema.parse(row));
-        }
-        case "read_commit": {
-          const input = readCommitInputSchema.parse(args);
-          const row = store.readCommit(input.requestId);
-          return jsonText(row == null ? null : memoryCommitRowSchema.parse(row));
-        }
-        case "get_core": {
-          const input = getCoreInputSchema.parse(args);
-          const row = store.getCore(input.scopeSessionId);
-          return jsonText(row == null ? null : coreRowSchema.parse(row));
-        }
-        default:
-          throw new Error(`unknown tool ${name}`);
-      }
+      const output = await dispatchUniversalMemoryTool(store, name, args, {
+        workspacePath,
+        defaultContributionRevision: process.env.MEMORY_CONTRIBUTION_REVISION?.trim() || "universal",
+        embedQuery,
+        embedDocuments,
+        coreMap,
+      });
+      return jsonText(output);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       return { content: [{ type: "text", text: JSON.stringify({ error: message }) }], isError: true };
     }
   });
 
-  process.stdin.on("end", () => process.exit(0));
+  process.stdin.on("end", () => {
+    void store.close().finally(() => process.exit(0));
+  });
   await server.connect(new StdioServerTransport());
   return store;
 }

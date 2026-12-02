@@ -83,16 +83,72 @@ export const coreRowSchema = z.object({
   citations: z.array(sourceRefSchema),
 });
 
+export const citedAnchorSchema = z.object({
+  path: z.string(),
+  symbol: z.string().nullable().optional(),
+  commit: z.string().nullable().optional(),
+  blobSha: z.string().nullable().optional(),
+});
+
+export const createNoteCandidateSchema = z.object({
+  id: z.string().optional(),
+  slug: z.string().optional(),
+  kind: z.enum(["correction", "dead_end", "decision", "fact", "hypothesis"]).default("fact"),
+  priority: z.enum(["high", "medium", "low"]).default("medium"),
+  summary: z.string(),
+  body: z.string(),
+  anchors: z.array(citedAnchorSchema).default([]),
+  citations: z.array(sourceRefSchema).default([]),
+  links: z.array(z.object({ toNoteId: z.string(), relation: z.string() })).default([]),
+  tags: z.array(z.string()).default([]),
+  confidence: z.number().optional(),
+  validAt: z.number().optional(),
+  invalidAt: z
+    .number()
+    .nullish()
+    .transform((v) => v ?? null),
+  supersedesId: z
+    .string()
+    .nullish()
+    .transform((v) => v ?? null),
+});
+
+export const updateNoteCandidateSchema = z.object({
+  noteId: z.string(),
+  expectedRevision: z.number().int().positive(),
+  slug: z.string().optional(),
+  kind: z.enum(["correction", "dead_end", "decision", "fact", "hypothesis"]).optional(),
+  priority: z.enum(["high", "medium", "low"]).optional(),
+  summary: z.string().optional(),
+  body: z.string().optional(),
+  anchors: z.array(citedAnchorSchema).optional(),
+  citations: z.array(sourceRefSchema).optional(),
+  links: z.array(z.object({ toNoteId: z.string(), relation: z.string() })).optional(),
+  tags: z.array(z.string()).optional(),
+  confidence: z.number().optional(),
+  validAt: z.number().optional(),
+  invalidAt: z
+    .number()
+    .nullish()
+    .transform((v) => (v === undefined ? undefined : v)),
+});
+
 export const retentionCandidateSchema = z.object({
   episode: z
     .object({
+      id: z.string().optional(),
       requestId: z.string(),
       workspaceId: z.string(),
+      callerSessionId: z.string().optional(),
+      originTurnId: z.string().optional(),
+      headCommit: z.string().optional(),
       sourceDigest: z.string(),
       slices: z.array(sourceSliceSchema),
     })
     .nullish()
     .transform((v) => v ?? null),
+  notes: z.array(createNoteCandidateSchema).optional(),
+  updates: z.array(updateNoteCandidateSchema).optional(),
   facts: z
     .array(
       z.object({
@@ -135,10 +191,20 @@ export const citedPackSchema = z.object({
   items: z.array(
     z.object({
       factId: z.string().optional(),
+      noteId: z.string().optional(),
+      slug: z.string().optional(),
+      kind: z.enum(["correction", "dead_end", "decision", "fact", "hypothesis"]).optional(),
+      priority: z.enum(["high", "medium", "low"]).optional(),
+      summary: z.string().optional(),
       episodeId: z.string(),
       snippet: z.string(),
+      score: z.number().optional(),
+      revision: z.number().optional(),
       validAt: z.number(),
       invalidAt: z.number().nullable(),
+      anchors: z.array(citedAnchorSchema).optional(),
+      freshness: z.enum(["verified", "drifted", "missing_anchor", "unverified"]).optional(),
+      driftedPaths: z.array(z.string()).optional(),
       citations: z.array(sourceRefSchema),
     }),
   ),
@@ -147,11 +213,19 @@ export const citedPackSchema = z.object({
 
 export const findInputSchema = z.object({
   query: z.string(),
+  kinds: z.array(z.enum(["correction", "dead_end", "decision", "fact", "hypothesis"])).optional(),
+  paths: z.array(z.string()).optional(),
   limit: z.number().int().positive().max(50).default(10),
+  tokenCeiling: z.number().int().positive().max(8000).optional(),
 });
 
 export const readInputSchema = z.object({
-  episodeId: z.string(),
+  episodeId: z.string().optional(),
+  noteId: z.string().optional(),
+  toc: z.boolean().optional(),
+  limit: z.number().int().positive().max(200).optional(),
+  verifyAnchorPath: z.string().optional(),
+  verifySymbol: z.string().optional(),
 });
 
 export const commitInputSchema = z.object({
