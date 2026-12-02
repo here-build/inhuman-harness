@@ -96,7 +96,21 @@ export async function probeCompletionCatalog(
 export function warmCompletionCatalog(host: CompletionCatalogHost, internOwner: object, id?: string): void {
   if (id !== undefined) {
     const spec = host.doc.root.connections[id];
-    if (spec == null || !spec.driver.abilityClaim.includes("completion") || spec.configuration.enabled === false) {
+    if (spec == null || spec.configuration.enabled === false) {
+      return;
+    }
+    if (!spec.driver.abilityClaim.includes("completion")) {
+      if (spec.driver.abilityClaim.includes("embedding") || spec.driver.abilityClaim.includes("decision")) {
+        const secrets = kernelSecrets(host);
+        const runAux = () =>
+          host.runtime
+            .internDiscovery(host.doc.root, internOwner, id, {
+              secrets,
+              awareness: host.doc.awareness,
+            })
+            .catch((error: unknown) => fail(`connect/auxiliary ${id}`, error));
+        void (host.runInContext !== undefined ? host.runInContext(runAux) : runAux());
+      }
       return;
     }
   }

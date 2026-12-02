@@ -54,6 +54,7 @@ import {
   connectionSupports,
 } from "@inhuman.tools/harness-provider-sdk";
 import { interpretSchemeRepl, liveModelsOf, workspaceModuleLoader } from "@inhuman.tools/harness-scheme";
+import { dispatchUniversalMemoryTool } from "@inhuman.tools/plugin-offload-tingle";
 import { type ToolCall } from "@inhuman.tools/tool-call-normalize";
 import {
   closeTurn,
@@ -814,6 +815,13 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
       job.markComplete();
       return;
     }
+    if (isPrivatePluginConnection(key) && this.kernel.root.connections[key] === undefined) {
+      const parsed = parsePrivateConnectionKey(key);
+      if (parsed?.pluginName === "offload-tingle" && parsed.serverName === "memory") {
+        await this.#executeInProcessMemoryMcp(job, key, signal);
+        return;
+      }
+    }
     const missing = this.#connectionFailure(key, "MCP connection");
     if (missing !== null) {
       closeMcpFailure(job, missing);
@@ -866,21 +874,70 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
     }
   }
 
+  async #executeInProcessMemoryMcp(job: MCPToolJob, connectionKey: string, signal: AbortSignal): Promise<void> {
+    const args = job.args;
+    if (args === null) {
+      closeMcpFailure(job, "mcp: arguments");
+      return;
+    }
+    try {
+      const kernel = this.sessionDaemon.kernel;
+      const workspaceKey = this.sessionDaemon.project.path || this.sessionDaemon.project.projectId;
+      const store = await kernel.universalMemoryStoreFor(workspaceKey);
+      if (!this.canApplyResults) return;
+      job.dispatched = true;
+      const output = await dispatchUniversalMemoryTool(store, job.serverToolName, args, {
+        workspacePath: kernel.contour === "local" ? workspaceKey : undefined,
+        defaultContributionRevision: "server-universal",
+        coreMap: kernel.memoryCoreMapFor(workspaceKey),
+        embedQuery: async (query) => {
+          const res = await kernel.embedTexts({ inputs: [query], purpose: "query", signal });
+          const vec = res?.vectors[0];
+          return vec && vec.length > 0 ? { vector: vec, modelId: res.model } : null;
+        },
+        embedDocuments: async (texts) => {
+          const res = await kernel.embedTexts({ inputs: texts, purpose: "document", signal });
+          return res && res.vectors.length === texts.length ? { vectors: res.vectors, modelId: res.model } : null;
+        },
+      });
+      if (!this.canApplyResults) return;
+      const payload = JSON.stringify(output);
+      const result = { ok: true as const, value: payload, text: payload };
+      if (!job.expectation.isDone) {
+        job.expectation.succeed("settled", "done", payload, { result });
+      }
+      if (job.serverToolName === "commit") {
+        await this.#mirrorPrivateMemoryCommit(connectionKey, args, result, { skipEmbedBackfill: true });
+        if (!this.canApplyResults) return;
+      }
+      job.outcomeSnap ??= result;
+      await this.#behavior.finishTool(job, signal);
+      if (this.canApplyResults && !job.completed && !job.cancelled) job.markComplete();
+    } catch (error) {
+      if (!this.canApplyResults) return;
+      closeMcpFailure(
+        job,
+        signal.aborted ? cancelOutcomeText(signal.reason) : error instanceof Error ? error.message : String(error),
+      );
+    }
+  }
+
   /**
-   * Mirror retained private MCP `commit` facts into the owning plugin's `project` Scheme state
+   * Mirror retained private MCP `commit` facts/notes into the owning plugin's `project` Scheme state
    * (`put-memory`) when declared, so cross-plugin Scheme consumers (such as `fusion`) read the
-   * same cited project facts retained by programmatic workers.
+   * same cited project facts retained by programmatic workers, and optionally backfill note embeddings.
    */
   async #mirrorPrivateMemoryCommit(
     connectionKey: string,
     args: Readonly<Record<string, unknown>>,
     result: { readonly ok: boolean; readonly text?: string; readonly value?: unknown },
+    options?: { readonly skipEmbedBackfill?: boolean },
   ): Promise<void> {
     const parsed = parsePrivateConnectionKey(connectionKey);
     const projectId = this.sessionDaemon.project.projectId;
     if (parsed == null || projectId === "") return;
     let committedKind = "";
-    let committedFactCount = 0;
+    let committedFactIds: string[] = [];
     const rawPayload =
       typeof result.value === "string"
         ? result.value
@@ -893,16 +950,54 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
       try {
         const row = JSON.parse(rawPayload) as { readonly kind?: unknown; readonly factIds?: unknown };
         if (typeof row.kind === "string") committedKind = row.kind;
-        if (Array.isArray(row.factIds)) committedFactCount = row.factIds.length;
+        if (Array.isArray(row.factIds)) {
+          committedFactIds = row.factIds.filter((id): id is string => typeof id === "string" && id !== "");
+        }
       } catch {
         return;
       }
     }
-    if (committedKind !== "retained" || committedFactCount === 0) return;
+    if (committedKind !== "retained" || committedFactIds.length === 0) return;
+
+    if (options?.skipEmbedBackfill !== true && (this.kernel.root.kvs.embeddingMode ?? "").trim() !== "off") {
+      const kernel = this.sessionDaemon.kernel;
+      const workspaceKey = this.sessionDaemon.project.path || projectId;
+      void (async () => {
+        try {
+          const store = await kernel.universalMemoryStoreFor(workspaceKey);
+          const loaded = (await Promise.all(committedFactIds.map((id) => store.readNote(id)))).filter(
+            (n): n is NonNullable<typeof n> => n !== null,
+          );
+          if (loaded.length === 0) return;
+          const emb = await kernel.embedTexts({
+            inputs: loaded.map((n) => `${n.summary}\n${n.body}`),
+            purpose: "document",
+          });
+          if (emb !== null && emb.vectors.length === loaded.length) {
+            await store.upsertEmbeddings(
+              loaded.map((n, idx) => ({
+                noteId: n.id,
+                modelId: emb.model,
+                vector: emb.vectors[idx]!,
+              })),
+            );
+          }
+        } catch {
+          /* non-fatal background embedding backfill */
+        }
+      })();
+    }
+
     const candidate = args.candidate;
     if (candidate == null || typeof candidate !== "object") return;
-    const rawFacts = (candidate as { readonly facts?: unknown }).facts;
-    if (!Array.isArray(rawFacts) || rawFacts.length === 0) return;
+    const rawFacts = Array.isArray((candidate as { readonly facts?: unknown }).facts)
+      ? (candidate as { readonly facts: unknown[] }).facts
+      : [];
+    const rawNotes = Array.isArray((candidate as { readonly notes?: unknown }).notes)
+      ? (candidate as { readonly notes: unknown[] }).notes
+      : [];
+    if (rawFacts.length === 0 && rawNotes.length === 0) return;
+
     const rawEpisode = (candidate as { readonly episode?: unknown }).episode;
     const allowedRefs = new Set<string>();
     if (rawEpisode != null && typeof rawEpisode === "object") {
@@ -918,15 +1013,33 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
         }
       }
     }
+
+    const combinedItems: Array<{ readonly text: string; readonly citations: unknown }> = [];
+    for (const item of rawNotes) {
+      if (item == null || typeof item !== "object") continue;
+      const summary =
+        typeof (item as { readonly summary?: unknown }).summary === "string"
+          ? (item as { readonly summary: string }).summary.trim()
+          : "";
+      const body =
+        typeof (item as { readonly body?: unknown }).body === "string"
+          ? (item as { readonly body: string }).body.trim()
+          : "";
+      const text = summary !== "" && body !== "" && summary !== body ? `${summary}: ${body}` : body || summary;
+      combinedItems.push({ text, citations: (item as { readonly citations?: unknown }).citations });
+    }
     for (const item of rawFacts) {
       if (item == null || typeof item !== "object") continue;
       const body =
         typeof (item as { readonly body?: unknown }).body === "string"
           ? (item as { readonly body: string }).body.trim()
           : "";
-      const citations = (item as { readonly citations?: unknown }).citations;
-      if (body === "" || !Array.isArray(citations) || citations.length === 0) continue;
-      const keys = citations.map((ref) => {
+      combinedItems.push({ text: body, citations: (item as { readonly citations?: unknown }).citations });
+    }
+
+    for (const entry of combinedItems) {
+      if (entry.text === "" || !Array.isArray(entry.citations) || entry.citations.length === 0) continue;
+      const keys = entry.citations.map((ref) => {
         if (ref == null || typeof ref !== "object") return "";
         const r = ref as Record<string, unknown>;
         return `${String(r.sessionId ?? "")}:${String(r.turnId ?? "")}:${String(r.completionId ?? "")}:${String(r.entityId ?? "")}:${String(r.field ?? "")}:${String(r.start ?? "")}:${String(r.end ?? "")}`;
@@ -941,10 +1054,10 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
           agentId: this.session.root.sessionId,
           projectId,
           method: "put-memory",
-          args: { text: body, citation },
+          args: { text: entry.text, citation },
         });
       } catch {
-        /* plugin has no project put-memory state method or is disabled; SQLite commit stands */
+        /* plugin has no project put-memory state method or is disabled; universal DB commit stands */
       }
     }
   }

@@ -47,6 +47,7 @@ export default defineConfig({
           restoreMocks: true,
           include: [
             "src/__tests__/**/*.test.ts",
+            "src/auxiliary-models/**/__tests__/**/*.test.ts",
             "src/builtin-tools/**/__tests__/**/*.test.ts",
             "src/connections/**/__tests__/**/*.test.ts",
             "src/extensions/**/__tests__/**/*.test.ts",

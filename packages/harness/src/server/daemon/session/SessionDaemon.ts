@@ -69,7 +69,11 @@ import {
   bindSessionMediaReaders,
   OpenAiCompatActor,
 } from "#harness/providers/openai-compat/index.js";
-import { isPrivatePluginConnection, privateMcpConnectionKeysForBot } from "#harness/runtime/index.js";
+import {
+  isPrivatePluginConnection,
+  parsePrivateConnectionKey,
+  privateMcpConnectionKeysForBot,
+} from "#harness/runtime/index.js";
 import { type SessionCommandHost } from "#harness/session/index.js";
 import { behaviorEntriesOf, bindSessionCatalog, type KernelToolCatalog } from "#harness/tool-catalog/index.js";
 import { bindWorkspaceEnv, resolveEvalPermissionMode, unattendedFailureText } from "#harness/tool-runtime/index.js";
@@ -233,6 +237,12 @@ export class SessionDaemon extends PlaneHost {
           key !== "" &&
           key !== "judgeConnection" &&
           key !== "judgeModel" &&
+          key !== "decisionConnection" &&
+          key !== "decisionModel" &&
+          key !== "embeddingConnection" &&
+          key !== "embeddingModel" &&
+          key !== "summaryConnection" &&
+          key !== "summaryModel" &&
           (allowedKvKeys.has(key) || (key.startsWith("mcp-disabled:") && allowedKvKeys.has("disabledMcpConnections")));
         if (!allowed) {
           throw rpcForbidden(`client kv key "${key}" is not allowed`);
@@ -1456,7 +1466,13 @@ export class SessionDaemon extends PlaneHost {
       );
       for (const id of privateIds) {
         const spec = this.kernel.doc.root.connections[id];
-        if (spec == null || !isMcpDriver(spec.driver.abilityClaim)) continue;
+        if (spec == null) {
+          if (this.kernel.contour === "server" && parsePrivateConnectionKey(id)?.pluginName === "offload-tingle") {
+            ids.add(id);
+          }
+          continue;
+        }
+        if (!isMcpDriver(spec.driver.abilityClaim)) continue;
         if (spec.configuration.enabled === false) continue;
         ids.add(id);
       }
@@ -1485,7 +1501,7 @@ export class SessionDaemon extends PlaneHost {
 
   async #warmMcpConnections(timeoutMs = 5_000): Promise<void> {
     if (this.closed || this.#parked) return;
-    const ids = this.#mcpConnectionIds();
+    const ids = this.#mcpConnectionIds().filter((id) => this.kernel.doc.root.connections[id] != null);
     if (ids.length === 0) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {

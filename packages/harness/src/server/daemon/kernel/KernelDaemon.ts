@@ -59,10 +59,28 @@ import {
   type SessionRoot,
 } from "@inhuman.tools/harness-model";
 import { applyKv, type KvProposal, type PermissionMode } from "@inhuman.tools/harness-model/shared";
-import { runWithBlobReader, runWithVisualReader } from "@inhuman.tools/harness-provider-sdk";
+import {
+  runWithBlobReader,
+  runWithVisualReader,
+  type ConnectionDecisionRequest,
+  type ConnectionEmbedRequest,
+  type DecisionQuestion,
+  type DecisionResult,
+  type EmbedPurpose,
+  type EmbedResult,
+} from "@inhuman.tools/harness-provider-sdk";
 import { liveModelsOf } from "@inhuman.tools/harness-scheme";
 import { daemonSocketPath } from "@inhuman.tools/harness-sdk/paths";
 import type { DocumentContainer, ModelNodeDelta, SerializedModelRow } from "@inhuman.tools/model";
+import {
+  InMemoryUniversalStore,
+  PostgresUniversalStore,
+  SqliteUniversalStore,
+  workspaceId as computeMemoryWorkspaceId,
+  type CoreRow as MemoryCoreRow,
+  type PgExecutorPort,
+  type UniversalMemoryStore,
+} from "@inhuman.tools/plugin-offload-tingle";
 import type { ActionFn, InhumanPlugin } from "@inhuman.tools/plugin-sdk";
 import { parseSkillMarkdown, qualifySkills, type DiscoveredSkill } from "@inhuman.tools/project-skills";
 import type { ControlContract } from "@inhuman.tools/rpc-control";
@@ -167,6 +185,7 @@ import {
   writeBotFile,
   writeSkillFile,
 } from "./settings-files.js";
+import { callDecisionsEndpoint, callEmbeddingsEndpoint } from "../../../auxiliary-models/index.js";
 import { blobKeyOf, type BlobBucketSync } from "../../blobs/bucket.js";
 import { FsBlobBucket } from "../../blobs/fs-bucket.js";
 import { MemoryBlobBucket } from "../../blobs/memory-bucket.js";
@@ -247,8 +266,8 @@ const KERNEL_PACKAGE = {
 /** Shutdown waits this long for parks and pending writes before tearing down anyway. */
 const SHUTDOWN_DEADLINE_MS = 5_000;
 
-/** Drivers forbidden on `"server"` contour: host subprocess (`mcp-stdio`) and client-only loopback OAuth (`chatgpt`, `grok`) (#01, #05). */
-const SERVER_BLOCKED_DRIVERS = new Set<string>([MCP_STDIO_DRIVER, "chatgpt", "grok"]);
+/** Drivers forbidden on `"server"` contour: host subprocess (`mcp-stdio`), local ML runtime (`local-ml`), and client-only loopback OAuth (`chatgpt`, `grok`) (#01, #05). */
+const SERVER_BLOCKED_DRIVERS = new Set<string>([MCP_STDIO_DRIVER, "local-ml", "chatgpt", "grok"]);
 
 function serverSkillLocation(scope: "home" | "project", scopeId: string, name: string): string {
   return scope === "home"
@@ -322,10 +341,15 @@ export type KernelClientPolicy = {
 
 export type KernelDaemonOptions = {
   readonly contour?: KernelContour;
+  readonly tenantId?: string;
   readonly kernelId?: string;
   readonly root?: string;
   readonly db?: HarnessKvStore;
   readonly ownsDb?: boolean;
+  /** Optional PostgreSQL executor (`pg.Pool` / `PgDriverPort`) for multi-tenant universal memory on `"server"` contour. */
+  readonly memoryPgExecutor?: PgExecutorPort;
+  readonly memoryPgSchema?: string;
+  readonly memoryPgVector?: boolean;
   readonly laneHub?: ShapeSource;
   readonly ownsLaneHub?: boolean;
   readonly registry?: DriverRegistry;
@@ -358,6 +382,7 @@ export type KernelDaemonOptions = {
 
 export class KernelDaemon extends PlaneHost {
   readonly contour: KernelContour;
+  readonly tenantId: string;
   readonly kernelId: string;
   readonly root: string;
   readonly db: HarnessKvStore;
@@ -454,6 +479,11 @@ export class KernelDaemon extends PlaneHost {
   readonly #writeChains = new Map<string, Promise<void>>();
   readonly #loginAttempts = new Map<string, object>();
   readonly #oauthHolders = new Map<string, () => void>();
+  readonly #memoryPgExecutor: PgExecutorPort | undefined;
+  readonly #memoryPgSchema: string | undefined;
+  readonly #memoryPgVector: boolean | undefined;
+  readonly #universalMemoryStores = new Map<string, Promise<UniversalMemoryStore>>();
+  readonly #memoryCoreMaps = new Map<string, Map<string, MemoryCoreRow>>();
 
   httpRpc(): KernelHttpRpc {
     this.#rpc ??= createKernelHttpRpc(this, {
@@ -606,8 +636,21 @@ export class KernelDaemon extends PlaneHost {
     pushKv("connection", input.defaultConnectionId);
     pushKv("reasoningEffort", input.defaultReasoningEffort);
     pushKv("context", input.defaultContext);
-    pushKv("judgeConnection", input.judgeConnectionId);
-    pushKv("judgeModel", input.judgeModel);
+    pushKv("judgeConnection", input.judgeConnectionId ?? input.decisionConnectionId);
+    pushKv("judgeModel", input.judgeModel ?? input.decisionModel);
+    pushKv("decisionConnection", input.decisionConnectionId);
+    pushKv("decisionModel", input.decisionModel);
+    pushKv("embeddingMode", input.embeddingMode);
+    pushKv("embeddingConnection", input.embeddingConnectionId);
+    pushKv("embeddingModel", input.embeddingModel);
+    pushKv("summaryConnection", input.summaryConnectionId);
+    pushKv("summaryModel", input.summaryModel);
+    if (input.auxiliaryOnboardingDone !== undefined) {
+      pushKv(
+        "auxiliaryOnboardingDone",
+        input.auxiliaryOnboardingDone === null ? null : input.auxiliaryOnboardingDone ? "true" : "false",
+      );
+    }
     pushKv(WEB_SEARCH_PIN_KV, input.webSearchConnectionId);
     pushKv(WEB_EXTRACT_PIN_KV, input.webExtractConnectionId);
     if (input.webKeylessFallback !== undefined) {
@@ -621,6 +664,202 @@ export class KernelDaemon extends PlaneHost {
     }
     await this.flushKernel();
     return { ok: true };
+  }
+
+  #resolveAuxiliaryHttpFallback(connectionId: string): { readonly baseUrl: string; readonly apiKey?: string } | null {
+    const spec = this.doc.root.connections[connectionId];
+    if (spec === undefined) return null;
+    const rawBaseUrl =
+      typeof spec.configuration.baseUrl === "string" && spec.configuration.baseUrl.trim() !== ""
+        ? spec.configuration.baseUrl.trim()
+        : spec.driver.name === "openrouter"
+          ? "https://openrouter.ai/api/v1"
+          : "";
+    if (rawBaseUrl === "") return null;
+    const secrets = this.secrets.readConnectionSecrets(connectionId);
+    const apiKey =
+      typeof secrets?.apiKey === "string" && secrets.apiKey.trim() !== "" ? secrets.apiKey.trim() : undefined;
+    return { baseUrl: rawBaseUrl, ...(apiKey === undefined ? {} : { apiKey }) };
+  }
+
+  /**
+   * Executes vector embedding against the configured `embeddingConnection` / `embeddingModel`.
+   * Returns `null` when `embeddingMode === "off"` or no embedding model is configured.
+   */
+  async embedTexts(input: {
+    readonly inputs: readonly string[];
+    readonly purpose?: EmbedPurpose;
+    readonly dimensions?: number;
+    readonly connectionId?: string;
+    readonly model?: string;
+    readonly signal?: AbortSignal;
+  }): Promise<EmbedResult | null> {
+    await this.ready;
+    if (input.inputs.length === 0) return { vectors: [], dimensions: input.dimensions ?? 0, model: "" };
+    const mode = (this.doc.root.kvs.embeddingMode ?? "").trim();
+    if (mode === "off") return null;
+    const connectionId = (input.connectionId ?? this.doc.root.kvs.embeddingConnection ?? "").trim();
+    const model = (input.model ?? this.doc.root.kvs.embeddingModel ?? "").trim();
+    if (connectionId === "" || model === "") return null;
+
+    return runWithEgressPolicy(this.#effectiveEgressPolicy(), async () => {
+      const instance = (await this.runtime.internDiscovery(this.doc.root, this, connectionId, {
+        secrets: {
+          read: (id) => this.secrets.readConnectionSecrets(id),
+          write: (id, bag) => this.secrets.writeConnectionSecrets(id, { ...bag }),
+        },
+        awareness: this.doc.awareness,
+      })) as unknown as {
+        embed?: (req: ConnectionEmbedRequest) => Promise<EmbedResult>;
+      };
+      if (typeof instance.embed === "function") {
+        return await instance.embed({
+          model,
+          inputs: input.inputs,
+          purpose: input.purpose,
+          dimensions: input.dimensions,
+          signal: input.signal,
+        });
+      }
+      const fallback = this.#resolveAuxiliaryHttpFallback(connectionId);
+      if (fallback === null) {
+        throw rpcBadRequest(
+          `embedTexts: connection "${connectionId}" does not support embedding requests. Configure a local-ml or auxiliary-api connection.`,
+        );
+      }
+      return await callEmbeddingsEndpoint({
+        baseUrl: fallback.baseUrl,
+        apiKey: fallback.apiKey,
+        model,
+        inputs: input.inputs,
+        purpose: input.purpose,
+        dimensions: input.dimensions,
+        signal: input.signal,
+      });
+    });
+  }
+
+  /**
+   * Executes calibrated structured decision scoring (`choice` / `noul` / `score` / `ranking`)
+   * against the configured `decisionConnection` / `decisionModel` (no implicit fallback).
+   */
+  async decideQuestions(input: {
+    readonly state: string;
+    readonly images?: readonly string[];
+    readonly questions: Readonly<Record<string, DecisionQuestion>>;
+    readonly connectionId?: string;
+    readonly model?: string;
+    readonly signal?: AbortSignal;
+  }): Promise<DecisionResult> {
+    await this.ready;
+    const connectionId = (
+      input.connectionId ??
+      this.doc.root.kvs.decisionConnection ??
+      this.doc.root.kvs.judgeConnection ??
+      ""
+    ).trim();
+    const model = (input.model ?? this.doc.root.kvs.decisionModel ?? this.doc.root.kvs.judgeModel ?? "").trim();
+    if (connectionId === "" || model === "") {
+      throw rpcBadRequest(
+        "DECISION_MODEL_UNCONFIGURED: Explicit Decision model is required for auto-policy and structured scripts. Configure decisionConnectionId + decisionModel in Onboarding / Settings or via kernel.patchConfig.",
+      );
+    }
+
+    return runWithEgressPolicy(this.#effectiveEgressPolicy(), async () => {
+      const instance = (await this.runtime.internDiscovery(this.doc.root, this, connectionId, {
+        secrets: {
+          read: (id) => this.secrets.readConnectionSecrets(id),
+          write: (id, bag) => this.secrets.writeConnectionSecrets(id, { ...bag }),
+        },
+        awareness: this.doc.awareness,
+      })) as unknown as {
+        decide?: (req: ConnectionDecisionRequest) => Promise<DecisionResult>;
+      };
+      if (typeof instance.decide === "function") {
+        return await instance.decide({
+          model,
+          state: input.state,
+          images: input.images,
+          questions: input.questions,
+          signal: input.signal,
+        });
+      }
+      const fallback = this.#resolveAuxiliaryHttpFallback(connectionId);
+      if (fallback === null) {
+        throw rpcBadRequest(
+          `decideQuestions: connection "${connectionId}" does not support decision scoring. Choose a local-ml, auxiliary-api, or OpenAI-compatible connection.`,
+        );
+      }
+      const out = await callDecisionsEndpoint({
+        baseUrl: fallback.baseUrl,
+        apiKey: fallback.apiKey,
+        model,
+        state: input.state,
+        images: input.images,
+        questions: input.questions,
+        signal: input.signal,
+      });
+      return {
+        answers: out.answers,
+        model: out.model,
+      };
+    });
+  }
+
+  memoryCoreMapFor(workspaceKey: string): Map<string, MemoryCoreRow> {
+    let map = this.#memoryCoreMaps.get(workspaceKey);
+    if (map === undefined) {
+      map = new Map<string, MemoryCoreRow>();
+      this.#memoryCoreMaps.set(workspaceKey, map);
+    }
+    return map;
+  }
+
+  /**
+   * Resolves the contour-appropriate `UniversalMemoryStore` for a workspace:
+   * - `PostgresUniversalStore` when a PostgreSQL executor is bound,
+   * - `SqliteUniversalStore` on `"local"` contour with a local directory,
+   * - `InMemoryUniversalStore` otherwise (e.g. `"server"` tests with `MemoryKvStore`).
+   */
+  universalMemoryStoreFor(workspaceKey: string): Promise<UniversalMemoryStore> {
+    const normalizedKey = workspaceKey.trim() || "default";
+    const existing = this.#universalMemoryStores.get(normalizedKey);
+    if (existing !== undefined) return existing;
+
+    const created = (async () => {
+      const wsId =
+        this.contour === "local" && existsSync(normalizedKey)
+          ? computeMemoryWorkspaceId(normalizedKey)
+          : createHash("sha256").update(normalizedKey).digest("hex").slice(0, 16);
+      const dbDriver = (this.db as { readonly driver?: Partial<PgExecutorPort> }).driver;
+      const pgExecutor =
+        this.#memoryPgExecutor ??
+        (dbDriver !== undefined && typeof dbDriver.query === "function" ? (dbDriver as PgExecutorPort) : undefined);
+
+      let store: UniversalMemoryStore;
+      if (pgExecutor !== undefined) {
+        store = new PostgresUniversalStore(pgExecutor, {
+          tenantId: this.tenantId,
+          kernelId: this.kernelId,
+          workspaceId: wsId,
+          ...(this.#memoryPgSchema === undefined ? {} : { schema: this.#memoryPgSchema }),
+          ...(this.#memoryPgVector === undefined ? {} : { enablePgVector: this.#memoryPgVector }),
+        });
+      } else if (this.contour === "local" && existsSync(normalizedKey)) {
+        store = new SqliteUniversalStore(normalizedKey);
+      } else {
+        store = new InMemoryUniversalStore({
+          tenantId: this.tenantId,
+          kernelId: this.kernelId,
+          workspaceId: wsId,
+        });
+      }
+      await store.bootstrap();
+      return store;
+    })();
+
+    this.#universalMemoryStores.set(normalizedKey, created);
+    return created;
   }
 
   async createProject(input: ControlInputs["projects"]["create"]): Promise<ControlOutputs["projects"]["create"]> {
@@ -1754,8 +1993,12 @@ export class KernelDaemon extends PlaneHost {
       throw new Error("KernelDaemon(local): root directory is required");
     }
     this.contour = contour;
+    this.tenantId = options.tenantId?.trim() || "local";
     this.kernelId = kernelId;
     this.root = resolvedRoot;
+    this.#memoryPgExecutor = options.memoryPgExecutor;
+    this.#memoryPgSchema = options.memoryPgSchema;
+    this.#memoryPgVector = options.memoryPgVector;
     this.projectResources =
       contour === "server"
         ? new DbProjectResources((scope, scopeId, kind) => this.listServerScmRows(scope, scopeId, kind))
@@ -4584,6 +4827,11 @@ export class KernelDaemon extends PlaneHost {
     this.#homeWatcher = null;
     this.#reflector?.[Symbol.dispose]();
     this.#reflector = null;
+    for (const storePromise of this.#universalMemoryStores.values()) {
+      void storePromise.then((s) => s.close()).catch(() => undefined);
+    }
+    this.#universalMemoryStores.clear();
+    this.#memoryCoreMaps.clear();
     if (this.doc != null) disposeKernelConnections(this.doc.root);
     this.catalog[Symbol.dispose]();
     if (this.#ownsBlobs && !skipAsyncOwnedClose) this.blobs[Symbol.dispose]();

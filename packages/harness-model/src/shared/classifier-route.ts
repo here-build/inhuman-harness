@@ -17,8 +17,20 @@ export function classifierRoute(
 } {
   const fallback = opts?.fallback ?? {};
   const activeConnection = (kvs.connection || fallback.connection || "").trim();
-  const connection = (kvs.judgeConnection || fallback.judgeConnection || activeConnection).trim();
-  const judgeModel = (kvs.judgeModel || fallback.judgeModel || "").trim();
+  const connection = (
+    kvs.decisionConnection ||
+    fallback.decisionConnection ||
+    kvs.judgeConnection ||
+    fallback.judgeConnection ||
+    activeConnection
+  ).trim();
+  const judgeModel = (
+    kvs.decisionModel ||
+    fallback.decisionModel ||
+    kvs.judgeModel ||
+    fallback.judgeModel ||
+    ""
+  ).trim();
   const configured = connection !== "" && opts?.configuredModel != null ? opts.configuredModel(connection).trim() : "";
   const chatFallback =
     opts?.configuredModel == null || connection === activeConnection ? (kvs.model || fallback.model || "").trim() : "";

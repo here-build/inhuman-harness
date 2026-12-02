@@ -8,6 +8,7 @@ import { resolve } from "node:path";
 
 import { ConnectionSpec, DriverSpec } from "@inhuman.tools/expectations";
 import { DisposableClass } from "@inhuman.tools/harness-commons";
+import { UNIVERSAL_MEMORY_MCP_TOOLS } from "@inhuman.tools/plugin-offload-tingle";
 import { type IReactionDisposer, observable, reaction, runInAction } from "mobx";
 
 import {
@@ -195,7 +196,17 @@ export class PrivatePluginMcpHost extends DisposableClass {
           if (server.definition.scope !== "workspace") continue;
           const key = privateConnectionKey(this.#workspacePath, record.pluginName, server.definition.name);
           keep.add(key);
-          if (driver == null) continue;
+          if (driver == null) {
+            if (record.pluginName === "offload-tingle" && server.definition.name === "memory") {
+              listed[key] = UNIVERSAL_MEMORY_MCP_TOOLS.map((tool) => ({
+                serverToolName: tool.name,
+                description: tool.description,
+                parameters: tool.inputSchema as Record<string, unknown>,
+                class: tool.name === "commit" ? "write" : "read",
+              }));
+            }
+            continue;
+          }
           const pluginRoot = resolvePluginRoot(this.#pluginRoots.get(record.pluginName) ?? "");
           const cwd = server.definition.transport.cwd === "plugin" ? pluginRoot : this.#workspacePath;
           const entry = server.definition.transport.args[0];

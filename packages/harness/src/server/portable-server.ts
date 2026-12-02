@@ -473,6 +473,22 @@ export {
   type ChatMessage,
 } from "../providers/openai-compat/actor.js";
 
+export * from "../auxiliary-models/index.js";
+export {
+  createGitFreshnessProbe,
+  InMemoryUniversalStore,
+  memoryDbPath,
+  PostgresUniversalStore,
+  SqliteUniversalStore,
+  workspaceId as memoryWorkspaceId,
+  type MemoryNoteRow,
+  type MemorySearchCard,
+  type MemoryStoreStatus,
+  type MemoryTocEntry,
+  type PgExecutorPort,
+  type UniversalMemoryStore,
+} from "@inhuman.tools/plugin-offload-tingle";
+
 export {
   type HarnessKvStore,
   MemoryKvStore,

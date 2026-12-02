@@ -47,8 +47,20 @@ export function internJudgeWire(
   fallback: Readonly<Record<string, string>>,
   configuredModel: (connectionId: string) => string,
 ): InternJudgeWire | null {
-  const connection = (kvs.judgeConnection || fallback.judgeConnection || "").trim();
-  const named = (kvs.judgeModel || fallback.judgeModel || "").trim();
+  const connection = (
+    kvs.decisionConnection ||
+    fallback.decisionConnection ||
+    kvs.judgeConnection ||
+    fallback.judgeConnection ||
+    ""
+  ).trim();
+  const named = (
+    kvs.decisionModel ||
+    fallback.decisionModel ||
+    kvs.judgeModel ||
+    fallback.judgeModel ||
+    ""
+  ).trim();
   const configured = connection !== "" ? configuredModel(connection).trim() : "";
   const model = (named || configured).trim();
   if (connection === "" || model === "") return null;

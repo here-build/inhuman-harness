@@ -4,6 +4,11 @@
  */
 import { registerProviders } from "@inhuman.tools/harness-provider-sdk";
 
+import {
+  auxiliaryApiProvider,
+  auxiliaryApiServerProvider,
+  localMlProvider,
+} from "#harness/providers/auxiliary/index.js";
 import { chatgptProvider } from "#harness/providers/chatgpt/index.js";
 import { grokProvider } from "#harness/providers/grok/index.js";
 import { mcpProvider, mcpServerProvider } from "#harness/providers/mcp/index.js";
@@ -24,6 +29,8 @@ export const PRODUCT_PROVIDERS = registerProviders([
   mcpProvider,
   webProvider,
   nousGatewayIntern,
+  localMlProvider,
+  auxiliaryApiProvider,
 ]);
 
 /** Server contour excludes local subprocess drivers, personal loopback OAuth providers, and localhost discovery (#01, #05, #06). */
@@ -34,6 +41,7 @@ export const SERVER_PROVIDERS = registerProviders([
   mcpServerProvider,
   webProvider,
   nousGatewayIntern,
+  auxiliaryApiServerProvider,
 ]);
 
 export function providersForContour(contour: "local" | "server") {
