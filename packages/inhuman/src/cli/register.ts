@@ -25,6 +25,14 @@ import {
   McpRemoveCommand,
   McpSearchCommand,
 } from "./mcp-commands.js";
+import {
+  MemoryCommand,
+  MemoryForgetCommand,
+  MemoryListCommand,
+  MemorySearchCommand,
+  MemoryShowCommand,
+  MemoryStatusCommand,
+} from "./memory-command.js";
 import { LoginCommand, LogoutCommand, RemoteCommand, RemoteStatusCommand } from "./remote-commands.js";
 import { TuiCommand } from "./tui-command.js";
 import { StartCommand, WebCommand } from "./web-commands.js";
@@ -36,6 +44,7 @@ const { version: CLI_VERSION } = require("../../package.json") as { readonly ver
 
 const NAMED = new Set([
   "mcp",
+  "memory",
   "daemon",
   "blobs",
   "help",
@@ -160,6 +169,12 @@ const COMMANDS = [
   BlobsCommand,
   BlobsVacuumCommand,
   BlobsGetCommand,
+  MemoryCommand,
+  MemoryStatusCommand,
+  MemoryListCommand,
+  MemoryShowCommand,
+  MemorySearchCommand,
+  MemoryForgetCommand,
   LoginCommand,
   LogoutCommand,
   RemoteCommand,

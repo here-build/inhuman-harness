@@ -5,6 +5,7 @@ import { PermissionsPanel } from "./permissions-panel.js";
 import { Bots } from "./settings/bots-section.js";
 import { AllConnections, Connections } from "./settings/connections-section.js";
 import { McpServers } from "./settings/mcp-section.js";
+import { MemorySettings } from "./settings/memory-section.js";
 import { Plugins } from "./settings/plugins-section.js";
 import { Runtime } from "./settings/runtime-section.js";
 import { SECTIONS, type Section } from "./settings/shared.js";
@@ -34,6 +35,7 @@ export function SettingsDialog({ onDismiss }: { readonly onDismiss: () => void }
     >
       {section === "connections" ? <AllConnections /> : null}
       {section === "models" ? <Connections /> : null}
+      {section === "memory" ? <MemorySettings /> : null}
       {section === "web" ? <Web /> : null}
       {section === "mcp" ? <McpServers /> : null}
       {section === "plugins" ? <Plugins /> : null}

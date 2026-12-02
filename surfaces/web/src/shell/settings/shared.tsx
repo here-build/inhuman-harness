@@ -18,6 +18,7 @@ import { ConnectStep, createConnectFlowPort } from "../connect-step.js";
 export const SECTIONS = [
   ["connections", "Connections"],
   ["models", "Models"],
+  ["memory", "Memory & Auxiliary"],
   ["web", "Web"],
   ["mcp", "MCP"],
   ["plugins", "Plugins"],

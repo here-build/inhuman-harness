@@ -1,5 +1,7 @@
 export * from "./ack-block.js";
 export * from "./attachments.js";
+export * from "./auxiliary-catalog.js";
+export * from "./auxiliary-onboarding-block.js";
 export * from "./code-block.js";
 export * from "./composer-block.js";
 export * from "./connect-step-block.js";

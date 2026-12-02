@@ -4,7 +4,7 @@ import {
   SessionSidebar,
   WorkspaceBar,
   WorkspaceShell,
-  needsOnboarding,
+  resolveOnboardingStage,
 } from "@inhuman.tools/harness-ui";
 import { Button } from "@inhuman.tools/harness-ui/primitives/button";
 import { glyph } from "@inhuman.tools/harness-ui/primitives/glyph";
@@ -140,7 +140,12 @@ export const Frame = observer(function Shell() {
     );
   }
 
-  if (dial.kernel != null && needsOnboarding(dial.kernel.root.connections)) return <Splash />;
+  if (
+    dial.kernel != null &&
+    resolveOnboardingStage(dial.kernel.root.connections, dial.kernel.root.kvs, dial.kernel.root.drivers) !== null
+  ) {
+    return <Splash />;
+  }
 
   const bots = dial.kernel == null ? new Set<string>() : botIdsOf(dial.kernel, dial.projects);
   const pane = railPane(routed, bots, browsingBots);

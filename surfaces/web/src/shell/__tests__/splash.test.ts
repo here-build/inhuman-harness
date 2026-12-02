@@ -48,19 +48,39 @@ class SplashDial {
   readonly connectionsDelete = vi.fn<(_input: unknown) => Promise<unknown>>(async () => ({ deleted: true }));
   readonly flowSubmit = vi.fn<(_input: unknown) => Promise<unknown>>(async () => ({ status: "cancelled" }));
   readonly flowCancel = vi.fn<(_input: unknown) => Promise<unknown>>(async () => ({ cancelled: true }));
+  readonly kernelPatchConfig = vi.fn<(_input: Record<string, unknown>) => Promise<unknown>>(async (input) => {
+    runInAction(() => {
+      if (this.kernel == null) return;
+      const kvs = (this.kernel.root.kvs ??= {});
+      if (typeof input.decisionConnectionId === "string") kvs.decisionConnection = input.decisionConnectionId;
+      if (typeof input.decisionModel === "string") kvs.decisionModel = input.decisionModel;
+      if (typeof input.embeddingMode === "string") kvs.embeddingMode = input.embeddingMode;
+      if (input.auxiliaryOnboardingDone === true) kvs.auxiliaryOnboardingDone = "true";
+    });
+    return { ok: true };
+  });
   readonly control = {
     connections: {
       create: this.connectionsCreate,
       startAuth: this.connectionsStartAuth,
       delete: this.connectionsDelete,
     },
+    kernel: {
+      patchConfig: this.kernelPatchConfig,
+    },
   };
   readonly flow = {
     submit: this.flowSubmit,
     cancel: this.flowCancel,
   };
-  kernel: { root: { drivers: Record<string, unknown>; connections: Record<string, unknown> } } | null = observable({
-    root: { drivers: drivers() as Record<string, unknown>, connections: {} },
+  kernel: {
+    root: {
+      drivers: Record<string, unknown>;
+      connections: Record<string, unknown>;
+      kvs?: Record<string, string | undefined>;
+    };
+  } | null = observable({
+    root: { drivers: drivers() as Record<string, unknown>, connections: {}, kvs: {} },
   });
   readonly look = vi.fn();
 
@@ -282,5 +302,68 @@ describe("first-run splash", () => {
     expect(container.querySelector('[role="status"]')?.hasAttribute("data-waiting")).toBe(false);
     expect(container.querySelector(".link-glyph")?.hasAttribute("data-waiting")).toBe(false);
     expect(container.querySelector(".link-glyph")?.hasAttribute("data-settled")).toBe(true);
+  });
+
+  it("advances through Stage 2 (required Decision model) and Stage 3 (optional Embedding model) when auxiliary drivers are present", async () => {
+    runInAction(() => {
+      dial().kernel!.root.drivers = {
+        ...drivers(),
+        "local-ml": { name: "local-ml", description: "Local HF", abilityClaim: ["embedding", "decision"], offers: [] },
+        "auxiliary-api": {
+          name: "auxiliary-api",
+          description: "Auxiliary API",
+          abilityClaim: ["embedding", "decision"],
+          offers: [],
+        },
+      };
+      dial().kernel!.root.connections = {
+        openrouter: {
+          name: "OpenRouter",
+          driver: { name: "openrouter", abilityClaim: ["completion"] },
+          live: { models: ["google/gemini-2.5-flash-lite", "anthropic/claude-sonnet-4.5"] },
+        },
+      };
+      dial().kernel!.root.kvs = {};
+    });
+
+    await render();
+    expect(container.querySelector("h1")?.textContent).toBe("Select a decision model");
+
+    const saveDecisionBtn = [...container.querySelectorAll("button")].find((node) =>
+      node.textContent?.includes("Save decision model"),
+    );
+    expect(saveDecisionBtn).toBeDefined();
+    await click(saveDecisionBtn!);
+
+    expect(dial().kernelPatchConfig).toHaveBeenCalledWith({
+      decisionConnectionId: "openrouter",
+      decisionModel: "google/gemini-2.5-flash-lite",
+      judgeConnectionId: "openrouter",
+      judgeModel: "google/gemini-2.5-flash-lite",
+    });
+
+    // Automatically transitions to Stage 3 (Embedding model)
+    expect(container.querySelector("h1")?.textContent).toBe("Configure memory vector search");
+    const caption = container.querySelector('[data-testid="aux-recommendation-caption"]')?.textContent ?? "";
+    expect(caption).toContain("Global (MTEB(Multilingual, v2))");
+
+    const offTab = [...container.querySelectorAll("button")].find((node) =>
+      node.textContent?.includes("Off (FTS lexical only)"),
+    );
+    expect(offTab).toBeDefined();
+    await click(offTab!);
+
+    const finishBtn = [...container.querySelectorAll("button")].find((node) =>
+      node.textContent?.includes("Finish setup"),
+    );
+    expect(finishBtn).toBeDefined();
+    await click(finishBtn!);
+
+    expect(dial().kernelPatchConfig).toHaveBeenLastCalledWith({
+      embeddingMode: "off",
+      embeddingConnectionId: null,
+      embeddingModel: null,
+      auxiliaryOnboardingDone: true,
+    });
   });
 });

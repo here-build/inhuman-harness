@@ -1,18 +1,138 @@
 import { useCallback } from "react";
-import { SplashBlock, providerRows } from "@inhuman.tools/harness-ui";
+import {
+  AuxiliaryOnboardingBlock,
+  SplashBlock,
+  providerRows,
+  resolveOnboardingStage,
+  type ExistingProviderModelOption,
+} from "@inhuman.tools/harness-ui";
 import { observer } from "mobx-react-lite";
 
 import { createConnectFlowPort } from "./connect-step.js";
 import { LinkNotice } from "./link-notice.js";
 import { useDial } from "../client/context.js";
 
-/** Thin MobX wrapper binding kernel drivers, v2 ConnectFlowPort, and dial link notice into SplashBlock. */
+function collectExistingProviderModels(
+  connections: Readonly<Record<string, unknown>> | undefined,
+): ExistingProviderModelOption[] {
+  if (connections === undefined) return [];
+  const out: ExistingProviderModelOption[] = [];
+  for (const [connectionId, raw] of Object.entries(connections)) {
+    if (connectionId.startsWith("__") || raw == null || typeof raw !== "object") continue;
+    const spec = raw as {
+      name?: string;
+      driver?: { abilityClaim?: readonly string[] } | null;
+      configuration?: { model?: unknown };
+      live?: { models?: unknown };
+    };
+    if (!spec.driver?.abilityClaim?.includes("completion")) continue;
+    const connectionName = (spec.name ?? connectionId).trim() || connectionId;
+    const liveModels = Array.isArray(spec.live?.models)
+      ? spec.live.models.filter((m): m is string => typeof m === "string" && m.trim() !== "")
+      : [];
+    const fallbackModel = typeof spec.configuration?.model === "string" ? spec.configuration.model.trim() : "";
+    const models = liveModels.length > 0 ? liveModels : fallbackModel !== "" ? [fallbackModel] : [];
+    for (const model of models) {
+      out.push({ connectionId, connectionName, model });
+    }
+  }
+  return out;
+}
+
+/** MobX wrapper binding kernel drivers, 3-stage onboarding state, and ConnectFlowPort into SplashBlock / AuxiliaryOnboardingBlock. */
 export const Splash = observer(function SplashView() {
   const dial = useDial();
-  const rows = providerRows(dial.kernel?.root.drivers, dial.kernel?.root.connections);
-  // A line that is down or redialing takes no writes, as the composer does not.
+  const root = dial.kernel?.root as
+    | {
+        drivers?: Record<string, unknown>;
+        connections?: Record<string, unknown>;
+        kvs?: Record<string, string | undefined>;
+      }
+    | undefined;
+
+  const stage =
+    dial.kernel == null
+      ? "completion"
+      : resolveOnboardingStage(root?.connections as never, root?.kvs, root?.drivers as never);
+
+  const rows = providerRows(root?.drivers as never, root?.connections as never);
   const port = createConnectFlowPort(dial);
   const onDriversFocus = useCallback((drivers: readonly string[]) => dial.look([], drivers), [dial]);
+
+  if (stage === "decision" || stage === "embedding") {
+    const supportsLocalMl = Boolean(root?.drivers && "local-ml" in root.drivers);
+    const existingModels = collectExistingProviderModels(root?.connections);
+
+    return (
+      <AuxiliaryOnboardingBlock
+        key={stage}
+        stage={stage}
+        supportsLocalMl={supportsLocalMl}
+        existingModels={existingModels}
+        flowPort={port}
+        notice={<LinkNotice />}
+        onCreateConnection={async (input) => {
+          const res = await dial.control.connections.create({
+            source: { kind: "driver", driver: input.driver },
+            name: input.name,
+            settings: input.settings,
+            ...(input.secrets === undefined ? {} : { secrets: input.secrets }),
+          });
+          if (res.status === "needs_input") {
+            return {
+              status: "needs_input",
+              flow: {
+                flowId: res.flowId,
+                step: res.step,
+                ...(res.expiresAtMs === undefined ? {} : { expiresAtMs: res.expiresAtMs }),
+              },
+            };
+          }
+          if (res.status === "cancelled") {
+            return { status: "cancelled" };
+          }
+          const createdSpec = root?.connections?.[res.result.connectionId] as
+            { configuration?: { model?: unknown } } | undefined;
+          const resolvedModel =
+            typeof createdSpec?.configuration?.model === "string"
+              ? createdSpec.configuration.model
+              : typeof input.settings.model === "string"
+                ? input.settings.model
+                : undefined;
+          return {
+            status: "done",
+            connectionId: res.result.connectionId,
+            ...(resolvedModel === undefined ? {} : { resolvedModel }),
+          };
+        }}
+        onSaveDecision={async ({ connectionId, model }) => {
+          await dial.control.kernel.patchConfig({
+            decisionConnectionId: connectionId,
+            decisionModel: model,
+            judgeConnectionId: connectionId,
+            judgeModel: model,
+          });
+        }}
+        onSaveEmbedding={async (selection) => {
+          if (selection.mode === "off") {
+            await dial.control.kernel.patchConfig({
+              embeddingMode: "off",
+              embeddingConnectionId: null,
+              embeddingModel: null,
+              auxiliaryOnboardingDone: true,
+            });
+          } else {
+            await dial.control.kernel.patchConfig({
+              embeddingMode: selection.mode,
+              embeddingConnectionId: selection.connectionId,
+              embeddingModel: selection.model,
+              auxiliaryOnboardingDone: true,
+            });
+          }
+        }}
+      />
+    );
+  }
 
   return <SplashBlock rows={rows} port={port} notice={<LinkNotice />} onDriversFocus={onDriversFocus} />;
 });
