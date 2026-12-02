@@ -24,6 +24,8 @@ export const CAPABILITY_EXPECTATION = {
   mcp: "harness:expectation:mcp-tool",
   "web-search": "harness:expectation:web-search",
   "web-extract": "harness:expectation:web-extract",
+  embedding: "harness:expectation:embedding",
+  decision: "harness:expectation:decision",
 } as const satisfies Record<CapabilityKind, string>;
 
 export const CAPABILITY_METHOD = {
@@ -31,6 +33,8 @@ export const CAPABILITY_METHOD = {
   mcp: "callTool",
   "web-search": "webSearch",
   "web-extract": "webExtract",
+  embedding: "embed",
+  decision: "decide",
 } as const satisfies Record<CapabilityKind, string>;
 
 export function isCapabilityKind(value: unknown): value is CapabilityKind {
@@ -90,11 +94,89 @@ export type WebExtractRequest = {
 export type ConnectionWebExtractRequest = Omit<WebExtractRequest, "connectionId">;
 export type WebExtractCapabilityResult = WebExtractResult;
 
+export type EmbedPurpose = "query" | "document";
+
+export type EmbedRequest = {
+  readonly connectionId: string;
+  readonly model: string;
+  readonly inputs: readonly string[];
+  readonly purpose?: EmbedPurpose;
+  readonly dimensions?: number;
+  readonly signal?: AbortSignal;
+};
+export type ConnectionEmbedRequest = Omit<EmbedRequest, "connectionId">;
+export type EmbedResult = {
+  readonly vectors: readonly (readonly number[])[];
+  readonly dimensions: number;
+  readonly model: string;
+};
+
+export type DecisionQuestion =
+  | {
+      readonly type: "choice";
+      readonly instructions: string;
+      readonly criteria: Readonly<Record<string, string>>;
+    }
+  | {
+      readonly type: "noul";
+      readonly instructions: string;
+    }
+  | {
+      readonly type: "score";
+      readonly instructions: string;
+      readonly levels: readonly (string | number)[];
+    }
+  | {
+      readonly type: "ranking";
+      readonly instructions: string;
+      readonly candidates: readonly string[];
+    };
+
+export type DecisionAnswer =
+  | {
+      readonly type: "choice";
+      readonly choice: string;
+      readonly probabilities: Readonly<Record<string, number>>;
+      readonly confidence: number;
+    }
+  | {
+      readonly type: "noul";
+      readonly noul: boolean;
+      readonly probabilities: { readonly true: number; readonly false: number };
+      readonly confidence: number;
+    }
+  | {
+      readonly type: "score";
+      readonly score: number;
+      readonly probabilities: Readonly<Record<string, number>>;
+      readonly confidence: number;
+    }
+  | {
+      readonly type: "ranking";
+      readonly scores: readonly number[];
+    };
+
+export type DecisionRequest = {
+  readonly connectionId: string;
+  readonly model: string;
+  readonly state: string;
+  readonly images?: readonly string[];
+  readonly questions: Readonly<Record<string, DecisionQuestion>>;
+  readonly signal?: AbortSignal;
+};
+export type ConnectionDecisionRequest = Omit<DecisionRequest, "connectionId">;
+export type DecisionResult = {
+  readonly answers: Readonly<Record<string, DecisionAnswer>>;
+  readonly model: string;
+};
+
 export type CapabilityRequest =
   | { readonly kind: "completion"; readonly request: CompleteRequest }
   | { readonly kind: "mcp"; readonly request: McpCallRequest }
   | { readonly kind: "web-search"; readonly request: WebSearchRequest }
-  | { readonly kind: "web-extract"; readonly request: WebExtractRequest };
+  | { readonly kind: "web-extract"; readonly request: WebExtractRequest }
+  | { readonly kind: "embedding"; readonly request: EmbedRequest }
+  | { readonly kind: "decision"; readonly request: DecisionRequest };
 
 export type CapabilityResult =
   | { readonly kind: "completion"; readonly result: CompleteResult }
@@ -103,7 +185,9 @@ export type CapabilityResult =
   | {
       readonly kind: "web-extract";
       readonly result: WebExtractCapabilityResult;
-    };
+    }
+  | { readonly kind: "embedding"; readonly result: EmbedResult }
+  | { readonly kind: "decision"; readonly result: DecisionResult };
 
 /**
  * Duck-typed interned connection face. Generic admission uses this, not a
@@ -115,6 +199,8 @@ export type CapabilityConnection = {
   callTool?(req: ConnectionMcpCallRequest): Promise<McpCallResult>;
   webSearch?(req: ConnectionWebSearchRequest): Promise<WebSearchCapabilityResult>;
   webExtract?(req: ConnectionWebExtractRequest): Promise<WebExtractCapabilityResult>;
+  embed?(req: ConnectionEmbedRequest): Promise<EmbedResult>;
+  decide?(req: ConnectionDecisionRequest): Promise<DecisionResult>;
 };
 
 export function parseCapabilityRequest(value: unknown): CapabilityRequest {

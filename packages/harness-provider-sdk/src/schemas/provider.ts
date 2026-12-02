@@ -8,7 +8,7 @@ import { z } from "zod";
 
 export const PROVIDER_SDK_CONTRACT = 1 as const;
 
-export const CAPABILITY_KINDS = ["completion", "mcp", "web-search", "web-extract"] as const;
+export const CAPABILITY_KINDS = ["completion", "mcp", "web-search", "web-extract", "embedding", "decision"] as const;
 
 export const capabilityKindSchema = z.enum(CAPABILITY_KINDS);
 
@@ -101,6 +101,50 @@ export const webExtractRequestSchema = z.object({
   signal: abortSignal.optional(),
 });
 
+export const embedRequestSchema = z.object({
+  connectionId: nonempty,
+  model: nonempty,
+  inputs: z.array(z.string()).min(1, "at least one input text required"),
+  purpose: z.enum(["query", "document"]).optional(),
+  dimensions: z.number().int().positive().optional(),
+  signal: abortSignal.optional(),
+});
+
+export const decisionQuestionSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("choice"),
+    instructions: nonempty,
+    criteria: z.record(z.string(), z.string()).refine((obj) => Object.keys(obj).length >= 2, {
+      message: "choice question requires at least two criteria",
+    }),
+  }),
+  z.object({
+    type: z.literal("noul"),
+    instructions: nonempty,
+  }),
+  z.object({
+    type: z.literal("score"),
+    instructions: nonempty,
+    levels: z.array(z.union([z.string(), z.number()])).min(2, "score question requires at least two levels"),
+  }),
+  z.object({
+    type: z.literal("ranking"),
+    instructions: nonempty,
+    candidates: z.array(z.string()).min(1, "ranking question requires at least one candidate"),
+  }),
+]);
+
+export const decisionRequestSchema = z.object({
+  connectionId: nonempty,
+  model: nonempty,
+  state: z.string(),
+  images: z.array(z.string()).max(16).optional(),
+  questions: z.record(z.string(), decisionQuestionSchema).refine((obj) => Object.keys(obj).length > 0, {
+    message: "at least one decision question required",
+  }),
+  signal: abortSignal.optional(),
+});
+
 export const capabilityRequestSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("completion"), request: completeRequestSchema }),
   z.object({ kind: z.literal("mcp"), request: mcpCallRequestSchema }),
@@ -109,6 +153,8 @@ export const capabilityRequestSchema = z.discriminatedUnion("kind", [
     kind: z.literal("web-extract"),
     request: webExtractRequestSchema,
   }),
+  z.object({ kind: z.literal("embedding"), request: embedRequestSchema }),
+  z.object({ kind: z.literal("decision"), request: decisionRequestSchema }),
 ]);
 
 export const AUTH_INTERACTION_KINDS = ["none", "login", "refresh", "logout"] as const;

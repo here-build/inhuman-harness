@@ -20,14 +20,18 @@ import {
 
 describe("capability shape", () => {
   it("names the shipped Expectation/model kinds and no others", () => {
-    expect(CAPABILITY_KINDS).toEqual(["completion", "mcp", "web-search", "web-extract"]);
+    expect(CAPABILITY_KINDS).toEqual(["completion", "mcp", "web-search", "web-extract", "embedding", "decision"]);
     expect(CAPABILITY_EXPECTATION).toEqual({
       completion: CompletionExpectation.modelName,
       mcp: McpToolExpectation.modelName,
       "web-search": WebSearchExpectation.modelName,
       "web-extract": WebExtractExpectation.modelName,
+      embedding: "harness:expectation:embedding",
+      decision: "harness:expectation:decision",
     });
     expect(isCapabilityKind("completion")).toBe(true);
+    expect(isCapabilityKind("embedding")).toBe(true);
+    expect(isCapabilityKind("decision")).toBe(true);
     expect(isCapabilityKind("telepathy")).toBe(false);
     expect(parseCapabilityKind("mcp")).toBe("mcp");
     expect(() => parseCapabilityKind("telepathy")).toThrow(/Invalid option|Invalid enum|expected one of/i);
@@ -35,9 +39,13 @@ describe("capability shape", () => {
 
   it("admits from DriverSpec.can tokens, not vendor classes", () => {
     expect(admitCapability(["completion", "web-search"], "completion")).toBe(true);
+    expect(admitCapability(["embedding", "decision"], "embedding")).toBe(true);
+    expect(admitCapability(["embedding", "decision"], "decision")).toBe(true);
     expect(admitCapability(["completion"], "mcp")).toBe(false);
     expect(CAPABILITY_METHOD.completion).toBe("complete");
     expect(CAPABILITY_METHOD.mcp).toBe("callTool");
+    expect(CAPABILITY_METHOD.embedding).toBe("embed");
+    expect(CAPABILITY_METHOD.decision).toBe("decide");
   });
 
   it("parses a completion request against a real CompletionExpectation", () => {
