@@ -91,18 +91,27 @@ export const retentionCandidateSchema = z.object({
       sourceDigest: z.string(),
       slices: z.array(sourceSliceSchema),
     })
-    .nullable(),
-  facts: z.array(
-    z.object({
-      body: z.string(),
-      validAt: z.number(),
-      invalidAt: z.number().nullable(),
-      supersedesId: z.string().nullable(),
-      confidence: z.number(),
-      citations: z.array(sourceRefSchema),
-      tags: z.array(z.string()),
-    }),
-  ),
+    .nullish()
+    .transform((v) => v ?? null),
+  facts: z
+    .array(
+      z.object({
+        body: z.string(),
+        validAt: z.number().default(() => Date.now()),
+        invalidAt: z
+          .number()
+          .nullish()
+          .transform((v) => v ?? null),
+        supersedesId: z
+          .string()
+          .nullish()
+          .transform((v) => v ?? null),
+        confidence: z.number().default(1),
+        citations: z.array(sourceRefSchema),
+        tags: z.array(z.string()).default([]),
+      }),
+    )
+    .default([]),
   core: z
     .object({
       expectedRevision: z.number().int().nonnegative(),
@@ -113,8 +122,12 @@ export const retentionCandidateSchema = z.object({
         citations: z.array(sourceRefSchema),
       }),
     })
-    .nullable(),
-  emptyReason: z.string().nullable(),
+    .nullish()
+    .transform((v) => v ?? null),
+  emptyReason: z
+    .string()
+    .nullish()
+    .transform((v) => v ?? null),
 });
 
 export const citedPackSchema = z.object({

@@ -43,7 +43,7 @@ export async function startMemoryMcpServer(workspacePath = workspaceFromEnv()): 
         inputSchema: {
           type: "object",
           properties: { query: { type: "string" }, limit: { type: "number" } },
-          required: ["query", "limit"],
+          required: ["query"],
         },
       },
       {

@@ -20,9 +20,38 @@ import type { MemoryStoreBackend } from "./store-backend.js";
 
 export { InMemoryMemoryStore, type MemoryStoreBackend } from "./store-backend.js";
 
-const writerInstructions = prompt.system`Retain bounded source excerpts via the private memory MCP tools. Submit commit evidence; do not claim retention without a commit row.`;
+const writerInstructions = prompt.system`Retain bounded source excerpts via the private memory MCP tools. Submit commit evidence; do not claim retention without a commit row.
 
-const scoutInstructions = prompt.system`Search retained memory with find/read only. Return a cited pack on hit or a miss disposition.`;
+Workflow for each offload request:
+1. Parse the JSON input payload (requestId, source, task).
+2. In scheme_repl, call the private memory MCP \`commit\` tool using the bound connection slug shown in scheme_repl's signature list:
+   (mcp/call '<connection-slug> 'commit
+     :requestId <requestId>
+     :inputDigest <source.digest>
+     :candidate (dict
+       :episode (dict
+         :requestId <requestId>
+         :workspaceId <source.workspaceId>
+         :sourceDigest <source.digest>
+         :slices <source.slices>)
+       :facts (list
+         (dict
+           :body "<concise durable fact extracted from source slices and task.guidance>"
+           :validAt <epoch-ms-integer>
+           :confidence 1
+           :citations (list <exact SourceRef dict copied verbatim from one of source.slices[i].ref>)
+           :tags (list "project")))))
+   CRITICAL: Every fact's :citations MUST copy at least one exact ref object from :episode :slices (matching sessionId, turnId, completionId, entityId, field, start, end), or the store will drop the fact. If an existing fact in memory is superseded (check via \`find\` when updating prior knowledge), set \`:supersedesId "<oldFactId>"\` on the new fact.
+3. Once \`commit\` returns a commit row, complete the open request via the \`agent__respond\` JSON tool with \`requestId\` set to the callback id and \`response\` set to JSON \`{"kind": "retained", "commit": <commitRow>}\` (or \`"kind": "empty"\` when \`commit.kind === "empty"\`).`;
+
+const scoutInstructions = prompt.system`Search retained memory with find/read only. Return a cited pack on hit or a miss disposition.
+
+Workflow for each tingle request:
+1. Extract search keywords from \`task.prompt\` in the input JSON. Note that SQLite FTS5 treats spaces as AND and hyphens as column operators unless quoted, so join plain alphanumeric keywords with \`OR\` (e.g. \`"Borealis OR Kestrel OR 9417 OR AURORA"\`).
+2. In scheme_repl, call \`(mcp/call '<connection-slug> 'find :query "<fts5-query>" :limit 10)\` using the bound private memory connection slug listed in scheme_repl. Optionally call \`read\` with \`:episodeId\` when full slice text is needed.
+3. Settle the open callback via the \`agent__respond\` JSON tool with \`requestId\` set to the callback id:
+   - On hit (\`items\` non-empty): set \`response\` to JSON \`{"kind":"hit","pack":<packFromFind>}\`.
+   - On miss (\`items\` empty): set \`response\` to JSON \`{"kind":"miss","reason":"no retained facts matched"}\`.`;
 
 export type OffloadTinglePluginOptions = {
   /** Custom store backend factory for non-stdio / server / edge hosts. */
@@ -159,6 +188,7 @@ export function createOffloadTinglePlugin(options?: OffloadTinglePluginOptions):
         type: "bot-call",
         name: "tingle",
         description: "Return relevant retained context, if any.",
+        class: "read",
         target: "scout",
         input: tingleInputSchema,
         output: recallResultSchema,
@@ -169,10 +199,9 @@ export function createOffloadTinglePlugin(options?: OffloadTinglePluginOptions):
           source: sourceFromContext(ctx, "tingle", JSON.stringify(input)),
           task: input,
         }),
-        background: true,
+        background: false,
         lifetime: "turn",
-        show: "turn",
-        deadlineMs: 5000,
+        show: "result",
         supportsNotify: false,
       }) as InhumanTool,
     ],

@@ -3,7 +3,7 @@
  * The worker still inherits the caller's connection through production mint.
  */
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -16,7 +16,7 @@ import {
   SessionTurn,
   tapeCompletion,
 } from "@inhuman.tools/harness-model";
-import { when } from "mobx";
+import { runInAction, when } from "mobx";
 import { describe, expect, it } from "vitest";
 
 import { reflectKernel } from "../../../../packages/harness/src/server/daemon/kernel/fs-reflection/reflectKernel.js";
@@ -28,9 +28,31 @@ import {
   scriptedConnectionId,
 } from "../../../../packages/harness/src/server/testkit/scripted-model.js";
 import { createOffloadTinglePlugin, InMemoryMemoryStore } from "../plugin.js";
+import { workspaceId } from "../workspace.js";
+
+function removeWorkspaceMemoryDir(id: string): void {
+  rmSync(join(homedir(), ".harness", "memory", id.slice(0, 2), id), { recursive: true, force: true });
+}
 
 const PLUGIN_ROOT = fileURLToPath(new URL("../..", import.meta.url));
-const TIMEOUT = 45_000;
+const TIMEOUT = 15_000;
+
+function toSchemeExpr(value: unknown): string {
+  if (typeof value === "string") return JSON.stringify(value);
+  if (typeof value === "number") return String(value);
+  if (typeof value === "boolean") return value ? "#t" : "#f";
+  if (Array.isArray(value)) return `(list ${value.map((item) => toSchemeExpr(item)).join(" ")})`;
+  if (value != null && typeof value === "object") {
+    const pairs: string[] = [];
+    for (const [k, v] of Object.entries(value)) {
+      if (v !== undefined && v !== null) {
+        pairs.push(`${JSON.stringify(k)} ${toSchemeExpr(v)}`);
+      }
+    }
+    return `(dict ${pairs.join(" ")})`;
+  }
+  return '""';
+}
 
 function findOffloadCall(root: SessionRoot, kernel: KernelDaemon, project: ProjectDaemon): BotCallJob | undefined {
   for (const node of root.motionWork()) {
@@ -118,6 +140,7 @@ describe("hosted extraction", { timeout: 90_000 }, () => {
   it("production_offload_worker_completion", async () => {
     const system = realpathSync(mkdtempSync(join(tmpdir(), "hosted-k-")));
     const workspace = realpathSync(mkdtempSync(join(tmpdir(), "hosted-p-")));
+    const wsId = workspaceId(workspace);
     const connectionId = scriptedConnectionId("work");
 
     const kernel = new KernelDaemon(system);
@@ -193,8 +216,285 @@ describe("hosted extraction", { timeout: 90_000 }, () => {
       session[Symbol.dispose]();
       project[Symbol.dispose]();
       kernel[Symbol.dispose]();
+      removeWorkspaceMemoryDir(wsId);
       rmSync(system, { recursive: true, force: true });
       rmSync(workspace, { recursive: true, force: true });
+    }
+  }, 90_000);
+
+  it("warms private memory MCP for writer and scout, mirrors commits to project Scheme state for fusion, and isolates workspaces", async () => {
+    const system = realpathSync(mkdtempSync(join(tmpdir(), "hosted-e2e-k-")));
+    const workspaceA = realpathSync(mkdtempSync(join(tmpdir(), "hosted-e2e-pa-")));
+    const workspaceB = realpathSync(mkdtempSync(join(tmpdir(), "hosted-e2e-pb-")));
+    const wsAId = workspaceId(workspaceA);
+    const wsBId = workspaceId(workspaceB);
+    const conn = scriptedConnectionId("e2e");
+
+    const kernel = new KernelDaemon(system);
+    await kernel.ready;
+    installPluginOnKernel(system, kernel, PLUGIN_ROOT);
+    await when(() => kernel.catalog.catalogEntry("offload")?.packMeta?.kind === "bot-call", { timeout: TIMEOUT });
+
+    const projectA = new ProjectDaemon(kernel, workspaceA);
+    await projectA.ready;
+    const projectB = new ProjectDaemon(kernel, workspaceB);
+    await projectB.ready;
+
+    const s1 = await projectA.session("s1");
+    const s2 = await projectA.session("s2");
+    const sB = await projectB.session("sb");
+    const model = attachScriptedModel(kernel, s1, "e2e");
+
+    try {
+      for (const s of [s1, s2, sB]) {
+        runInAction(() => {
+          s.root.standingPermissionMode = "yolo";
+        });
+        await s.patchSettings({ connectionId: conn, model: "m1" });
+      }
+      await when(() => kernel.doc.root.connections[conn]?.readyState === "ready", { timeout: TIMEOUT });
+
+      // 1. Session 1 calls `offload` -> `writer` warms private MCP and commits cited fact
+      await s1.startTurn({ prompt: "Borealis Kestrel-WAL runs on port 9417 with token AURORA-7749-OMEGA." });
+      await when(() => orchestratorCompletions(s1.root).some((c) => c.outcome == null), { timeout: TIMEOUT });
+      modelOf(s1).reply({
+        calls: [responseCall("call_offload_e2e", "offload", JSON.stringify({ guidance: "retain Borealis port 9417" }))],
+      });
+
+      let offload: BotCallJob | undefined;
+      await when(
+        () => {
+          offload = findOffloadCall(s1.root, kernel, projectA);
+          return offload?.acceptedAt != null && offload.workerSessionId !== "";
+        },
+        { timeout: TIMEOUT },
+      );
+
+      // Cancel Session 1's foreground turn so only `writer` consumes subsequent replies on `conn`
+      const runningS1 = s1.root.head;
+      if (runningS1 instanceof SessionTurn && !runningS1.reducerExited) {
+        await s1.cancelTurn(runningS1.uuid);
+        await when(() => runningS1.reducerExited, { timeout: TIMEOUT });
+      }
+      offload = findOffloadCall(s1.root, kernel, projectA);
+      expect(offload).toBeInstanceOf(BotCallJob);
+
+      const writer = projectA.sessions[offload!.workerSessionId]!;
+      await when(() => orchestratorCompletions(writer.root).some((c) => c.outcome == null), { timeout: TIMEOUT });
+
+      const privateKeyA = Object.keys(kernel.doc.root.connections).find(
+        (id) =>
+          id.startsWith("__prv_") &&
+          id.endsWith("__offload-tingle__memory") &&
+          kernel.doc.root.connections[id]?.readyState === "ready",
+      )!;
+      expect(privateKeyA).toBeDefined();
+
+      const prepared = offload!.preparedInput as {
+        requestId: string;
+        source: { workspaceId: string; digest: string; slices: Array<{ ref: Record<string, unknown> }> };
+      };
+      const sliceRef = prepared.source.slices[0]!.ref;
+      const candidateExpr = toSchemeExpr({
+        episode: {
+          requestId: prepared.requestId,
+          workspaceId: prepared.source.workspaceId,
+          sourceDigest: prepared.source.digest,
+          slices: prepared.source.slices,
+        },
+        facts: [
+          {
+            body: "Project Borealis runs Kestrel-WAL on TCP port 9417 with token AURORA-7749-OMEGA.",
+            validAt: Date.now(),
+            citations: [sliceRef],
+            tags: ["architecture"],
+          },
+        ],
+      });
+
+      model.reply({
+        calls: [
+          responseCall(
+            "writer_repl_1",
+            "scheme_repl",
+            JSON.stringify({
+              expr: `(mcp/call '${privateKeyA} 'commit :requestId ${JSON.stringify(prepared.requestId)} :inputDigest ${JSON.stringify(prepared.source.digest)} :candidate ${candidateExpr})`,
+              description: "commit retained fact",
+            }),
+          ),
+        ],
+      });
+
+      await when(
+        () =>
+          orchestratorCompletions(writer.root).length >= 2 &&
+          orchestratorCompletions(writer.root).some((c) => c.outcome == null),
+        { timeout: TIMEOUT },
+      );
+      model.reply({
+        calls: [
+          responseCall(
+            "writer_done",
+            "agent__respond",
+            JSON.stringify({
+              requestId: offload!.uuid,
+              response: JSON.stringify({
+                kind: "retained",
+                commit: {
+                  requestId: prepared.requestId,
+                  inputDigest: prepared.source.digest,
+                  contributionRevision: "rev",
+                  kind: "retained",
+                  episodeIds: ["ep-1"],
+                  factIds: ["f-1"],
+                  coreRevision: null,
+                  reason: null,
+                  committedAt: Date.now(),
+                },
+              }),
+            }),
+          ),
+        ],
+      });
+      await when(() => offload!.completed, { timeout: TIMEOUT });
+      expect(JSON.parse(offload!.receiptJson ?? "{}")).toMatchObject({ ok: true });
+
+      // Verify project Scheme state (`offload-tingle`) received the mirrored fact so `fusion` search finds it!
+      const schemeHit = await kernel.behavior.callState({
+        plugin: "offload-tingle",
+        scope: "project",
+        agentId: s2.sessionId,
+        projectId: projectA.projectId,
+        method: "search",
+        args: { query: "Verify Borealis Kestrel port" },
+      });
+      expect(String(schemeHit)).toContain("9417");
+
+      // 2. Session 2 (`s2`) invokes `tingle` -> one-shot `scout` (`AskAgentSpec`) calls private MCP `find` without ceiling error!
+      await s2.startTurn({ prompt: "Recall Borealis port" });
+      await when(() => orchestratorCompletions(s2.root).some((c) => c.outcome == null), { timeout: TIMEOUT });
+      model.reply({
+        calls: [responseCall("call_tingle_s2", "tingle", JSON.stringify({ prompt: "Borealis port" }))],
+      });
+
+      let tingleA: BotCallJob | undefined;
+      await when(
+        () => {
+          for (const node of s2.root.motionWork()) {
+            if (node instanceof BotCallJob && node.name === "tingle") tingleA = node;
+          }
+          return tingleA?.workerSessionId !== "" && tingleA?.workerSessionId != null;
+        },
+        { timeout: TIMEOUT },
+      );
+
+      const scoutA = projectA.sessions[tingleA!.workerSessionId]!;
+      await when(() => orchestratorCompletions(scoutA.root).some((c) => c.outcome == null), { timeout: TIMEOUT });
+      model.reply({
+        calls: [
+          responseCall(
+            "scout_repl_1",
+            "scheme_repl",
+            JSON.stringify({
+              expr: `(mcp/call '${privateKeyA} 'find :query "Borealis")`,
+              description: "find Borealis",
+            }),
+          ),
+        ],
+      });
+      await when(
+        () =>
+          orchestratorCompletions(scoutA.root).length >= 2 &&
+          orchestratorCompletions(scoutA.root).some((c) => c.outcome == null),
+        { timeout: TIMEOUT },
+      );
+      const scoutReplResult = [...walkWork(scoutA.root.head!)]
+        .map((n) => ("resultText" in n && typeof n.resultText === "function" ? String(n.resultText()) : ""))
+        .join("\n");
+      expect(scoutReplResult).toContain("9417");
+      expect(scoutReplResult).toContain(s1.sessionId);
+
+      model.reply({
+        calls: [
+          responseCall(
+            "scout_done",
+            "agent__respond",
+            JSON.stringify({ requestId: tingleA!.uuid, response: scoutReplResult.trim() }),
+          ),
+        ],
+      });
+      await when(() => tingleA!.completed, { timeout: TIMEOUT });
+      await when(
+        () =>
+          orchestratorCompletions(s2.root).length >= 2 &&
+          orchestratorCompletions(s2.root).some((c) => c.outcome == null),
+        { timeout: TIMEOUT },
+      );
+      model.reply({ text: "Port is 9417." });
+      await when(() => s2.root.head instanceof SessionTurn && s2.root.head.reducerExited, { timeout: TIMEOUT });
+
+      // 3. Workspace B (`sB`) invokes `tingle` -> `scout` sees zero items from Workspace A
+      await sB.startTurn({ prompt: "Check Borealis in WsB" });
+      await when(() => orchestratorCompletions(sB.root).some((c) => c.outcome == null), { timeout: TIMEOUT });
+      model.reply({
+        calls: [responseCall("call_tingle_sb", "tingle", JSON.stringify({ prompt: "Borealis" }))],
+      });
+
+      let tingleB: BotCallJob | undefined;
+      await when(
+        () => {
+          for (const node of sB.root.motionWork()) {
+            if (node instanceof BotCallJob && node.name === "tingle") tingleB = node;
+          }
+          return tingleB?.workerSessionId !== "" && tingleB?.workerSessionId != null;
+        },
+        { timeout: TIMEOUT },
+      );
+      const scoutB = projectB.sessions[tingleB!.workerSessionId]!;
+      await when(() => orchestratorCompletions(scoutB.root).some((c) => c.outcome == null), { timeout: TIMEOUT });
+      const privateKeyB = Object.keys(kernel.doc.root.connections).find(
+        (id) =>
+          id.startsWith("__prv_") &&
+          id.endsWith("__offload-tingle__memory") &&
+          id !== privateKeyA &&
+          kernel.doc.root.connections[id]?.readyState === "ready",
+      )!;
+      expect(privateKeyB).toBeDefined();
+
+      model.reply({
+        calls: [
+          responseCall(
+            "scout_b_repl",
+            "scheme_repl",
+            JSON.stringify({
+              expr: `(mcp/call '${privateKeyB} 'find :query "Borealis")`,
+              description: "find Borealis",
+            }),
+          ),
+        ],
+      });
+      await when(
+        () =>
+          orchestratorCompletions(scoutB.root).length >= 2 &&
+          orchestratorCompletions(scoutB.root).some((c) => c.outcome == null),
+        { timeout: TIMEOUT },
+      );
+      const scoutBResult = [...walkWork(scoutB.root.head!)]
+        .map((n) => ("resultText" in n && typeof n.resultText === "function" ? String(n.resultText()) : ""))
+        .join("\n");
+      expect(JSON.parse(scoutBResult)).toMatchObject({ items: [], tokenCount: 0 });
+    } finally {
+      s1[Symbol.dispose]();
+      s2[Symbol.dispose]();
+      sB[Symbol.dispose]();
+      projectA[Symbol.dispose]();
+      projectB[Symbol.dispose]();
+      kernel[Symbol.dispose]();
+      removeWorkspaceMemoryDir(wsAId);
+      removeWorkspaceMemoryDir(wsBId);
+      rmSync(system, { recursive: true, force: true });
+      rmSync(workspaceA, { recursive: true, force: true });
+      rmSync(workspaceB, { recursive: true, force: true });
     }
   }, 90_000);
 });

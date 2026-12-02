@@ -17,9 +17,20 @@
   :output (s/string)
   :handler (lambda (input state) (:body state)))
 
+(define (entry-matches-query? entry query)
+  (let ((text (string-downcase (:text entry)))
+        (q (string-downcase query)))
+    (if (string-contains? text q)
+        #t
+        (let ((tokens (filter (lambda (tok) (>= (string-length tok) 3))
+                              (string-tokenize q))))
+          (if (empty? tokens)
+              #f
+              (some (lambda (tok) (string-contains? text tok)) tokens))))))
+
 (define (matched-facts facts query)
   (let ((items (if (list? facts) facts '())))
-    (filter (lambda (entry) (string-contains? (:text entry) query)) items)))
+    (filter (lambda (entry) (entry-matches-query? entry query)) items)))
 
 (define/method 'search
   :kind 'query
