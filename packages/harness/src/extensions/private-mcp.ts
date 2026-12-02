@@ -50,6 +50,7 @@ export type PrivateMcpInstallState = {
 
 export type PrivateMcpAdmission = {
   readonly allowed: boolean;
+  readonly approval?: "allow" | "policy";
   readonly reason?: string;
 };
 
@@ -98,5 +99,5 @@ export function admitPrivateMcpTool(
       reason: `${toolName} is unavailable on ${serverName}`,
     };
   }
-  return { allowed: true };
+  return { allowed: true, approval: binding.approval };
 }

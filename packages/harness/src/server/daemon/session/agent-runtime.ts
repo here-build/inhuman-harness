@@ -667,6 +667,11 @@ export async function executeAgentCall(
     if (job.completed) return;
     const worker = await host.kernel.acquireSession(namedWorkerId);
     assertHostCurrent(host);
+    if (job.completed) return;
+    const workerDaemon = host.kernel.liveSession(namedWorkerId) ?? host.project.sessions[namedWorkerId];
+    await workerDaemon?.warmMcpConnections();
+    assertHostCurrent(host);
+    if (job.completed) return;
     stampWorker(job, worker, host.caller.sessionId, () => {
       job.workerSessionId = namedWorkerId;
     });
@@ -776,6 +781,11 @@ export async function executeBotCall(job: BotCallJob, host: AgentRuntimeHost): P
     return;
   }
   inheritWorkerRuntimeKv(worker.root, host);
+  const workerDaemon = host.kernel.liveSession(workerId) ?? host.project.sessions[workerId];
+  await workerDaemon?.warmMcpConnections();
+  assertHostCurrent(host);
+  if (job.completed) return;
+  if (isCallPaused(job, host.kernel.catalog)) return;
   const message =
     meta == null
       ? prepared != null &&

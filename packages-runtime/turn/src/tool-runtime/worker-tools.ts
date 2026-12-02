@@ -52,6 +52,8 @@ export function workerToolAllowed(
     if (spec.name === "" || spec.toolsOnly) return false;
     const named = catalog.recipe(spec.name);
     if (named == null) return false;
+    if (catalog.privateWorkerEntries.some((row) => row.wireName === wire)) return true;
+    if (catalog.workerHost.privateWireAllowed(spec.name, wire, sessionRoot)) return true;
     return catalog.workerHost.recipeGrantsWire(catalog, named.spec, wire, sessionRoot?.path ?? "");
   }
   if (wire === AGENT_VOID && spec?.voidLegal === false) return false;

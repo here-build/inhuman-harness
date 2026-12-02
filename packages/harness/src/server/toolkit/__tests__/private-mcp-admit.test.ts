@@ -83,7 +83,7 @@ describe("private MCP admit", () => {
       },
     }).toEqual({
       foreground: expect.objectContaining({ allowed: false, reason: "foreground cannot call private MCP tools" }),
-      workerFind: { allowed: true },
+      workerFind: { allowed: true, approval: "allow" },
       workerCommit: expect.objectContaining({
         allowed: false,
         reason: `worker cannot use commit on ${PRIVATE_SERVER}`,

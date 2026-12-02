@@ -69,7 +69,7 @@ import {
   bindSessionMediaReaders,
   OpenAiCompatActor,
 } from "#harness/providers/openai-compat/index.js";
-import { isPrivatePluginConnection } from "#harness/runtime/index.js";
+import { isPrivatePluginConnection, privateMcpConnectionKeysForBot } from "#harness/runtime/index.js";
 import { type SessionCommandHost } from "#harness/session/index.js";
 import { behaviorEntriesOf, bindSessionCatalog, type KernelToolCatalog } from "#harness/tool-catalog/index.js";
 import { bindWorkspaceEnv, resolveEvalPermissionMode, unattendedFailureText } from "#harness/tool-runtime/index.js";
@@ -873,16 +873,20 @@ export class SessionDaemon extends PlaneHost {
       readBlob: project.kernel.blobs.readBytes,
       readVisual: (id) => project.kernel.visuals.read(this.sessionId, id),
     });
-    // The tools[] face is part of the cached prefix: render the scheme_repl inventory once
-    // per session. A turn with a frozen tool set never gets here; the frozen text wins.
+    // The tools[] face is part of the cached prefix: cache the rendered scheme_repl inventory
+    // per bound-tool stamp so mid-session churn stays out when tools match, while newly warmed
+    // worker private MCP tools invalidate an empty initial render.
     let schemeReplText: string | undefined;
+    let schemeReplStamp: string | undefined;
     bindCompletionFace(this.doc.root, {
       catalog: () => sessionCatalog(this.doc.root),
       liveDescription: (name) => {
         if (name !== SCHEME_REPL_TOOL_NAME) return undefined;
-        if (schemeReplText !== undefined) return schemeReplText;
         const catalog = sessionCatalog(this.doc.root);
         if (catalog === undefined) return undefined;
+        const stamp = catalog.catalogWireNames().join("\0");
+        if (schemeReplText !== undefined && schemeReplStamp === stamp) return schemeReplText;
+        schemeReplStamp = stamp;
         schemeReplText = schemeReplDescription(catalog, {
           connections: [],
           modelsUsage: {},
@@ -1434,17 +1438,30 @@ export class SessionDaemon extends PlaneHost {
   }
 
   #mcpConnectionIds(): string[] {
-    const ids: string[] = [];
+    const ids = new Set<string>();
     const kvs = this.root.kvs;
     for (const [id, spec] of Object.entries(this.kernel.doc.root.connections)) {
       if (isPrivatePluginConnection(id)) continue;
       if (spec == null || !isMcpDriver(spec.driver.abilityClaim)) continue;
       if (spec.configuration.enabled === false) continue;
       if ((kvs[`mcp-disabled:${id}`] ?? "") !== "") continue;
-      ids.push(id);
+      ids.add(id);
     }
-    ids.sort();
-    return ids;
+    const recipeName = this.root.agent.spec.name;
+    if (recipeName !== "" && !this.project.globalHost) {
+      const privateIds = privateMcpConnectionKeysForBot(
+        this.project.effectiveCatalog.pluginInstall,
+        this.root.path,
+        recipeName,
+      );
+      for (const id of privateIds) {
+        const spec = this.kernel.doc.root.connections[id];
+        if (spec == null || !isMcpDriver(spec.driver.abilityClaim)) continue;
+        if (spec.configuration.enabled === false) continue;
+        ids.add(id);
+      }
+    }
+    return [...ids].sort();
   }
 
   #computeMcpCatalogStamp(catalog: KernelToolCatalog, mcpIds: ReadonlySet<string>): string {
@@ -1458,10 +1475,14 @@ export class SessionDaemon extends PlaneHost {
   }
 
   /**
-   * Warm enabled MCP connections before snapshotting turn tools so the very first
-   * turn already sees their tools inside `scheme_repl`. Bounded so an unreachable
-   * external MCP never blocks turn admission indefinitely.
+   * Warm enabled MCP connections before snapshotting turn tools (or delivering an inbound
+   * worker request) so the very first turn already sees their tools inside `scheme_repl`.
+   * Bounded so an unreachable external MCP never blocks turn admission indefinitely.
    */
+  warmMcpConnections(timeoutMs = 5_000): Promise<void> {
+    return this.#warmMcpConnections(timeoutMs);
+  }
+
   async #warmMcpConnections(timeoutMs = 5_000): Promise<void> {
     if (this.closed || this.#parked) return;
     const ids = this.#mcpConnectionIds();

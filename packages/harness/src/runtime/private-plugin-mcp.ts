@@ -8,7 +8,7 @@ import { resolve } from "node:path";
 
 import { ConnectionSpec, DriverSpec } from "@inhuman.tools/expectations";
 import { DisposableClass } from "@inhuman.tools/harness-commons";
-import { autorun, type IReactionDisposer, observable, runInAction } from "mobx";
+import { type IReactionDisposer, observable, reaction, runInAction } from "mobx";
 
 import {
   pluginContributionRevision,
@@ -76,6 +76,26 @@ export function mcpWireName(connectionKey: string, serverToolName: string): stri
   return `${prefix}${safe.slice(0, available)}${suffix}`;
 }
 
+export function privateMcpConnectionKeysForBot(
+  state: PrivateMcpInstallState,
+  workspacePath: string,
+  recipeName: string,
+): string[] {
+  if (recipeName.trim() === "" || workspacePath.trim() === "") return [];
+  const keys = new Set<string>();
+  for (const record of state.plugins.values()) {
+    for (const binding of record.bindings) {
+      if (binding.botName !== recipeName) continue;
+      const server = record.privateServers.find(
+        (row) => row.definition.name === binding.serverName && row.definition.visibility === "private",
+      );
+      if (server == null || server.definition.scope !== "workspace") continue;
+      keys.add(privateConnectionKey(workspacePath, record.pluginName, binding.serverName));
+    }
+  }
+  return [...keys].sort();
+}
+
 export function privateMcpCatalogEntries(
   state: PrivateMcpInstallState,
   workspacePath: string,
@@ -114,7 +134,9 @@ export function privateMcpCatalogEntries(
 export class PrivatePluginMcpHost extends DisposableClass {
   readonly #catalog: { readonly pluginInstall: PrivateMcpInstallState };
   readonly #workspacePath: string;
+  readonly #workspacePrefix: string;
   readonly #pluginRoots: Pick<ReadonlyMap<string, string>, "get">;
+  readonly #connections: { [connectionKey: string]: ConnectionSpec | undefined };
   readonly #writeSecrets: (connectionId: string, secrets: Readonly<Record<string, string>>) => void;
   readonly #lastSecrets = new Map<string, string>();
   #lastListedJson = "";
@@ -134,11 +156,29 @@ export class PrivatePluginMcpHost extends DisposableClass {
     super();
     this.#catalog = ops.catalog;
     this.#workspacePath = ops.workspacePath;
+    this.#workspacePrefix = `${PRIVATE_CONNECTION_PREFIX}${createHash("sha256").update(ops.workspacePath).digest("hex").slice(0, 12)}__`;
     this.#pluginRoots = ops.pluginRoots;
+    this.#connections = ops.connections;
     this.#writeSecrets = ops.writeSecrets;
-    this.#dispose = autorun(() => {
-      this.sync(ops.connections, ops.drivers);
-    });
+    this.#dispose = reaction(
+      () => {
+        const snapshot: Array<[string, unknown, unknown]> = [];
+        for (const record of this.#catalog.pluginInstall.plugins.values()) {
+          for (const server of record.privateServers) {
+            if (server.definition.visibility !== "private") continue;
+            if (server.definition.scope !== "workspace") continue;
+            const key = privateConnectionKey(this.#workspacePath, record.pluginName, server.definition.name);
+            const spec = ops.connections[key];
+            snapshot.push([key, ops.drivers["mcp-stdio"], spec?.live.tools]);
+          }
+        }
+        return snapshot;
+      },
+      () => {
+        this.sync(ops.connections, ops.drivers);
+      },
+      { fireImmediately: true },
+    );
   }
 
   sync(
@@ -197,7 +237,7 @@ export class PrivatePluginMcpHost extends DisposableClass {
         }
       }
       for (const id of Object.keys(connections)) {
-        if (!isPrivatePluginConnection(id)) continue;
+        if (!id.startsWith(this.#workspacePrefix)) continue;
         if (keep.has(id)) continue;
         delete connections[id];
         this.#lastSecrets.delete(id);
@@ -213,5 +253,13 @@ export class PrivatePluginMcpHost extends DisposableClass {
 
   protected override dispose(): void {
     this.#dispose();
+    runInAction(() => {
+      for (const id of Object.keys(this.#connections)) {
+        if (!id.startsWith(this.#workspacePrefix)) continue;
+        delete this.#connections[id];
+        this.#lastSecrets.delete(id);
+        this.#writeSecrets(id, {});
+      }
+    });
   }
 }

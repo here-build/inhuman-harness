@@ -21,6 +21,7 @@ export {
   parsePrivateConnectionKey as parsePrivateConnectionKey,
   mcpWireName as mcpWireName,
   privateConnectionKey as privateConnectionKey,
+  privateMcpConnectionKeysForBot as privateMcpConnectionKeysForBot,
   privateMcpCatalogEntries as privateMcpCatalogEntries,
   PrivatePluginMcpHost as PrivatePluginMcpHost,
 } from "./private-plugin-mcp.js";

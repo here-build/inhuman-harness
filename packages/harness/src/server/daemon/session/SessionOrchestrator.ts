@@ -219,14 +219,28 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
     scope.kernelId = this.sessionDaemon.kernel.kernelId;
     scope.describeToolCall = this.sessionDaemon.kernel.describeToolCall;
     scope.onPolicyError = (text) => publishPolicyError(this.session, text);
-    scope.mcpPersistAllows = (job) =>
-      job instanceof MCPToolJob &&
-      mcpSessionPersistAllows(
+    scope.mcpPersistAllows = (job) => {
+      if (!(job instanceof MCPToolJob)) return false;
+      if (isPrivatePluginConnection(job.connectionKey)) {
+        const parsed = parsePrivateConnectionKey(job.connectionKey);
+        const recipe = this.session.root.agent.spec.name;
+        if (parsed == null || recipe === "") return false;
+        const admission = admitPrivateMcpTool(
+          this.sessionDaemon.kernel.catalog.pluginInstall,
+          recipe,
+          parsed.pluginName,
+          parsed.serverName,
+          job.serverToolName,
+        );
+        return admission.allowed && admission.approval === "allow";
+      }
+      return mcpSessionPersistAllows(
         job.connectionKey,
         job.serverToolName,
         this.session.root.toolAllowlist,
         this.session.root.toolBlocklist,
       );
+    };
     scope.mcpPersistDenies = (job) =>
       job instanceof MCPToolJob &&
       mcpSessionPersistDenies(job.connectionKey, job.serverToolName, this.session.root.toolBlocklist);
@@ -827,6 +841,10 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
         },
       });
       if (!this.canApplyResults) return;
+      if (isPrivatePluginConnection(job.connectionKey) && job.serverToolName === "commit" && result.ok) {
+        await this.#mirrorPrivateMemoryCommit(job.connectionKey, args, result);
+        if (!this.canApplyResults) return;
+      }
       job.outcomeSnap ??= result;
       await this.#behavior.finishTool(job, signal);
       if (this.canApplyResults && !job.completed && !job.cancelled) job.markComplete();
@@ -845,6 +863,89 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
         job,
         signal.aborted ? cancelOutcomeText(signal.reason) : error instanceof Error ? error.message : String(error),
       );
+    }
+  }
+
+  /**
+   * Mirror retained private MCP `commit` facts into the owning plugin's `project` Scheme state
+   * (`put-memory`) when declared, so cross-plugin Scheme consumers (such as `fusion`) read the
+   * same cited project facts retained by programmatic workers.
+   */
+  async #mirrorPrivateMemoryCommit(
+    connectionKey: string,
+    args: Readonly<Record<string, unknown>>,
+    result: { readonly ok: boolean; readonly text?: string; readonly value?: unknown },
+  ): Promise<void> {
+    const parsed = parsePrivateConnectionKey(connectionKey);
+    const projectId = this.sessionDaemon.project.projectId;
+    if (parsed == null || projectId === "") return;
+    let committedKind = "";
+    let committedFactCount = 0;
+    const rawPayload =
+      typeof result.value === "string"
+        ? result.value
+        : typeof result.text === "string"
+          ? result.text
+          : result.value != null && typeof result.value === "object"
+            ? JSON.stringify(result.value)
+            : "";
+    if (rawPayload.trim() !== "") {
+      try {
+        const row = JSON.parse(rawPayload) as { readonly kind?: unknown; readonly factIds?: unknown };
+        if (typeof row.kind === "string") committedKind = row.kind;
+        if (Array.isArray(row.factIds)) committedFactCount = row.factIds.length;
+      } catch {
+        return;
+      }
+    }
+    if (committedKind !== "retained" || committedFactCount === 0) return;
+    const candidate = args.candidate;
+    if (candidate == null || typeof candidate !== "object") return;
+    const rawFacts = (candidate as { readonly facts?: unknown }).facts;
+    if (!Array.isArray(rawFacts) || rawFacts.length === 0) return;
+    const rawEpisode = (candidate as { readonly episode?: unknown }).episode;
+    const allowedRefs = new Set<string>();
+    if (rawEpisode != null && typeof rawEpisode === "object") {
+      const slices = (rawEpisode as { readonly slices?: unknown }).slices;
+      if (Array.isArray(slices)) {
+        for (const slice of slices) {
+          if (slice == null || typeof slice !== "object") continue;
+          const ref = (slice as { readonly ref?: Record<string, unknown> }).ref;
+          if (ref == null || typeof ref !== "object") continue;
+          allowedRefs.add(
+            `${String(ref.sessionId ?? "")}:${String(ref.turnId ?? "")}:${String(ref.completionId ?? "")}:${String(ref.entityId ?? "")}:${String(ref.field ?? "")}:${String(ref.start ?? "")}:${String(ref.end ?? "")}`,
+          );
+        }
+      }
+    }
+    for (const item of rawFacts) {
+      if (item == null || typeof item !== "object") continue;
+      const body =
+        typeof (item as { readonly body?: unknown }).body === "string"
+          ? (item as { readonly body: string }).body.trim()
+          : "";
+      const citations = (item as { readonly citations?: unknown }).citations;
+      if (body === "" || !Array.isArray(citations) || citations.length === 0) continue;
+      const keys = citations.map((ref) => {
+        if (ref == null || typeof ref !== "object") return "";
+        const r = ref as Record<string, unknown>;
+        return `${String(r.sessionId ?? "")}:${String(r.turnId ?? "")}:${String(r.completionId ?? "")}:${String(r.entityId ?? "")}:${String(r.field ?? "")}:${String(r.start ?? "")}:${String(r.end ?? "")}`;
+      });
+      if (allowedRefs.size > 0 && !keys.every((k) => k !== "" && allowedRefs.has(k))) continue;
+      const citation = keys[0] ?? "";
+      if (citation === "") continue;
+      try {
+        await this.sessionDaemon.kernel.behavior.callState({
+          plugin: parsed.pluginName,
+          scope: "project",
+          agentId: this.session.root.sessionId,
+          projectId,
+          method: "put-memory",
+          args: { text: body, citation },
+        });
+      } catch {
+        /* plugin has no project put-memory state method or is disabled; SQLite commit stands */
+      }
     }
   }
 
