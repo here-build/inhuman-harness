@@ -4,6 +4,7 @@ export * from "./config.js";
 export * from "./connect.js";
 export * from "./manifold-tool.js";
 export * from "./names.js";
+export * from "./preamble.js";
 export * from "./server.js";
 export * from "./tool-signature.js";
 export * from "./transport.js";

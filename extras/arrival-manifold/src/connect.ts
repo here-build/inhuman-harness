@@ -28,12 +28,38 @@ export interface ConnectedServer {
   tools: readonly Tool[];
 }
 
+const MAX_TOOL_LIST_PAGES = 1000;
+
+/** Gather a complete catalog before publishing or comparing tool descriptors. */
+export async function listAllTools(client: Pick<UpstreamClient, "listTools">): Promise<Tool[]> {
+  const tools: Tool[] = [];
+  const seen = new Set<string>();
+  let cursor: string | undefined;
+  let pages = 0;
+  do {
+    if (++pages > MAX_TOOL_LIST_PAGES) throw new Error("MCP tools/list exceeded maximum page limit");
+    const page = await client.listTools(cursor === undefined ? undefined : { cursor });
+    for (const tool of page.tools) tools.push(tool);
+    cursor = page.nextCursor;
+    if (cursor !== undefined) {
+      if (seen.has(cursor)) throw new Error("MCP tools/list returned a repeated cursor");
+      seen.add(cursor);
+    }
+  } while (cursor !== undefined);
+  return tools;
+}
+
 export async function connectServer(slug: string, transport: Transport): Promise<ConnectedServer> {
   const { version: pkgVersion } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
     version?: string;
   };
   const client = new Client({ name: "arrival-manifold", version: pkgVersion ?? "0.9.2" });
   await client.connect(transport);
-  const { tools } = await client.listTools();
-  return { slug, client, tools };
+  try {
+    const tools = await listAllTools(client);
+    return { slug, client, tools };
+  } catch (error) {
+    await client.close().catch(() => {});
+    throw error;
+  }
 }

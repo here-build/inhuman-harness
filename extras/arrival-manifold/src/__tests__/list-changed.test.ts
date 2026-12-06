@@ -34,7 +34,13 @@ async function mutableUpstream(gate?: Promise<unknown>): Promise<MutableUpstream
     { name: "alpha", description: "The first tool", inputSchema: { type: "object" } },
     { name: "slow-alpha", description: "Parks on the test gate", inputSchema: { type: "object" } },
   ];
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
+  server.setRequestHandler(ListToolsRequestSchema, async ({ params }) => {
+    const offset = Number(params?.cursor ?? 0);
+    return {
+      tools: tools.slice(offset, offset + 1),
+      nextCursor: offset + 1 < tools.length ? String(offset + 1) : undefined,
+    };
+  });
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     if (request.params.name === "slow-alpha") await gate;
     return { content: [{ type: "text", text: `ran: ${request.params.name}` }] };
@@ -72,7 +78,10 @@ describe("tools/listChanged (H-2)", () => {
 
     expect(await catalogOf(client)).toContain("up/alpha");
 
-    upstream.setTools([{ name: "beta", description: "The replacement tool", inputSchema: { type: "object" } }]);
+    upstream.setTools([
+      { name: "other", inputSchema: { type: "object" } },
+      { name: "beta", description: "The replacement tool", inputSchema: { type: "object" } },
+    ]);
     await upstream.server.sendToolListChanged();
 
     await vi.waitFor(async () => {

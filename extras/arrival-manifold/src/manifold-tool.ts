@@ -149,6 +149,11 @@ export interface ManifoldToolOptions {
    *  ⇒ no tap — `ctx.currentInvocation` never populates and rosetta wrappers mint no
    *  provenance points (today's unarmed behavior, byte-identical rendering). */
   trace?: EvalTrace;
+  /** Optional observer invoked after each completed `run()` (both normal results and `isError: true`
+   *  evaluations) right before `trace.clear()` dumps the invocation graph in `finally`. Both
+   *  synchronous throws and async rejections are swallowed so observer failures never break execution.
+   *  Only fires when `trace` is armed. */
+  onTrace?: (trace: EvalTrace, info: { expr: string; isError: boolean; durationMs: number }) => void;
 }
 
 export interface ManifoldTool {
@@ -360,6 +365,7 @@ export function createManifoldTool(
           ? clampEvalTimeout(requestedTimeout)
           : undefined;
 
+      const startedAt = Date.now();
       try {
         // Arm the runaway-loop cap for THIS run. The tap is per-SESSION (shared across every REPL
         // call so provenance resolves across them), so without this the cap counts session-lifetime
@@ -391,6 +397,25 @@ export function createManifoldTool(
           errorEnricher: stringlyCollectionEnricher,
           seedNotes,
         });
+        if (trace && options.onTrace) {
+          try {
+            const res = options.onTrace(trace, {
+              expr,
+              isError: Boolean(result.isError),
+              durationMs: Date.now() - startedAt,
+            }) as unknown;
+            if (
+              res !== null &&
+              typeof res === "object" &&
+              "then" in res &&
+              typeof (res as PromiseLike<unknown>).then === "function"
+            ) {
+              void Promise.resolve(res).catch(() => {});
+            }
+          } catch {
+            /* observer failure must never break tool execution or skip trace.clear() */
+          }
+        }
         return { content: result.content as CallToolResult["content"], ...(result.isError ? { isError: true } : {}) };
       } finally {
         // Provenance GC (execute → consume → dump): every consumer of this call's trace

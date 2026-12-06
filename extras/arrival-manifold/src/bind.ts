@@ -38,6 +38,7 @@ import {
 } from "@inhuman.tools/substrate";
 
 import { NORMALIZER_PRELUDE_SYMBOLS, type NormalizerPreludeSymbol } from "./normalizer/prelude.js";
+import { installManifoldPreamble } from "./preamble.js";
 import { toolSignature } from "./tool-signature.js";
 
 /** `symbol.rosetta` is a tagged-template factory — its desugared form is
@@ -219,6 +220,8 @@ export interface BuildManifoldEnvOptions {
    *  working shape now); failures are counted runner-side. Pass the SAME instance to the
    *  runner (`createManifoldTool`'s `argsTracker`) or the reset never reaches the counters. */
   argsTracker?: ArgsFailureTracker;
+  /** Install the pure-Scheme session preamble into `scope` (default `true`). */
+  preamble?: boolean;
 }
 
 /** Truncate a value preview to keep a compact error message — a long prose string
@@ -484,6 +487,25 @@ function attachArgsRejection(error: unknown, metadata: ArgsRejectionMetadata): E
   return err;
 }
 
+/** Compact arg-metadata bounds attached to `Invocation.metadata` for trace observers. */
+const META_MAX_ARG_KEYS = 16;
+const META_MAX_ARG_STR_CHARS = 240;
+
+function compactToolArgs(args: Record<string, unknown>): Record<string, unknown> {
+  const compact = Object.create(null) as Record<string, unknown>;
+  let count = 0;
+  for (const [key, value] of Object.entries(args)) {
+    if (count >= META_MAX_ARG_KEYS) break;
+    const bounded =
+      typeof value === "string" && value.length > META_MAX_ARG_STR_CHARS
+        ? value.slice(0, META_MAX_ARG_STR_CHARS).replace(/[\uD800-\uDBFF]$/, "")
+        : value;
+    Object.defineProperty(compact, key, { value: bounded, enumerable: true, writable: true, configurable: true });
+    count++;
+  }
+  return compact;
+}
+
 /** Build the rosetta declaration for one tool. Input is `inputRest: shape` (kwargs, not
  *  a positional arg); the impl
  *  runs once per call. Omitted optional kwargs are absent from `decoded` (verified
@@ -538,6 +560,11 @@ function rosettaDef(
           `"required" attestation mode would reject these; wrap model-authored values: (s/<kind> value).`,
       );
     }
+    this.invocation?.currentInvocation?.setMetadata?.({
+      kind: "tool",
+      name: qualifiedName,
+      args: compactToolArgs(args),
+    });
     let result: unknown;
     try {
       result = await tool.invoke(args, this.runCtx.signal);
@@ -611,7 +638,12 @@ export async function buildManifoldEnv(
   const state = await execState("(begin)", { capabilities, config, scope });
   const runCtx = state.runCtx;
   if (runCtx.vocabulary !== undefined) toolSchemasByVocabulary.set(runCtx.vocabulary, toolSchemas);
-  const globalBoundNames = [...(runCtx.vocabulary?.keys() ?? [])];
+  const reservedPreambleNames = new Set([...toolParts.keys()].filter((k) => !k.includes("/")));
+  const installedPreambleNames =
+    options.preamble !== false
+      ? await installManifoldPreamble({ capabilities, config, runCtx, scope }, reservedPreambleNames)
+      : [];
+  const globalBoundNames = [...(runCtx.vocabulary?.keys() ?? []), ...installedPreambleNames];
   const bypassResolution = buildBypassResolution(toolParts, globalBoundNames);
   // ONE trace per world build (see the field doc on `ManifoldEnv.trace`) — never per call.
   const trace = new EvalTrace();

@@ -96,7 +96,7 @@ import {
   toBoundTools,
 } from "./bind.js";
 import { buildCatalog, type CatalogOptions } from "./catalog.js";
-import type { ConnectedServer } from "./connect.js";
+import { listAllTools, type ConnectedServer } from "./connect.js";
 import { createManifoldTool, type ManifoldTool, type ManifoldToolOptions } from "./manifold-tool.js";
 import { ARG_NAME, TOOL_NAME } from "./names.js";
 import { detectBlockEnvelope, detectEnvelope } from "./normalizer/detect.js";
@@ -437,6 +437,9 @@ export interface BuildManifoldServerOptions extends Omit<ManifoldToolOptions, "t
    *  Re-applied on every rebuild inclusive of a tools/listChanged refresh, so a
    *  listed-but-vanished tool surfaces the same loud config error. */
   toolAllowlist?: Record<string, readonly string[]>;
+  /** Install the pure-Scheme session preamble into `scope` (default `true`). Threaded
+   *  directly into `buildManifoldEnv`. */
+  preamble?: boolean;
 }
 
 /** The manifold's ONE-CallTool-boundary state: every qualified bound name (for
@@ -560,7 +563,7 @@ export async function buildManifoldServer(
   // Resolve typeHints for a given world (one `ManifoldToolOptions["typeHints"]`).
   // Production (mode != "off", no injected lens) builds the real spine adapter here;
   // "off"/absent typeHints leaves the feature inert.
-  const { typeHints: serverTypeHints, ...toolBaseOptions } = options;
+  const { typeHints: serverTypeHints, preamble, ...toolBaseOptions } = options;
   const typeHintsForWorld = (tools: ReadonlyMap<string, BoundTool>): ManifoldToolOptions["typeHints"] => {
     if (serverTypeHints === undefined || serverTypeHints.mode === "off") return undefined;
     return { mode: serverTypeHints.mode, lens: serverTypeHints.lens ?? createSpineLens(tools) };
@@ -594,6 +597,7 @@ export async function buildManifoldServer(
       attestation: options.attestation,
       tracker,
       argsTracker,
+      preamble,
     });
     const { capabilities, config, runCtx, scope, signatures, signatureByName, bypassResolution, trace } = manifoldEnv;
     const tools = toBoundTools(manifoldEnv);
@@ -728,7 +732,7 @@ export async function buildManifoldServer(
       refreshChain = (async () => {
         await refreshChain;
         try {
-          const { tools } = await connected.client.listTools();
+          const tools = await listAllTools(connected.client);
           currentTools.set(connected, tools);
           const previousRunCtx = world.runCtx;
           world = await rebuild();
