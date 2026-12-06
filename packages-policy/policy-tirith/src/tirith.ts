@@ -5,7 +5,7 @@
  * remainder ask, concrete rules and scanner error keep today's map.
  */
 import { execFile } from "node:child_process";
-import { rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { access, chmod, mkdtemp, realpath, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -24,9 +24,24 @@ export type TirithReport = {
 type ShellCheckOptions = { readonly cwd: string; readonly signal?: AbortSignal };
 export type ShellChecker = (command: string, options: ShellCheckOptions) => Promise<TirithReport>;
 
-const policyRoot = fileURLToPath(new URL("../tirith-policy/", import.meta.url));
-const policyPath = path.join(policyRoot, ".tirith", "policy.yaml");
+const POLICY_ASSET_SUBPATH = path.join("tirith-policy", ".tirith", "policy.yaml");
 const codes = { allow: 0, warn: 2, block: 1 } as const;
+
+export function resolvePackageRoot(): string {
+  const adjacent = fileURLToPath(new URL("../", import.meta.url));
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- fixed package asset, never caller input
+  if (existsSync(path.join(adjacent, POLICY_ASSET_SUBPATH))) {
+    return adjacent;
+  }
+  const require = createRequire(import.meta.url);
+  const entryPath = require.resolve("@inhuman.tools/policy-tirith");
+  const pkgRoot = path.resolve(path.dirname(entryPath), "..");
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- fixed package asset, never caller input
+  if (!existsSync(path.join(pkgRoot, POLICY_ASSET_SUBPATH))) {
+    throw new Error(`Tirith policy asset missing under resolved package root: ${pkgRoot}`);
+  }
+  return pkgRoot;
+}
 
 export function parseTirithOutput(stdout: string, code: number | null): TirithOutput {
   const output = outputSchema.parse(JSON.parse(stdout) as unknown);
@@ -237,8 +252,8 @@ function modelSentences(text: string): string {
     .trim();
 }
 
-function binaryPath(): string {
-  const require = createRequire(import.meta.url);
+function binaryPath(pkgRoot: string): string {
+  const require = createRequire(path.join(pkgRoot, "package.json"));
   const fromTirith = createRequire(require.resolve("tirith/package.json"));
   const platform = `${process.platform}-${process.arch}`;
   if (!["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-x64"].includes(platform)) {
@@ -249,7 +264,7 @@ function binaryPath(): string {
 }
 
 /** Do not inherit TIRITH*, loader injection, user allowlists, or project policy discovery. */
-function scannerEnv(state: string): NodeJS.ProcessEnv {
+function scannerEnv(state: string, policyRoot: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     HOME: state,
     USERPROFILE: state,
@@ -318,6 +333,7 @@ function inspectCommand(
 
 const MAX_CONCURRENCY = 4;
 
+let cachedPkgRoot: string | undefined;
 let cachedBinary: string | undefined;
 let policyChecked = false;
 let sharedHome: string | undefined;
@@ -412,7 +428,10 @@ export const checkTirith: ShellChecker = async (command, { cwd, signal }) => {
   try {
     signal?.throwIfAborted();
     if (command.trim() === "") return { action: "allow", findings: [] };
-    const binary = (cachedBinary ??= binaryPath());
+    const pkgRoot = (cachedPkgRoot ??= resolvePackageRoot());
+    const policyRoot = path.join(pkgRoot, "tirith-policy");
+    const policyPath = path.join(policyRoot, ".tirith", "policy.yaml");
+    const binary = (cachedBinary ??= binaryPath(pkgRoot));
     if (!policyChecked) {
       // eslint-disable-next-line security/detect-non-literal-fs-filename -- fixed package asset, never caller input
       await realpath(policyPath);
@@ -420,7 +439,7 @@ export const checkTirith: ShellChecker = async (command, { cwd, signal }) => {
     }
     const home = await acquireSharedHome();
     signal?.throwIfAborted();
-    const env = scannerEnv(home);
+    const env = scannerEnv(home, policyRoot);
     const uniqueUnits = [...new Set(tirithUnits(command))];
     const reports = await Promise.all(
       uniqueUnits.map((unit) =>
