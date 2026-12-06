@@ -3,7 +3,7 @@ import { compilePolicy, PolicyAssumeError } from "./compile.js";
 import type { Which } from "./identity.js";
 import { explainPath, writeRemainderKind } from "./path-policy.js";
 import { reasonableDefaults } from "./reasonable-defaults.js";
-import { classesOf, type FloorVerdict, type Policy } from "./types.js";
+import { classesOf, type FloorVerdict, type PathResolver, type Policy } from "./types.js";
 import { cast } from "./verdict.js";
 
 const unresolved: Which = () => undefined;
@@ -11,13 +11,13 @@ const unresolved: Which = () => undefined;
 export function bindPolicy(document: unknown, which: Which = unresolved): Policy {
   const compiled = compilePolicy(document);
   const clusters = { read: compiled.read, write: compiled.write };
-  const bash = (command: string, cwd?: string): FloorVerdict => {
+  const bash = (command: string, cwd?: string, resolvePath?: PathResolver): FloorVerdict => {
     if (typeof command !== "string") {
       throw new TypeError("bash command must be a string");
     }
     return compiled.bash === undefined
       ? cast("ask", "unmodelled", "bash:no-policy")
-      : explainBash(compiled.bash, command, clusters, which, cwd);
+      : explainBash(compiled.bash, command, clusters, which, cwd, resolvePath);
   };
   for (const smoke of compiled.assume) {
     const verdict = bash(smoke.command);
@@ -48,7 +48,7 @@ export function bindPolicy(document: unknown, which: Which = unresolved): Policy
   const explainRead = path("read");
   const explainWrite = path("write");
   return {
-    bash: (command: string, cwd?: string) => bash(command, cwd).disposition,
+    bash: (command: string, cwd?: string, resolvePath?: PathResolver) => bash(command, cwd, resolvePath).disposition,
     explainBash: bash,
     read: (raw: string) => explainRead(raw).disposition,
     explainRead,

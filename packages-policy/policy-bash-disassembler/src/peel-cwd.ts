@@ -16,7 +16,12 @@ type PeeledCd = {
   readonly command: string;
 };
 
-export function peelLeadingCd(source: string): PeeledCd | null {
+export type PeeledCdStep = PeeledCd & {
+  readonly cdCommand: string;
+  readonly conditional: boolean;
+};
+
+export function peelLeadingCdStep(source: string): PeeledCdStep | null {
   const script = parse(source);
   if (script.errors !== undefined && script.errors.length > 0) return null;
   const statements = script.commands;
@@ -29,8 +34,9 @@ export function peelLeadingCd(source: string): PeeledCd | null {
   if (simple !== null) {
     const cwd = cwdOnlyPath(simple);
     if (cwd === null) return null;
-    if (statements.length === 1) return { cwd, command: "" };
-    return { cwd, command: source.slice(statements[1]!.pos).trim() };
+    const cdCommand = source.slice(simple.pos, simple.end).trim();
+    if (statements.length === 1) return { cwd, command: "", cdCommand, conditional: true };
+    return { cwd, command: source.slice(statements[1]!.pos).trim(), cdCommand, conditional: false };
   }
 
   if (node.type !== "AndOr" || node.operators[0] !== "&&") return null;
@@ -38,9 +44,17 @@ export function peelLeadingCd(source: string): PeeledCd | null {
   if (head === null) return null;
   const cwd = cwdOnlyPath(head);
   if (cwd === null) return null;
+  const cdCommand = source.slice(head.pos, head.end).trim();
   const rest = node.commands[1];
-  if (rest === undefined) return { cwd, command: "" };
-  return { cwd, command: source.slice(rest.pos).trim() };
+  if (rest === undefined) return { cwd, command: "", cdCommand, conditional: true };
+  // A subsequent `;`/newline statement or `||` in the AndOr list can execute in the pre-cd directory if `cd` fails.
+  const conditional = statements.length === 1 && node.operators.every((op) => op === "&&");
+  return { cwd, command: source.slice(rest.pos).trim(), cdCommand, conditional };
+}
+
+export function peelLeadingCd(source: string): PeeledCd | null {
+  const step = peelLeadingCdStep(source);
+  return step === null ? null : { cwd: step.cwd, command: step.command };
 }
 
 /** Keep an explicit `cwd` arg when it names the same leaf; never override a disagreement. */

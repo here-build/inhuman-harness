@@ -2,6 +2,8 @@
  * "What would happen to this call right now?" The same floor, grant and resolution code as a real
  * call, with no judge and no effect, so the answer cannot drift from the real path.
  */
+import { readFile, stat } from "node:fs/promises";
+import { homedir } from "node:os";
 import nodePath from "node:path";
 
 import {
@@ -24,14 +26,41 @@ import {
   type CallSubject,
   type PermissionMode,
 } from "@inhuman.tools/harness-model";
-import { CLASSES, classesOf, join, cast, type ClassId, type FloorVerdict } from "@inhuman.tools/policy/floor";
-import { tirithClass, tirithDisposition, tirithFailure } from "@inhuman.tools/policy-tirith";
+import type { WorkspaceEnvPort } from "@inhuman.tools/plugin-sdk";
+import {
+  bindPolicy,
+  CLASSES,
+  classesOf,
+  join,
+  cast,
+  reasonableDefaultsSource,
+  whichOnPath,
+  type ClassId,
+  type FloorVerdict,
+} from "@inhuman.tools/policy/floor";
+import { prep } from "@inhuman.tools/policy-bash-disassembler";
+import {
+  checkTirith,
+  tirithClass,
+  tirithDisposition,
+  tirithFailure,
+  tirithMessage,
+  type ShellChecker,
+  type TirithReport,
+} from "@inhuman.tools/policy-tirith";
 
+import { realpathDeepest } from "./real-path.js";
 import { applyToolCallEnrichment, floorVerdict, withRealRoots, type LicenseScope } from "./scope.js";
-import { workspaceEnvOf } from "../tool-runtime/workspace-env.js";
+import { selfProtectedRoots, withSelfProtection } from "./self-protect.js";
+import { createLocalFsWorkspaceEnv, workspaceEnvOf } from "../tool-runtime/workspace-env.js";
 
 export type ExplainProbe =
-  | { readonly kind: "shell"; readonly command: string; readonly cwd?: string }
+  | {
+      readonly kind: "shell";
+      readonly command: string;
+      readonly cwd?: string;
+      readonly peelLeadingCd?: boolean;
+    }
   | { readonly kind: "path"; readonly cluster: "read" | "write"; readonly path: string }
   | { readonly kind: "mcp"; readonly server: string; readonly account?: string; readonly tool: string }
   | { readonly kind: "tool"; readonly name: string; readonly args?: Readonly<Record<string, unknown>> };
@@ -83,11 +112,42 @@ function nameAndArgs(probe: ExplainProbe): { name: string; args: Record<string, 
   }
 }
 
+type ExplainScope = Pick<
+  LicenseScope,
+  "compiledPolicy" | "distSource" | "checkShell" | "visibleGrants" | "visibleAcks"
+> & {
+  readonly root: Pick<
+    LicenseScope["root"],
+    | "sessionId"
+    | "path"
+    | "policyProgram"
+    | "permissionMode"
+    | "allowedPermissionModesJson"
+    | "readRoots"
+    | "authorizationUserJson"
+    | "authorizationProjectJson"
+    | "authorizationOverlayJson"
+    | "authorizationManagedSetJson"
+    | "authorizationManagedRequireJson"
+  >;
+  readonly kernelId?: string;
+  readonly describeToolCall?: LicenseScope["describeToolCall"];
+  readonly workspaceEnv?: WorkspaceEnvPort;
+};
+
 export async function explainCall(
-  scope: LicenseScope,
+  scope: ExplainScope,
   probe: ExplainProbe,
   options: { readonly mode?: PermissionMode; readonly unattended?: boolean } = {},
 ): Promise<Explanation> {
+  return (await explainCallWithFloor(scope, probe, options)).explanation;
+}
+
+async function explainCallWithFloor(
+  scope: ExplainScope,
+  probe: ExplainProbe,
+  options: { readonly mode?: PermissionMode; readonly unattended?: boolean } = {},
+): Promise<{ floor: FloorVerdict; explanation: Explanation }> {
   const root = scope.root;
   const { name, args, mcpName } = nameAndArgs(probe);
   const source = root.policyProgram.trim() === "" ? scope.distSource() : root.policyProgram;
@@ -107,22 +167,28 @@ export async function explainCall(
   const rule =
     cluster === "mcp" ? ruleStampFor(layers, { tool: name, ...(ruleMcp === undefined ? {} : { mcp: ruleMcp }) }) : {};
   try {
-    const env = workspaceEnvOf(root);
+    const env = scope.workspaceEnv ?? workspaceEnvOf(root);
     const policy = await scope.compiledPolicy(
       source,
       await withRealRoots(readRootList(root.readRoots).toSorted(), env),
     );
-    verdict = await floorVerdict(policy, name, args, root.path, mcpName, rule, env);
+    verdict = await floorVerdict(policy, name, args, root.path, mcpName, rule, env, undefined, {
+      peelLeadingCd: probe.kind === "shell" && probe.peelLeadingCd === true,
+    });
   } catch (error) {
     verdict = cast("block", "policy-fault", "host:policy-invalid");
-    return finish(
-      verdict,
-      null,
-      null,
-      [],
-      `the policy is invalid, so every call is blocked: ${error instanceof Error ? error.message : String(error)}`,
-    );
+    return {
+      floor: verdict,
+      explanation: finish(
+        verdict,
+        null,
+        null,
+        [],
+        `the policy is invalid, so every call is blocked: ${error instanceof Error ? error.message : String(error)}`,
+      ),
+    };
   }
+  const floor = verdict;
   if (scope.describeToolCall !== undefined) {
     try {
       const enrichment = await scope.describeToolCall({
@@ -138,13 +204,16 @@ export async function explainCall(
       verdict = applyToolCallEnrichment(verdict, mcpName, enrichment).verdict;
     } catch (error) {
       verdict = cast("block", "policy-fault", "host:check-threw");
-      return finish(
-        verdict,
-        null,
-        null,
-        [],
-        `policy check failed: ${error instanceof Error ? error.message : String(error)}`,
-      );
+      return {
+        floor,
+        explanation: finish(
+          verdict,
+          null,
+          null,
+          [],
+          `policy check failed: ${error instanceof Error ? error.message : String(error)}`,
+        ),
+      };
     }
   }
   if (cluster === "bash" && typeof args.command === "string") {
@@ -221,11 +290,14 @@ export async function explainCall(
           satisfiedBy:
             acks.state === "satisfied" ? (scope.visibleAcks().find((row) => row.id === acks.ackedBy[0]) ?? null) : null,
         };
-  return withAck(
-    finish(verdict, resolution, grant, grantable, undefined, options.unattended ?? false),
-    ack,
-    options.unattended ?? false,
-  );
+  return {
+    floor,
+    explanation: withAck(
+      finish(verdict, resolution, grant, grantable, undefined, options.unattended ?? false),
+      ack,
+      options.unattended ?? false,
+    ),
+  };
 }
 
 /**
@@ -341,4 +413,169 @@ function finish(
             : `Ask (${what}): the judge decides; a "no" ${resolver.onDeny === "human" ? "asks you" : "denies it"}.`,
       };
   }
+}
+
+const WORKSPACE_VERDICT = { allow: "approve", ask: "ask", "soft-deny": "deny", block: "block" } as const;
+
+type WorkspaceOptions = {
+  readonly policyFile?: string | undefined;
+  readonly checkShell?: ShellChecker | undefined;
+  readonly extraProtectedPaths?: readonly string[] | undefined;
+  readonly defaultWriteFallback?: boolean | undefined;
+  readonly blockShellSubstitutions?: boolean | undefined;
+};
+
+export type ExplainWorkspaceResult = {
+  readonly verdict: (typeof WORKSPACE_VERDICT)[keyof typeof WORKSPACE_VERDICT];
+  readonly reason: string;
+  readonly floorRule: readonly string[];
+  readonly astCommands: readonly string[];
+  readonly tirithAction: TirithReport["action"] | null;
+  readonly tirithFindings: readonly { readonly ruleId: string; readonly title: string }[];
+  readonly grantsMatched: readonly string[];
+};
+
+async function expandProtectedPaths(cwd: string, roots: readonly string[], env: WorkspaceEnvPort): Promise<string[]> {
+  if (roots.length === 0) return [];
+  const realCwd = await realpathDeepest(cwd, env);
+  const absolutePaths = await withRealRoots(
+    roots.map((root) => nodePath.resolve(cwd, root)),
+    env,
+  );
+  const protectedPaths = new Set(absolutePaths);
+  const bases = new Set([cwd, realCwd]);
+  const within = (relative: string) =>
+    relative !== ".." && !relative.startsWith(`..${nodePath.sep}`) && !nodePath.isAbsolute(relative);
+  for (const root of absolutePaths) {
+    for (const base of bases) {
+      const relative = nodePath.relative(base, root);
+      if (within(relative)) protectedPaths.add(relative || ".");
+      else if (within(nodePath.relative(root, base))) protectedPaths.add(".");
+    }
+  }
+  return [...protectedPaths];
+}
+
+/** Host-local explanation against the operator policy, with no session grants or overlays. */
+export async function explainWorkspaceCall(
+  cwd: string,
+  probe: ExplainProbe,
+  options: WorkspaceOptions = {},
+): Promise<ExplainWorkspaceResult> {
+  const policyFile = nodePath.resolve(options.policyFile ?? nodePath.join(homedir(), ".harness", "policy.json"));
+  let report: TirithReport | undefined;
+  let ast: ReturnType<typeof prep> | undefined;
+
+  let details: Awaited<ReturnType<typeof explainCallWithFloor>>;
+  try {
+    ast = probe.kind === "shell" ? prep(probe.command, { which: whichOnPath }) : undefined;
+    if (probe.kind === "path" && probe.path.startsWith("~/")) {
+      probe = { ...probe, path: nodePath.join(homedir(), probe.path.slice(2)) };
+    }
+    if (!nodePath.isAbsolute(cwd)) throw new Error("Workspace path must be absolute");
+    if (!(await stat(cwd)).isDirectory()) throw new Error("Workspace path must be a directory");
+    const env = createLocalFsWorkspaceEnv(cwd);
+    const source = await readFile(policyFile, "utf8").catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+      return reasonableDefaultsSource;
+    });
+    const relativePolicy = nodePath.relative(cwd, policyFile);
+    const protectedPaths = [
+      ...selfProtectedRoots(),
+      policyFile,
+      ...(!relativePolicy.startsWith(`..${nodePath.sep}`) &&
+      relativePolicy !== ".." &&
+      !nodePath.isAbsolute(relativePolicy)
+        ? [relativePolicy]
+        : []),
+    ];
+    if (options.extraProtectedPaths && options.extraProtectedPaths.length > 0) {
+      protectedPaths.push(...(await expandProtectedPaths(cwd, options.extraProtectedPaths, env)));
+    }
+    details = await explainCallWithFloor(
+      {
+        root: {
+          sessionId: "workspace-explain",
+          path: cwd,
+          policyProgram: source,
+          permissionMode: "manual",
+          allowedPermissionModesJson: "",
+          readRoots: {},
+          authorizationUserJson: "",
+          authorizationProjectJson: "",
+          authorizationOverlayJson: "",
+          authorizationManagedSetJson: "",
+          authorizationManagedRequireJson: "",
+        },
+        workspaceEnv: env,
+        distSource: () => reasonableDefaultsSource,
+        compiledPolicy: async () => {
+          let document: unknown = JSON.parse(source);
+          if (
+            options.defaultWriteFallback &&
+            typeof document === "object" &&
+            document !== null &&
+            !Array.isArray(document)
+          ) {
+            if ("write_block" in document && !Array.isArray(document.write_block)) {
+              throw new Error("write_block: list of strings");
+            }
+            if (!("write_file" in document) && !("write_block" in document)) {
+              // A missing write cluster asks for any path. Keep that fallback when adding the hard blocks.
+              document = { ...document, write_file: [".", "/"] };
+            }
+          }
+          return bindPolicy(withSelfProtection(document, protectedPaths), whichOnPath);
+        },
+        checkShell: async (command, checkOptions) => {
+          try {
+            report = await (options.checkShell ?? checkTirith)(command, checkOptions);
+          } catch (error) {
+            report = tirithFailure(error);
+          }
+          return report;
+        },
+        visibleGrants: () => [],
+        visibleAcks: () => [],
+      },
+      probe,
+    );
+  } catch (error) {
+    const floor = cast("block", "policy-fault", "host:policy-invalid");
+    details = {
+      floor,
+      explanation: finish(
+        floor,
+        null,
+        null,
+        [],
+        `Workspace policy unavailable: ${error instanceof Error ? error.message : String(error)}`,
+      ),
+    };
+  }
+
+  const { explanation: result, floor } = details;
+  const floorRule = [...new Set(floor.votes.map((vote) => vote.ruleId))];
+  let verdict: ExplainWorkspaceResult["verdict"] = WORKSPACE_VERDICT[result.tier];
+  let reason = result.reason;
+  if (report?.action === "error") reason = tirithMessage(report) ?? "Policy safeguards could not inspect this command.";
+  if (options.blockShellSubstitutions && ast && (ast.substitutions.length > 0 || ast.errors.length > 0)) {
+    verdict = "block";
+    floorRule.push(ast.errors.length > 0 ? "bash:invalid-syntax" : "bash:substitution");
+    if (report?.action !== "error") {
+      reason =
+        ast.errors.length > 0
+          ? "Invalid Bash syntax."
+          : `Shell command substitution is blocked: ${ast.substitutions[0]?.slice(0, 160)}`;
+    }
+  }
+  return {
+    verdict,
+    reason,
+    floorRule,
+    astCommands: ast?.questions.map((question) => question.argv0) ?? [],
+    tirithAction: report?.action ?? null,
+    tirithFindings: report?.findings.map((finding) => ({ ruleId: finding.rule_id, title: finding.title })) ?? [],
+    grantsMatched: result.grant === null ? [] : [result.grant.label],
+  };
 }

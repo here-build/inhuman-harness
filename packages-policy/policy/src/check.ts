@@ -28,6 +28,7 @@ import type {
   FloorVerdict,
   LiftKind,
   Matcher,
+  PathResolver,
   UnitIdentity,
 } from "./types.js";
 import { APPROVE, cast, join, withUnit } from "./verdict.js";
@@ -37,6 +38,8 @@ type PathClusters = {
   readonly write?: PathTerm;
   /** Workspace-relative (or extra-root absolute) directory the shell runs in. Relative path tokens re-base on it. */
   readonly cwd?: string;
+  /** Canonical path resolver (e.g. symlink resolution) called with the rebased path. */
+  readonly resolvePath?: PathResolver;
   /** The shell would expand this question's words (an argument is not literal). */
   readonly expand?: boolean;
   /** `dotglob` is mentioned in the command: `*` may match a leading dot. */
@@ -88,14 +91,30 @@ type Ctx = {
 /** What a node hands its children: the tier it votes by default, the class it votes as, and where it is. */
 type Inherited = { readonly policy: Disposition; readonly cls: ClassId; readonly id: string };
 
+export function checkBash(
+  term: CommandNode,
+  command: string,
+  clusters: PathClusters = {},
+  which?: Which,
+  cwd?: string,
+  resolvePath?: PathResolver,
+): Disposition {
+  return explainBash(term, command, clusters, which, cwd, resolvePath).disposition;
+}
+
 export function explainBash(
   term: CommandNode,
   command: string,
   clusters: PathClusters = {},
   which?: Which,
   cwd?: string,
+  resolvePath?: PathResolver,
 ): FloorVerdict {
-  const base: PathClusters = cwd === undefined ? clusters : { ...clusters, cwd };
+  const base: PathClusters = {
+    ...clusters,
+    ...(cwd === undefined ? {} : { cwd }),
+    ...(resolvePath === undefined ? {} : { resolvePath }),
+  };
   const dotglob = /\bdotglob\b|\bGLOBIGNORE\b/.test(command);
   const names = new Set(Object.keys(term.subcommands));
   const prepared = prep(command, {
@@ -506,14 +525,7 @@ function fileVotes(node: CommandNode, toks: readonly string[], paths: PathCluste
 }
 
 function shellPathVote(kind: ArgType, path: string, paths: PathClusters): FloorVerdict {
-  return pathVote(kind, rebase(paths.cwd, path), paths);
-}
-
-/** A relative path is relative to the shell's cwd, not the workspace root. */
-function rebase(cwd: string | undefined, path: string): string {
-  if (cwd === undefined || cwd === "" || cwd === "." || path === "" || path.startsWith("/")) return path;
-  if (path.startsWith("~") || path.includes("$")) return path;
-  return `${cwd}/${path}`;
+  return pathVote(kind, path, paths);
 }
 
 function redirVotes(

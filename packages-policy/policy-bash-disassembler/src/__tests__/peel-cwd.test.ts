@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { peelLeadingCd, peelShellCwd } from "../peel-cwd.js";
+import { peelLeadingCd, peelLeadingCdStep, peelShellCwd } from "../peel-cwd.js";
 
 describe("peelLeadingCd", () => {
   it.each([
@@ -16,6 +16,46 @@ describe("peelLeadingCd", () => {
     ["cd dest", { cwd: "dest", command: "" }],
   ] as const)("%s", (source, want) => {
     expect(peelLeadingCd(source)).toEqual(want);
+  });
+
+  it("distinguishes conditional && chains from unconditional ;/newline/|| continuations", () => {
+    expect(peelLeadingCdStep("cd subdir && cat in.txt")).toEqual({
+      cwd: "subdir",
+      command: "cat in.txt",
+      cdCommand: "cd subdir",
+      conditional: true,
+    });
+    expect(peelLeadingCdStep("cd subdir && cat in.txt && wc -l in.txt")?.conditional).toBe(true);
+    expect(peelLeadingCdStep("cd subdir; cat ../outside")).toEqual({
+      cwd: "subdir",
+      command: "cat ../outside",
+      cdCommand: "cd subdir",
+      conditional: false,
+    });
+    expect(peelLeadingCdStep("cd subdir\ncat ../outside")).toEqual({
+      cwd: "subdir",
+      command: "cat ../outside",
+      cdCommand: "cd subdir",
+      conditional: false,
+    });
+    expect(peelLeadingCdStep("cd subdir && true; cat ../outside")).toEqual({
+      cwd: "subdir",
+      command: "true; cat ../outside",
+      cdCommand: "cd subdir",
+      conditional: false,
+    });
+    expect(peelLeadingCdStep("cd subdir && false || cat ../outside")).toEqual({
+      cwd: "subdir",
+      command: "false || cat ../outside",
+      cdCommand: "cd subdir",
+      conditional: false,
+    });
+    expect(peelLeadingCdStep("builtin cd subdir && ls")).toEqual({
+      cwd: "subdir",
+      command: "ls",
+      cdCommand: "builtin cd subdir",
+      conditional: true,
+    });
   });
 
   it.each([

@@ -69,6 +69,7 @@ type PrepResult = {
   readonly questions: readonly PreparedQuestion[];
   readonly unparsed: readonly UnparsedAct[];
   readonly errors: readonly ParseError[];
+  readonly substitutions: readonly string[];
   /** File effects from commands that have no argv0 (`> .env`). */
   readonly redirects: readonly RedirectEmit[];
 };
@@ -140,10 +141,11 @@ export function prep(source: string, opts?: PrepOpts): PrepResult {
   const script = parse(source);
   const errors = [...(script.errors ?? [])];
   if (errors.length > 0) {
-    return { questions: [], unparsed: [{ via: "parse-error", source }], errors, redirects: [] };
+    return { questions: [], unparsed: [{ via: "parse-error", source }], errors, redirects: [], substitutions: [] };
   }
   const ctx: Ctx = {
     questions: [],
+    substitutions: [],
     unparsed: [],
     wrapChain: [],
     elevated: false,
@@ -157,7 +159,13 @@ export function prep(source: string, opts?: PrepOpts): PrepResult {
     orphans: [],
   };
   walkScript(script, ctx, { background: false, stdinIsPipe: false, redirects: [] });
-  return { questions: ctx.questions, unparsed: ctx.unparsed, errors, redirects: ctx.orphans };
+  return {
+    questions: ctx.questions,
+    unparsed: ctx.unparsed,
+    errors,
+    redirects: ctx.orphans,
+    substitutions: ctx.substitutions,
+  };
 }
 
 type Frame = {
@@ -168,6 +176,7 @@ type Frame = {
 
 type Ctx = {
   questions: PreparedQuestion[];
+  substitutions: string[];
   unparsed: UnparsedAct[];
   wrapChain: string[];
   elevated: boolean;
@@ -1251,6 +1260,7 @@ function walkParts(parts: readonly WordPart[] | undefined, ctx: Ctx, frame: Fram
         break;
       case "CommandExpansion":
       case "ProcessSubstitution":
+        ctx.substitutions.push(part.text);
         if (part.script !== undefined) {
           walkScript(part.script, ctx, { background: false, stdinIsPipe: false, redirects: [] });
         }
@@ -1302,6 +1312,7 @@ function walkArith(expr: ArithmeticExpression | undefined, ctx: Ctx, frame: Fram
       walkParts(expr.parts, ctx, frame);
       return;
     case "ArithmeticCommandExpansion":
+      ctx.substitutions.push(expr.text);
       if (expr.script !== undefined) {
         walkScript(expr.script, ctx, { background: false, stdinIsPipe: false, redirects: [] });
       }

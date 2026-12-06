@@ -48,10 +48,14 @@ export type FloorVerdict = {
   readonly seen?: readonly UnitIdentity[];
 };
 
+export type PathResolution = { readonly resolved: string } | { readonly uncertain: true } | undefined;
+
+export type PathResolver = (path: string) => PathResolution;
+
 export type Policy = {
   /** `cwd`: workspace-relative directory the shell runs in; relative path words re-base on it. */
-  readonly bash: (command: string, cwd?: string) => Disposition;
-  readonly explainBash: (command: string, cwd?: string) => FloorVerdict;
+  readonly bash: (command: string, cwd?: string, resolvePath?: PathResolver) => Disposition;
+  readonly explainBash: (command: string, cwd?: string, resolvePath?: PathResolver) => FloorVerdict;
   readonly read: (path: string) => Disposition;
   readonly explainRead: (path: string) => FloorVerdict;
   readonly write: (path: string) => Disposition;

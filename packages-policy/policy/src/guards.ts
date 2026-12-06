@@ -10,12 +10,16 @@
 import { posix } from "node:path";
 
 import { explainPath, explainShellPath, type PathTerm } from "./path-policy.js";
-import type { ArgType, CommandNode, Disposition, FloorVerdict } from "./types.js";
-import { cast } from "./verdict.js";
+import type { ArgType, CommandNode, Disposition, FloorVerdict, PathResolver } from "./types.js";
+import { cast, join } from "./verdict.js";
 
 export type GuardPaths = {
   readonly read?: PathTerm;
   readonly write?: PathTerm;
+  /** Workspace-relative (or extra-root absolute) directory the shell runs in. Relative path tokens re-base on it. */
+  readonly cwd?: string;
+  /** Canonical path resolver (e.g. symlink resolution) called with the rebased path. */
+  readonly resolvePath?: PathResolver;
   /** The shell would expand this question's words: judge braces and globs as what they could become. */
   readonly expand?: boolean;
   /** `dotglob` is set somewhere in the command: `*` may match a leading dot. */
@@ -57,12 +61,34 @@ function unknownGuard(): FloorVerdict[] {
   return [cast("ask", "unmodelled", "guard:unknown")];
 }
 
+/** A relative path is relative to the shell's cwd, not the workspace root. */
+export function rebasePath(cwd: string | undefined, path: string): string {
+  if (cwd === undefined || cwd === "" || cwd === "." || path === "" || path.startsWith("/")) return path;
+  if (path.startsWith("~") || path.includes("$")) return path;
+  return `${cwd}/${path}`;
+}
+
 export function pathVote(kind: ArgType, path: string, paths: GuardPaths): FloorVerdict {
   const cluster = kind === "read_path" ? paths.read : paths.write;
   if (cluster === undefined) return cast("ask", "unmodelled", `${kind === "read_path" ? "read" : "write"}:no-policy`);
-  return paths.expand === true
-    ? explainShellPath(cluster, path, { dotglob: paths.dotglob })
-    : explainPath(cluster, path);
+  const rebased = rebasePath(paths.cwd, path);
+  const evalCandidate = (candidate: string): FloorVerdict =>
+    paths.expand === true
+      ? explainShellPath(cluster, candidate, { dotglob: paths.dotglob, resolvePath: paths.resolvePath })
+      : explainPath(cluster, candidate);
+  const lexical = evalCandidate(rebased);
+  if (paths.resolvePath === undefined) return lexical;
+  const resolved = paths.resolvePath(rebased);
+  if (resolved === undefined) return lexical;
+  if ("uncertain" in resolved) {
+    return join([
+      lexical,
+      cast("ask", "unmodelled", `${cluster.cluster}:unresolvable`, {
+        path: { cluster: cluster.cluster, path: rebased },
+      }),
+    ]);
+  }
+  return join([lexical, evalCandidate(resolved.resolved)]);
 }
 
 /**

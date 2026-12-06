@@ -10,6 +10,8 @@ export {
   type FloorVerdict,
   type FloorVote,
   type LiftKind,
+  type PathResolution,
+  type PathResolver,
   type Policy,
   type UnitIdentity,
 } from "./types.js";

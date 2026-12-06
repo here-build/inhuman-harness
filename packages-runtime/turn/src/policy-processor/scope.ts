@@ -42,6 +42,7 @@ import {
   workspacePath,
 } from "@inhuman.tools/harness-model";
 import type { WorkspaceEnvPort } from "@inhuman.tools/plugin-sdk";
+import { peelLeadingCdStep } from "@inhuman.tools/policy-bash-disassembler";
 import {
   APPROVE,
   bindPolicy,
@@ -69,7 +70,7 @@ import { action, comparer, computed, type IReactionDisposer, observable, reactio
 import type { RunLedger } from "./bypass.js";
 import { FIRST_ATTEMPT_MS, ClassifierHandle, RETRY_ATTEMPT_MS } from "./classifier.js";
 import { evidencePayloadKey } from "./evidence.js";
-import { realpathDeepest, resolvedWorkspacePath } from "./real-path.js";
+import { realpathDeepest, resolvedWorkspacePath, resolveWorkspacePathSync } from "./real-path.js";
 import { withReadRoots, withSelfProtection } from "./self-protect.js";
 import type { RunStop } from "./unattended-guard.js";
 import { CONTEXT_RECALL_TOOL_NAME } from "../tool-runtime/recall.js";
@@ -133,6 +134,101 @@ function ruleVerdict(rule: RuleStamp | undefined, mcpName: string): FloorVerdict
 
 function mcpNameOf(job: ToolCallJob): string {
   return job instanceof MCPToolJob ? job.serverToolName : job.name;
+}
+
+const MAX_PEEL_DEPTH = 32;
+const MAX_REACHABLE_CWDS = 16;
+
+function isWithinWorkspaceLexical(rootCwd: string, targetDir: string): boolean {
+  const rel = nodePath.relative(rootCwd, targetDir);
+  return rel === "" || (!rel.startsWith("..") && rel !== ".." && !nodePath.isAbsolute(rel));
+}
+
+function walkLeadingCdChain(
+  command: string,
+  initialDir: string,
+  rootPath: string,
+  includeInitialReadCheck: boolean,
+): {
+  readonly walkedSteps: number;
+  readonly overflowed: boolean;
+  readonly lexicallyInWorkspace: boolean;
+  readonly cdChecks: readonly { readonly command: string; readonly cwd: string }[];
+  readonly checkedReadDirs: readonly string[];
+  readonly reachableDirs: readonly string[];
+  readonly remaining: string;
+} {
+  let reachableDirs = new Set<string>([initialDir]);
+  let lexicallyInWorkspace = isWithinWorkspaceLexical(rootPath, initialDir);
+  let remaining = command;
+  let walkedSteps = 0;
+  const cdChecks: Array<{ readonly command: string; readonly cwd: string }> = [];
+  const seenCdChecks = new Set<string>();
+  const checkedReadDirs = new Set<string>();
+
+  for (let depth = 0; depth < MAX_PEEL_DEPTH && remaining !== ""; depth++) {
+    const step = peelLeadingCdStep(remaining);
+    if (step === null) break;
+
+    walkedSteps++;
+    const nextDirs = new Set<string>();
+    if (!step.conditional) {
+      for (const dir of reachableDirs) nextDirs.add(dir);
+    }
+    for (const dir of reachableDirs) {
+      const cdKey = `${step.cdCommand}\0${dir}`;
+      if (!seenCdChecks.has(cdKey)) {
+        seenCdChecks.add(cdKey);
+        cdChecks.push({ command: step.cdCommand, cwd: dir });
+      }
+      if (depth > 0 || includeInitialReadCheck) {
+        checkedReadDirs.add(dir);
+      }
+      const nextDir = nodePath.resolve(dir, step.cwd);
+      if (!isWithinWorkspaceLexical(rootPath, nextDir)) lexicallyInWorkspace = false;
+      checkedReadDirs.add(nextDir);
+      nextDirs.add(nextDir);
+    }
+    if (
+      nextDirs.size > MAX_REACHABLE_CWDS ||
+      (depth === MAX_PEEL_DEPTH - 1 && peelLeadingCdStep(step.command) !== null)
+    ) {
+      return {
+        walkedSteps,
+        overflowed: true,
+        lexicallyInWorkspace,
+        cdChecks,
+        checkedReadDirs: [...checkedReadDirs],
+        reachableDirs: [],
+        remaining: "",
+      };
+    }
+    reachableDirs = nextDirs;
+    remaining = step.command;
+  }
+
+  return {
+    walkedSteps,
+    overflowed: false,
+    lexicallyInWorkspace,
+    cdChecks,
+    checkedReadDirs: [...checkedReadDirs],
+    reachableDirs: [...reachableDirs],
+    remaining,
+  };
+}
+
+/**
+ * Unlisted `cd` votes default `ask` at root `"bash"`; ignore that default on peeled `cd` steps
+ * so `cd subdir && cat in.txt` stays approved, while enforcing explicit operator rules on `cd`
+ * (`block`, `deny`, or non-root `ask` such as `bash:cd`).
+ */
+function isExplicitCdVerdict(verdict: FloorVerdict): boolean {
+  if (verdict.disposition === "block" || verdict.disposition === "deny") return true;
+  if (verdict.disposition === "ask") {
+    return verdict.votes.some((vote) => vote.disposition === "ask" && vote.ruleId !== "bash");
+  }
+  return false;
 }
 
 export type ToolCallEnrichmentInput = {
@@ -203,6 +299,7 @@ export async function floorVerdict(
   rule?: RuleStamp,
   env?: WorkspaceEnvPort,
   readonly?: boolean,
+  options?: { readonly peelLeadingCd?: boolean },
 ): Promise<FloorVerdict> {
   // System read-only session utilities never require judge or human approval.
   if (name === CONTEXT_RECALL_TOOL_NAME || name === JOB_STOP_TOOL_NAME) return APPROVE;
@@ -227,19 +324,56 @@ export async function floorVerdict(
         if (question != null) verdict = await fileVerdict(policy.explainWrite, rootPath, question, env);
         break;
       }
-      case "bash":
-        if (typeof args.command === "string" && args.command !== "") {
-          const cwd = typeof args.cwd === "string" && args.cwd !== "" ? workspacePath(rootPath, args.cwd) : undefined;
-          verdict = policy.explainBash(args.command, cwd);
-        }
+      case "bash": {
+        const rawCommand = typeof args.command === "string" ? args.command : "";
+        const rawCwd = typeof args.cwd === "string" && args.cwd !== "" ? args.cwd : undefined;
+        const peelLeading = options?.peelLeadingCd === true;
+        const resolveSync = (raw: string) => resolveWorkspacePathSync(rootPath, raw, env);
+        const parts: FloorVerdict[] = [];
         // Extra-root cwd is remainder (read miss).
-        if (typeof args.cwd === "string" && args.cwd !== "" && args.cwd !== ".") {
-          verdict = join([
-            verdict ?? cast("ask", "unmodelled", "host:no-command"),
-            await fileVerdict(policy.explainRead, rootPath, args.cwd, env),
-          ]);
+        if (rawCwd !== undefined && rawCwd !== ".") {
+          if (rawCommand === "") parts.push(cast("ask", "unmodelled", "host:no-command"));
+          parts.push(await fileVerdict(policy.explainRead, rootPath, rawCwd, env));
         }
+
+        const initialDir = rawCwd !== undefined ? nodePath.resolve(rootPath, rawCwd) : rootPath;
+        const walk =
+          rawCommand !== "" ? walkLeadingCdChain(rawCommand, initialDir, rootPath, rawCwd !== undefined) : undefined;
+        if (walk) {
+          for (const check of walk.cdChecks) {
+            const cdVerdict = policy.explainBash(check.command, workspacePath(rootPath, check.cwd), resolveSync);
+            if (isExplicitCdVerdict(cdVerdict)) {
+              parts.push(cdVerdict);
+            }
+          }
+          for (const dir of walk.checkedReadDirs) {
+            if (dir !== ".") {
+              parts.push(await fileVerdict(policy.explainRead, rootPath, dir, env));
+            }
+          }
+          if (walk.overflowed) {
+            parts.push(cast("ask", "unmodelled", "host:cd-depth"));
+          } else if (walk.walkedSteps > 0 && walk.remaining !== "") {
+            for (const dir of walk.reachableDirs) {
+              parts.push(policy.explainBash(walk.remaining, workspacePath(rootPath, dir), resolveSync));
+            }
+          }
+        }
+
+        const peeledToRemainder =
+          peelLeading &&
+          walk !== undefined &&
+          !walk.overflowed &&
+          walk.walkedSteps > 0 &&
+          walk.remaining !== "" &&
+          walk.lexicallyInWorkspace;
+        if (!peeledToRemainder && rawCommand !== "") {
+          const cwd = rawCwd !== undefined ? workspacePath(rootPath, rawCwd) : undefined;
+          parts.push(policy.explainBash(rawCommand, cwd, resolveSync));
+        }
+        if (parts.length > 0) verdict = join(parts);
         break;
+      }
       case "mcp":
         // web_search sends a query; web_extract fetches an arbitrary URL, which is an exfiltration channel.
         if (name === "web_search") verdict = APPROVE;

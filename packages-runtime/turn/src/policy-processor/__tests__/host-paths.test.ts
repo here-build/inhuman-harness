@@ -12,9 +12,9 @@ import { when } from "mobx";
 import { describe, expect, it } from "vitest";
 
 import { createLocalFsWorkspaceEnv } from "../../tool-runtime/workspace-env.js";
-import { resolvedWorkspacePath } from "../real-path.js";
+import { resolvedWorkspacePath, resolveWorkspacePathSync } from "../real-path.js";
 import { selfProtectedRoots, withSelfProtection } from "../self-protect.js";
-import { read, TIMEOUT, write } from "./_helpers/jobs.js";
+import { read, shell, TIMEOUT, write } from "./_helpers/jobs.js";
 import { setup } from "./_helpers/orchestrator.js";
 
 async function stamped(job: { policyResult: unknown }): Promise<void> {
@@ -129,5 +129,78 @@ describe("self-protection", () => {
 
   it("a document with no write cluster is unchanged", () => {
     expect(withSelfProtection({ bash: "approve" }, roots)).toEqual({ bash: "approve" });
+  });
+});
+
+describe("symlinks in bash commands", () => {
+  it("judges concrete operands, redirects, globs, dangling links, and loops against canonical targets", async () => {
+    const root = fixture();
+    const env = createLocalFsWorkspaceEnv(root);
+    mkdirSync(path.join(root, ".ssh"), { recursive: true });
+    symlinkSync(".ssh", path.join(root, "ssh-link"));
+    symlinkSync("loop-b", path.join(root, "loop-a"));
+    symlinkSync("loop-a", path.join(root, "loop-b"));
+    symlinkSync(".git/hooks/pre-commit", path.join(root, "dangling-hook"));
+
+    expect(resolveWorkspacePathSync(root, "notes.txt")).toBeUndefined();
+    expect(resolveWorkspacePathSync(root, "loop-a", env)).toEqual({ uncertain: true });
+    expect(resolveWorkspacePathSync(root, "dangling-hook", env)).toEqual({ resolved: ".git/hooks/pre-commit" });
+    expect(resolveWorkspacePathSync(root, "ssh-link/*.key", env)).toEqual({ resolved: ".ssh/*.key" });
+    expect(resolveWorkspacePathSync(root, "../outside.txt", env)).toEqual({
+      resolved: path.resolve(root, "../outside.txt"),
+    });
+    expect(resolveWorkspacePathSync(root, "sub/../.env", env)).toEqual({ resolved: ".env" });
+
+    using bag = setup({ policy: "manual", policyProgram: reasonableDefaultsSource, path: root });
+    const catEnv = shell("cat notes.txt");
+    const catDotEnv = shell("cat sub/../.env");
+    const catOutside = shell("cat etc-link/passwd");
+    const catParentOutside = shell("cat ../outside.txt");
+    const redirOutside = shell("cat < etc-link/passwd");
+    const catGlob = shell("cat ssh-link/*.key");
+    const teeGlob = shell("tee linked-hooks/*.sh");
+    const catLoop = shell("cat loop-a");
+    const teeDangling = shell("tee dangling-hook");
+    const catPlain = shell("cat alias.txt");
+    for (const job of [
+      catEnv,
+      catDotEnv,
+      catOutside,
+      catParentOutside,
+      redirOutside,
+      catGlob,
+      teeGlob,
+      catLoop,
+      teeDangling,
+      catPlain,
+    ]) {
+      bag.enqueue(job);
+    }
+    await Promise.all(
+      [
+        catEnv,
+        catDotEnv,
+        catOutside,
+        catParentOutside,
+        redirOutside,
+        catGlob,
+        teeGlob,
+        catLoop,
+        teeDangling,
+        catPlain,
+      ].map(stamped),
+    );
+    expect([
+      catEnv.policyResult,
+      catDotEnv.policyResult,
+      catOutside.policyResult,
+      catParentOutside.policyResult,
+      redirOutside.policyResult,
+      catGlob.policyResult,
+      teeGlob.policyResult,
+      catLoop.policyResult,
+      teeDangling.policyResult,
+      catPlain.policyResult,
+    ]).toEqual(["block", "block", "deny", "deny", "deny", "block", "block", "ask", "block", "policyApprove"]);
   });
 });

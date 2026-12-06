@@ -18,7 +18,7 @@ import { minimatch } from "minimatch";
 
 import type { ClassId } from "./classes.js";
 import { expandBraces } from "./glob-expand.js";
-import type { Disposition, FloorVerdict, WriteRemainderKind } from "./types.js";
+import type { Disposition, FloorVerdict, PathResolver, WriteRemainderKind } from "./types.js";
 import { cast, join } from "./verdict.js";
 
 type PathRule = {
@@ -85,7 +85,7 @@ export function explainPath(term: PathTerm, path: string): FloorVerdict {
 export function explainShellPath(
   term: PathTerm,
   word: string,
-  options: { readonly dotglob?: boolean } = {},
+  options: { readonly dotglob?: boolean; readonly resolvePath?: PathResolver } = {},
 ): FloorVerdict {
   const plain = explainPath(term, word);
   if (!/[{*?[]/.test(word)) return plain;
@@ -95,7 +95,21 @@ export function explainShellPath(
   const verdicts: FloorVerdict[] = [plain];
   for (const expanded of words) {
     if (!/[*?[]/.test(expanded)) {
-      if (expanded !== word) verdicts.push(explainPath(term, expanded));
+      if (expanded !== word) {
+        verdicts.push(explainPath(term, expanded));
+        const resolved = options.resolvePath?.(expanded);
+        if (resolved !== undefined) {
+          if ("uncertain" in resolved) {
+            verdicts.push(
+              cast("ask", "unmodelled", `${term.cluster}:unresolvable`, {
+                path: { cluster: term.cluster, path: expanded },
+              }),
+            );
+          } else {
+            verdicts.push(explainPath(term, resolved.resolved));
+          }
+        }
+      }
       continue;
     }
     const hit = globBlockHit(term, expanded, options.dotglob === true);
