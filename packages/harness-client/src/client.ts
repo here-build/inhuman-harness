@@ -3,7 +3,7 @@ import { flowContract, type AnyContractRouter, type FlowContract } from "@inhuma
 import { createRpcClient, type RpcClientOptions } from "@inhuman.tools/rpc-core/client";
 import { runtimeContract, type RuntimeContract } from "@inhuman.tools/rpc-runtime";
 
-export type AssetKind = "blobs" | "visuals";
+export type AssetKind = "blobs" | "visuals" | "attachments";
 
 export type HarnessFetch = (request: Request) => Promise<Response>;
 

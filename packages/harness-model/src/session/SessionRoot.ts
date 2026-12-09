@@ -34,7 +34,10 @@ import {
   TurnNotificationChunk,
   TurnPromptChunk,
   TurnSteerChunk,
+  parseUserAttachment,
+  userAttachmentJson,
   type SessionUnit,
+  type UserAttachmentIdentity,
 } from "./turn/index.js";
 import { sessionDisplayTitle } from "./update-metadata.js";
 
@@ -189,6 +192,48 @@ export class SessionRoot extends WorkContainer {
     this.agentCallbacks[requestId] = callerSessionId;
   }
 
+  /** Stage an uploaded file attachment until a user turn consumes it. */
+  @state.action
+  stageAttachment(identity: UserAttachmentIdentity): void {
+    this.stagedAttachments[identity.id] = userAttachmentJson(identity);
+  }
+
+  @state.action
+  unstageAttachment(id: string): void {
+    delete this.stagedAttachments[id];
+  }
+
+  /**
+   * Look up a file attachment already seated on a turn in this session (including
+   * tip/branch turns for rewind + inline edit) or staged via upload.
+   */
+  findSeatedOrStagedAttachment(id: string): UserAttachmentIdentity | null {
+    const seen = new Set<SessionTurn>();
+    const scanFrom = (start: SessionTurn | null): UserAttachmentIdentity | null => {
+      let unit: SessionUnit | null = start;
+      while (unit instanceof SessionTurn && !seen.has(unit)) {
+        seen.add(unit);
+        const hit = unit.attachments.find((item) => item.id === id);
+        if (hit !== undefined) return hit;
+        unit = unit.turnTail;
+      }
+      return null;
+    };
+    const fromTip = scanFrom(this.tip);
+    if (fromTip !== null) return fromTip;
+    const fromHead = scanFrom(this.head);
+    if (fromHead !== null) return fromHead;
+    const doc = this.container?.container as { getAllOfType?: (ctor: typeof SessionTurn) => readonly SessionTurn[] } | undefined;
+    if (typeof doc?.getAllOfType === "function") {
+      for (const turn of doc.getAllOfType(SessionTurn)) {
+        if (seen.has(turn)) continue;
+        const hit = turn.attachments.find((item) => item.id === id);
+        if (hit !== undefined) return hit;
+      }
+    }
+    return parseUserAttachment(this.stagedAttachments[id]);
+  }
+
   @state accessor sessionId!: string;
   @state accessor projectId: string = "";
   @state accessor path!: string;
@@ -248,6 +293,8 @@ export class SessionRoot extends WorkContainer {
   @state.record accessor agentCallbacks: Record<string, string> = {};
   /** Request ids cancelled before or after admission. Empty on older documents. */
   @state.record accessor cancelledEvalRequests: Record<string, "1"> = {};
+  /** Uploaded file attachment identities staged before a turn claims them. */
+  @state.record accessor stagedAttachments: Record<string, string> = {};
   /**
    * Session-remembered MCP look-ups. Key is `connection:serverToolName`.
    * Value is `session` or `always`. Always also lands on connection
@@ -286,7 +333,7 @@ export class SessionRoot extends WorkContainer {
   @state accessor manualTitle: string = "";
   /**
    * Last successful statusline left slot. Empty omits the left. Awareness
-   * last-write, not a Yjs body: the round clock rewrites it on every tool
+   * last-write, not persisted session state: the round clock rewrites it on every tool
    * call. Unhomed roots (tests) keep it in-process.
    */
   get statuslineLeft(): string {
@@ -326,6 +373,7 @@ export class SessionRoot extends WorkContainer {
           readonly botsRoster?: Record<string, string>;
           readonly agentCallbacks?: Record<string, string>;
           readonly cancelledEvalRequests?: Record<string, "1">;
+          readonly stagedAttachments?: Record<string, string>;
           readonly toolAllowlist?: Record<string, McpPersistScope>;
           readonly toolBlocklist?: Record<string, McpPersistScope>;
           readonly readRoots?: Record<string, string>;

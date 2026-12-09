@@ -47,7 +47,7 @@ import {
 import { layerConfig, resolvedTip, withClassMode } from "@inhuman.tools/harness-model/session";
 import { ProjectDocument, type BlobAssetPort } from "@inhuman.tools/harness-peer";
 import { turnsOldestFirst } from "@inhuman.tools/harness-transcript/tape-read";
-import type { VisualAssetPort } from "@inhuman.tools/harness-ui";
+import type { AttachmentAssetPort, VisualAssetPort } from "@inhuman.tools/harness-ui";
 import type { FlowResult, FlowStep } from "@inhuman.tools/rpc-core/flow";
 import type { LocalContract } from "@inhuman.tools/rpc-local";
 import { LiveShape } from "@inhuman.tools/scope-plane";
@@ -950,6 +950,18 @@ export class StoryDial {
         return { ok: true as const, value: null };
       },
     },
+    attachments: {
+      upload: async (input) => {
+        this.#record("runtime.attachments.upload", { sessionId: input.sessionId, name: input.file.name });
+        return {
+          id: `story-att-${Date.now()}`,
+          name: input.file.name || "attachment.bin",
+          mime: input.file.type || "application/octet-stream",
+          size: input.file.size,
+          kind: "binary",
+        };
+      },
+    },
   };
 
   get runtime(): HarnessClient["runtime"] {
@@ -1440,11 +1452,11 @@ export class StoryDial {
       : null;
   }
 
-  assetUrl(sessionId: string, kind: "blobs" | "visuals", id: string): string {
+  assetUrl(sessionId: string, kind: "blobs" | "visuals" | "attachments", id: string): string {
     return `/assets/sessions/${encodeURIComponent(sessionId)}/${kind}/${encodeURIComponent(id)}`;
   }
 
-  fetchAsset(_sessionId: string, _kind: "blobs" | "visuals", _id: string): Promise<Response> {
+  fetchAsset(_sessionId: string, _kind: "blobs" | "visuals" | "attachments", _id: string): Promise<Response> {
     return Promise.resolve(new Response("", { status: 404 }));
   }
 
@@ -1459,6 +1471,14 @@ export class StoryDial {
     return {
       sessionId: () => this.session?.root.sessionId ?? this.session?.root.uuid ?? null,
       loadVisual: async () => null,
+    };
+  }
+
+  attachmentPort(): AttachmentAssetPort {
+    return {
+      sessionId: () => this.session?.root.sessionId ?? this.session?.root.uuid ?? null,
+      viewerUrl: "/viewer.html",
+      downloadAttachment: async () => undefined,
     };
   }
 

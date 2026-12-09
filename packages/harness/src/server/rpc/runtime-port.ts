@@ -40,6 +40,9 @@ export function createRuntimeRpcPort(kernel: KernelDaemon): RuntimeRpcPort {
       rewind: async (input) => (await requireSession(kernel, input.sessionId)).rewindTurn(input.turnId),
       retry: async (input) => (await requireSession(kernel, input.sessionId)).retryTurn(input.turnId),
     },
+    attachments: {
+      upload: async (input) => (await requireSession(kernel, input.sessionId)).uploadAttachment(input.file),
+    },
     queue: {
       enqueue: async (input) => (await requireSession(kernel, input.sessionId)).enqueuePrompt(input.prompt),
       steer: async (input) => {

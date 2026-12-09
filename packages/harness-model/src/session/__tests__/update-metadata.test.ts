@@ -10,6 +10,7 @@ import { SessionDocument } from "../SessionDocument.js";
 import { SessionRoot } from "../SessionRoot.js";
 import { SessionSystemPrompt } from "../SessionSystemPrompt.js";
 import { SessionTurn } from "../turn/session-turn.js";
+import { userAttachmentsJson } from "../turn/user-attachment.js";
 import {
   clampChars,
   latestUserPrompt,
@@ -194,6 +195,41 @@ describe("update_metadata derivation", () => {
       inherited: { title: "First label", description: "started" },
     });
     doc.destroy();
+  });
+
+  it("latestUserPrompt prefers non-empty text and falls back to attachment name when prompt-less", () => {
+    const attachment = {
+      id: "att-1",
+      name: "report.pdf",
+      mime: "application/pdf",
+      size: 100,
+      kind: "pdf" as const,
+    };
+    const onlyAttachment = new SessionTurn({
+      turnTail: new SessionSystemPrompt(),
+      prompt: prompt.user`   `,
+      attachmentsJson: userAttachmentsJson([attachment]),
+      queue: [],
+    });
+    const promptPlusAttachment = new SessionTurn({
+      turnTail: onlyAttachment,
+      prompt: prompt.user`summarize this`,
+      attachmentsJson: userAttachmentsJson([attachment]),
+      queue: [],
+    });
+    const olderPrompt = new SessionTurn({
+      turnTail: new SessionTurn({
+        turnTail: new SessionSystemPrompt(),
+        prompt: prompt.user`original prompt`,
+        queue: [],
+      }),
+      prompt: prompt.user``,
+      attachmentsJson: userAttachmentsJson([attachment]),
+      queue: [],
+    });
+    expect(latestUserPrompt(onlyAttachment)).toBe("report.pdf");
+    expect(latestUserPrompt(promptPlusAttachment)).toBe("summarize this");
+    expect(latestUserPrompt(olderPrompt)).toBe("original prompt");
   });
 });
 

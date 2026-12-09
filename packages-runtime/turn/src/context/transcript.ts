@@ -43,6 +43,7 @@ import {
   contextNeedFromChunks,
   DEFAULT_COMPACT_KEEP_TURNS as COMPACT_KEEP_DIAL,
   jobTriggersReactLoop,
+  owningTurn,
   ProgrammaticJob,
   SessionRoot,
   SessionTurn,
@@ -55,6 +56,7 @@ import {
 } from "@inhuman.tools/harness-model/session";
 
 import { keepFloorsOfJob } from "./compact-floors.js";
+import { formatAttachmentCompactBlock, turnPromptAttachments } from "./history.js";
 import { spawnHistoryText } from "./spawn-history.js";
 import { compactToolLine, toolCallRepresentation } from "./squeeze.js";
 
@@ -556,7 +558,15 @@ export function sliceCompactEat(
     let counted = 0;
     let idx = rounds.length;
     for (let i = rounds.length - 1; i >= 0; i -= 1) {
-      if (rounds[i]!.prompt !== "") counted += 1;
+      const round = rounds[i]!;
+      const turn = owningTurn(round.response);
+      if (
+        round.prompt !== "" ||
+        turnPromptAttachments(round.response).length > 0 ||
+        (turn?.visuals.length ?? 0) > 0
+      ) {
+        counted += 1;
+      }
       idx = i;
       if (counted >= userTurns) break;
     }
@@ -619,7 +629,9 @@ export function projectCompactRows(
   const zones = sliceCompactZones(eat, floors);
   const rows: CompactProjectionRow[] = [];
   for (const round of zones.squeeze.rounds()) {
-    const promptText = round.prompt.trim();
+    const attachments = turnPromptAttachments(round.response);
+    const attachText = attachments.length === 0 ? "" : formatAttachmentCompactBlock(attachments);
+    const promptText = [attachText, round.prompt.trim()].filter((part) => part !== "").join("\n\n");
     const response = round.response.responseText.trim();
     if (promptText !== "") rows.push({ kind: "user", text: promptText });
     if (response !== "") rows.push({ kind: "assistant", text: response });
@@ -710,7 +722,9 @@ export function textOfCell(cell: unknown): string {
   }
   const completion = tapeCompletion(cell) ?? (cell instanceof CompletionExpectation ? cell : null);
   if (completion != null) {
-    return `${completion.userPrompt}\n${completion.responseText}`.trim();
+    const attachments = turnPromptAttachments(completion);
+    const attachText = attachments.length === 0 ? "" : formatAttachmentCompactBlock(attachments);
+    return [attachText, completion.userPrompt, completion.responseText].filter((part) => part !== "").join("\n").trim();
   }
   return "";
 }

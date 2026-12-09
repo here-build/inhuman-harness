@@ -19,7 +19,7 @@ export async function generateOpenApi(version: string): Promise<Record<string, u
     version,
     description:
       "HTTP-only CQRS control contract composed from @inhuman.tools/rpc-{runtime,control,local,core}. " +
-      "All durable state reads travel over Electric / LiveShape; immutable blobs and visuals travel over GET /assets/*.",
+      "All durable state reads travel over Electric / LiveShape; immutable blobs, visuals, and attachments travel over GET /assets/*.",
   });
 }
 

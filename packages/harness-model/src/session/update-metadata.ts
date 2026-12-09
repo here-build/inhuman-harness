@@ -70,17 +70,24 @@ export function flattenOverviewLine(text: string, max: number): string {
 
 const oldestPromptCache = new WeakMap<SessionTurn, IComputedValue<string>>();
 
-/** Newest non-empty-after-trim `SessionTurn.prompt`. Whitespace-only newest is skipped. */
+/** Newest non-empty-after-trim `SessionTurn.prompt`, falling back to first attachment name when prompt-less. */
 export function latestUserPrompt(unit: SessionUnit | null): string {
   const seen = new Set<SessionUnit>();
   let cell = unit;
+  let attachmentFallback = "";
   while (cell instanceof SessionTurn && !seen.has(cell)) {
     seen.add(cell);
     const trimmed = cell.prompt.trim();
     if (trimmed !== "") return clampChars(trimmed.replaceAll(/\s+/g, " ").trim(), GLANCE_LAST_PROMPT_MAX_CHARS);
+    if (attachmentFallback === "" && cell.attachments.length > 0) {
+      const name = cell.attachments[0]?.name.trim() ?? "";
+      if (name !== "") attachmentFallback = name;
+    }
     cell = cell.turnTail;
   }
-  return "";
+  return attachmentFallback === ""
+    ? ""
+    : clampChars(attachmentFallback.replaceAll(/\s+/g, " ").trim(), GLANCE_LAST_PROMPT_MAX_CHARS);
 }
 
 function oldestTurnPrompt(head: SessionTurn): string {

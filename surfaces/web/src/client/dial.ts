@@ -32,7 +32,7 @@ import {
   type BlobAssetPort,
   type Doc,
 } from "@inhuman.tools/harness-peer";
-import type { VisualAssetPort } from "@inhuman.tools/harness-ui";
+import type { AttachmentAssetPort, VisualAssetPort } from "@inhuman.tools/harness-ui";
 import { localContract, type LocalContract } from "@inhuman.tools/rpc-local";
 import { LiveShape } from "@inhuman.tools/scope-plane";
 import { observable, runInAction } from "mobx";
@@ -229,11 +229,11 @@ export class Dial extends DisposableClass {
     return result;
   }
 
-  assetUrl(sessionId: string, kind: "blobs" | "visuals", id: string): string {
+  assetUrl(sessionId: string, kind: "blobs" | "visuals" | "attachments", id: string): string {
     return this.client.assetUrl(sessionId, kind, id);
   }
 
-  fetchAsset(sessionId: string, kind: "blobs" | "visuals", id: string, init?: RequestInit): Promise<Response> {
+  fetchAsset(sessionId: string, kind: "blobs" | "visuals" | "attachments", id: string, init?: RequestInit): Promise<Response> {
     return this.client.fetchAsset(sessionId, kind, id, init);
   }
 
@@ -255,12 +255,30 @@ export class Dial extends DisposableClass {
     };
   }
 
-  #assetFetch(kind: "blobs" | "visuals"): (input: string | URL | Request, init?: RequestInit) => Promise<Response> {
+  /** HTTP `AttachmentAssetPort` reading `/assets/sessions/:sessionId/attachments/:id` and blob thumbnails for the open session. */
+  attachmentPort(): AttachmentAssetPort {
+    return {
+      baseUrl: this.where.httpBase,
+      sessionId: () => this.session?.root.sessionId ?? this.session?.root.uuid ?? null,
+      viewerUrl: () => (this.where.basepath ? `${this.where.basepath}/viewer.html` : "/viewer.html"),
+      fetch: this.#assetFetch("attachments", "blobs"),
+    };
+  }
+
+  #assetFetch(
+    ...kinds: ReadonlyArray<"blobs" | "visuals" | "attachments">
+  ): (input: string | URL | Request, init?: RequestInit) => Promise<Response> {
+    const allowed = new Set(kinds);
     return (input, init) => {
       const rawUrl = input instanceof Request ? input.url : String(input);
-      const match = /\/assets\/sessions\/([^/]+)\/(blobs|visuals)\/([^/?#]+)$/.exec(rawUrl);
-      if (match != null && match[2] === kind) {
-        return this.client.fetchAsset(decodeURIComponent(match[1]!), kind, decodeURIComponent(match[3]!), init);
+      const match = /\/assets\/sessions\/([^/]+)\/(blobs|visuals|attachments)\/([^/?#]+)$/.exec(rawUrl);
+      if (match != null && allowed.has(match[2] as "blobs" | "visuals" | "attachments")) {
+        return this.client.fetchAsset(
+          decodeURIComponent(match[1]!),
+          match[2] as "blobs" | "visuals" | "attachments",
+          decodeURIComponent(match[3]!),
+          init,
+        );
       }
       const url = input instanceof Request ? input : new Request(rawUrl, init);
       return globalThis.fetch(url);

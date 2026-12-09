@@ -22,6 +22,10 @@ export default defineConfig({
     outDir: join(here, "dist/client"),
     emptyOutDir: true,
     rollupOptions: {
+      input: {
+        main: join(here, "index.html"),
+        viewer: join(here, "viewer.html"),
+      },
       output: {
         manualChunks(id) {
           if (

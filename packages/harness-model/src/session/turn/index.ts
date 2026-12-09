@@ -6,6 +6,7 @@ export * from "./notification-chunk.js";
 export * from "./steer-chunk.js";
 export * from "./approval-note-chunk.js";
 export * from "./session-turn.js";
+export * from "./user-attachment.js";
 export * from "./user-visual.js";
 export * from "./system-parts.js";
 export type * from "./types.js";

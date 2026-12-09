@@ -26,6 +26,11 @@ import { TurnPromptChunk } from "./prompt-chunk.js";
 import { ReACTChunk, type RoundContextNote } from "./react-chunk.js";
 import type { RoundDecision } from "./round-decision.js";
 import type { SessionUnit, TurnChunk } from "./types.js";
+import {
+  parseUserAttachments,
+  userAttachmentsJson,
+  type UserAttachmentIdentity,
+} from "./user-attachment.js";
 import { parseUserVisuals, userVisualsJson, type UserVisualIdentity } from "./user-visual.js";
 import { AgentCallNotification } from "../jobs/AgentCallNotification.js";
 import { CompactJob } from "../jobs/CompactJob.js";
@@ -169,6 +174,13 @@ export class SessionTurn extends SequenceJob {
   @state private accessor visualsJson: string = "[]";
 
   /**
+   * Non-image file attachment identities for this user turn. Bytes live in
+   * the session blob store or host attachment store, not this cell. `[]` is a
+   * turn with no attachments.
+   */
+  @state private accessor attachmentsJson: string = "[]";
+
+  /**
    * R1. The context-retention policy resolved when this turn was minted
    * (layered config, narrowed by session kv). Empty = a turn minted before
    * retention existed, or an inbound turn that inherits its tail's stamp.
@@ -216,6 +228,17 @@ export class SessionTurn extends SequenceJob {
     const json = userVisualsJson(next);
     if (json === this.visualsJson) return;
     this.visualsJson = json;
+  }
+
+  @computed
+  get attachments(): readonly UserAttachmentIdentity[] {
+    return parseUserAttachments(this.attachmentsJson);
+  }
+
+  set attachments(next: readonly UserAttachmentIdentity[]) {
+    const json = userAttachmentsJson(next);
+    if (json === this.attachmentsJson) return;
+    this.attachmentsJson = json;
   }
 
   @computed
@@ -664,6 +687,7 @@ export class SessionTurn extends SequenceJob {
           readonly questionLine?: string;
           readonly maxRounds?: number | null;
           readonly visualsJson?: string;
+          readonly attachmentsJson?: string;
           readonly retentionJson?: string;
           readonly orchestrationResult?: true | false | null;
           readonly cancelled?: boolean;

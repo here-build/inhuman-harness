@@ -166,6 +166,74 @@ export const turnVisualInput = z.object({
 });
 export type TurnVisualInput = z.infer<typeof turnVisualInput>;
 
+export const userAttachmentKindSchema = z.enum([
+  "text",
+  "markdown",
+  "csv",
+  "json",
+  "pdf",
+  "docx",
+  "doc",
+  "xlsx",
+  "xls",
+  "rtf",
+  "odt",
+  "ods",
+  "zip",
+  "code",
+  "binary",
+]);
+export type UserAttachmentKindSchema = z.infer<typeof userAttachmentKindSchema>;
+
+export const userAttachmentPreviewSchema = z
+  .object({
+    blobId: z.string().regex(/^[0-9a-f]{64}$/),
+    mime: z.enum(["image/webp", "image/png", "image/jpeg"]),
+    width: z.number().int().positive(),
+    height: z.number().int().positive(),
+  })
+  .strict();
+export type UserAttachmentPreviewSchema = z.infer<typeof userAttachmentPreviewSchema>;
+
+export const userAttachmentMetaSchema = z
+  .object({
+    pageCount: z.number().int().nonnegative().optional(),
+    scanNeededPages: z.array(z.number().int().positive()).max(500).optional(),
+    sheets: z.array(z.string().max(120)).max(100).optional(),
+    sections: z.array(z.string().max(160)).max(100).optional(),
+    archiveEntries: z.number().int().nonnegative().optional(),
+    encoding: z.string().max(40).optional(),
+    inlined: z.boolean().optional(),
+    preview: userAttachmentPreviewSchema.optional(),
+    previewText: z.string().max(240).optional(),
+  })
+  .strict();
+export type UserAttachmentMetaSchema = z.infer<typeof userAttachmentMetaSchema>;
+
+export const userAttachmentIdentitySchema = z
+  .object({
+    id: nonempty.max(200),
+    name: nonempty.max(512),
+    mime: nonempty.max(200),
+    size: z.number().int().nonnegative(),
+    kind: userAttachmentKindSchema,
+    sha256: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
+    summary: z.string().max(512).optional(),
+    meta: userAttachmentMetaSchema.optional(),
+  })
+  .strict();
+export type UserAttachmentIdentitySchema = z.infer<typeof userAttachmentIdentitySchema>;
+
+export const turnAttachmentRefInput = z
+  .object({
+    id: nonempty.max(200),
+  })
+  .strict();
+export type TurnAttachmentRefInput = z.infer<typeof turnAttachmentRefInput>;
+
 export const blobVacuumOutput = z.object({
   dryRun: z.boolean(),
   fileMutates: z.number().int().min(0),

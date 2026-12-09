@@ -21,6 +21,7 @@ import {
   TurnApprovalNoteChunk,
   TurnPromptChunk,
   CompactJob,
+  userAttachmentsJson,
   userVisualsJson,
 } from "@inhuman.tools/harness-model";
 import { describe, expect, it, onTestFinished } from "vitest";
@@ -708,5 +709,84 @@ describe("spawn briefs in caller history", () => {
 
   it("exposes deprecated projectHistory alias pointing to projectModelHistory", () => {
     expect(projectHistory).toBe(projectModelHistory);
+  });
+});
+
+describe("user attachments projection", () => {
+  it("projects metadata-only PDF attachments, inlined text via readAttachment/readBlob, and combined prompt + visual", () => {
+    const pdfAtt = {
+      id: "att-pdf-1",
+      name: "report.pdf",
+      mime: "application/pdf",
+      size: 4096,
+      kind: "pdf" as const,
+      summary: "4 pages (1 scan page)",
+    };
+    const txtSha = "b".repeat(64);
+    const txtAtt = {
+      id: "att-txt-1",
+      name: "notes.txt",
+      mime: "text/plain",
+      size: 13,
+      kind: "text" as const,
+      sha256: txtSha,
+      meta: { encoding: "utf-8", inlined: true },
+    };
+
+    const doc = session("attachments", "/work");
+    const tipOnlyAtt = completion("");
+    const turn1 = new SessionTurn({
+      turnTail: new SessionSystemPrompt(),
+      prompt: prompt.user``,
+      attachmentsJson: userAttachmentsJson([pdfAtt, txtAtt]),
+      doneWork: [new TurnPromptChunk(), new CompletionJob({ expectation: tipOnlyAtt })],
+      queue: [],
+    });
+    doc.root.head = turn1;
+
+    // 1. Attachment-only turn with inlined text served by readAttachment
+    const rows1 = [
+      ...projectModelHistory(tipOnlyAtt, {
+        readAttachment: (id) => (id === txtAtt.id ? Buffer.from("hello from txt", "utf8") : null),
+      }),
+    ];
+    const user1 = rows1.find((r) => r.role === "user");
+    expect(typeof user1?.content).toBe("string");
+    expect(user1?.content).toContain('[Attachment id=att-pdf-1 name="report.pdf" kind=pdf mime=application/pdf size=4096 | 4 pages (1 scan page)]');
+    expect(user1?.content).toContain('<attachment id="att-txt-1" name="notes.txt">\nhello from txt\n</attachment>');
+
+    // 2. Fallback to readBlob via sha256 when readAttachment returns null, plus combined text + visual
+    const tipCombined = completion("analyze both");
+    const visual = {
+      id: "vis-1",
+      mime: "image/png",
+      width: 10,
+      height: 10,
+      resizedFrom: null,
+      sourcePath: "chart.png",
+    };
+    const turn2 = new SessionTurn({
+      turnTail: turn1,
+      prompt: prompt.user`analyze both`,
+      attachmentsJson: userAttachmentsJson([txtAtt]),
+      visualsJson: userVisualsJson([visual]),
+      doneWork: [new TurnPromptChunk(), new CompletionJob({ expectation: tipCombined })],
+      queue: [],
+    });
+    doc.root.head = turn2;
+
+    const rows2 = [
+      ...projectModelHistory(tipCombined, {
+        readBlob: (sha) => (sha === txtSha ? Buffer.from("blob text", "utf8") : null),
+        readVisual: (id) => (id === "vis-1" ? Uint8Array.from([1, 2, 3]) : null),
+      }),
+    ];
+    const user2 = rows2.filter((r) => r.role === "user").at(-1);
+    expect(Array.isArray(user2?.content)).toBe(true);
+    const parts = user2?.content as readonly { type: string; text?: string }[];
+    expect(parts[0]?.type).toBe("text");
+    expect(parts[0]?.text).toContain('<attachment id="att-txt-1" name="notes.txt">\nblob text\n</attachment>');
+    expect(parts[0]?.text).toContain("analyze both");
+    expect(parts.some((p) => p.type === "image")).toBe(true);
   });
 });

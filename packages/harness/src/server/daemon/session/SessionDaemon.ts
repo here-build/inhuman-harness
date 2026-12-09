@@ -37,6 +37,8 @@ import {
   withClassMode,
   SystemToolJob,
   ToolSpec,
+  userAttachmentIdentitySchema,
+  type UserAttachmentIdentity,
   type UserVisualIdentity,
 } from "@inhuman.tools/harness-model";
 import {
@@ -79,6 +81,10 @@ import { behaviorEntriesOf, bindSessionCatalog, type KernelToolCatalog } from "#
 import { bindWorkspaceEnv, resolveEvalPermissionMode, unattendedFailureText } from "#harness/tool-runtime/index.js";
 
 import { completeCallExceptionally } from "./agent-runtime.js";
+import {
+  formatBlobAttachmentId,
+  validateAndClassifyAttachment,
+} from "./attachment-host.js";
 import { SessionOrchestrator } from "./SessionOrchestrator.js";
 import {
   decodeVisualBytes,
@@ -278,6 +284,80 @@ export class SessionDaemon extends PlaneHost {
     });
   }
 
+  async uploadAttachment(file: File): Promise<UserAttachmentIdentity> {
+    const live = await this.#live();
+    if (live !== this) return live.uploadAttachment(file);
+    return this.#runSerialized(async () => {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const validated = validateAndClassifyAttachment({
+        name: file.name || "attachment.bin",
+        declaredMime: file.type || "",
+        bytes,
+        maxBytes: this.kernel.maxAttachmentBytes,
+        inlineTextMaxBytes: this.kernel.inlineTextAttachmentMaxBytes,
+      });
+      if (!validated.ok) throw rpcBadRequest(validated.reason);
+      const enriched = await this.kernel.enrichAttachment?.({
+        sessionId: this.sessionId,
+        name: validated.name,
+        mime: validated.mime,
+        bytes,
+      });
+      const finalMime = enriched?.mime ?? validated.mime;
+      let previewMeta: { blobId: string; mime: "image/webp" | "image/png" | "image/jpeg"; width: number; height: number } | undefined;
+      const candidatePreview = enriched?.preview;
+      if (
+        candidatePreview !== undefined &&
+        candidatePreview.bytes.byteLength > 0 &&
+        candidatePreview.bytes.byteLength <= 256 * 1024 &&
+        Number.isInteger(candidatePreview.width) &&
+        candidatePreview.width > 0 &&
+        Number.isInteger(candidatePreview.height) &&
+        candidatePreview.height > 0
+      ) {
+        const previewSha = createHash("sha256").update(candidatePreview.bytes).digest("hex");
+        this.kernel.blobs.write(candidatePreview.bytes, candidatePreview.mime);
+        this.kernel.recordSessionBlob(this.sessionId, previewSha, candidatePreview.bytes.byteLength);
+        previewMeta = {
+          blobId: previewSha,
+          mime: candidatePreview.mime,
+          width: candidatePreview.width,
+          height: candidatePreview.height,
+        };
+      }
+      const mergedMeta =
+        validated.meta === undefined && enriched?.meta === undefined && previewMeta === undefined
+          ? undefined
+          : {
+              ...validated.meta,
+              ...enriched?.meta,
+              ...(previewMeta !== undefined ? { preview: previewMeta } : {}),
+            };
+      const sha256 = createHash("sha256").update(bytes).digest("hex");
+      const id = formatBlobAttachmentId(sha256, randomUUID().slice(0, 8));
+      const candidate = userAttachmentIdentitySchema.safeParse({
+        id,
+        name: validated.name,
+        mime: finalMime,
+        size: bytes.byteLength,
+        kind: enriched?.kind ?? validated.kind,
+        sha256,
+        ...(enriched?.summary !== undefined ? { summary: enriched.summary } : {}),
+        ...(mergedMeta !== undefined ? { meta: mergedMeta } : {}),
+      });
+      if (!candidate.success) {
+        throw rpcBadRequest(`invalid attachment metadata: ${candidate.error.message}`);
+      }
+      this.kernel.blobs.write(bytes, finalMime);
+      this.kernel.recordSessionBlob(this.sessionId, sha256, bytes.byteLength);
+      runInAction(() => {
+        this.root.stageAttachment(candidate.data);
+      });
+      await this.kernel.flushSession(this.doc);
+      return candidate.data;
+    });
+  }
+
   async startTurn(
     input: Omit<RuntimeInputs["turns"]["start"], "sessionId">,
   ): Promise<RuntimeOutputs["turns"]["start"]> {
@@ -285,6 +365,7 @@ export class SessionDaemon extends PlaneHost {
     if (live !== this) return live.startTurn(input);
     return this.#runSerialized(async () => {
       const incoming = input.visuals ?? [];
+      const incomingAttachments = input.attachments ?? [];
       const idempotencyInput =
         input.idempotencyKey === undefined
           ? undefined
@@ -295,6 +376,7 @@ export class SessionDaemon extends PlaneHost {
                 sha256: createHash("sha256").update(visual.bytesBase64).digest("hex"),
                 sourcePath: visual.sourcePath ?? null,
               })),
+              attachments: incomingAttachments.map((attachment) => attachment.id),
             });
       const isReplay = input.idempotencyKey !== undefined && this.sessionRuntime.hasCommand(input.idempotencyKey);
       if (isReplay) {
@@ -325,12 +407,18 @@ export class SessionDaemon extends PlaneHost {
         }
       }
       const visuals = incoming.length === 0 ? undefined : await this.#seatVisuals(incoming);
+      const attachments =
+        incomingAttachments.length === 0 ? undefined : await this.#resolveAttachments(incomingAttachments);
       await this.#warmMcpConnections();
       let result: Awaited<ReturnType<SessionRuntime["startTurn"]>>;
       try {
         result = await this.sessionRuntime.startTurn(
           this.#commandHost(),
-          { prompt: input.prompt, ...(visuals === undefined ? {} : { visuals }) },
+          {
+            prompt: input.prompt,
+            ...(visuals === undefined ? {} : { visuals }),
+            ...(attachments === undefined ? {} : { attachments }),
+          },
           input.idempotencyKey,
           idempotencyInput,
         );
@@ -339,6 +427,15 @@ export class SessionDaemon extends PlaneHost {
         throw error;
       }
       if (!result.ok) this.#throwCommandFail(result);
+      if (attachments !== undefined) {
+        runInAction(() => {
+          for (const att of attachments) {
+            if (this.root.stagedAttachments[att.id] !== undefined) {
+              this.root.unstageAttachment(att.id);
+            }
+          }
+        });
+      }
       return { turnId: result.turnId };
     });
   }
@@ -806,6 +903,38 @@ export class SessionDaemon extends PlaneHost {
     };
   }
 
+  async readAttachmentAsset(
+    attachmentId: string,
+  ): Promise<{ readonly bytes: Uint8Array; readonly mime: string; readonly name: string } | null> {
+    const identity = this.root.findSeatedOrStagedAttachment(attachmentId);
+    if (identity !== null) {
+      if (identity.sha256 !== undefined) {
+        let blob = this.kernel.blobs.readSync(identity.sha256);
+        if (blob === null) {
+          await this.kernel.blobs.warm([blobKeyOf(identity.sha256)]);
+          blob = this.kernel.blobs.readSync(identity.sha256);
+        }
+        if (blob !== null) {
+          return { bytes: blob.bytes, mime: identity.mime, name: identity.name };
+        }
+      }
+      if (this.kernel.attachmentHost !== undefined) {
+        const fromHost = await this.kernel.attachmentHost.readAttachmentBytes(this.sessionId, attachmentId);
+        if (fromHost !== null) {
+          return { bytes: fromHost.bytes, mime: fromHost.mime, name: fromHost.name ?? identity.name };
+        }
+      }
+      return null;
+    }
+    if (this.kernel.attachmentHost !== undefined) {
+      const fromHost = await this.kernel.attachmentHost.readAttachmentBytes(this.sessionId, attachmentId);
+      if (fromHost !== null) {
+        return { bytes: fromHost.bytes, mime: fromHost.mime, name: fromHost.name ?? "attachment.bin" };
+      }
+    }
+    return null;
+  }
+
   constructor(
     readonly project: ProjectDaemon,
     readonly sessionId: string,
@@ -882,6 +1011,7 @@ export class SessionDaemon extends PlaneHost {
     bindSessionMediaReaders(this.doc.root, {
       readBlob: project.kernel.blobs.readBytes,
       readVisual: (id) => project.kernel.visuals.read(this.sessionId, id),
+      readAttachment: (id) => project.kernel.readAttachmentBytesSync(this.sessionId, id),
     });
     // The tools[] face is part of the cached prefix: cache the rendered scheme_repl inventory
     // per bound-tool stamp so mid-session churn stays out when tools match, while newly warmed
@@ -1370,6 +1500,32 @@ export class SessionDaemon extends PlaneHost {
         /* in-memory cancel is the admission failure */
       }
     }
+  }
+
+  async #resolveAttachments(
+    refs: readonly { readonly id: string }[],
+  ): Promise<UserAttachmentIdentity[]> {
+    const resolved: UserAttachmentIdentity[] = [];
+    const seen = new Set<string>();
+    for (const ref of refs) {
+      const id = ref.id.trim();
+      if (id === "" || seen.has(id)) continue;
+      seen.add(id);
+      const local = this.root.findSeatedOrStagedAttachment(id);
+      if (local !== null) {
+        resolved.push(local);
+        continue;
+      }
+      if (this.kernel.attachmentHost !== undefined) {
+        const hosted = await this.kernel.attachmentHost.resolveAttachment(this.sessionId, id);
+        if (hosted !== null) {
+          resolved.push(hosted);
+          continue;
+        }
+      }
+      throw rpcBadRequest(`unknown attachment: ${id}`);
+    }
+    return resolved;
   }
 
   async #seatVisuals(

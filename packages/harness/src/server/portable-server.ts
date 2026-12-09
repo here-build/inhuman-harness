@@ -18,6 +18,8 @@ import { classifyPublicUpgrade, UPGRADE_NOT_FOUND, UPGRADE_ROUTE_FAILED } from "
 import { originAllowed } from "./web-app-routes.js";
 
 const MAX_RPC_BODY_BYTES = 24 * 1024 * 1024;
+const MAX_ATTACHMENT_UPLOAD_BODY_BYTES = 52 * 1024 * 1024;
+const ATTACHMENT_UPLOAD_PATH_RE = /^\/rpc\/runtime\/sessions\/[^/]+\/attachments$/;
 
 export interface PortablePrincipal {
   readonly tenantId: string;
@@ -137,9 +139,19 @@ export function createPortableHarnessServer(options: PortableHarnessServerOption
   authedApp.all(
     "/rpc/*",
     bodyLimit({
-      maxSize: MAX_RPC_BODY_BYTES,
+      maxSize: MAX_ATTACHMENT_UPLOAD_BODY_BYTES,
       onError: (c) => c.json({ error: "request body exceeds limit" }, 413),
     }),
+    async (c, next) => {
+      if (ATTACHMENT_UPLOAD_PATH_RE.test(c.req.path)) {
+        await next();
+        return;
+      }
+      return bodyLimit({
+        maxSize: MAX_RPC_BODY_BYTES,
+        onError: (ctx) => ctx.json({ error: "request body exceeds limit" }, 413),
+      })(c, next);
+    },
     async (c) => {
       const { principal, lease } = c.env;
       const response = await lease.kernel.handleRpcRequest(c.req.raw, {
@@ -396,6 +408,15 @@ export {
   MemoryAsyncBlobBucket,
 } from "./blobs/async-cached-bucket.js";
 export { S3BlobBucket, type S3BlobBucketOptions } from "./blobs/s3-bucket.js";
+export {
+  type AttachmentEnrichResult,
+  type AttachmentEnricher,
+  type AttachmentPreviewBinary,
+  extractAttachmentPreviewText,
+  normalizeAttachmentName,
+  type SessionAttachmentHostPort,
+  validateAndClassifyAttachment,
+} from "./daemon/session/attachment-host.js";
 export {
   type CanonicalVisualMime,
   type FitImageInput,

@@ -66,11 +66,30 @@ describe("Agent.tip / rewind walks", () => {
     const two = turn(skill, "two");
     const fork = turn(genesis, "other session");
 
+    const blank = turn(genesis, "");
+    const withVisual = new SessionTurn({
+      turnTail: genesis,
+      prompt: prompt.user``,
+      visualsJson: JSON.stringify([
+        { id: "v1", mime: "image/png", width: 10, height: 10, resizedFrom: null, sourcePath: null },
+      ]),
+      queue: [],
+    });
+    const withAttachment = new SessionTurn({
+      turnTail: genesis,
+      prompt: prompt.user``,
+      attachmentsJson: JSON.stringify([
+        { id: "a1", name: "doc.pdf", mime: "application/pdf", size: 42, kind: "pdf" },
+      ]),
+      queue: [],
+    });
+
     expect({
       pins: rewindPinsFrom(two).map((row) => row.prompt),
       pastFromTwo: pastPins(two).map((row) => row.prompt),
       previousFromTwo: previousPin(two)?.prompt,
       blanks: [cont, emptyCompact].map(isRewindPin),
+      mediaPins: [isRewindPin(blank), isRewindPin(withVisual), isRewindPin(withAttachment)],
       compactFocus: isRewindPin(compactFocus),
       skill: isRewindPin(skill),
       atRest: {
@@ -100,6 +119,7 @@ describe("Agent.tip / rewind walks", () => {
       pastFromTwo: ["/review src", "rewrite auth", "one"],
       previousFromTwo: "/review src",
       blanks: [false, false],
+      mediaPins: [false, true, true],
       compactFocus: true,
       skill: true,
       atRest: { atTip: true, future: [] },

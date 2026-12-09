@@ -16,7 +16,7 @@ See [`openapi.json`](./openapi.json) for the full OpenAPI 3.1 HTTP specification
 
 1. **HTTP oRPC v2 (`/rpc/*`):** Control commands and direct action feedback only. Runs identically over server HTTP, Relay tunnel, loopback proxy, and UNIX domain sockets via `createUnixSocketFetch`.
 2. **Electric / `LiveShape` (WS `shape/*`):** All durable state reads (`kernel_meta`, `projects`, `connections`, `scope_nodes`, `session_nodes`, `active_sessions`, `recent_sessions`, `child_sessions`, `pending_approvals`, `grants`, `scm_resources`).
-3. **Ephemeral Presence (WS `presence/*`) & HTTP Assets:** Viewers/seats over WebSocket; immutable binaries over `GET /assets/sessions/{sessionId}/blobs/{sha256}` and `GET /assets/sessions/{sessionId}/visuals/{visualId}`.
+3. **Ephemeral Presence (WS `presence/*`) & HTTP Assets:** Viewers/seats over WebSocket; immutable binaries over `GET /assets/sessions/{sessionId}/blobs/{sha256}`, `GET /assets/sessions/{sessionId}/visuals/{visualId}`, and `GET /assets/sessions/{sessionId}/attachments/{attachmentId}`.
 
 ## Errors
 
@@ -38,7 +38,7 @@ pnpm --filter @inhuman.tools/harness-contract spec          # write packages/har
 pnpm --filter @inhuman.tools/harness-contract spec:check    # exit 1 if stale
 ```
 
-## Procedures (56 total)
+## Procedures (57 total)
 
 ### Runtime Plane (`audience: client`, `local + server`, `allowRemote: true`)
 
@@ -54,6 +54,7 @@ pnpm --filter @inhuman.tools/harness-contract spec:check    # exit 1 if stale
 | `runtime.turns.cancel` | POST `/rpc/runtime/sessions/{sessionId}/turns/{turnId}/cancel` | session |  | Cancel a specific running turn |
 | `runtime.turns.rewind` | POST `/rpc/runtime/sessions/{sessionId}/turns/{turnId}/rewind` | session |  | Rewind the session back to before a specific turn |
 | `runtime.turns.retry` | POST `/rpc/runtime/sessions/{sessionId}/turns/{turnId}/retry` | session |  | Retry a specific terminal turn (conflicts if not the head turn) |
+| `runtime.attachments.upload` | POST `/rpc/runtime/sessions/{sessionId}/attachments` | session |  | Upload a file attachment into the session for use in subsequent turns |
 | `runtime.queue.enqueue` | POST `/rpc/runtime/sessions/{sessionId}/queue` | session |  | Enqueue a follow-up prompt into the session queue |
 | `runtime.queue.steer` | POST `/rpc/runtime/sessions/{sessionId}/queue/{itemId}/steer` | session |  | Promote a specific queued prompt item to steer an active turn |
 | `runtime.queue.remove` | DELETE `/rpc/runtime/sessions/{sessionId}/queue/{itemId}` | session |  | Remove a specific queued prompt item by itemId |

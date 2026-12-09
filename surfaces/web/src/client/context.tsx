@@ -57,6 +57,11 @@ export function createDialTranscriptHost(dial: Dial): TranscriptHost {
     get visuals() {
       return dial.visualPort();
     },
+    get attachments() {
+      return typeof (dial as { attachmentPort?: unknown }).attachmentPort === "function"
+        ? dial.attachmentPort()
+        : null;
+    },
     peek: (sessionId, signal) => dial.peek(sessionId, signal),
     ...(typeof maybeWorkflow === "function"
       ? {

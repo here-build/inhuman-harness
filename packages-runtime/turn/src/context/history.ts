@@ -30,6 +30,7 @@ import {
   TurnNotificationChunk,
   TurnPromptChunk,
   TurnSteerChunk,
+  type UserAttachmentIdentity,
   type UserVisualIdentity,
 } from "@inhuman.tools/harness-model/session";
 
@@ -92,6 +93,8 @@ export type ProjectHistoryOptions = {
   readonly echoEmptyThought?: boolean;
   /** Bytes for a seated picture. Missing reader or missing blob omits that picture by name. */
   readonly readVisual?: (id: string) => Uint8Array | null;
+  /** Bytes for a seated non-image file attachment (used for synchronously inlined text attachments). */
+  readonly readAttachment?: (id: string) => Uint8Array | null;
   /**
    * Bytes of a body stored beside the document, by content hash (an isolated completion's prompt message, a
    * session round's stored line). A missing reader or a missing blob falls back to the head the document kept.
@@ -106,6 +109,7 @@ type Projection = {
   readonly catalog: KernelToolCatalog | undefined;
   readonly echoEmptyThought: boolean;
   readonly readVisual: ProjectHistoryOptions["readVisual"];
+  readonly readAttachment: ProjectHistoryOptions["readAttachment"];
   readonly readBlob: ProjectHistoryOptions["readBlob"];
   readonly view: RetentionView;
   readonly images: ImagePlan;
@@ -512,6 +516,61 @@ function owningTurnVisuals(ctx: Projection, id: string): UserVisualIdentity | un
 
 // --- one completion -------------------------------------------------------------------------
 
+const INLINE_ATTACHMENT_MAX_CHARS = 16_000;
+
+function sanitizeAttachmentText(value: string): string {
+  return value.replaceAll(/[\r\n\t]+/g, " ").trim();
+}
+
+export function formatAttachmentLine(attachment: UserAttachmentIdentity): string {
+  const safeName = sanitizeAttachmentText(attachment.name).replaceAll('"', '\\"');
+  const safeSummary = attachment.summary === undefined ? "" : sanitizeAttachmentText(attachment.summary);
+  const tail = safeSummary === "" ? "" : ` | ${safeSummary}`;
+  return `[Attachment id=${attachment.id} name="${safeName}" kind=${attachment.kind} mime=${attachment.mime} size=${attachment.size}${tail}]`;
+}
+
+export function formatAttachmentCompactBlock(attachments: readonly UserAttachmentIdentity[]): string {
+  return attachments.map((attachment) => formatAttachmentLine(attachment)).join("\n");
+}
+
+function formatAttachmentContext(
+  attachments: readonly UserAttachmentIdentity[],
+  readAttachment: ProjectHistoryOptions["readAttachment"],
+  readBlob: ProjectHistoryOptions["readBlob"],
+): string {
+  const sections: string[] = [];
+  for (const attachment of attachments) {
+    sections.push(formatAttachmentLine(attachment));
+    if (attachment.meta?.inlined !== true) continue;
+    const bytes =
+      readAttachment?.(attachment.id) ?? (attachment.sha256 === undefined ? null : (readBlob?.(attachment.sha256) ?? null));
+    if (bytes === null) continue;
+    const decoded = UTF8.decode(bytes);
+    const body =
+      decoded.length > INLINE_ATTACHMENT_MAX_CHARS
+        ? `${decoded.slice(0, INLINE_ATTACHMENT_MAX_CHARS)}\n…(+${decoded.length - INLINE_ATTACHMENT_MAX_CHARS} chars)`
+        : decoded;
+    const safeName = sanitizeAttachmentText(attachment.name).replaceAll('"', '\\"');
+    sections.push(`<attachment id="${attachment.id}" name="${safeName}">\n${body}\n</attachment>`);
+  }
+  return sections.join("\n");
+}
+
+/** Attachments belonging to the prompt completion of a turn (immediately after `TurnPromptChunk`). */
+export function turnPromptAttachments(expectation: CompletionExpectation): readonly UserAttachmentIdentity[] {
+  const turn = owningTurn(expectation);
+  if (turn == null || turn.attachments.length === 0) return [];
+  const tape = [...turn.doneWork, ...turn.queue];
+  const index = tapeIndexOf(tape, expectation);
+  if (index < 0) return [];
+  for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
+    const cell = tape[cursor];
+    if (cell instanceof TurnPromptChunk) return turn.attachments;
+    if (cell instanceof ReACTChunk || tapeCompletion(cell) != null) return [];
+  }
+  return [];
+}
+
 function promptMessages(expectation: CompletionExpectation, ctx: Projection): HistoryMessage[] {
   const messages: HistoryMessage[] = [];
   const note = expectation.systemNote?.trim() ?? "";
@@ -534,13 +593,17 @@ function promptMessages(expectation: CompletionExpectation, ctx: Projection): Hi
   const text = userPromptOf(expectation, ctx.readBlob);
   const turn = owningTurn(expectation);
   const visuals = turn != null && picturedPrompt(expectation) ? turn.visuals : [];
-  if (text === "" && visuals.length === 0) return messages;
+  const attachments = turnPromptAttachments(expectation);
+  if (text === "" && visuals.length === 0 && attachments.length === 0) return messages;
+  const attachText =
+    attachments.length === 0 ? "" : formatAttachmentContext(attachments, ctx.readAttachment, ctx.readBlob);
+  const combinedText = [attachText, text].filter((part) => part !== "").join("\n\n");
   messages.push({
     role: "user",
     content:
       visuals.length === 0
-        ? text
-        : userPictureParts(text, visuals, ctx.images.user.get(expectation) ?? [], ctx.readVisual),
+        ? combinedText
+        : userPictureParts(combinedText, visuals, ctx.images.user.get(expectation) ?? [], ctx.readVisual),
   });
   return messages;
 }
@@ -772,6 +835,7 @@ export function* projectModelHistory(
     catalog,
     echoEmptyThought,
     readVisual: options.readVisual,
+    readAttachment: options.readAttachment,
     readBlob: options.readBlob,
     view,
     images: planImages(view, catalog, options.readVisual),

@@ -1,6 +1,6 @@
 /**
  * Loopback origin. Replays room upgrades onto the daemon unix socket.
- * Does not speak Yjs and does not open rooms.
+ * Does not decode room sync frames and does not open rooms.
  */
 /* eslint-disable security/detect-non-literal-fs-filename -- static files are the request path, kept inside staticDir */
 import { randomBytes, timingSafeEqual } from "node:crypto";
@@ -444,6 +444,7 @@ async function pageHandler(
 const TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".svg": "image/svg+xml",
   ".woff2": "font/woff2",
@@ -528,6 +529,7 @@ function sendStatic(c: Context, dir: string): Response {
   const contentType = TYPES[extname(realFile).toLowerCase()] ?? "application/octet-stream";
   return sendFileResponse(c, realFile, contentType, [
     ["cache-control", hashed ? "public, max-age=31536000, immutable" : "no-cache"],
+    ...(hashed ? ([["access-control-allow-origin", "*"]] as const) : []),
   ]);
 }
 

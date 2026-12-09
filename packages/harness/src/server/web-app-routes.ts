@@ -50,6 +50,7 @@ export function safeFileResponseSpec(
 export const STATIC_MIME_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".svg": "image/svg+xml",
   ".woff2": "font/woff2",
@@ -189,9 +190,12 @@ export function createStaticSpaHandler<E extends Env = Env>(options: StaticSpaOp
       return c.text("not found", 404);
     }
     const hashed = /(?:^|[/\\])assets[/\\]/.test(relative(realRoot, realFile));
-    const extraHeaders: Array<readonly [string, string]> = setCacheControl
-      ? [["cache-control", hashed ? "public, max-age=31536000, immutable" : "no-cache"]]
-      : [];
+    const extraHeaders: Array<readonly [string, string]> = [
+      ...(setCacheControl
+        ? ([["cache-control", hashed ? "public, max-age=31536000, immutable" : "no-cache"]] as const)
+        : []),
+      ...(hashed ? ([["access-control-allow-origin", "*"]] as const) : []),
+    ];
     const contentType = STATIC_MIME_TYPES[extname(realFile).toLowerCase()] ?? "application/octet-stream";
     return sendFileResponse(c, realFile, contentType, extraHeaders);
   };

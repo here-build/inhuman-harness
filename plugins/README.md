@@ -1,9 +1,10 @@
 # Exemplar packs
 
-`inhuman-plugin-document-sandbox` (`@inhuman.tools/plugin-document-sandbox`) is an
-embedding SDK prototype for transcript file environments and Microsandbox
-execution. It has a runnable host example; it is not a CLI-installable behavior
-pack. See its [integration guide](inhuman-plugin-document-sandbox/README.md).
+`inhuman-plugin-documents` (`@inhuman.tools/plugin-documents`) is an
+embedding SDK pack for reading and visually inspecting attached session
+documents (PDF, DOCX, DOC, ODT, XLSX, XLS, XLSB, ODS, ZIP, RTF, CSV, TXT)
+via `SessionFilesPort`, optional `DocumentOcrPort`, and native MCP image blocks.
+See its [integration guide](inhuman-plugin-documents/README.md).
 
 Publishable runtime bundles installed with CLI contours live alongside it:
 - `inhuman-plugin-machine-runtime` (`@inhuman.tools/plugin-machine-runtime`) — client-only local FS/shell tools, coding bots, file finder pool, and local workspace hooks.

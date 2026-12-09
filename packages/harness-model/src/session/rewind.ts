@@ -1,6 +1,6 @@
 /**
- * Episode walks for conversation rewind. Pin = nonempty `prompt` (same
- * law as tape user-speech). Do not reuse `SessionRoot.steerTurn`.
+ * Episode walks for conversation rewind. Pin = nonempty `prompt`, picture,
+ * or file attachment (same law as tape user-speech). Do not reuse `SessionRoot.steerTurn`.
  *
  * `liveTurns` is head's tail-ancestry. Redo targets sit off that set —
  * walk `tip ?? head`, never `findTurnById`.
@@ -12,7 +12,7 @@ import { SessionTurn } from "./turn/session-turn.js";
 import type { SessionUnit } from "./turn/types.js";
 
 export function isRewindPin(turn: SessionTurn): boolean {
-  return turn.prompt.trim() !== "";
+  return turn.prompt.trim() !== "" || turn.visuals.length > 0 || turn.attachments.length > 0;
 }
 
 /** Tail walk from `start`, pins only. Cycle-safe. Includes `start` when it is a pin. */

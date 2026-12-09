@@ -88,7 +88,7 @@ export function demoteSteers(root: SessionRoot, ownedBy?: string): SessionAdmiss
 /** Promote a specific queued prompt item (by `uuid`) to a live-turn steer. Same object. */
 export function steerQueuedItem(root: SessionRoot, itemId: string): SessionAdmission | undefined {
   const index = root.promptQueue.findIndex((row) => row.uuid === itemId);
-  if (index < 0) return undefined;
+  if (index === -1) return undefined;
   const [item] = root.promptQueue.splice(index, 1);
   if (item == null) return undefined;
   root.steerQueue.push(item);
@@ -98,7 +98,7 @@ export function steerQueuedItem(root: SessionRoot, itemId: string): SessionAdmis
 /** Remove a specific queued prompt item (by `uuid`). Does not touch `steerQueue`. */
 export function removeQueuedItem(root: SessionRoot, itemId: string): SessionAdmission | undefined {
   const index = root.promptQueue.findIndex((row) => row.uuid === itemId);
-  if (index < 0) return undefined;
+  if (index === -1) return undefined;
   const [item] = root.promptQueue.splice(index, 1);
   return item;
 }

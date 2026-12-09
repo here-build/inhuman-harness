@@ -1,6 +1,6 @@
-import { useEffect, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { TurnVisualInput } from "@inhuman.tools/rpc-core/schemas";
-import { IconX } from "@tabler/icons-react";
+import { IconDownload, IconFile, IconX } from "@tabler/icons-react";
 
 import { Button } from "../primitives/button.js";
 import { glyph } from "../primitives/glyph.js";
@@ -55,6 +55,104 @@ export interface VisualAssetPort {
   readonly fetch?: VisualAssetFetch;
   /** Optional headers (or dynamic supplier) attached to HTTP asset requests. */
   readonly headers?: VisualAssetHeaders | (() => VisualAssetHeaders | undefined);
+}
+
+/** HTTP asset loader / downloader configuration for session file attachments (`/assets/sessions/:sessionId/attachments/:id`). */
+export interface AttachmentAssetPort {
+  /** Base HTTP URL of the daemon (e.g. `http://127.0.0.1:3000` or `/m/<machineId>`). Defaults to `""`. */
+  readonly baseUrl?: string;
+  /** Session ID owning requested attachments, or a dynamic getter returning the active session ID. */
+  readonly sessionId?: string | (() => string | null | undefined);
+  /** Custom download/open callback (overrides `fetch` against `/assets/sessions/{sessionId}/attachments/{id}`). */
+  readonly downloadAttachment?: (
+    sessionId: string,
+    attachment: { readonly id: string; readonly name: string; readonly mime: string },
+  ) => Promise<void> | void;
+  /**
+   * Optional isolated iframe URL (`viewer.html`) used to render file attachments client-side without
+   * bundling heavy document renderers into the main window. When omitted, the modal shows metadata + Download.
+   */
+  readonly viewerUrl?:
+    | string
+    | ((
+        sessionId: string,
+        attachment: { readonly id: string; readonly name: string; readonly mime: string; readonly kind: string },
+      ) => string | null | undefined);
+  /** Fetch implementation used when `downloadAttachment` is not supplied (defaults to `globalThis.fetch`). */
+  readonly fetch?: VisualAssetFetch;
+  /** Optional headers (or dynamic supplier) attached to HTTP asset requests. */
+  readonly headers?: VisualAssetHeaders | (() => VisualAssetHeaders | undefined);
+}
+
+/** Build the canonical immutable HTTP asset URL for a session blob (`/assets/sessions/:sessionId/blobs/:blobId`). */
+export function sessionBlobAssetUrl(sessionId: string, blobId: string, baseUrl = ""): string {
+  const root = baseUrl.replace(/\/+$/, "");
+  return `${root}/assets/sessions/${encodeURIComponent(sessionId)}/blobs/${encodeURIComponent(blobId)}`;
+}
+
+/** Build the canonical immutable HTTP asset URL for a session file attachment. */
+export function sessionAttachmentAssetUrl(sessionId: string, attachmentId: string, baseUrl = ""): string {
+  const root = baseUrl.replace(/\/+$/, "");
+  return `${root}/assets/sessions/${encodeURIComponent(sessionId)}/attachments/${encodeURIComponent(attachmentId)}`;
+}
+
+/** Attachment kinds supported by the client-side isolated iframe document viewer. */
+export const PREVIEWABLE_ATTACHMENT_KINDS = new Set([
+  "pdf",
+  "docx",
+  "xlsx",
+  "csv",
+  "text",
+  "markdown",
+  "json",
+  "code",
+  "rtf",
+  "odt",
+  "ods",
+  "zip",
+]);
+
+/** Returns true when `kind` can be rendered in the isolated browser document viewer. */
+export function isAttachmentPreviewable(kind: string): boolean {
+  return PREVIEWABLE_ATTACHMENT_KINDS.has(kind);
+}
+
+export interface AttachmentPreviewAttachment {
+  readonly id: string;
+  readonly name: string;
+  readonly mime: string;
+  readonly size: number;
+  readonly kind: string;
+  readonly summary?: string;
+  readonly meta?: {
+    readonly pageCount?: number;
+    readonly sheets?: readonly string[];
+    readonly sections?: readonly string[];
+    readonly archiveEntries?: number;
+    readonly preview?: { readonly blobId: string; readonly mime: string; readonly width: number; readonly height: number };
+    readonly previewText?: string;
+  };
+}
+
+export interface AttachmentPreviewDialogProps {
+  readonly attachment: AttachmentPreviewAttachment;
+  readonly sessionId: string;
+  readonly assetUrl: string;
+  readonly viewerUrl: string | null;
+  readonly previewUrl: string | null;
+  readonly port: AttachmentAssetPort;
+  readonly onDownload: () => Promise<void>;
+  readonly onClose: () => void;
+}
+
+/** Format byte size into a compact human-readable label (`B`, `KB`, `MB`). */
+export function formatAttachmentSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb >= 10 ? Math.round(kb) : kb.toFixed(1)} KB`;
+  const mb = kb / 1024;
+  return `${mb >= 10 ? Math.round(mb) : mb.toFixed(1)} MB`;
 }
 
 export type WindowDropPhase = "idle" | "over" | "hot";
@@ -422,6 +520,199 @@ export function PicturePreviewModal({ url, label, onClose }: PicturePreviewModal
       aria-label={label}
     >
       <img src={url} alt={label} />
+    </ModalDialog>
+  );
+}
+
+function unsupportedPreviewExplanation(kind: string): string {
+  if (kind === "doc" || kind === "xls") {
+    return `Legacy binary format (.${kind}) cannot be rendered directly in the browser viewer. Download the file to open it locally.`;
+  }
+  return `In-browser preview is not available for this file format (${kind.toUpperCase()}). Download the file to view it locally.`;
+}
+
+/**
+ * Default modal dialog for inspecting a user file attachment. Renders supported formats inside an
+ * opaque-origin sandboxed `<iframe>` (`sandbox="allow-scripts"`) fed over `postMessage` so heavy
+ * document renderers never enter the main window bundle; falls back to an explanation + Download for
+ * legacy binary formats (`.doc`, `.xls`, `binary`) or when no `viewerUrl` is configured.
+ */
+export function AttachmentPreviewModal({
+  attachment,
+  assetUrl,
+  viewerUrl,
+  port,
+  onDownload,
+  onClose,
+}: AttachmentPreviewDialogProps) {
+  const voice = useVoice();
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const canRenderInFrame = isAttachmentPreviewable(attachment.kind) && viewerUrl !== null && viewerUrl !== "";
+  const [status, setStatus] = useState<"loading" | "ready" | "error">(canRenderInFrame ? "loading" : "ready");
+  const [errorText, setErrorText] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!canRenderInFrame) {
+      setStatus("ready");
+      setErrorText(null);
+      return;
+    }
+    setStatus("loading");
+    setErrorText(null);
+    let cancelled = false;
+    let transferred = false;
+    const abort = new AbortController();
+
+    const transferBytesToFrame = async (): Promise<void> => {
+      if (transferred || cancelled) return;
+      transferred = true;
+      try {
+        const fetchImpl = port.fetch ?? globalThis.fetch;
+        if (typeof fetchImpl !== "function") {
+          throw new Error("Attachment fetch transport is unavailable.");
+        }
+        const headers = typeof port.headers === "function" ? port.headers() : port.headers;
+        const response = await fetchImpl(assetUrl, {
+          method: "GET",
+          signal: abort.signal,
+          ...(headers === undefined ? {} : { headers }),
+        });
+        if (!response.ok) {
+          throw new Error(`Failed to fetch attachment (HTTP ${response.status}).`);
+        }
+        const buffer = await response.arrayBuffer();
+        if (cancelled) return;
+        const win = iframeRef.current?.contentWindow;
+        if (win == null) return;
+        const scheme =
+          typeof document !== "undefined" ? (document.documentElement.dataset.scheme ?? "light") : "light";
+        win.postMessage(
+          {
+            type: "harness-viewer:load",
+            attachment,
+            bytes: buffer,
+            scheme,
+          },
+          "*",
+          [buffer],
+        );
+      } catch (error) {
+        if (cancelled || abort.signal.aborted) return;
+        setStatus("error");
+        setErrorText(error instanceof Error ? error.message : String(error));
+      }
+    };
+
+    const onMessage = (event: MessageEvent): void => {
+      const win = iframeRef.current?.contentWindow;
+      if (win == null || event.source !== win) return;
+      const data = event.data as { readonly type?: unknown; readonly message?: unknown } | null;
+      if (data == null || typeof data !== "object") return;
+      if (data.type === "harness-viewer:ready") {
+        void transferBytesToFrame();
+      } else if (data.type === "harness-viewer:rendered") {
+        setStatus("ready");
+      } else if (data.type === "harness-viewer:error") {
+        setStatus("error");
+        setErrorText(typeof data.message === "string" ? data.message : "Failed to render document.");
+      } else if (data.type === "harness-viewer:download") {
+        void onDownload();
+      }
+    };
+
+    window.addEventListener("message", onMessage);
+    return () => {
+      cancelled = true;
+      abort.abort();
+      window.removeEventListener("message", onMessage);
+    };
+  }, [assetUrl, attachment, canRenderInFrame, onDownload, port]);
+
+  const subtitle = [formatAttachmentSize(attachment.size), attachment.summary?.trim() || attachment.kind.toUpperCase()]
+    .filter((part) => part !== "")
+    .join(" · ");
+
+  return (
+    <ModalDialog
+      isOpen
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+      className="attachment-preview-dialog"
+      overlayClassName="attachment-preview-overlay"
+      aria-label={attachment.name}
+    >
+      <header className="attachment-preview-header">
+        <div className="attachment-preview-title">
+          <h2>{attachment.name}</h2>
+          <p className="attachment-preview-subtitle">{subtitle}</p>
+        </div>
+        <div className="attachment-preview-actions">
+          <Button variant="secondary" type="button" onClick={() => void onDownload()}>
+            <IconDownload {...glyph} aria-hidden />
+            <span>Download</span>
+          </Button>
+          <Button
+            variant="ghost"
+            type="button"
+            className="attachment-preview-close"
+            aria-label={voice.common.close}
+            onClick={onClose}
+          >
+            <IconX {...glyph} aria-hidden />
+          </Button>
+        </div>
+      </header>
+      <div className="attachment-preview-body">
+        {!canRenderInFrame ? (
+          <div className="attachment-preview-unsupported">
+            <IconFile className="attachment-preview-unsupported-icon" {...glyph} aria-hidden />
+            <p className="attachment-preview-unsupported-reason">
+              {viewerUrl == null || viewerUrl === ""
+                ? `In-browser document viewer is unavailable in this host. Download ${attachment.name} to open it locally.`
+                : unsupportedPreviewExplanation(attachment.kind)}
+            </p>
+            {attachment.meta?.sheets && attachment.meta.sheets.length > 0 ? (
+              <p className="attachment-preview-meta">Sheets: {attachment.meta.sheets.join(", ")}</p>
+            ) : null}
+            {attachment.meta?.sections && attachment.meta.sections.length > 0 ? (
+              <p className="attachment-preview-meta">Sections: {attachment.meta.sections.slice(0, 6).join(", ")}</p>
+            ) : null}
+            <Button variant="default" type="button" onClick={() => void onDownload()}>
+              <IconDownload {...glyph} aria-hidden />
+              <span>Download {attachment.name}</span>
+            </Button>
+          </div>
+        ) : (
+          <>
+            {status === "loading" ? (
+              <p className="attachment-preview-status" role="status">
+                {voice.transcript.openingLabel}
+              </p>
+            ) : null}
+            {status === "error" ? (
+              <div className="attachment-preview-status attachment-preview-error" role="alert">
+                <p>{errorText ?? voice.transcript.previewUnavailable}</p>
+                <Button variant="secondary" type="button" onClick={() => void onDownload()}>
+                  <IconDownload {...glyph} aria-hidden />
+                  <span>Download</span>
+                </Button>
+              </div>
+            ) : null}
+            <iframe
+              ref={iframeRef}
+              className="attachment-preview-frame"
+              title={attachment.name}
+              src={viewerUrl}
+              sandbox="allow-scripts"
+              referrerPolicy="no-referrer"
+              onLoad={() => {
+                iframeRef.current?.contentWindow?.postMessage({ type: "harness-viewer:ping" }, "*");
+              }}
+            />
+          </>
+        )}
+      </div>
     </ModalDialog>
   );
 }

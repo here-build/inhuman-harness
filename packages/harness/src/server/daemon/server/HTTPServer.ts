@@ -18,6 +18,8 @@ import { errnoCode } from "../../util/errno.js";
 import type { KernelDaemon } from "../kernel/KernelDaemon.js";
 
 const MAX_RPC_BODY_BYTES = 24 * 1024 * 1024;
+const MAX_ATTACHMENT_UPLOAD_BODY_BYTES = 52 * 1024 * 1024;
+const ATTACHMENT_UPLOAD_PATH_RE = /^\/rpc\/runtime\/sessions\/[^/]+\/attachments$/;
 
 function createUpgradeHttpServer(
   isLocalBearer: (token: string | undefined) => boolean,
@@ -28,9 +30,19 @@ function createUpgradeHttpServer(
   app.use(
     "/rpc/*",
     bodyLimit({
-      maxSize: MAX_RPC_BODY_BYTES,
+      maxSize: MAX_ATTACHMENT_UPLOAD_BODY_BYTES,
       onError: (c) => c.json({ error: "request body exceeds limit" }, 413),
     }),
+    async (c, next) => {
+      if (ATTACHMENT_UPLOAD_PATH_RE.test(c.req.path)) {
+        await next();
+        return;
+      }
+      return bodyLimit({
+        maxSize: MAX_RPC_BODY_BYTES,
+        onError: (ctx) => ctx.json({ error: "request body exceeds limit" }, 413),
+      })(c, next);
+    },
   );
   app.all("/rpc/*", async (c) => {
     const presented = bearerTokenOf(c.req.header("authorization"));

@@ -93,7 +93,7 @@ describe("turn", () => {
       expect({ idle, busy, closedContinue }).toEqual({
         idle: {
           noConnection: { ok: false, message: expect.stringMatching(/connection is required/) },
-          emptyPrompt: { ok: false, message: expect.stringMatching(/prompt or visuals required/) },
+          emptyPrompt: { ok: false, message: expect.stringMatching(/prompt, visuals, or attachments required/) },
           emptyContinue: { ok: false, message: expect.stringMatching(/connection is required/) },
           retryIdle: { ok: false, message: expect.stringMatching(/unknown-id/) },
           head: null,

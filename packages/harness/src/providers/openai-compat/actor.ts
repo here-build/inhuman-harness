@@ -37,7 +37,7 @@ import {
   SessionTurn,
   type ToolTextPart,
 } from "@inhuman.tools/harness-model";
-import { readBlob, readVisual } from "@inhuman.tools/harness-provider-sdk";
+import { readAttachment, readBlob, readVisual } from "@inhuman.tools/harness-provider-sdk";
 import {
   createStreamSession,
   mergeReasoning,
@@ -313,6 +313,7 @@ const missingBlobsReported = new Set<string>();
 export interface SessionMediaReaders {
   readonly readBlob: (sha256: string) => Uint8Array | null;
   readonly readVisual: (id: string) => Uint8Array | null;
+  readonly readAttachment?: (id: string) => Uint8Array | null;
 }
 
 const sessionMediaReaders = new WeakMap<SessionRoot, SessionMediaReaders>();
@@ -349,11 +350,14 @@ export function* viewWire(
   const bound = root instanceof SessionRoot ? sessionMediaReaders.get(root) : undefined;
   const blobReader = bound?.readBlob ?? readBlob;
   const visualReader = bound?.readVisual ?? (sessionId === "" ? undefined : (id: string) => readVisual(sessionId, id));
+  const attachmentReader =
+    bound?.readAttachment ?? (sessionId === "" ? undefined : (id: string) => readAttachment(sessionId, id));
   for (const message of projectModelHistory(tip, {
     catalog,
     echoEmptyThought: echo === "always",
     readBlob: (sha256) => readBlobReportedFrom(blobReader, sha256),
     ...(visualReader === undefined ? {} : { readVisual: visualReader }),
+    ...(attachmentReader === undefined ? {} : { readAttachment: attachmentReader }),
   })) {
     yield encodeChat(message, field, echo);
   }

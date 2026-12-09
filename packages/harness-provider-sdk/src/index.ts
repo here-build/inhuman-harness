@@ -7,6 +7,7 @@
 
 export type * from "./auth.js";
 export { AUTH_INTERACTION_KINDS as AUTH_INTERACTION_KINDS } from "./schemas/index.js";
+export * from "./attachments.js";
 export * from "./blobs.js";
 export * from "./capabilities.js";
 export { CAPABILITY_KINDS as CAPABILITY_KINDS } from "./schemas/index.js";

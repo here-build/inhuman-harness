@@ -1,11 +1,18 @@
 import { createContext, useContext, type ReactNode } from "react";
 import type { RegionGraph } from "@here.build/arrival-provenance";
-import type { KernelRoot, SessionDocument, SessionRoot, SessionTurn, ToolCallJob } from "@inhuman.tools/harness-model";
-import type { VisualAssetPort } from "@inhuman.tools/harness-ui";
+import type {
+  KernelRoot,
+  SessionDocument,
+  SessionRoot,
+  SessionTurn,
+  ToolCallJob,
+  UserAttachmentIdentity,
+} from "@inhuman.tools/harness-model";
+import type { AttachmentAssetPort, AttachmentPreviewDialogProps, VisualAssetPort } from "@inhuman.tools/harness-ui";
 
 import type { ToolBody, ToolOutcome } from "./tool-receipt.js";
 
-export type { VisualAssetPort } from "@inhuman.tools/harness-ui";
+export type { AttachmentAssetPort, AttachmentPreviewDialogProps, VisualAssetPort } from "@inhuman.tools/harness-ui";
 
 /** Project directory summary read by workspace home and navigation fallbacks. */
 export interface TranscriptProjectRoot {
@@ -58,6 +65,8 @@ export interface TranscriptHost {
   readonly projects: ReadonlyMap<string, { readonly root: TranscriptProjectRoot }>;
   /** HTTP asset loader for session visuals (`/assets/sessions/:sessionId/visuals/:id`). */
   readonly visuals?: VisualAssetPort | null;
+  /** HTTP asset loader / downloader for session file attachments (`/assets/sessions/:sessionId/attachments/:id`). */
+  readonly attachments?: AttachmentAssetPort | null;
   peek(
     sessionId: string,
     signal: AbortSignal,
@@ -79,6 +88,9 @@ export interface TranscriptHost {
   formatTurnStop?(detail: string): ToolCallPresentation | null | undefined;
   renderToolDetails?(details: ToolDetailsRenderProps): ReactNode;
   renderAnnotation?(kind: "progress" | "thoughts", content: ReactNode): ReactNode;
+  renderUserAttachments?(attachments: readonly UserAttachmentIdentity[]): ReactNode;
+  /** Optional host override for the file attachment preview dialog opened when clicking an attachment chip. */
+  renderAttachmentPreview?(props: AttachmentPreviewDialogProps): ReactNode;
 }
 
 const disconnectedHost: TranscriptHost = {
@@ -90,6 +102,7 @@ const disconnectedHost: TranscriptHost = {
   requestedTarget: { kind: "kernel" },
   projects: new Map(),
   visuals: null,
+  attachments: null,
   peek: async () => {
     throw new Error("TranscriptHost peek unavailable");
   },

@@ -1,5 +1,5 @@
 import type { HarnessClient } from "@inhuman.tools/harness-client";
-import { SessionTurn, type UserVisualIdentity } from "@inhuman.tools/harness-model";
+import { SessionTurn, type UserAttachmentIdentity, type UserVisualIdentity } from "@inhuman.tools/harness-model";
 import { isAtTip, previousPin, resolvedTip } from "@inhuman.tools/harness-model/session";
 import {
   draftFromStored,
@@ -30,12 +30,18 @@ export type EditClient = {
 };
 
 export type EditCut =
-  | { readonly kind: "prefill"; readonly prompt: string; readonly visuals: readonly UserVisualIdentity[] }
+  | {
+      readonly kind: "prefill";
+      readonly prompt: string;
+      readonly visuals: readonly UserVisualIdentity[];
+      readonly attachments: readonly UserAttachmentIdentity[];
+    }
   | {
       readonly kind: "rewind";
       readonly turnId: string;
       readonly prompt: string;
       readonly visuals: readonly UserVisualIdentity[];
+      readonly attachments: readonly UserAttachmentIdentity[];
     };
 
 /**
@@ -46,9 +52,10 @@ export type EditCut =
 export function editCut(turn: SessionTurn): EditCut {
   const text = String(turn.prompt);
   const visuals = turn.visuals;
+  const attachments = turn.attachments;
   const before = previousPin(turn);
-  if (before == null) return { kind: "prefill", prompt: text, visuals };
-  return { kind: "rewind", turnId: before.uuid, prompt: text, visuals };
+  if (before == null) return { kind: "prefill", prompt: text, visuals, attachments };
+  return { kind: "rewind", turnId: before.uuid, prompt: text, visuals, attachments };
 }
 
 /** The turn `runtime.turns.rewind` names to put head back on the retained tip. Null while already there. */
@@ -96,7 +103,7 @@ export async function commitEdit(client: EditClient, turn: SessionTurn, prompt: 
   const key = session.root.uuid;
   if (inflight.has(key)) return "That message could not be edited.";
   const cut = editCut(turn);
-  if (prompt.trim() === "" && cut.visuals.length === 0) return "The message is empty.";
+  if (prompt.trim() === "" && cut.visuals.length === 0 && cut.attachments.length === 0) return "The message is empty.";
   inflight.add(key);
   try {
     const opened = await reopenVisuals(client.visualPort() ?? null, cut.visuals);
@@ -111,12 +118,14 @@ export async function commitEdit(client: EditClient, turn: SessionTurn, prompt: 
       if (client.session !== session) return null;
     }
     const visuals = turnVisualPayload(opened.map(draftFromStored));
+    const attachments = cut.attachments.map((att) => ({ id: att.id }));
     let status = "Message was not accepted.";
     try {
       await client.runtime.turns.start({
         sessionId,
         prompt,
         ...(visuals.length === 0 ? {} : { visuals }),
+        ...(attachments.length === 0 ? {} : { attachments }),
       });
       return null;
     } catch (error) {

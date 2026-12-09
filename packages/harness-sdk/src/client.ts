@@ -53,6 +53,7 @@ import {
   type InferContractRouterInputs,
   type InferContractRouterOutputs,
   type SessionSettingsPatch,
+  type TurnAttachmentRefInput,
   type TurnVisualInput,
 } from "@inhuman.tools/rpc-core";
 import { createRpcClient, type RpcClientOptions } from "@inhuman.tools/rpc-core/client";
@@ -72,7 +73,7 @@ function step(message: string): void {
 const HTTP_LOCAL_BASE = "http://localhost";
 const HTTP_RPC_BASE = `${HTTP_LOCAL_BASE}/rpc`;
 
-export type AssetKind = "blobs" | "visuals";
+export type AssetKind = "blobs" | "visuals" | "attachments";
 
 export type PlaneClient<TContract extends AnyContractRouter> = ReturnType<typeof createRpcClient<TContract>>;
 
@@ -739,12 +740,17 @@ export class Client extends AsyncDisposableClass {
 
   startTurn(
     prompt: string,
-    options?: { readonly visuals?: TurnVisualInput[]; readonly idempotencyKey?: string },
+    options?: {
+      readonly visuals?: TurnVisualInput[];
+      readonly attachments?: TurnAttachmentRefInput[];
+      readonly idempotencyKey?: string;
+    },
   ): Promise<RuntimeOutputs["turns"]["start"]> {
     return this.runtime.turns.start({
       sessionId: this.sessionId,
       prompt,
       ...(options?.visuals === undefined ? {} : { visuals: options.visuals }),
+      ...(options?.attachments === undefined ? {} : { attachments: options.attachments }),
       ...(options?.idempotencyKey === undefined ? {} : { idempotencyKey: options.idempotencyKey }),
     });
   }

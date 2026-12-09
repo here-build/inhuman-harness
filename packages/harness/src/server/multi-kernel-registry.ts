@@ -21,6 +21,10 @@ import {
   KernelDaemon,
   type ManagedAuthorizationOptions,
 } from "./daemon/kernel/KernelDaemon.js";
+import type {
+  AttachmentEnricher,
+  SessionAttachmentHostPort,
+} from "./daemon/session/attachment-host.js";
 import type { ImageProcessorPort } from "./daemon/session/image-processor.js";
 import type { VisualStorePort } from "./daemon/session/visual-store.js";
 import type { SecretsVaultPort } from "./secrets.js";
@@ -45,6 +49,11 @@ export type MultiKernelRegistryOptions = {
   readonly createBlobBucket?: (kernelId: string) => BlobBucketSync;
   readonly createVisualStore?: (kernelId: string) => VisualStorePort;
   readonly imageProcessor?: ImageProcessorPort;
+  readonly attachmentHost?: SessionAttachmentHostPort;
+  readonly createAttachmentHost?: (kernelId: string) => SessionAttachmentHostPort;
+  readonly enrichAttachment?: AttachmentEnricher;
+  readonly maxAttachmentBytes?: number;
+  readonly inlineTextAttachmentMaxBytes?: number;
   readonly createRegistry?: (kernelId: string) => DriverRegistry;
   readonly bundledPlugins?: ReadonlyArray<{ readonly npmName: string; readonly rootPath: string }>;
   readonly runtimePlugins?: Readonly<Record<string, InhumanPlugin>>;
@@ -306,6 +315,7 @@ export class MultiKernelRegistry extends AsyncDisposableClass {
     const secrets = this.#options.createSecretsVault?.(kernelId);
     const blobBucket = this.#options.createBlobBucket?.(kernelId);
     const visuals = this.#options.createVisualStore?.(kernelId);
+    const attachmentHost = this.#options.createAttachmentHost?.(kernelId) ?? this.#options.attachmentHost;
     const registry = this.#options.createRegistry?.(kernelId);
     const kernel = new KernelDaemon({
       contour: "server",
@@ -317,6 +327,12 @@ export class MultiKernelRegistry extends AsyncDisposableClass {
       ...(secrets !== undefined ? { secrets, ownsSecrets: true } : {}),
       ...(blobBucket !== undefined ? { blobBucket, ownsBlobs: true } : {}),
       ...(visuals !== undefined ? { visuals, ownsVisuals: true } : {}),
+      ...(attachmentHost !== undefined ? { attachmentHost } : {}),
+      ...(this.#options.enrichAttachment !== undefined ? { enrichAttachment: this.#options.enrichAttachment } : {}),
+      ...(this.#options.maxAttachmentBytes !== undefined ? { maxAttachmentBytes: this.#options.maxAttachmentBytes } : {}),
+      ...(this.#options.inlineTextAttachmentMaxBytes !== undefined
+        ? { inlineTextAttachmentMaxBytes: this.#options.inlineTextAttachmentMaxBytes }
+        : {}),
       ...(registry !== undefined ? { registry } : {}),
       ...(this.#options.bundledPlugins !== undefined ? { bundledPlugins: this.#options.bundledPlugins } : {}),
       ...(this.#options.runtimePlugins !== undefined ? { runtimePlugins: this.#options.runtimePlugins } : {}),

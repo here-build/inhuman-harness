@@ -471,7 +471,12 @@ export class SessionRuntime extends AsyncDisposableClass {
   }
 
   admit(host: SessionCommandHost, args: Parameters<typeof admitTurn>[1], commandId?: string): Promise<TurnAdmitResult> {
-    const input = JSON.stringify({ prompt: args.prompt, kind: args.kind ?? null, visuals: args.visuals ?? [] });
+    const input = JSON.stringify({
+      prompt: args.prompt,
+      kind: args.kind ?? null,
+      visuals: args.visuals ?? [],
+      attachments: args.attachments ?? [],
+    });
     return this.#idempotentCommand(host, input, commandId, () => admitTurn(host, args)) as Promise<TurnAdmitResult>;
   }
 
@@ -485,7 +490,9 @@ export class SessionRuntime extends AsyncDisposableClass {
     idempotencyKey?: string,
     idempotencyInput?: string,
   ): Promise<TurnStartResult> {
-    const input = idempotencyInput ?? JSON.stringify({ prompt: args.prompt, visuals: args.visuals ?? [] });
+    const input =
+      idempotencyInput ??
+      JSON.stringify({ prompt: args.prompt, visuals: args.visuals ?? [], attachments: args.attachments ?? [] });
     return this.#idempotentCommand(host, input, idempotencyKey, () =>
       startTurn(host, args),
     ) as Promise<TurnStartResult>;

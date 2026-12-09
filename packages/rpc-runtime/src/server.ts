@@ -26,6 +26,9 @@ export interface RuntimeRpcPort {
     rewind(input: Inputs["turns"]["rewind"], ctx: RpcRequestContext): Promise<Outputs["turns"]["rewind"]>;
     retry(input: Inputs["turns"]["retry"], ctx: RpcRequestContext): Promise<Outputs["turns"]["retry"]>;
   };
+  attachments: {
+    upload(input: Inputs["attachments"]["upload"], ctx: RpcRequestContext): Promise<Outputs["attachments"]["upload"]>;
+  };
   queue: {
     enqueue(input: Inputs["queue"]["enqueue"], ctx: RpcRequestContext): Promise<Outputs["queue"]["enqueue"]>;
     steer(input: Inputs["queue"]["steer"], ctx: RpcRequestContext): Promise<Outputs["queue"]["steer"]>;
@@ -66,6 +69,9 @@ export function createRuntimeRouter(port: RuntimeRpcPort) {
       cancel: osRuntime.turns.cancel.handler(({ input, context }) => port.turns.cancel(input, context)),
       rewind: osRuntime.turns.rewind.handler(({ input, context }) => port.turns.rewind(input, context)),
       retry: osRuntime.turns.retry.handler(({ input, context }) => port.turns.retry(input, context)),
+    },
+    attachments: {
+      upload: osRuntime.attachments.upload.handler(({ input, context }) => port.attachments.upload(input, context)),
     },
     queue: {
       enqueue: osRuntime.queue.enqueue.handler(({ input, context }) => port.queue.enqueue(input, context)),

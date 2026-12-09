@@ -18,6 +18,7 @@ import {
   TurnNotificationChunk,
   UPDATE_METADATA_TOOL_NAME,
   type SessionOverview,
+  type UserAttachmentIdentity,
   type UserVisualIdentity,
 } from "@inhuman.tools/harness-model";
 
@@ -129,6 +130,8 @@ export type TapeCell =
       readonly text: string;
       /** Picture identity. Omitted on a hand-built cell that has no pictures. */
       readonly visuals?: readonly UserVisualIdentity[];
+      /** File attachment identity. Omitted on a hand-built cell that has no attachments. */
+      readonly attachments?: readonly UserAttachmentIdentity[];
     }
   | { readonly kind: "speech"; readonly id: string; readonly text: string; readonly thought: string }
   | ToolCell
@@ -181,8 +184,15 @@ export function projectUserTurn(turn: SessionTurn, projectPath: string, blobs?: 
   const cells: SessionEvent[] = [{ kind: "turn", id: turn.uuid }];
   const prompt = String(turn.prompt).trim();
   const visuals = turn.visuals;
-  if (prompt !== "" || visuals.length > 0) {
-    cells.push({ kind: "user", id: `${turn.uuid}:user`, text: prompt, visuals });
+  const attachments = turn.attachments;
+  if (prompt !== "" || visuals.length > 0 || attachments.length > 0) {
+    cells.push({
+      kind: "user",
+      id: `${turn.uuid}:user`,
+      text: prompt,
+      visuals,
+      ...(attachments.length === 0 ? {} : { attachments }),
+    });
   }
   const tools: ToolCallJob[] = [];
   let roundId = `${turn.uuid}:round`;

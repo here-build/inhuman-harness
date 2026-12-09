@@ -25,8 +25,10 @@ import {
   skillMatchesVerb,
   steerQueuedItem,
   tapeCompletion,
+  userAttachmentsJson,
   userVisualsJson,
   decideRound,
+  type UserAttachmentIdentity,
   type UserVisualIdentity,
 } from "@inhuman.tools/harness-model/session";
 
@@ -108,6 +110,7 @@ function mintUserTurn(
   host: SessionCommandHost,
   text: UserPrompt,
   visuals: readonly UserVisualIdentity[] = [],
+  attachments: readonly UserAttachmentIdentity[] = [],
 ): SessionTurn {
   const split = skillSplit(host, text);
   const tail =
@@ -124,6 +127,7 @@ function mintUserTurn(
     toolsDefinition: host.toolsFor(tail),
     ...retentionStamp(host),
     ...(visuals.length === 0 ? {} : { visualsJson: userVisualsJson(visuals) }),
+    ...(attachments.length === 0 ? {} : { attachmentsJson: userAttachmentsJson(attachments) }),
   });
   turn.markStarted();
   host.session.seatHead(turn);
@@ -161,12 +165,21 @@ function mintCompactTurn(host: SessionCommandHost, focus: string): CompactAdmitR
 
 export function admitTurn(
   host: SessionCommandHost,
-  args: { readonly prompt: string; readonly kind?: TurnKind; readonly visuals?: readonly UserVisualIdentity[] },
+  args: {
+    readonly prompt: string;
+    readonly kind?: TurnKind;
+    readonly visuals?: readonly UserVisualIdentity[];
+    readonly attachments?: readonly UserAttachmentIdentity[];
+  },
 ): TurnAdmitResult {
   const visuals = args.visuals ?? [];
+  const attachments = args.attachments ?? [];
   const prompt = asUserPrompt(args.prompt.trim());
   if (visuals.length > 0 && (args.kind === "steer" || args.kind === "queue" || args.kind === "continue")) {
     return { ok: false, reason: "an image can't be sent with that", invalid: true };
+  }
+  if (attachments.length > 0 && (args.kind === "steer" || args.kind === "queue" || args.kind === "continue")) {
+    return { ok: false, reason: "an attachment can't be sent with that", invalid: true };
   }
   if (args.kind === "continue") {
     if (host.session.findRunningTurn() != null) return { ok: true, action: "noop" };
@@ -181,13 +194,14 @@ export function admitTurn(
     mintContinueTurn(host, head);
     return { ok: true, action: "continue" };
   }
-  if (prompt === "" && visuals.length === 0) return { ok: true, action: "noop" };
+  if (prompt === "" && visuals.length === 0 && attachments.length === 0) return { ok: true, action: "noop" };
   if ((host.session.kvs.connection ?? "").trim() === "") {
     return { ok: false, reason: "connection is required", invalid: true };
   }
   const running = host.session.findRunningTurn();
   if (running != null) {
     if (visuals.length > 0) return { ok: false, reason: "an image can't be sent with that", invalid: true };
+    if (attachments.length > 0) return { ok: false, reason: "an attachment can't be sent with that", invalid: true };
     // A steer is an expectation that the turn claims it at its next round.
     // A turn that can't (stopped, an eval, a compact) won't, so the row is
     // an expectation of a future turn instead: the queue lane, which the
@@ -199,7 +213,7 @@ export function admitTurn(
     host.log?.(`turn ${kind} ${prompt}`);
     return { ok: true, action: kind };
   }
-  mintUserTurn(host, prompt, visuals);
+  mintUserTurn(host, prompt, visuals, attachments);
   return { ok: true, action: "mint" };
 }
 
@@ -252,20 +266,25 @@ export function rewindTurn(host: SessionCommandHost, turnId: string): RewindResu
 
 export function startTurn(
   host: SessionCommandHost,
-  args: { readonly prompt: string; readonly visuals?: readonly UserVisualIdentity[] },
+  args: {
+    readonly prompt: string;
+    readonly visuals?: readonly UserVisualIdentity[];
+    readonly attachments?: readonly UserAttachmentIdentity[];
+  },
 ): TurnStartResult {
   if (host.session.findRunningTurn() != null) {
     return { ok: false, reason: "already-running", conflict: true };
   }
   const visuals = args.visuals ?? [];
+  const attachments = args.attachments ?? [];
   const prompt = asUserPrompt(args.prompt.trim());
-  if (prompt === "" && visuals.length === 0) {
-    return { ok: false, reason: "prompt or visuals required", invalid: true };
+  if (prompt === "" && visuals.length === 0 && attachments.length === 0) {
+    return { ok: false, reason: "prompt, visuals, or attachments required", invalid: true };
   }
   if ((host.session.kvs.connection ?? "").trim() === "") {
     return { ok: false, reason: "connection is required", invalid: true };
   }
-  const turn = mintUserTurn(host, prompt, visuals);
+  const turn = mintUserTurn(host, prompt, visuals, attachments);
   return { ok: true, turnId: turn.uuid };
 }
 

@@ -6,5 +6,14 @@ export {
   type EnsureOptions as EnsureOptions,
 } from "./ensure.js";
 export { fileInsideRoots, hostAllowed, originAllowed } from "./web-app-routes.js";
+export {
+  type AttachmentEnrichResult,
+  type AttachmentEnricher,
+  type AttachmentPreviewBinary,
+  extractAttachmentPreviewText,
+  normalizeAttachmentName,
+  type SessionAttachmentHostPort,
+  validateAndClassifyAttachment,
+} from "./daemon/session/attachment-host.js";
 export * from "./step.js";
 export * from "./web-door.js";

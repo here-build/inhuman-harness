@@ -8,7 +8,9 @@ import {
   policyExplainOutput,
   policyProbeSchema,
   sessionSettingsPatchSchema,
+  turnAttachmentRefInput,
   turnVisualInput,
+  userAttachmentIdentitySchema,
 } from "@inhuman.tools/rpc-core/schemas";
 import { z } from "zod";
 
@@ -49,7 +51,15 @@ export const turnStartInput = z
     sessionId: id,
     prompt: z.string(),
     visuals: z.array(turnVisualInput).max(8).optional(),
+    attachments: z.array(turnAttachmentRefInput).max(16).optional(),
     idempotencyKey: id.optional(),
+  })
+  .strict();
+
+export const attachmentUploadInput = z
+  .object({
+    sessionId: id,
+    file: z.file(),
   })
   .strict();
 
@@ -227,6 +237,18 @@ export const runtimeContract = {
     })
       .input(turnByIdInput)
       .output(z.object({ turnId: z.string() })),
+  },
+
+  attachments: {
+    upload: runtimeProc({
+      target: "session",
+      method: "POST",
+      path: "/runtime/sessions/{sessionId}/attachments",
+      summary: "Upload a file attachment into the session for use in subsequent turns",
+      tag: "runtime.attachments",
+    })
+      .input(attachmentUploadInput)
+      .output(userAttachmentIdentitySchema),
   },
 
   queue: {

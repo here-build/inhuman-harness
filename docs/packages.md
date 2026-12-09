@@ -45,7 +45,7 @@ packages are currently private.
 [plugins](../plugins) contains public runtime and behavior packs
 (`plugin-tasks`, `plugin-fusion`, `plugin-goal`, `plugin-offload-tingle`,
 `plugin-machine-runtime`, `plugin-system-bots`), plus private CUA and
-document-sandbox packages. Read each pack's README before depending on it directly.
+`plugin-documents` (`@inhuman.tools/plugin-documents`) packages. Read each pack's README before depending on it directly.
 
 ## Implementation packages
 

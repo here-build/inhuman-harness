@@ -206,8 +206,14 @@ describe("edit cut", () => {
 
   it("cuts to the previous pin and keeps the selected prompt", () => {
     const { doc, first, second } = seat();
-    expect(editCut(second)).toEqual({ kind: "rewind", turnId: first.uuid, prompt: "second", visuals: [] });
-    expect(editCut(first)).toEqual({ kind: "prefill", prompt: "first", visuals: [] });
+    expect(editCut(second)).toEqual({
+      kind: "rewind",
+      turnId: first.uuid,
+      prompt: "second",
+      visuals: [],
+      attachments: [],
+    });
+    expect(editCut(first)).toEqual({ kind: "prefill", prompt: "first", visuals: [], attachments: [] });
     doc.destroy();
   });
 
@@ -609,6 +615,29 @@ describe("edit commit", () => {
     const notice = await commitEdit(client(doc.root), second, "revised");
     expect(notice).toBe("The picture could not be reopened.");
     expect(mocks.calls.map((call) => call.method)).toEqual(["visual", "visual"]);
+    doc.destroy();
+  });
+
+  it("preserves attachment references across rewind + resend even with empty text", async () => {
+    const { doc, second } = seat();
+    const attachment = {
+      id: "att-keep-1",
+      name: "brief.pdf",
+      mime: "application/pdf",
+      size: 1024,
+      kind: "pdf" as const,
+    };
+    runInAction(() => {
+      second.attachments = [attachment];
+    });
+    const notice = await commitEdit(client(doc.root), second, "");
+    expect(notice).toBeNull();
+    expect(mocks.calls.map((call) => call.method)).toEqual(["turns.rewind", "turns.start"]);
+    expect(mocks.start).toHaveBeenCalledWith({
+      sessionId: doc.root.uuid,
+      prompt: "",
+      attachments: [{ id: "att-keep-1" }],
+    });
     doc.destroy();
   });
 });

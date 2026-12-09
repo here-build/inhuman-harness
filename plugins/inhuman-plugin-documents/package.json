@@ -1,0 +1,77 @@
+{
+  "name": "@inhuman.tools/plugin-documents",
+  "version": "0.5.1",
+  "description": "Document parsing, upload metadata enrichment, paged text/sheet/archive reading, visual PDF page inspection, and quote citation tools over SessionFilesPort.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./formats": {
+      "types": "./dist/formats/index.d.ts",
+      "import": "./dist/formats/index.js",
+      "default": "./dist/formats/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "!dist/**/__tests__/**"
+  ],
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "tsc -p tsconfig.json --noEmit && vitest run"
+  },
+  "dependencies": {
+    "@inhuman.tools/error-with-invariant": "workspace:^",
+    "@inhuman.tools/harness-model": "workspace:^",
+    "@inhuman.tools/plugin-sdk": "workspace:^",
+    "@pdf-lib/fontkit": "1.1.1",
+    "chardet": "2.2.0",
+    "csv-parse": "7.0.3",
+    "exceljs": "4.4.0",
+    "fflate": "^0.8.3",
+    "pdf-lib": "1.17.1",
+    "saxes": "6.0.0",
+    "sharp": "^0.35.5",
+    "unpdf": "2.1.0",
+    "word-extractor": "1.0.4",
+    "yauzl": "3.4.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@-internal-/eslint-configs": "workspace:*",
+    "@inhuman.tools/harness-commons": "workspace:^",
+    "@inhuman.tools/turn": "workspace:^",
+    "@types/node": "^24.19.2",
+    "@types/yauzl": "3.4.0",
+    "eslint": "10.13.0",
+    "typescript": "6.0.3",
+    "vitest": "5.0.5"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/here-build/inhuman-harness.git",
+    "directory": "plugins/inhuman-plugin-documents"
+  },
+  "browserslist": [
+    "node >= 22"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "homepage": "https://github.com/here-build/inhuman-harness#readme",
+  "bugs": {
+    "url": "https://github.com/here-build/inhuman-harness/issues"
+  }
+}

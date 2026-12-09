@@ -42,6 +42,7 @@ import {
   parseAllowedPermissionModes,
   parseAuthorizationConfig,
   parseGrantRows,
+  parseUserAttachment,
   PluginProjectionRegistry,
   ProjectDocument,
   projectBotSpecs,
@@ -60,6 +61,7 @@ import {
 } from "@inhuman.tools/harness-model";
 import { applyKv, type KvProposal, type PermissionMode } from "@inhuman.tools/harness-model/shared";
 import {
+  runWithAttachmentReader,
   runWithBlobReader,
   runWithVisualReader,
   type ConnectionDecisionRequest,
@@ -239,6 +241,13 @@ import { formatBotMarkdown } from "../bots/parse-bot-markdown.js";
 import { DbProjectResources, LocalProjectResources, type ProjectResourcesPort } from "../project/project-resources.js";
 import { hydrateProjectRootFromRow, projectRowFromRoot } from "../project/project-state.js";
 import { ProjectDaemon } from "../project/ProjectDaemon.js";
+import {
+  DEFAULT_INLINE_TEXT_MAX_BYTES,
+  DEFAULT_MAX_ATTACHMENT_BYTES,
+  extractAttachmentSha256,
+  type AttachmentEnricher,
+  type SessionAttachmentHostPort,
+} from "../session/attachment-host.js";
 import { type ImageProcessorPort } from "../session/image-processor.js";
 import { pluginAbiCatalog } from "../session/plugin-abi.js";
 import { botRevisions, pluginBotRecipes, reportProblem, type PluginProblems } from "../session/plugin-bots.js";
@@ -360,6 +369,10 @@ export type KernelDaemonOptions = {
   readonly visuals?: VisualStorePort;
   readonly ownsVisuals?: boolean;
   readonly imageProcessor?: ImageProcessorPort;
+  readonly attachmentHost?: SessionAttachmentHostPort;
+  readonly enrichAttachment?: AttachmentEnricher;
+  readonly maxAttachmentBytes?: number;
+  readonly inlineTextAttachmentMaxBytes?: number;
   readonly bundledPlugins?: ReadonlyArray<{ readonly npmName: string; readonly rootPath: string }>;
   readonly runtimePlugins?: Readonly<Record<string, InhumanPlugin>>;
   readonly pluginCache?: PluginArtifactCache;
@@ -391,6 +404,10 @@ export class KernelDaemon extends PlaneHost {
   readonly blobs: BlobStore;
   readonly visuals: VisualStorePort;
   readonly imageProcessor: ImageProcessorPort;
+  readonly attachmentHost: SessionAttachmentHostPort | undefined;
+  readonly enrichAttachment: AttachmentEnricher | undefined;
+  readonly maxAttachmentBytes: number;
+  readonly inlineTextAttachmentMaxBytes: number;
   readonly runtimePlugins: Readonly<Record<string, InhumanPlugin>>;
   readonly pluginCache: PluginArtifactCache;
   readonly managedAuthSetJson: string;
@@ -2067,6 +2084,10 @@ export class KernelDaemon extends PlaneHost {
         : new FsVisualStore(this.root));
     this.#ownsVisuals = options.ownsVisuals ?? options.visuals === undefined;
     this.imageProcessor = options.imageProcessor ?? defaultSharpImageProcessor;
+    this.attachmentHost = options.attachmentHost;
+    this.enrichAttachment = options.enrichAttachment;
+    this.maxAttachmentBytes = options.maxAttachmentBytes ?? DEFAULT_MAX_ATTACHMENT_BYTES;
+    this.inlineTextAttachmentMaxBytes = options.inlineTextAttachmentMaxBytes ?? DEFAULT_INLINE_TEXT_MAX_BYTES;
     const dbStateStore =
       contour === "server"
         ? new DbStateStore({
@@ -2176,7 +2197,10 @@ export class KernelDaemon extends PlaneHost {
       runWithPluginArtifactCache(this.pluginCache, () =>
         runWithBlobWriter(writeBlob, () =>
           runWithBlobReader(this.blobs.readBytes, () =>
-            runWithVisualReader((sid, id) => this.visuals.read(sid, id), fn),
+            runWithVisualReader(
+              (sid, id) => this.visuals.read(sid, id),
+              () => runWithAttachmentReader((sid, id) => this.readAttachmentBytesSync(sid, id), fn),
+            ),
           ),
         ),
       ),
@@ -4233,6 +4257,17 @@ export class KernelDaemon extends PlaneHost {
     return false;
   }
 
+  readAttachmentBytesSync(sessionId: string, attachmentId: string): Uint8Array | null {
+    const doc = this.sessionDoc(sessionId);
+    const identity = doc?.root.findSeatedOrStagedAttachment(attachmentId) ?? null;
+    const sha256 = identity?.sha256 ?? extractAttachmentSha256(attachmentId);
+    if (sha256 !== null) {
+      const bytes = this.blobs.readBytes(sha256);
+      if (bytes !== null) return bytes;
+    }
+    return this.attachmentHost?.readAttachmentBytesSync?.(sessionId, attachmentId) ?? null;
+  }
+
   async readSessionVisualAsset(
     sessionId: string,
     visualId: string,
@@ -4244,6 +4279,23 @@ export class KernelDaemon extends PlaneHost {
     const session = await this.resolveSession(sessionId);
     if (session === undefined) return null;
     return await session.readVisualAsset(visualId);
+  }
+
+  async readSessionAttachmentAsset(
+    sessionId: string,
+    attachmentId: string,
+  ): Promise<{ readonly bytes: Uint8Array; readonly mime: string; readonly name: string } | null> {
+    const live = this.liveSession(sessionId);
+    if (live !== undefined) {
+      return await live.readAttachmentAsset(attachmentId);
+    }
+    const session = await this.resolveSession(sessionId);
+    if (session !== undefined) {
+      return await session.readAttachmentAsset(attachmentId);
+    }
+    const fromHost = await this.attachmentHost?.readAttachmentBytes(sessionId, attachmentId);
+    if (fromHost == null) return null;
+    return { bytes: fromHost.bytes, mime: fromHost.mime, name: fromHost.name ?? "attachment.bin" };
   }
 
   hasStoredSession(sessionId: string): boolean {
@@ -4427,6 +4479,20 @@ export class KernelDaemon extends PlaneHost {
         const sha256 = extractVisualSha256(visual.id);
         if (sha256 !== null) warmKeys.add(blobKeyOf(sha256));
       }
+      for (const attachment of item.attachments) {
+        const sha256 = attachment.sha256 ?? extractAttachmentSha256(attachment.id);
+        if (sha256 !== null) warmKeys.add(blobKeyOf(sha256));
+        const previewBlobId = attachment.meta?.preview?.blobId;
+        if (previewBlobId !== undefined) warmKeys.add(blobKeyOf(previewBlobId));
+      }
+    }
+    for (const raw of Object.values(restored.root.stagedAttachments)) {
+      const parsed = parseUserAttachment(raw);
+      if (parsed == null) continue;
+      const sha256 = parsed.sha256 ?? extractAttachmentSha256(parsed.id);
+      if (sha256 !== null) warmKeys.add(blobKeyOf(sha256));
+      const previewBlobId = parsed.meta?.preview?.blobId;
+      if (previewBlobId !== undefined) warmKeys.add(blobKeyOf(previewBlobId));
     }
     if (warmKeys.size > 0) {
       await this.blobs.warm([...warmKeys]);

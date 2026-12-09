@@ -22,15 +22,20 @@ import {
   type SessionDocument,
   type SessionRoot,
   type SessionTurn,
+  type UserAttachmentIdentity,
 } from "@inhuman.tools/harness-model";
 import { parseVtLines } from "@inhuman.tools/harness-model/vt-text";
 import {
+  type AttachmentAssetPort,
+  type AttachmentPreviewDialogProps,
+  AttachmentPreviewModal,
   autoUpdate,
   Button,
   CodeView,
   Disclosure,
   FieldButton,
   fileFace,
+  formatAttachmentSize,
   glyph,
   LinkNoticeBlock,
   loadStoredVisual,
@@ -40,6 +45,8 @@ import {
   PicturePreviewModal,
   readListParts,
   searchLabels,
+  sessionAttachmentAssetUrl,
+  sessionBlobAssetUrl,
   SessionStatusBlock,
   TerminalBlock,
   TranscriptDisclosurePanel,
@@ -50,7 +57,7 @@ import {
   type VisualAssetPort,
   type VoiceCatalog,
 } from "@inhuman.tools/harness-ui";
-import { IconBinaryTree2, IconInfoCircle, IconX } from "@tabler/icons-react";
+import { IconBinaryTree2, IconFile, IconInfoCircle, IconX } from "@tabler/icons-react";
 import { observer } from "mobx-react-lite";
 import { createPortal } from "react-dom";
 
@@ -193,6 +200,7 @@ function UserMessage({
   const [status, setStatus] = useState("");
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   const visuals = cell.visuals ?? [];
+  const attachments = cell.attachments ?? [];
 
   // A turn that started running elsewhere takes editing away; the field closes.
   useEffect(() => {
@@ -225,7 +233,7 @@ function UserMessage({
   };
   const commit = async () => {
     if (busy || onCommitEdit == null) return;
-    if (text.trim() === "" && visuals.length === 0) return;
+    if (text.trim() === "" && visuals.length === 0 && attachments.length === 0) return;
     setBusy(true);
     setStatus("");
     const notice = await onCommitEdit(text);
@@ -259,6 +267,7 @@ function UserMessage({
           }}
         />
         {visuals.length === 0 ? null : <UserPictures visuals={visuals} />}
+        {attachments.length === 0 ? null : <UserAttachments attachments={attachments} />}
         {status === "" ? null : (
           <p className="message-edit-status" role="status">
             {status}
@@ -272,7 +281,7 @@ function UserMessage({
             type="button"
             className="message-edit-send"
             onClick={() => void commit()}
-            disabled={busy || (text.trim() === "" && visuals.length === 0)}
+            disabled={busy || (text.trim() === "" && visuals.length === 0 && attachments.length === 0)}
           >
             {voice.composer.sendLabel}
           </Button>
@@ -284,6 +293,7 @@ function UserMessage({
     <section className="tape-message tape-user" aria-label={voice.transcript.userMessageLabel} data-copy={cell.text}>
       {cell.text === "" ? null : <p className="user-text">{cell.text}</p>}
       {visuals.length === 0 ? null : <UserPictures visuals={visuals} />}
+      {attachments.length === 0 ? null : <UserAttachments attachments={attachments} />}
       {onCommitEdit == null && onEdit == null ? null : (
         <Button variant="ghost" type="button" className="message-edit" onClick={onCommitEdit == null ? onEdit : start}>
           {voice.transcript.editMessageAction}
@@ -469,6 +479,7 @@ function DelegatedBrief({ cell }: { readonly cell: Extract<TapeBodyCell, { kind:
         >
           <p className="user-text">{cell.text}</p>
           {(cell.visuals?.length ?? 0) === 0 ? null : <UserPictures visuals={cell.visuals!} />}
+          {(cell.attachments?.length ?? 0) === 0 ? null : <UserAttachments attachments={cell.attachments!} />}
         </section>
       </TranscriptDisclosurePanel>
     </Disclosure>
@@ -486,6 +497,216 @@ function UserPictures({ visuals }: { readonly visuals: readonly UserVisual[] }) 
     </div>
   );
 }
+
+function resolveAttachmentSessionId(port: AttachmentAssetPort | null | undefined): string | null {
+  if (port == null) return null;
+  try {
+    const raw = typeof port.sessionId === "function" ? port.sessionId() : port.sessionId;
+    return nonEmptyText(raw);
+  } catch {
+    return null;
+  }
+}
+
+function triggerAttachmentDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.rel = "noopener";
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1_000);
+}
+
+const TEXT_SNIPPET_KINDS = new Set(["text", "markdown", "csv", "json", "code"]);
+
+function AttachmentBadge({ kind }: { readonly kind: string }) {
+  return (
+    <span className="user-attachment-badge" aria-hidden>
+      <IconFile className="user-attachment-icon" {...glyph} />
+      <span className="user-attachment-badge-label">{kind.toUpperCase()}</span>
+    </span>
+  );
+}
+
+function AttachmentThumb({
+  attachment,
+  sessionId,
+  port,
+}: {
+  readonly attachment: UserAttachmentIdentity;
+  readonly sessionId: string | null;
+  readonly port: AttachmentAssetPort | null;
+}) {
+  const preview = attachment.meta?.preview;
+  const previewText = attachment.meta?.previewText;
+  const [thumbUrl, setThumbUrl] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setThumbUrl(null);
+    setFailed(false);
+    if (preview === undefined || port == null || sessionId == null) return;
+    const fetchImpl = port.fetch ?? globalThis.fetch;
+    if (typeof fetchImpl !== "function") return;
+    const controller = new AbortController();
+    let objectUrl: string | null = null;
+    const headers = typeof port.headers === "function" ? port.headers() : port.headers;
+    const url = sessionBlobAssetUrl(sessionId, preview.blobId, port.baseUrl);
+    void fetchImpl(url, {
+      method: "GET",
+      signal: controller.signal,
+      ...(headers === undefined ? {} : { headers }),
+    })
+      .then(async (response) => {
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const bytes = await response.arrayBuffer();
+        if (controller.signal.aborted || bytes.byteLength === 0) return;
+        objectUrl = URL.createObjectURL(new Blob([bytes], { type: preview.mime }));
+        setThumbUrl(objectUrl);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setFailed(true);
+      });
+
+    return () => {
+      controller.abort();
+      if (objectUrl !== null) URL.revokeObjectURL(objectUrl);
+    };
+  }, [port, preview, sessionId]);
+
+  if (preview !== undefined && !failed && thumbUrl !== null) {
+    return (
+      <span className="user-attachment-thumb-box" aria-hidden>
+        <img className="user-attachment-thumb" src={thumbUrl} alt="" />
+      </span>
+    );
+  }
+  if (TEXT_SNIPPET_KINDS.has(attachment.kind) && previewText !== undefined && previewText !== "") {
+    return (
+      <span className="user-attachment-text-thumb" aria-hidden>
+        {previewText}
+      </span>
+    );
+  }
+  return <AttachmentBadge kind={attachment.kind} />;
+}
+
+function resolveAttachmentViewerUrl(
+  port: AttachmentAssetPort,
+  sessionId: string,
+  attachment: UserAttachmentIdentity,
+): string | null {
+  if (port.viewerUrl === undefined) return null;
+  const resolved =
+    typeof port.viewerUrl === "function"
+      ? port.viewerUrl(sessionId, {
+          id: attachment.id,
+          name: attachment.name,
+          mime: attachment.mime,
+          kind: attachment.kind,
+        })
+      : port.viewerUrl;
+  return nonEmptyText(resolved);
+}
+
+const UserAttachments = observer(function UserAttachmentsView({
+  attachments,
+}: {
+  readonly attachments: readonly UserAttachmentIdentity[];
+}) {
+  const host = useTranscriptHost();
+  const contextSessionId = useContext(SessionIdContext);
+  const [openAttachment, setOpenAttachment] = useState<UserAttachmentIdentity | null>(null);
+  if (host.renderUserAttachments !== undefined) {
+    return <>{host.renderUserAttachments(attachments)}</>;
+  }
+  const port = host.attachments ?? null;
+  const activeSessionId =
+    nonEmptyText(contextSessionId) ??
+    resolveAttachmentSessionId(port) ??
+    nonEmptyText(host.session?.root.sessionId);
+
+  const downloadAttachment = async (attachment: UserAttachmentIdentity): Promise<void> => {
+    if (port == null || activeSessionId == null) return;
+    if (port.downloadAttachment !== undefined) {
+      await port.downloadAttachment(activeSessionId, {
+        id: attachment.id,
+        name: attachment.name,
+        mime: attachment.mime,
+      });
+      return;
+    }
+    const fetchImpl = port.fetch ?? globalThis.fetch;
+    if (typeof fetchImpl !== "function") return;
+    const headers = typeof port.headers === "function" ? port.headers() : port.headers;
+    const url = sessionAttachmentAssetUrl(activeSessionId, attachment.id, port.baseUrl);
+    const response = await fetchImpl(url, {
+      method: "GET",
+      ...(headers === undefined ? {} : { headers }),
+    });
+    if (!response.ok) return;
+    const blob = await response.blob();
+    triggerAttachmentDownload(blob, attachment.name);
+  };
+
+  const previewDialogProps: AttachmentPreviewDialogProps | null =
+    openAttachment !== null && port !== null && activeSessionId !== null
+      ? {
+          attachment: openAttachment,
+          sessionId: activeSessionId,
+          assetUrl: sessionAttachmentAssetUrl(activeSessionId, openAttachment.id, port.baseUrl),
+          viewerUrl: resolveAttachmentViewerUrl(port, activeSessionId, openAttachment),
+          previewUrl: openAttachment.meta?.preview
+            ? sessionBlobAssetUrl(activeSessionId, openAttachment.meta.preview.blobId, port.baseUrl)
+            : null,
+          port,
+          onDownload: () => downloadAttachment(openAttachment),
+          onClose: () => setOpenAttachment(null),
+        }
+      : null;
+
+  return (
+    <>
+      <div className="user-attachments">
+        {attachments.map((attachment) => {
+          const metaParts = [
+            formatAttachmentSize(attachment.size),
+            attachment.summary?.trim() || attachment.kind.toUpperCase(),
+          ].filter((part) => part !== "");
+          const meta = metaParts.join(" · ");
+          return (
+            <Button
+              key={attachment.id}
+              variant="ghost"
+              type="button"
+              className="user-attachment-chip"
+              title={`${attachment.name} (${meta})`}
+              aria-label={`${attachment.name} (${meta})`}
+              disabled={port == null || activeSessionId == null}
+              onClick={() => {
+                setOpenAttachment(attachment);
+              }}
+            >
+              <AttachmentThumb attachment={attachment} sessionId={activeSessionId} port={port} />
+              <span className="user-attachment-info">
+                <span className="user-attachment-name">{attachment.name}</span>
+                <span className="user-attachment-meta">{meta}</span>
+              </span>
+            </Button>
+          );
+        })}
+      </div>
+      {previewDialogProps === null ? null : host.renderAttachmentPreview !== undefined ? (
+        <>{host.renderAttachmentPreview(previewDialogProps)}</>
+      ) : (
+        <AttachmentPreviewModal {...previewDialogProps} />
+      )}
+    </>
+  );
+});
 
 function nonEmptyText(value: string | null | undefined): string | null {
   if (typeof value !== "string") return null;

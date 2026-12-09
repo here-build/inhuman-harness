@@ -432,4 +432,46 @@ describe("session commands", () => {
     });
     expect(continueTurn(host, { turnId: head.uuid })).toEqual({ ok: true });
   });
+
+  it("attachment-only turns mint with clean prompt, and attachments are rejected on steer/queue/continue", () => {
+    const doc = sessionOf("atts");
+    doc.root.applyKvs([{ form: "kv-set", key: "connection", value: "c1" }]);
+    const host = commandHost(doc);
+    const attachment = {
+      id: "att-1",
+      name: "brief.pdf",
+      mime: "application/pdf",
+      size: 2048,
+      kind: "pdf" as const,
+      summary: "3 pages",
+    };
+
+    expect(startTurn(host, { prompt: "   " })).toEqual({
+      ok: false,
+      reason: "prompt, visuals, or attachments required",
+      invalid: true,
+    });
+    expect(admitTurn(host, { prompt: "  ", kind: "steer", attachments: [attachment] })).toEqual({
+      ok: false,
+      reason: "an attachment can't be sent with that",
+      invalid: true,
+    });
+    expect(admitTurn(host, { prompt: "", kind: "queue", attachments: [attachment] })).toEqual({
+      ok: false,
+      reason: "an attachment can't be sent with that",
+      invalid: true,
+    });
+
+    const started = startTurn(host, { prompt: "  ", attachments: [attachment] });
+    expect(started.ok).toBe(true);
+    const head = doc.root.head;
+    expect(head instanceof SessionTurn && head.prompt).toBe("");
+    expect(head instanceof SessionTurn && [...head.attachments]).toEqual([attachment]);
+
+    expect(admitTurn(host, { prompt: "follow", attachments: [attachment] })).toEqual({
+      ok: false,
+      reason: "an attachment can't be sent with that",
+      invalid: true,
+    });
+  });
 });
