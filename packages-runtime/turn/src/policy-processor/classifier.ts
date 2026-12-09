@@ -89,7 +89,9 @@ export const FIRST_ATTEMPT_MS = 12_000;
 export const RETRY_ATTEMPT_MS = 5 * 60_000;
 
 type ClassifierVote =
-  { readonly decision: "allow" | "deny"; readonly reason?: string; readonly round?: 1 | 2 } | { readonly fail: string };
+  | { readonly decision: "allow" | "deny"; readonly reason?: string; readonly round?: 1 | 2 }
+  | { readonly abstain: string; readonly modelResponded: boolean }
+  | { readonly fail: string };
 
 function voteOf(value: unknown): ClassifierVote {
   switch (typeof value) {
@@ -98,6 +100,11 @@ function voteOf(value: unknown): ClassifierVote {
         case "allow":
         case "deny":
           return { decision: value };
+        case "empty privileged context":
+          return { abstain: value, modelResponded: false };
+        case "not enough evidence":
+        case "classifier abstains":
+          return { abstain: value, modelResponded: true };
         default:
           return value.trim() === "" ? { fail: "classifier did not vote" } : { fail: value };
       }
@@ -109,6 +116,11 @@ function voteOf(value: unknown): ClassifierVote {
         case "allow":
         case "deny":
           return { decision };
+        case "abstain": {
+          const rawReason = rec.reason ?? rec[":reason"];
+          const reason = typeof rawReason === "string" && rawReason.trim() !== "" ? rawReason : "classifier abstains";
+          return { abstain: reason, modelResponded: true };
+        }
         default:
           return { fail: "classifier did not vote" };
       }
@@ -421,6 +433,7 @@ export class ClassifierHandle {
   #attemptAbort: AbortController | undefined;
   #stop: IReactionDisposer | undefined;
   #seq = 0;
+  #lastRunKey: string | undefined;
 
   constructor(
     readonly job: ToolCallJob,
@@ -534,6 +547,17 @@ export class ClassifierHandle {
           case "run":
             break;
         }
+        const runKey = JSON.stringify([plan.source, plan.connection, plan.model, plan.identity]);
+        if (this.#lastRunKey !== undefined && this.#lastRunKey !== runKey) {
+          this.#lastRunKey = runKey;
+          runInAction(() => {
+            this.job.judgeFails = 0;
+            if (this.attempt !== 0) this.attempt = 0;
+          });
+          if (plan.attempt !== 0) return;
+        } else {
+          this.#lastRunKey = runKey;
+        }
         const started = Date.now();
         const attemptMs = this.scope.judgeDeadlineMs(plan.attempt);
         this.#attemptAbort = new AbortController();
@@ -604,6 +628,11 @@ export class ClassifierHandle {
           }
           runInAction(() => {
             if (this.job.classifierResult !== null) return;
+            if ("abstain" in vote) {
+              trace("harness:judge", `abstain job=${jobId} ms=${Date.now() - started} ${vote.abstain}`);
+              this.writeAbstain(vote.abstain, `${plan.connection}\n${plan.model}`, vote.modelResponded);
+              return;
+            }
             if ("fail" in vote) {
               trace("harness:judge", `fail job=${jobId} ms=${Date.now() - started} ${vote.fail}`);
               if (isJsonSchemaUnsupported(vote.fail)) {
@@ -616,6 +645,7 @@ export class ClassifierHandle {
             }
             trace("harness:judge", `vote ${vote.decision} job=${jobId} ms=${Date.now() - started}`);
             delete this.scope.root.autoModeProblems[`${plan.connection}\n${plan.model}`];
+            this.job.classifierAbstain = null;
             this.job.classifierResult = vote.decision;
             if (vote.reason !== undefined) this.job.judgeReason = vote.reason;
             if (vote.round !== undefined) this.job.softDenyRound = vote.round;
@@ -648,6 +678,7 @@ export class ClassifierHandle {
 
   dispose(): void {
     this.#seq += 1;
+    this.#lastRunKey = undefined;
     this.#clearTimer();
     this.#attemptAbort?.abort();
     this.#attemptAbort = undefined;
@@ -704,6 +735,15 @@ export class ClassifierHandle {
       }),
       this.scope.backoffMs(n),
     );
+  }
+
+  @action
+  writeAbstain(text: string, routeKey: string, modelResponded: boolean): void {
+    if (this.job.classifierResult !== null) return;
+    if (text.trim() !== "") this.job.classifierAbstain = text;
+    if (modelResponded) delete this.scope.root.autoModeProblems[routeKey];
+    this.job.judgeFails = JUDGE_FAILS_FINAL;
+    this.#clearTimer();
   }
 
   @action

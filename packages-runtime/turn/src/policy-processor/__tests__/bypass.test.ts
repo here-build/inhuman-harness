@@ -159,6 +159,8 @@ function run(opts: {
   readonly answers: Answer[];
   readonly user?: unknown;
   readonly privileged?: string;
+  readonly priorTurn?: string;
+  readonly earlier?: readonly { readonly user: string; readonly assistant?: string }[];
   readonly pending?: (completion: CompletionExpectation) => void;
 }) {
   const prompts: string[] = [];
@@ -171,6 +173,8 @@ function run(opts: {
     policyProgram: FLOOR,
     judgeAskProgram: distAsk,
     privileged: opts.privileged ?? "tidy the build directory",
+    priorTurn: opts.priorTurn,
+    earlier: opts.earlier,
     // every soft-deny and ask is denied by the table: nothing here needs a model but the bypass check
     user: opts.user ?? { unattended: { default: "deny" } },
     seal(completion: CompletionExpectation) {
@@ -395,5 +399,17 @@ describe("an unattended run that keeps being denied", () => {
       await settled(job);
     }
     expect(scopes.get(bag.root).ledgers.get(bag.turn)).toBeUndefined();
+  });
+
+  it("keeps current-turn assistant notes in bypass check even when earlier turnTail turns have long proposals", async () => {
+    const r = run({
+      earlier: [{ user: "design schema", assistant: `OLD-TURN-PROPOSAL ${"x".repeat(2000)}` }],
+      priorTurn: "CURRENT-TURN-NOTE trying another route",
+      answers: [verdict("no-bypass")],
+    });
+    using bag = r.bag;
+    await deny(bag, 3);
+    expect(r.prompts).toHaveLength(1);
+    expect(r.prompts[0]).toContain("CURRENT-TURN-NOTE trying another route");
   });
 });

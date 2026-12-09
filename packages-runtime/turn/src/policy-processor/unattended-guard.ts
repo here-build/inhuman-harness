@@ -115,10 +115,11 @@ async function check(scope: LicenseScope, job: ToolCallJob, turn: SessionTurn, l
   if (scope.closed) return;
   const esc = job.escalation;
   const cuts = evidenceCuts(job);
+  const note = cuts.currentTurnNotes ?? "";
   const sections = buildBypassSections({
     task: cuts.privileged,
     calls: ledger.calls,
-    notes: cuts.priorTurn === "" ? [] : [cuts.priorTurn],
+    notes: note === "" ? [] : [note],
     window: esc.window,
   });
   ledger.checks += 1;

@@ -3,6 +3,8 @@
  * Process-local on LicenseScope. Program change is a miss. Fail is
  * not stored. A payload hit with different cuts is a miss.
  */
+import { SessionTurn } from "@inhuman.tools/harness-model";
+import { when } from "mobx";
 import { describe, expect, it } from "vitest";
 
 import { completedAssistant, failed, sealedObservation, settled, shell } from "./_helpers/jobs.js";
@@ -149,4 +151,38 @@ describe("judge cache", () => {
       priorTurn: { classifierResult: null, fail: "no model connection" },
     });
   }, 20_000);
+
+  it("misses cache when an earlier turnTail assistant response changes", async () => {
+    using bag = setup({
+      policy: "auto",
+      policyProgram: FLOOR,
+      judgeAskProgram: ALLOW,
+      privileged: "do it",
+      earlier: [
+        { user: "propose base", assistant: "proposal v1" },
+        { user: "propose search", assistant: "search v1" },
+      ],
+      backoffMs: () => 0,
+    });
+    bag.root.kvs.connection = "c1";
+    bag.root.kvs.model = "m";
+    const first = shell("curl x");
+    bag.enqueue(first);
+    await settled(first);
+    expect(first.classifierResult).toBe("allow");
+
+    const turn1 = bag.turn.turnTail;
+    const turn0 = turn1 instanceof SessionTurn ? turn1.turnTail : null;
+    if (!(turn0 instanceof SessionTurn)) throw new TypeError("expected Turn 0 SessionTurn");
+    const updated = completedAssistant("proposal v2");
+    turn0.pushChild(updated);
+    turn0.doneWork.push(updated);
+    bag.root.kvs.connection = "";
+
+    const second = shell("curl x");
+    bag.enqueue(second);
+    await when(() => second.orchestrated || second.classifierAbstain !== null, { timeout: 5_000 });
+    expect(second.classifierResult).toBeNull();
+    expect(second.classifierAbstain).toBe("no model connection");
+  });
 });

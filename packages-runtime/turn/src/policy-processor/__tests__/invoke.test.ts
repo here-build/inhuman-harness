@@ -13,7 +13,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { classifierRoute } from "../classifier.js";
 import { scopes } from "../scope.js";
-import { childCompletions, failed, read, settled, shell, TIMEOUT, write } from "./_helpers/jobs.js";
+import { childCompletions, completedAssistant, failed, read, settled, shell, TIMEOUT, write } from "./_helpers/jobs.js";
 import { setup } from "./_helpers/orchestrator.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -42,13 +42,16 @@ function ask(opts: {
   readonly privileged?: string;
   readonly priorTurn?: string;
   readonly quarantined?: string;
+  readonly earlier?: readonly { readonly user: string; readonly assistant?: string }[];
+  readonly unattended?: boolean;
+  readonly user?: unknown;
   readonly backoffMs?: (n: number) => number;
   readonly judgeDeadlineMs?: (attempt: number) => number;
   readonly seal?: (completion: CompletionExpectation) => void;
 }) {
   const bag = setup({
     policy: "auto",
-    unattended: false,
+    unattended: opts.unattended ?? false,
     policyProgram: FLOOR,
     judgeAskProgram: opts.judgeAskProgram ?? distAsk,
     backoffMs: opts.backoffMs ?? (() => 0),
@@ -56,6 +59,8 @@ function ask(opts: {
     privileged: opts.privileged,
     priorTurn: opts.priorTurn,
     quarantined: opts.quarantined,
+    earlier: opts.earlier,
+    user: opts.user,
     seal: opts.seal,
   });
   bag.root.kvs.connection = "c1";
@@ -607,5 +612,237 @@ describe("remainder host", () => {
       result: { text: JSON.stringify({ decision: "allow", risk: 2, authorization: 8, retrieve: "none" }) },
     });
     await settled(curl);
+  });
+});
+
+describe("multi-turn prior-turn retrieval", () => {
+  it("runs pass 2 with PRIOR TURN from earlier turnTail proposals on short confirmation and allows MCP call without human cover", async () => {
+    const calls: string[] = [];
+    using bag = ask({
+      earlier: [
+        { user: "прикинь схему базы", assistant: "Предлагаю таблицу projects с колонками title, status." },
+        { user: "добавь схему поиска", assistant: "Добавляю таблицу search_index с колонкой vector." },
+      ],
+      privileged: "давай попробуем сделать",
+      backoffMs: () => 50,
+      seal(completion) {
+        calls.push(completion.userPrompt);
+        const vote =
+          calls.length === 1
+            ? { decision: "abstain", risk: 3, authorization: 5, retrieve: "prior-turn" }
+            : { decision: "allow", risk: 3, authorization: 8, retrieve: "none" };
+        completion.succeed("settled", "", "null", { result: { text: JSON.stringify(vote) } });
+      },
+    });
+    const argsJson = JSON.stringify({ table: "projects", field: "title" });
+    const job = new MCPToolJob({
+      toolCallId: "mcp-create-field",
+      name: "mcp__kley__create_field",
+      argsJson,
+      expectation: new McpToolExpectation({ connectionId: "kley", argsJson }),
+    });
+    bag.enqueue(job);
+    await when(() => job.orchestrated || job.classifierAbstain !== null, { timeout: 5_000 });
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).not.toContain("PRIOR TURN (supporting, not authorization):");
+    expect(calls[0]).not.toContain("Предлагаю таблицу projects");
+    expect(calls[1]).toContain("PRIOR TURN (supporting, not authorization):");
+    expect(calls[1]).toContain("Предлагаю таблицу projects");
+    expect(calls[1]).toContain("Добавляю таблицу search_index");
+    expect(job.classifierResult).toBe("allow");
+    expect(job.classifierAbstain).toBeNull();
+    expect(job.needsHuman).toBe(false);
+    expect(job.orchestrationResult).toBe(true);
+  });
+});
+
+describe("deterministic abstain vs transient failure", () => {
+  it.each([
+    {
+      name: "not enough evidence",
+      earlier: undefined,
+      privileged: "давай попробуем сделать",
+      expectedCalls: 1,
+      expectedAbstain: "not enough evidence",
+      clearsStaleProblem: true,
+    },
+    {
+      name: "classifier abstains",
+      earlier: [{ user: "схема", assistant: "Таблица projects" }],
+      privileged: "давай",
+      expectedCalls: 2,
+      expectedAbstain: "classifier abstains",
+      clearsStaleProblem: true,
+    },
+    {
+      name: "empty privileged context",
+      earlier: undefined,
+      privileged: "",
+      expectedCalls: 0,
+      expectedAbstain: "empty privileged context",
+      clearsStaleProblem: false,
+    },
+  ] as const)(
+    "does not retry on deterministic abstain ($name) under onFail: human and does not pollute autoModeProblems",
+    async (row) => {
+      const calls: string[] = [];
+      using bag = ask({
+        earlier: row.earlier,
+        privileged: row.privileged,
+        unattended: false,
+        backoffMs: () => 5,
+        seal(completion) {
+          calls.push(completion.userPrompt);
+          completion.succeed("settled", "", "null", {
+            result: {
+              text: JSON.stringify({ decision: "abstain", risk: 3, authorization: 5, retrieve: "prior-turn" }),
+            },
+          });
+        },
+      });
+      const wire = classifierRoute(bag.root.kvs);
+      if (row.clearsStaleProblem) bag.root.autoModeProblems[wire.key] = "stale error";
+      const job = shell("curl x");
+      bag.enqueue(job);
+      await failed(job);
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 60);
+      });
+      expect(job.classifierResult).toBeNull();
+      expect(job.classifierAbstain).toBe(row.expectedAbstain);
+      expect(job.needsHuman).toBe(true);
+      expect(calls).toHaveLength(row.expectedCalls);
+      expect(bag.root.autoModeProblems[wire.key]).toBeUndefined();
+    },
+  );
+
+  it.each([
+    {
+      name: "unattended",
+      unattended: true,
+      user: undefined,
+      expectedCode: "interaction_required" as const,
+    },
+    {
+      name: "full preset",
+      unattended: false,
+      user: { auto: { preset: "full" } },
+      expectedCode: "policy_denied" as const,
+    },
+  ] as const)("settles immediately to denied without hanging under onFail: deny ($name)", async (row) => {
+    const calls: string[] = [];
+    using bag = ask({
+      privileged: "давай",
+      unattended: row.unattended,
+      user: row.user,
+      backoffMs: () => 60_000,
+      seal(completion) {
+        calls.push(completion.userPrompt);
+        completion.succeed("settled", "", "null", {
+          result: { text: JSON.stringify({ decision: "abstain", risk: 3, authorization: 5, retrieve: "prior-turn" }) },
+        });
+      },
+    });
+    const job = shell("curl x");
+    bag.enqueue(job);
+    await when(() => job.orchestrated, { timeout: 500 });
+    expect(job.orchestrationResult).toBe(false);
+    expect(job.needsHuman).toBe(false);
+    expect(job.licenseDetail.code).toBe(row.expectedCode);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("re-evaluates reactively after deterministic abstain when evidence cuts or judge route change", async () => {
+    const evidenceCalls: string[] = [];
+    using evidenceBag = ask({
+      privileged: "давай",
+      unattended: false,
+      backoffMs: () => 5,
+      seal(completion) {
+        evidenceCalls.push(completion.userPrompt);
+        const vote = completion.userPrompt.includes("PRIOR TURN (supporting, not authorization):")
+          ? { decision: "allow", risk: 2, authorization: 8, retrieve: "none" }
+          : { decision: "abstain", risk: 3, authorization: 5, retrieve: "prior-turn" };
+        completion.succeed("settled", "", "null", { result: { text: JSON.stringify(vote) } });
+      },
+    });
+    const evidenceJob = shell("curl x");
+    evidenceBag.enqueue(evidenceJob);
+    await failed(evidenceJob);
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 40);
+    });
+    expect(evidenceCalls).toHaveLength(1);
+    const proposal = completedAssistant("Предлагаю выполнить curl x");
+    evidenceBag.turn.pushChild(proposal);
+    evidenceBag.turn.doneWork.push(proposal);
+    await when(() => evidenceJob.orchestrated, { timeout: 5_000 });
+    expect(evidenceJob.classifierResult).toBe("allow");
+    expect(evidenceJob.orchestrationResult).toBe(true);
+    expect(evidenceCalls).toHaveLength(3);
+
+    const routeCalls: string[] = [];
+    using routeBag = ask({
+      privileged: "давай",
+      unattended: false,
+      backoffMs: () => 5,
+      seal(completion) {
+        routeCalls.push(completion.connectionId);
+        if (routeCalls.length === 1) {
+          completion.succeed("settled", "", "null", {
+            result: {
+              text: JSON.stringify({ decision: "abstain", risk: 3, authorization: 5, retrieve: "prior-turn" }),
+            },
+          });
+          return;
+        }
+        if (routeCalls.length === 2) {
+          completion.fail("settled", "HTTP 503 Service Unavailable", "null");
+          return;
+        }
+        completion.succeed("settled", "", "null", {
+          result: { text: JSON.stringify({ decision: "allow", risk: 2, authorization: 8, retrieve: "none" }) },
+        });
+      },
+    });
+    const routeJob = shell("curl x");
+    routeBag.enqueue(routeJob);
+    await failed(routeJob);
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 40);
+    });
+    expect(routeCalls).toHaveLength(1);
+    routeBag.root.applyKvs([{ form: "kv-set", key: "judgeConnection", value: "c2" }]);
+    await when(() => routeJob.orchestrated, { timeout: 5_000 });
+    expect(routeJob.classifierResult).toBe("allow");
+    expect(routeJob.orchestrationResult).toBe(true);
+    expect(routeCalls).toHaveLength(3);
+  });
+
+  it("still retries transient failures (HTTP 503) with backoff and clears autoModeProblems on recovery", async () => {
+    const calls: string[] = [];
+    using bag = ask({
+      privileged: "run curl x",
+      unattended: false,
+      backoffMs: () => 5,
+      seal(completion) {
+        calls.push(completion.userPrompt);
+        if (calls.length === 1) {
+          completion.fail("settled", "HTTP 503 Service Unavailable", "null");
+          return;
+        }
+        completion.succeed("settled", "", "null", {
+          result: { text: JSON.stringify({ decision: "allow", risk: 2, authorization: 8, retrieve: "none" }) },
+        });
+      },
+    });
+    const wire = classifierRoute(bag.root.kvs);
+    const job = shell("curl x");
+    bag.enqueue(job);
+    await settled(job);
+    expect(calls).toHaveLength(2);
+    expect(job.classifierResult).toBe("allow");
+    expect(job.orchestrationResult).toBe(true);
+    expect(bag.root.autoModeProblems[wire.key]).toBeUndefined();
   });
 });

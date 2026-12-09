@@ -15,21 +15,39 @@ import {
   SessionTurn,
   tapeCompletion,
   ToolCallJob,
+  type CompletionExpectation,
 } from "@inhuman.tools/harness-model";
 import { parseTirithEvidence, tirithPolicyCut } from "@inhuman.tools/policy-tirith";
+
+export const DEFAULT_PRIOR_TURN_MAX_CHARS = 16_000;
+
+export type EvidenceCutOptions = {
+  readonly maxPriorTurnChars?: number;
+};
 
 export type EvidenceCuts = {
   /** Oldest-first user prompts on the owning turn and its tails (the eval expression when there are none). */
   readonly userMessages?: readonly string[];
   /** The agent's last completed answer before the most recent user message. Round 2 of the soft-deny judge only. */
   readonly agentAnswer?: string;
+  /** Completed assistant text in the current turn before the job (for unattended bypass notes). */
+  readonly currentTurnNotes?: string;
   readonly privileged: string;
   readonly priorTurn: string;
   readonly quarantined: string;
   readonly policy?: string;
 };
 
-export function evidenceCuts(job: ToolCallJob): EvidenceCuts {
+function isTurnAssistantCompletion(completion: CompletionExpectation): boolean {
+  return (
+    completion.isDone &&
+    completion.outcome === "successful" &&
+    completion.purpose === "turn" &&
+    completion.responseText !== ""
+  );
+}
+
+export function evidenceCuts(job: ToolCallJob, opts?: EvidenceCutOptions): EvidenceCuts {
   const turn = owningTurn(job);
   const program = owningProgram(job);
   if (turn == null) {
@@ -37,19 +55,21 @@ export function evidenceCuts(job: ToolCallJob): EvidenceCuts {
     return {
       userMessages: expr === "" ? [] : [expr],
       agentAnswer: "",
+      currentTurnNotes: "",
       privileged: expr,
       priorTurn: "",
       quarantined: "",
       policy: policyPipCut(job.policyEvidenceJson),
     };
   }
-  const prior: string[] = [];
+  const currentNotes: string[] = [];
   const quarantined: string[] = [];
   for (const chunk of reactChunks(turn)) {
     const completion = tapeCompletion(chunk);
     if (completion != null) {
-      if (!completion.isDone || underJob(completion, job)) continue;
-      if (completion.responseText !== "") prior.push(completion.responseText);
+      if (!underJob(completion, job) && isTurnAssistantCompletion(completion)) {
+        currentNotes.push(completion.responseText);
+      }
       continue;
     }
     if (!(chunk instanceof ToolCallJob) || chunk === job) continue;
@@ -62,11 +82,57 @@ export function evidenceCuts(job: ToolCallJob): EvidenceCuts {
   return {
     userMessages: messages,
     agentAnswer: agentAnswerBefore(turn),
+    currentTurnNotes: currentNotes.join("\n"),
     privileged: messages.join("\n"),
-    priorTurn: prior.join("\n"),
+    priorTurn: priorTurnCut(turn, job, opts?.maxPriorTurnChars ?? DEFAULT_PRIOR_TURN_MAX_CHARS),
     quarantined: quarantined.join("\n"),
     policy: policyPipCut(job.policyEvidenceJson),
   };
+}
+
+/**
+ * Collect completed assistant turn responses across the current turn (before `job`) and earlier
+ * `turnTail` turns, preserving the newest tail within `maxChars` in chronological order.
+ */
+function priorTurnCut(turn: SessionTurn, job: ToolCallJob, maxChars: number): string {
+  const textsNewestFirst: string[] = [];
+  for (const chunk of reactChunks(turn).toReversed()) {
+    const completion = tapeCompletion(chunk);
+    if (completion != null && !underJob(completion, job) && isTurnAssistantCompletion(completion)) {
+      textsNewestFirst.push(completion.responseText);
+    }
+  }
+  const seen = new Set<SessionTurn>([turn]);
+  let cell: SessionTurn | null = turn.turnTail instanceof SessionTurn ? turn.turnTail : null;
+  while (cell != null && !seen.has(cell)) {
+    seen.add(cell);
+    for (const chunk of reactChunks(cell).toReversed()) {
+      const completion = tapeCompletion(chunk);
+      if (completion != null && isTurnAssistantCompletion(completion)) {
+        textsNewestFirst.push(completion.responseText);
+      }
+    }
+    cell = cell.turnTail instanceof SessionTurn ? cell.turnTail : null;
+  }
+  const kept: string[] = [];
+  let used = 0;
+  for (const text of textsNewestFirst) {
+    if (maxChars <= 0) break;
+    const sep = kept.length === 0 ? 0 : 1;
+    const remaining = maxChars - used - sep;
+    if (remaining <= 0) break;
+    if (text.length <= remaining) {
+      kept.push(text);
+      used += sep + text.length;
+    } else {
+      if (kept.length === 0) {
+        kept.push(text.slice(text.length - remaining));
+      }
+      break;
+    }
+  }
+  kept.reverse();
+  return kept.join("\n");
 }
 
 function policyPipCut(json: string | null): string {
@@ -112,7 +178,7 @@ function agentAnswerBefore(turn: SessionTurn): string {
     const chunks = reactChunks(earlier);
     for (const chunk of chunks.toReversed()) {
       const completion = tapeCompletion(chunk);
-      if (completion != null && completion.isDone && completion.responseText !== "") return completion.responseText;
+      if (completion != null && isTurnAssistantCompletion(completion)) return completion.responseText;
     }
     earlier = earlier.turnTail instanceof SessionTurn ? earlier.turnTail : null;
   }
