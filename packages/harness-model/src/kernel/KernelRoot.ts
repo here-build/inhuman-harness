@@ -312,7 +312,7 @@ export class KernelRoot extends Model<any, null> {
   @state.record accessor projects: Record<string, string> = {};
   /**
    * Glance roster (every interned session). Key = sessionId. Daemon-projected
-   * from the session document; not a client CRDT write. Not `ProjectRoot.sessions`
+   * from the session document; not a client-written field. Not `ProjectRoot.sessions`
    * (cwd conversation membership `""`).
    */
   @state.childRecord accessor sessions: Record<string, SessionOverview> = {};

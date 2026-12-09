@@ -1,5 +1,5 @@
 /**
- * Live shell tails. Awareness last-write, not a Yjs body. The spill file
+ * Live shell tails. Awareness last-write, not persisted session state. The spill file
  * holds the bytes; this frame is the last-N peek the operator and the
  * model share.
  *

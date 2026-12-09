@@ -1,7 +1,7 @@
 /**
  * Process-local connection intern table keyed by the kernel root object.
  *
- * Session wrap is Yjs load. Park drops an owner ref and must not dispose the
+ * Session wrap is scope-plane hydration. Park drops an owner ref and must not dispose the
  * instance — {@link disposeKernelConnections} is kernel teardown only.
  * Rejected: last-ref dispose. Switching seats reminted every driver.
  */

@@ -247,7 +247,7 @@ export function partitionStoredGrants(
   return { grants, acks };
 }
 
-/** Build PermissionsData directly from synced Yjs roots and Electric lanes (zero legacy RPC polling). */
+/** Build PermissionsData directly from synced scope-plane roots and Electric lanes (zero legacy RPC polling). */
 export function permissionsFromState(state: {
   readonly mode: unknown;
   readonly kernelAuthorizationJson?: string;
