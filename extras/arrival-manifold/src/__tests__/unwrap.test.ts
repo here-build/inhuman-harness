@@ -49,10 +49,13 @@ describe("unwrapToolResult (H-5, frozen rules)", () => {
     );
   });
 
-  it(`A2: desktop-commander \`get_config\` REAL WIRE SHAPE — prose-prefixed JSON single block ${String.raw`('Current configuration:\n{...}') auto-presents as the parsed object, prefix dropped`}`, () => {
+  it(`A2: desktop-commander \`get_config\` REAL WIRE SHAPE — prose-prefixed JSON single block ${String.raw`('Current configuration:\n{...}') auto-presents as an envelope, prefix kept visible`}`, () => {
     const text = 'Current configuration:\n{"blockedCommands":["mkfs","format"],"defaultShell":"/bin/sh"}';
     const value = unwrapToolResult({ content: [{ type: "text", text }] });
-    expect(value).toEqual({ blockedCommands: ["mkfs", "format"], defaultShell: "/bin/sh" });
+    expect(value).toEqual({
+      value: { blockedCommands: ["mkfs", "format"], defaultShell: "/bin/sh" },
+      prefix: "Current configuration:\n",
+    });
   });
 
   it("A2: pure prose (no embedded structure) still stays a raw string — refusal is passthrough", () => {

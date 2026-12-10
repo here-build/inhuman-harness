@@ -10,7 +10,7 @@
 
 import { decode, ToonDecodeError } from "@toon-format/toon";
 
-import type { ParseOutcome } from "./json.js";
+import { findUnsafeNumber, type ParseOutcome, unsafeNumberReason } from "./json.js";
 
 const FORMAT = "toon";
 const BRACKET_LEN_RE = /^(?:0|[1-9]\d*)$/;
@@ -209,5 +209,7 @@ export function parseToonStrict(input: string): ParseOutcome {
     return { ok: false, reason: "TOON decoded to a scalar, not a structured object or array" };
   }
 
+  const unsafe = findUnsafeNumber(value);
+  if (unsafe !== undefined) return { ok: false, reason: unsafeNumberReason(unsafe) };
   return { ok: true, value, format: FORMAT };
 }

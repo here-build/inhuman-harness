@@ -99,7 +99,8 @@ import { buildCatalog, type CatalogOptions } from "./catalog.js";
 import type { ConnectedServer } from "./connect.js";
 import { createManifoldTool, type ManifoldTool, type ManifoldToolOptions } from "./manifold-tool.js";
 import { ARG_NAME, TOOL_NAME } from "./names.js";
-import { detectBlockEnvelope, detectEnvelope } from "./normalizer/detect.js";
+import { detectBlockEnvelope, detectEnvelope, type EnvelopeValue } from "./normalizer/detect.js";
+import { findUnsafeNumber } from "./normalizer/json.js";
 import { amendSignatureText, ObservedSignatureTracker } from "./normalizer/observed-signature.js";
 import { normalizeToolJsonSchema } from "./tool-signature.js";
 
@@ -133,6 +134,18 @@ function defaultAttachmentStub(): (block: ContentBlockish) => string {
   return (block) => formatAttachmentStub(++index, block);
 }
 
+/** Single-block envelope presentation: a whole-string structure crosses as its bare
+ *  value; a structure with surrounding prose crosses as `{value, prefix?, suffix?}` —
+ *  the same shell rule 4 (block-level) returns — so prose sharing the block is never
+ *  dropped. `raw` stays behind (it duplicates `value`'s source). */
+function presentEnvelope(envelope: EnvelopeValue): unknown {
+  if (envelope.prefix === undefined && envelope.suffix === undefined) return envelope.value;
+  const shell: { value: unknown; prefix?: string; suffix?: string } = { value: envelope.value };
+  if (envelope.prefix !== undefined) shell.prefix = envelope.prefix;
+  if (envelope.suffix !== undefined) shell.suffix = envelope.suffix;
+  return shell;
+}
+
 /** H-5 REVERSE MARSHALLING (frozen alongside H-4 in manifold-tool.ts). A tool's
  *  CallToolResult re-enters evaluation as a value, so nested composition
  *  `(toy/add :a (toy/add :a 1 :b 1) :b 3)` works. Resolution, in order:
@@ -158,15 +171,18 @@ function defaultAttachmentStub(): (block: ContentBlockish) => string {
  *         - AUTO-PRESENT (response-normalizer.md §3.5): when the text is NOT valid JSON,
  *           it is tried against `detectEnvelope` — a strict superset of the narrower
  *           `detectParse` (ndjson/csv/tsv/toon/python-literal, strict-or-refuse) that
- *           ALSO strips a prose prefix/suffix around one embedded structure
+ *           ALSO separates a prose prefix/suffix around one embedded structure
  *           (desktop-commander get_config's `"Current configuration:\n{…}"`) — BEFORE
- *           falling back to the raw string. Only `.value.value` crosses; the envelope
- *           shell's own keys (`raw`/`prefix`/`suffix`) never enter the observed type
- *           (response-normalizer.md §4.2) — dropping the prose prefix here is a
- *           deliberate faithfulness trade AT THIS SINGLE-BLOCK SEAM (the block-level
- *           envelope below keeps `prefix`/`suffix` VISIBLE instead, because there the
- *           prose is already a separate block, not text sharing one block with the
- *           structure). Same never-throw contract either way. `onAutoPresent` fires (at
+ *           falling back to the raw string. A whole-string structure crosses as the bare
+ *           value; a structure WITH surrounding prose crosses as the SAME
+ *           `{value, prefix?, suffix?}` envelope the block-level rule 4 uses, so the prose
+ *           stays VISIBLE (a `"WARNING: …\n{…}"` or an exit-status trailer sharing the
+ *           block is never silently dropped). The observed type (`onAutoPresent`,
+ *           response-normalizer.md §4.2) still records only the inner value, exactly as
+ *           rule 4 does. `raw` never crosses. Same never-throw contract either way.
+ *         - UNSAFE NUMBERS: JSON text whose parse contains a non-finite number or an
+ *           integer beyond 2^53 (`findUnsafeNumber`) is NOT presented — `JSON.parse`
+ *           would have rounded it — and crosses as the raw string, every digit intact. `onAutoPresent` fires (at
  *           most once per call, for any sub-case above) with the format tag and parsed
  *           value whenever this rule actually presents something other than the bare raw
  *           string — the caller's hook for the observed-signature latch (server.ts's
@@ -228,8 +244,17 @@ export function unwrapToolResult(
   }
   if (blocks.length === 1 && texts.length === 1) {
     const text = texts[0]!;
+    let parsed: unknown;
+    let isJson = true;
     try {
-      const parsed: unknown = JSON.parse(text);
+      parsed = JSON.parse(text);
+    } catch {
+      isJson = false;
+    }
+    if (isJson) {
+      // JSON.parse never throws on a literal it cannot represent — it rounds. Refuse to
+      // present a rounded value; the raw text still carries every digit.
+      if (findUnsafeNumber(parsed) !== undefined) return text;
       if (typeof parsed === "string") {
         // A3 — double-encoded JSON string → scalar: re-detect ONCE, never recursing
         // further. A refusal (ordinary prose, e.g. met-museum's colon-KV shape) leaves
@@ -237,22 +262,21 @@ export function unwrapToolResult(
         const reDetected = detectEnvelope(parsed);
         if (reDetected.ok) {
           onAutoPresent?.(reDetected.value.format, reDetected.value.value);
-          return reDetected.value.value;
+          return presentEnvelope(reDetected.value);
         }
       }
       onAutoPresent?.("json", parsed);
       return parsed;
-    } catch {
-      // A2 — widened from `detectParse` to `detectEnvelope` (a strict superset: it
-      // calls `detectParse` on the whole string first) so prose-prefixed/suffixed JSON
-      // auto-presents too. Only `.value.value` crosses the envelope shell.
-      const outcome = detectEnvelope(text);
-      if (outcome.ok) {
-        onAutoPresent?.(outcome.value.format, outcome.value.value);
-        return outcome.value.value;
-      }
-      return text;
     }
+    // A2 — widened from `detectParse` to `detectEnvelope` (a strict superset: it calls
+    // `detectParse` on the whole string first) so prose-prefixed/suffixed JSON
+    // auto-presents too — with the prose kept visible (`presentEnvelope`).
+    const outcome = detectEnvelope(text);
+    if (outcome.ok) {
+      onAutoPresent?.(outcome.value.format, outcome.value.value);
+      return presentEnvelope(outcome.value);
+    }
+    return text;
   }
   if (blocks.length > 1 && texts.length === blocks.length) {
     // A1 — block-level envelope algebra. Only reachable when EVERY block is text (a

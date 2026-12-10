@@ -37,7 +37,7 @@
 // format, or refuses with a human-readable reason — never a partial/best-effort value.
 // `./json.ts` (the normalizer's JSON recognizer) owns the canonical definition; imported
 // here rather than redefined, so every recognizer shares one contract.
-import type { ParseOutcome } from "./json.js";
+import { findUnsafeNumber, type ParseOutcome, unsafeNumberReason } from "./json.js";
 
 const FORMAT = "python-literal";
 
@@ -512,6 +512,8 @@ export function parsePythonLiteralStrict(s: string): ParseOutcome {
       };
     }
 
+    const unsafe = findUnsafeNumber(parsed.value);
+    if (unsafe !== undefined) return { ok: false, reason: unsafeNumberReason(unsafe) };
     return { ok: true, value: parsed.value, format: FORMAT };
   } catch (error) {
     if (error instanceof Refusal) return { ok: false, reason: error.reason };

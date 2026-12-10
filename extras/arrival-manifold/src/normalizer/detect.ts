@@ -10,7 +10,7 @@
 import { parse } from "csv-parse/sync";
 
 import { parseCsvStrict, validateCsvHeader } from "./csv.js";
-import { parseJsonStrict, parseNdjsonStrict, type ParseOutcome } from "./json.js";
+import { findUnsafeNumber, parseJsonStrict, parseNdjsonStrict, type ParseOutcome } from "./json.js";
 import { parsePythonLiteralStrict } from "./python-literal.js";
 import { isToonArrayHeaderLine, parseToonStrict } from "./toon.js";
 
@@ -225,7 +225,7 @@ function tryJsonObjectLine(line: string): unknown {
   try {
     const parsed: unknown = JSON.parse(trimmed);
     if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return parsed;
+      return findUnsafeNumber(parsed) === undefined ? parsed : undefined;
     }
     return undefined;
   } catch {

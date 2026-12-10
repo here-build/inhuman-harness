@@ -19,6 +19,41 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** Strict-or-refuse for NUMBERS. `JSON.parse` and `Number()` never throw on a numeric
+ *  literal they cannot represent: an integer past 2^53 is silently ROUNDED
+ *  (`12345678901234567890` → `12345678901234567000`) and an overflowing literal becomes
+ *  `Infinity` (`1e999`). That is the exact silent corruption this module's design law
+ *  forbids — the model receives a plausible, wrong value with no way to notice. Any
+ *  recognizer whose parsed value contains a non-finite number, or an integer-valued
+ *  number outside `Number.isSafeInteger`, REFUSES instead, so the raw text (which still
+ *  holds every digit) crosses unchanged.
+ *
+ *  Over-refusal is deliberate: an integer-valued float written as `1e20` is refused too
+ *  (after parsing it is indistinguishable from a rounded big integer). Fractional
+ *  precision loss (`0.1000000000000000000001`) is NOT detected — binary floats are
+ *  understood to be approximate; integers are not.
+ *
+ *  Returns a JSONPath-ish location of the first offending number, or `undefined`. */
+export function findUnsafeNumber(value: unknown): string | undefined {
+  const stack: Array<{ v: unknown; path: string }> = [{ v: value, path: "$" }];
+  while (stack.length > 0) {
+    const { v, path } = stack.pop()!;
+    if (typeof v === "number") {
+      if (!Number.isFinite(v) || (Number.isInteger(v) && !Number.isSafeInteger(v))) return path;
+    } else if (Array.isArray(v)) {
+      for (let i = v.length - 1; i >= 0; i--) stack.push({ v: v[i], path: `${path}[${i}]` });
+    } else if (typeof v === "object" && v !== null) {
+      for (const [k, child] of Object.entries(v)) stack.push({ v: child, path: `${path}.${k}` });
+    }
+  }
+  return undefined;
+}
+
+/** The refusal reason every recognizer uses for `findUnsafeNumber` hits. */
+export function unsafeNumberReason(path: string): string {
+  return `number at ${path} is not exactly representable (non-finite, or an integer beyond 2^53) — refused, never silently rounded`;
+}
+
 /** Names a JSON value's top-level kind for refusal reasons — never invents a fourth
  *  bucket; every JSON value is exactly one of these four. */
 function jsonKind(value: unknown): "array" | "null" | "object" | string {
@@ -52,6 +87,8 @@ export function parseJsonStrict(s: string): ParseOutcome {
       reason: `JSON parsed to a scalar (${jsonKind(value)}), not an object or array — scalar-yield is refused, never silently coerced`,
     };
   }
+  const unsafe = findUnsafeNumber(value);
+  if (unsafe !== undefined) return { ok: false, reason: unsafeNumberReason(unsafe) };
   return { ok: true, value, format: "json" };
 }
 
@@ -91,6 +128,8 @@ export function parseNdjsonStrict(s: string): ParseOutcome {
         reason: `NDJSON line ${i + 1} parsed to a ${jsonKind(value)}, not an object — every line must be an object, else it isn't NDJSON`,
       };
     }
+    const unsafe = findUnsafeNumber(value);
+    if (unsafe !== undefined) return { ok: false, reason: `NDJSON line ${i + 1}: ${unsafeNumberReason(unsafe)}` };
     objects.push(value);
   }
   return { ok: true, value: objects, format: "jsonl" };
