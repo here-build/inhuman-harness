@@ -1,6 +1,6 @@
 {
   "name": "@inhuman.tools/harness-provider-sdk",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "Driver-provider registration and capability contracts for ExpectationDriver. No vendors, no plugin manifests.",
   "type": "module",
   "main": "./dist/index.js",

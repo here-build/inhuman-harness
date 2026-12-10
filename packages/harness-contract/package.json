@@ -1,6 +1,6 @@
 {
   "name": "@inhuman.tools/harness-contract",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "The daemon's storage schema, Electric/LiveShape lanes, Presence frames, and composed OpenAPI spec over @inhuman.tools/rpc-* planes.",
   "type": "module",
   "main": "./dist/index.js",

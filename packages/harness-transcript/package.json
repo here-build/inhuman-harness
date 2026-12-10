@@ -1,6 +1,6 @@
 {
   "name": "@inhuman.tools/harness-transcript",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "The session transcript: the tape, without a composer or a model picker.",
   "type": "module",
   "exports": {

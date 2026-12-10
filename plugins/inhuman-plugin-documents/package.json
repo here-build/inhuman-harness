@@ -1,6 +1,6 @@
 {
   "name": "@inhuman.tools/plugin-documents",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "Document parsing, upload metadata enrichment, paged text/sheet/archive reading, visual PDF page inspection, and quote citation tools over SessionFilesPort.",
   "type": "module",
   "exports": {
