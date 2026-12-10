@@ -22,6 +22,7 @@ function stubPort(onContinue: (input: unknown) => void): RuntimeRpcPort {
       rewind: unimplemented,
       retry: unimplemented,
     },
+    attachments: { upload: unimplemented },
     queue: { enqueue: unimplemented, steer: unimplemented, remove: async () => ({ removed: true }) },
     approvals: { decide: unimplemented },
     policy: { setMode: unimplemented, setClassMode: unimplemented, explain: unimplemented },

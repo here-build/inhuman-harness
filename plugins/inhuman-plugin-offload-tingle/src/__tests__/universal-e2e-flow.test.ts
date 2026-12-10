@@ -417,7 +417,7 @@ describe("universal memory end-to-end flows", { timeout: 90_000 }, () => {
 
       expect(JSON.stringify(tingleCall!.outcomeSnap)).toContain("Zephyr-Mesh v4");
     } finally {
-      await kernel.disposeAsync();
+      await kernel[Symbol.asyncDispose]();
       await auxServer.close();
     }
   });

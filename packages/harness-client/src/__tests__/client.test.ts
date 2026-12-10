@@ -53,6 +53,9 @@ function makeRuntimePort(overrides: Partial<RuntimeRpcPort> = {}): RuntimeRpcPor
       rewind: async (i) => ({ turnId: i.turnId }),
       retry: async (i) => ({ turnId: i.turnId }),
     },
+    attachments: {
+      upload: async () => ({ id: "att-1", name: "file.txt", mime: "text/plain", size: 0, kind: "text" }),
+    },
     queue: {
       enqueue: async () => ({ itemId: "q-1" }),
       steer: async () => ({ promoted: true }),

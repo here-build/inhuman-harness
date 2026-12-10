@@ -161,6 +161,9 @@ describe("Client HTTP oRPC v2 + pure WS rooms", () => {
           return { turnId: input.turnId };
         },
       },
+      attachments: {
+        upload: async () => ({ id: "att-1", name: "file.txt", mime: "text/plain", size: 0, kind: "text" }),
+      },
       queue: {
         enqueue: async (input) => {
           runtimeCalls.push({ op: "queue.enqueue", input });

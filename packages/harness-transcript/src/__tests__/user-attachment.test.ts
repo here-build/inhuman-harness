@@ -42,7 +42,7 @@ const state = vi.hoisted(() => {
     link: null,
     attaching: false,
     requestedTarget: { kind: "kernel" },
-    projects: new Map(),
+    projects: new Map<string, never>(),
     attachments: null,
   };
   return { dial };

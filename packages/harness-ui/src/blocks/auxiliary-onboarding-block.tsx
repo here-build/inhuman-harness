@@ -198,13 +198,13 @@ export function AuxiliaryOnboardingBlock({
     <main className="splash" aria-label={heading} data-onboarding-stage={stage}>
       <div className="splash-column">
         <header className="splash-head">
-          <p className="text-xs text-muted">{stage === "decision" ? "Step 2 of 3 · Required" : "Step 3 of 3 · Optional"}</p>
+          <p className="aux-onboarding-caption">{stage === "decision" ? "Step 2 of 3 · Required" : "Step 3 of 3 · Optional"}</p>
           <h1>{heading}</h1>
           <p>{subtitle}</p>
         </header>
         {notice}
         {error !== "" ? (
-          <p className="text-sm text-danger" role="alert">
+          <p className="aux-onboarding-error" role="alert">
             {error}
           </p>
         ) : null}
@@ -224,8 +224,8 @@ export function AuxiliaryOnboardingBlock({
             />
           </section>
         ) : (
-          <section className="splash-panel flex flex-col gap-4" aria-label={heading}>
-            <div className="flex flex-wrap gap-2" role="tablist" aria-label="Setup method">
+          <section className="splash-panel aux-onboarding-panel" aria-label={heading}>
+            <div className="aux-onboarding-tabs" role="tablist" aria-label="Setup method">
               {stage === "embedding" ? (
                 <Button
                   variant={mode === "off" ? "default" : "secondary"}
@@ -263,14 +263,14 @@ export function AuxiliaryOnboardingBlock({
             </div>
 
             {mode === "off" && stage === "embedding" ? (
-              <p className="text-sm text-muted">
+              <p className="aux-onboarding-note">
                 Canonical project memory will use dual exact-identifier + subword FTS search with zero extra disk or RAM usage. You can enable vector embeddings anytime in Settings.
               </p>
             ) : null}
 
             {mode === "existing" && stage === "decision" ? (
-              <div className="flex flex-col gap-2">
-                <label className="text-sm font-medium" htmlFor="decision-existing-select">
+              <div className="aux-onboarding-field">
+                <label className="aux-onboarding-label" htmlFor="decision-existing-select">
                   Cheap decision / policy model
                 </label>
                 <select
@@ -290,8 +290,8 @@ export function AuxiliaryOnboardingBlock({
             ) : null}
 
             {mode === "local" && supportsLocalMl ? (
-              <div className="flex flex-col gap-3">
-                <div className="flex flex-wrap gap-2">
+              <div className="aux-onboarding-stack">
+                <div className="aux-onboarding-tabs">
                   <Button
                     variant={localSource === "hf" ? "secondary" : "ghost"}
                     type="button"
@@ -310,8 +310,8 @@ export function AuxiliaryOnboardingBlock({
 
                 {localSource === "hf" ? (
                   <>
-                    <div className="flex flex-col gap-1">
-                      <label className="text-sm font-medium" htmlFor="aux-ram-tier">
+                    <div className="aux-onboarding-field">
+                      <label className="aux-onboarding-label" htmlFor="aux-ram-tier">
                         Machine memory profile
                       </label>
                       <select
@@ -339,12 +339,12 @@ export function AuxiliaryOnboardingBlock({
                       spellCheck={false}
                       onChange={setHfRepoOverride}
                     />
-                    <p className="text-xs text-muted" data-testid="aux-recommendation-caption">
+                    <p className="aux-onboarding-caption" data-testid="aux-recommendation-caption">
                       {stage === "decision"
                         ? `Recommended: ${decisionRec.selected.id} (~${decisionRec.selected.estimatedGb} GB safetensors) — ${decisionRec.selected.summary}`
                         : embeddingRec.caption}
                     </p>
-                    <p className="text-xs text-muted">
+                    <p className="aux-onboarding-caption">
                       Native safetensors on Metal / CUDA (no GGUF quantization loss). Installation requires at least {AUX_MIN_FREE_DISK_GIB} GB of free disk space remaining after download.
                     </p>
                     <TextField
@@ -370,7 +370,7 @@ export function AuxiliaryOnboardingBlock({
             ) : null}
 
             {mode === "api" ? (
-              <div className="flex flex-col gap-3">
+              <div className="aux-onboarding-stack">
                 <TextField
                   label="Endpoint URL"
                   value={apiUrl}

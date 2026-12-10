@@ -50,11 +50,11 @@ describe("v2 HTTP oRPC contract planes and metadata", () => {
       local: localEntries.length,
       total: allEntries.length,
     }).toEqual({
-      runtime: 18,
+      runtime: 19,
       control: 30,
       flow: 2,
       local: 6,
-      total: 56,
+      total: 57,
     });
 
     const routeKeys = allEntries.map(
