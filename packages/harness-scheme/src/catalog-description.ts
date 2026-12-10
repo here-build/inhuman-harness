@@ -14,6 +14,7 @@
  * 12+ list operator recency, then "and N more".
  */
 import { SCHEME_REPL_NAMING } from "@inhuman.tools/harness-model";
+import type { BoundTool } from "@inhuman.tools/substrate/bound-tool";
 import { type CatalogRecipe, type KernelToolCatalog } from "@inhuman.tools/turn/catalog";
 import dedent from "dedent";
 
@@ -33,6 +34,121 @@ const HOST_SLUGS = new Set([
   "scheme-repl",
 ]);
 const MODEL_INVENTORY_ENUMERATE_MAX = 12;
+const ANNOTATION_SKIP_SLUGS = new Set([...HOST_SLUGS, "@inhuman.tools/plugin-machine-runtime"]);
+const COMMON_PARAM_MIN_COUNT = 4;
+const COMPACT_ANNOTATION_BUDGET = 24_000;
+const TOOL_DESC_MAX = 140;
+const PARAM_DESC_MAX = 70;
+
+function normalizeDoc(value: unknown): string {
+  return typeof value === "string" ? value.replaceAll(/\s+/g, " ").trim() : "";
+}
+
+function truncateDoc(text: string, maxLen: number): string {
+  if (text.length <= maxLen) return text;
+  // First sentence that leaves room for trailing "…" when more prose follows.
+  for (let i = 0; i < maxLen - 1; i++) {
+    const ch = text[i];
+    if ((ch === "." || ch === "!" || ch === "?") && (i + 1 === text.length || /\s/.test(text[i + 1]!))) {
+      return `${text.slice(0, i + 1)}…`;
+    }
+  }
+  const head = text.slice(0, maxLen - 1);
+  const lastSpace = head.lastIndexOf(" ");
+  const cut = lastSpace > Math.floor(maxLen / 3) ? head.slice(0, lastSpace) : head;
+  return `${cut}…`;
+}
+
+function collectCommonParams(
+  entries: readonly {
+    readonly annotated: boolean;
+    readonly params: readonly { readonly name: string; readonly rawDesc: string }[];
+  }[],
+): Map<string, string> {
+  const totals = new Map<string, number>();
+  const counts = new Map<string, Map<string, number>>();
+  for (const item of entries) {
+    if (!item.annotated) continue;
+    for (const param of item.params) {
+      if (param.rawDesc === "") continue;
+      totals.set(param.name, (totals.get(param.name) ?? 0) + 1);
+      let byDesc = counts.get(param.name);
+      if (byDesc === undefined) {
+        byDesc = new Map();
+        counts.set(param.name, byDesc);
+      }
+      byDesc.set(param.rawDesc, (byDesc.get(param.rawDesc) ?? 0) + 1);
+    }
+  }
+  const common = new Map<string, string>();
+  for (const [name, byDesc] of counts) {
+    const total = totals.get(name) ?? 0;
+    let bestDesc = "";
+    let bestCount = 0;
+    for (const [desc, count] of byDesc) {
+      if (count > bestCount) {
+        bestCount = count;
+        bestDesc = desc;
+      }
+    }
+    if (bestCount >= COMMON_PARAM_MIN_COUNT && bestCount * 2 > total) {
+      common.set(name, bestDesc);
+    }
+  }
+  return common;
+}
+
+function renderCatalogInventory(catalog: KernelToolCatalog, tools: ReadonlyMap<string, BoundTool>): string {
+  const prepared = [...tools.values()].map((tool) => {
+    const entry = catalog.catalogEntry(tool.qualifiedName);
+    const sig = tool.signature();
+    const annotated =
+      entry !== undefined && (entry.source.kind === "connection" || !ANNOTATION_SKIP_SLUGS.has(tool.slug));
+    const toolDesc = annotated ? normalizeDoc(entry.description) : "";
+    const params = sig.params.map((param) => ({
+      name: param.name,
+      rawDesc: annotated ? normalizeDoc(param.schema.description) : "",
+    }));
+    return { annotated, signatureText: sig.signatureText, toolDesc, params };
+  });
+
+  const commonParams = collectCommonParams(prepared);
+  let rawChars = 0;
+  for (const item of prepared) {
+    if (!item.annotated) continue;
+    rawChars += item.toolDesc.length;
+    for (const param of item.params) {
+      if (param.rawDesc !== "" && param.rawDesc !== commonParams.get(param.name)) {
+        rawChars += param.rawDesc.length;
+      }
+    }
+  }
+  const compact = rawChars > COMPACT_ANNOTATION_BUDGET;
+
+  const lines: string[] = [];
+  if (commonParams.size > 0) {
+    const pairs = [...commonParams.entries()].map(
+      ([name, desc]) => `:${name} ${compact ? truncateDoc(desc, PARAM_DESC_MAX) : desc}`,
+    );
+    lines.push(`; Common: ${pairs.join("; ")}`);
+  }
+  for (const item of prepared) {
+    if (!item.annotated) {
+      lines.push(item.signatureText);
+      continue;
+    }
+    const toolDesc = compact ? truncateDoc(item.toolDesc, TOOL_DESC_MAX) : item.toolDesc;
+    const paramDocs: string[] = [];
+    for (const param of item.params) {
+      if (param.rawDesc === "" || param.rawDesc === commonParams.get(param.name)) continue;
+      const desc = compact ? truncateDoc(param.rawDesc, PARAM_DESC_MAX) : param.rawDesc;
+      paramDocs.push(`:${param.name} ${desc}`);
+    }
+    const tail = [toolDesc, paramDocs.join("; ")].filter((part) => part !== "").join(" | ");
+    lines.push(tail === "" ? item.signatureText : `${item.signatureText} ; ${tail}`);
+  }
+  return lines.join("\n");
+}
 
 const POSITIONAL_SIGNATURES: readonly (readonly [string, string])[] = [
   ["read_file", "(read_file path)"],
@@ -204,7 +320,7 @@ export function schemeReplDescription(catalog: KernelToolCatalog, faces?: Scheme
       : undefined
   }
   ${hasModuleLoader || hasFsTools ? "Relative paths jail at the project root." : undefined}
-  Catalog symbols take :key value kwargs or a trailing dict; the live catalog lists their signatures.
+  Catalog signatures use TypeScript-like type annotations (e.g. string, "a"|"b", object, [optional]); call them with Lisp keyword arguments (:key value …) or a trailing dict. Entries with … or object args have full docs via (tool/describe 'name).
   (update_metadata title [description]) records this turn's session-list label. A keyword tail or one dict carries the same fields.
   Bots: (bot/send spec message) waits until the standing bot responds or finishes without a response; the latter returns no value.
   (bot/ask spec message :readonly) waits for a standing bot's response. (bot/ask message [schema] :readonly) omits spec for an anonymous worker this session reuses. A schema is legal on (agent/ask spec message schema …) and on omitted-spec (bot/ask message schema), not on a standing named bot/ask.
@@ -233,5 +349,5 @@ export function schemeReplDescription(catalog: KernelToolCatalog, faces?: Scheme
   Examples:${"" /*examples are needed to both show model that it's real scheme, and not quazi-language, and to explain on the symbol usage patterns*/}
   ${examples.join("\n")}
 
-  ${[...tools.values()].map((tool) => tool.signature().signatureText).join("\n")}`;
+  ${renderCatalogInventory(catalog, tools)}`;
 }

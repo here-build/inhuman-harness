@@ -12,8 +12,30 @@ import {
   UPDATE_METADATA_TOOL_NAME,
 } from "@inhuman.tools/harness-model";
 import type { BoundTool } from "@inhuman.tools/substrate/bound-tool";
-import { orderedFields, type ToolJsonSchema } from "@inhuman.tools/substrate/tool-schema";
+import { orderedFields, type JsonSchemaProperty, type ToolJsonSchema } from "@inhuman.tools/substrate/tool-schema";
 import { isToolAllowedInReadonly, type KernelToolCatalog } from "@inhuman.tools/turn/catalog";
+
+const INLINE_ENUM_MAX_ITEMS = 8;
+const INLINE_ENUM_MAX_CHARS = 80;
+
+function typeTokenOf(prop: JsonSchemaProperty): string {
+  if (
+    Array.isArray(prop.enum) &&
+    prop.enum.length > 0 &&
+    prop.enum.length <= INLINE_ENUM_MAX_ITEMS &&
+    prop.enum.every((value) => typeof value === "string" || typeof value === "number" || typeof value === "boolean")
+  ) {
+    const union = prop.enum.map((value) => JSON.stringify(value)).join("|");
+    if (union.length <= INLINE_ENUM_MAX_CHARS) return union;
+  }
+  if (typeof prop.type === "string") return prop.type;
+  if (Array.isArray(prop.type)) {
+    const strings = prop.type.filter((item): item is string => typeof item === "string");
+    if (strings.length === 0) return "any";
+    return strings.length <= 3 ? strings.join("|") : strings[0]!;
+  }
+  return "any";
+}
 
 const POSITIONAL_HOST_SLUGS = new Set(["toolkit", "shell", "machine-runtime", "web-search"]);
 const BUILTIN_POSITIONAL_TOOLS = new Set([
@@ -63,16 +85,12 @@ export function boundToolsOf(
       schema,
       signature: () => {
         const fields = orderedFields(schema);
-        const params = fields.map((field) => {
-          const type = field.prop.type;
-          return {
-            name: field.name,
-            optional: field.optional,
-            typeToken:
-              typeof type === "string" ? type : Array.isArray(type) && typeof type[0] === "string" ? type[0] : "any",
-            schema: field.prop,
-          };
-        });
+        const params = fields.map((field) => ({
+          name: field.name,
+          optional: field.optional,
+          typeToken: typeTokenOf(field.prop),
+          schema: field.prop,
+        }));
         let signatureText: string;
         if (entry.source.kind === "connection") {
           signatureText =

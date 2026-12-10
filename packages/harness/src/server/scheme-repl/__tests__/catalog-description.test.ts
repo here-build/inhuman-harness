@@ -194,8 +194,154 @@ Each iteration runs in a fresh Scheme scope; reactivity state persists across it
     };
     const description = schemeReplDescription(catalog);
     expect(description).toContain("(tool/describe 'name)");
-    expect(description).toContain("(update_field :tableId string [:name string])");
+    expect(description).toContain("(update_field :tableId string [:name string]) ; Rename a field");
+    expect(description).toContain("TypeScript-like type annotations");
+    expect(description).toContain("Lisp keyword arguments (:key value");
     expect(description).not.toContain(":tableId value");
     expect(description).not.toContain("skill-to-program");
+  });
+
+  it("renders inline union enums, param descriptions, collision comments, and common-param factoring without padding", () => {
+    const catalog = localToolCatalog();
+    catalog.connectionHost = {
+      connectionEntries: [
+        {
+          wireName: "tool_a",
+          description: "Alpha tool",
+          parameters: {
+            type: "object",
+            properties: {
+              baseId: { type: "string", description: "Base identifier" },
+              splitId: { type: "string", description: "First meaning" },
+              role: { type: "string", enum: ["people", "companies"], description: "Target role" },
+            },
+            required: ["baseId", "role"],
+          },
+          class: "read",
+          representation: "symbol",
+          source: { kind: "connection", connectionKey: "kley", serverToolName: "tool_a" },
+        },
+        {
+          wireName: "tool_b",
+          description: "Beta tool",
+          parameters: {
+            type: "object",
+            properties: {
+              baseId: { type: "string", description: "Base identifier" },
+              splitId: { type: "string", description: "First meaning" },
+            },
+            required: ["baseId"],
+          },
+          class: "read",
+          representation: "symbol",
+          source: { kind: "connection", connectionKey: "kley", serverToolName: "tool_b" },
+        },
+        {
+          wireName: "tool_c",
+          description: "Gamma tool",
+          parameters: {
+            type: "object",
+            properties: {
+              baseId: { type: "string", description: "Base identifier" },
+              splitId: { type: "string", description: "Second meaning" },
+            },
+            required: ["baseId"],
+          },
+          class: "read",
+          representation: "symbol",
+          source: { kind: "connection", connectionKey: "kley", serverToolName: "tool_c" },
+        },
+        {
+          wireName: "tool_d",
+          description: "Delta tool",
+          parameters: {
+            type: "object",
+            properties: {
+              baseId: { type: "string", description: "Other base id" },
+              splitId: { type: "string", description: "Second meaning" },
+            },
+            required: ["baseId"],
+          },
+          class: "read",
+          representation: "symbol",
+          source: { kind: "connection", connectionKey: "kley", serverToolName: "tool_d" },
+        },
+        {
+          wireName: "tool_e",
+          description: "Epsilon tool",
+          parameters: {
+            type: "object",
+            properties: {
+              baseId: { type: "string", description: "Base identifier" },
+            },
+            required: ["baseId"],
+          },
+          class: "read",
+          representation: "symbol",
+          source: { kind: "connection", connectionKey: "kley", serverToolName: "tool_e" },
+        },
+        {
+          wireName: "mcp__ext__search",
+          description: "Remote search collision",
+          parameters: {
+            type: "object",
+            properties: {
+              q: { type: "string", description: "Query text" },
+            },
+            required: ["q"],
+          },
+          class: "read",
+          representation: "symbol",
+          source: { kind: "connection", connectionKey: "ext", serverToolName: "search" },
+        },
+      ],
+    };
+
+    const description = schemeReplDescription(catalog);
+    // Strict majority (4/5) factors out into ; Common:, per-tool override stays inline.
+    expect(description).toContain("; Common: :baseId Base identifier");
+    expect(description).not.toContain("; Common: :baseId Base identifier; :splitId");
+    expect(description).toContain(
+      '(tool_a :baseId string :role "people"|"companies" [:splitId string]) ; Alpha tool | :role Target role; :splitId First meaning',
+    );
+    expect(description).toContain(
+      "(tool_d :baseId string [:splitId string]) ; Delta tool | :baseId Other base id; :splitId Second meaning",
+    );
+    expect(description).toContain("(tool_e :baseId string) ; Epsilon tool");
+    expect(description).toContain("(mcp/call 'ext 'search args) ; Remote search collision | :q Query text");
+    // Host tools do not duplicate header prose in the signature list.
+    expect(description).toMatch(/^\(read_file [^;\n]+\)$/m);
+    const inventory = description.slice(description.indexOf("; Common:"));
+    expect(inventory).not.toContain("…");
+  });
+
+  it("applies compact truncation with ellipsis only when annotation budget exceeds 24,000 chars", () => {
+    const catalog = localToolCatalog();
+    const longDesc =
+      "First sentence explains the operation briefly. " + "Second sentence repeats many extra details. ".repeat(35);
+    const longParamDesc = "Parameter purpose in short. " + "Extra parameter notes. ".repeat(15);
+    const longDetailDesc = "Unique detail here. " + "More detail prose. ".repeat(15);
+    catalog.connectionHost = {
+      connectionEntries: Array.from({ length: 20 }, (_, i) => ({
+        wireName: `bulk_tool_${i}`,
+        description: longDesc,
+        parameters: {
+          type: "object",
+          properties: {
+            payload: { type: "string", description: longParamDesc },
+            ...(i === 0 ? { detail: { type: "string", description: longDetailDesc } } : {}),
+          },
+          required: ["payload"],
+        },
+        class: "read" as const,
+        representation: "symbol" as const,
+        source: { kind: "connection" as const, connectionKey: "bulk", serverToolName: `bulk_tool_${i}` },
+      })),
+    };
+
+    const description = schemeReplDescription(catalog);
+    expect(description).toContain("; Common: :payload Parameter purpose in short.…");
+    expect(description).toContain("; First sentence explains the operation briefly.…");
+    expect(description).toContain(":detail Unique detail here.…");
   });
 });
