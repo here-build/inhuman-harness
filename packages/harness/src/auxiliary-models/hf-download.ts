@@ -146,7 +146,7 @@ async function sha256File(filePath: string): Promise<string> {
   return hash.digest("hex");
 }
 
-export async function downloadHuggingFaceModel(options: {
+export type DownloadHuggingFaceModelOptions = {
   readonly repoId: string;
   readonly modelsRoot: string;
   readonly runtimeNeededBytes?: number;
@@ -155,9 +155,36 @@ export async function downloadHuggingFaceModel(options: {
   readonly availableBytesOverride?: number;
   readonly onProgress?: (event: DownloadProgressEvent) => void;
   readonly signal?: AbortSignal;
-}): Promise<{ readonly modelDir: string; readonly downloadedBytes: number }> {
-  const fetchFn = options.fetchImpl ?? fetch;
+};
+
+/**
+ * One download per model directory across the whole process: concurrent callers
+ * (second onboarding submit, boot warm + first embed) share the first caller's
+ * promise instead of racing two write streams into the same `.part` file.
+ */
+const inflightDownloads = new Map<string, Promise<{ readonly modelDir: string; readonly downloadedBytes: number }>>();
+
+export async function downloadHuggingFaceModel(
+  options: DownloadHuggingFaceModelOptions,
+): Promise<{ readonly modelDir: string; readonly downloadedBytes: number }> {
   const destDir = resolveManagedModelDir(options.modelsRoot, options.repoId);
+  const existing = inflightDownloads.get(destDir);
+  if (existing !== undefined) return existing;
+  const task = downloadRepoFiles(options, destDir).finally(() => {
+    inflightDownloads.delete(destDir);
+  });
+  inflightDownloads.set(destDir, task);
+  return task;
+}
+
+/** Progress events fire at most once per this interval while a shard streams. */
+const PROGRESS_THROTTLE_MS = 500;
+
+async function downloadRepoFiles(
+  options: DownloadHuggingFaceModelOptions,
+  destDir: string,
+): Promise<{ readonly modelDir: string; readonly downloadedBytes: number }> {
+  const fetchFn = options.fetchImpl ?? fetch;
   const manifest = await fetchHuggingFaceRepoManifest({
     repoId: options.repoId,
     token: options.token,
@@ -182,6 +209,21 @@ export async function downloadHuggingFaceModel(options: {
   let completedBytes = 0;
   let downloadedBytes = 0;
   const totalBytes = manifest.reduce((acc, item) => acc + item.size, 0);
+  let lastProgressAtMs = 0;
+  const emitProgress = (fileIndex: number, currentFile: string, partBytes: number, force: boolean): void => {
+    if (options.onProgress === undefined) return;
+    const now = Date.now();
+    if (!force && now - lastProgressAtMs < PROGRESS_THROTTLE_MS) return;
+    lastProgressAtMs = now;
+    options.onProgress({
+      repoId: options.repoId,
+      currentFile,
+      completedBytes: completedBytes + partBytes,
+      totalBytes,
+      fileIndex,
+      totalFiles: manifest.length,
+    });
+  };
 
   for (let i = 0; i < manifest.length; i += 1) {
     const file = manifest[i]!;
@@ -190,14 +232,7 @@ export async function downloadHuggingFaceModel(options: {
       const st = statSync(targetFile);
       if (st.isFile() && st.size === file.size) {
         completedBytes += file.size;
-        options.onProgress?.({
-          repoId: options.repoId,
-          currentFile: file.rfilename,
-          completedBytes,
-          totalBytes,
-          fileIndex: i + 1,
-          totalFiles: manifest.length,
-        });
+        emitProgress(i + 1, file.rfilename, 0, true);
         continue;
       }
     }
@@ -222,41 +257,60 @@ export async function downloadHuggingFaceModel(options: {
       headers.Authorization = `Bearer ${options.token.trim()}`;
     }
 
-    const res = await fetchFn(`https://huggingface.co/${encodedRepo}/resolve/main/${encodedPath}`, {
-      headers,
+    // Resume: a `.part` left by an interrupted attempt continues via Range.
+    let partSize = 0;
+    if (file.size > 0) {
+      try {
+        const st = statSync(partFile);
+        if (st.isFile() && st.size > 0 && st.size < file.size) partSize = st.size;
+      } catch {
+        // No part yet.
+      }
+    }
+    const fileUrl = `https://huggingface.co/${encodedRepo}/resolve/main/${encodedPath}`;
+    let res = await fetchFn(fileUrl, {
+      headers: partSize > 0 ? { ...headers, Range: `bytes=${partSize}-` } : headers,
       redirect: "follow",
       signal: options.signal,
     });
+    if (res.status === 416 && partSize > 0) {
+      // Part already covers the file server-side; start clean instead of appending past the end.
+      rmSync(partFile, { force: true });
+      partSize = 0;
+      res = await fetchFn(fileUrl, { headers, redirect: "follow", signal: options.signal });
+    }
     if (!res.ok || res.body == null) {
       throw new Error(`Failed downloading ${options.repoId}/${file.rfilename}: HTTP ${res.status}`);
     }
+    const append = res.status === 206 && partSize > 0;
+    const baseBytes = append ? partSize : 0;
 
-    try {
-      const nodeStream = Readable.fromWeb(res.body as unknown as WebReadableStream);
-      const out = createWriteStream(partFile);
-      await pipeline(nodeStream, out, { signal: options.signal });
-      if (file.sha256 !== undefined) {
-        const actualSha = await sha256File(partFile);
-        if (actualSha !== file.sha256) {
-          throw new Error(`SHA256 mismatch for ${file.rfilename}: expected ${file.sha256}, got ${actualSha}`);
-        }
-      }
-      renameSync(partFile, targetFile);
-      const writtenSize = statSync(targetFile).size;
-      downloadedBytes += writtenSize;
-      completedBytes += file.size > 0 ? file.size : writtenSize;
-      options.onProgress?.({
-        repoId: options.repoId,
-        currentFile: file.rfilename,
-        completedBytes,
-        totalBytes,
-        fileIndex: i + 1,
-        totalFiles: manifest.length,
-      });
-    } catch (error) {
+    // Interrupted transfers keep the `.part` so the next attempt resumes; only
+    // corruption (size/SHA mismatch below) deletes it.
+    const nodeStream = Readable.fromWeb(res.body as unknown as WebReadableStream);
+    let streamed = 0;
+    nodeStream.on("data", (chunk: Buffer) => {
+      streamed += chunk.length;
+      emitProgress(i + 1, file.rfilename, baseBytes + streamed, false);
+    });
+    const out = createWriteStream(partFile, { flags: append ? "a" : "w" });
+    await pipeline(nodeStream, out, { signal: options.signal });
+    const finalSize = statSync(partFile).size;
+    if (file.size > 0 && finalSize !== file.size) {
       rmSync(partFile, { force: true });
-      throw error;
+      throw new Error(`Size mismatch for ${file.rfilename}: expected ${file.size}, got ${finalSize}`);
     }
+    if (file.sha256 !== undefined) {
+      const actualSha = await sha256File(partFile);
+      if (actualSha !== file.sha256) {
+        rmSync(partFile, { force: true });
+        throw new Error(`SHA256 mismatch for ${file.rfilename}: expected ${file.sha256}, got ${actualSha}`);
+      }
+    }
+    renameSync(partFile, targetFile);
+    downloadedBytes += finalSize - baseBytes;
+    completedBytes += file.size > 0 ? file.size : finalSize;
+    emitProgress(i + 1, file.rfilename, 0, true);
   }
 
   return { modelDir: destDir, downloadedBytes };

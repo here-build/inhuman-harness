@@ -1385,6 +1385,16 @@ export class KernelDaemon extends PlaneHost {
       "FORBIDDEN",
     );
     step(`connections.refreshModels ${connectionId}`);
+    const spec = this.doc.root.connections[connectionId];
+    rpcInvariant(spec !== undefined, `connections.refreshModels: unknown connection ${connectionId}`, "NOT_FOUND");
+    const can = spec.driver.abilityClaim;
+    if (!can.includes("completion") && (can.includes("embedding") || can.includes("decision"))) {
+      // Remint so a failed local-ml weights download restarts from its `.part` resume point.
+      await dropConnection(this.doc.root, connectionId);
+      warmCompletionCatalog(this, this, connectionId);
+      await this.#syncConnectionsToDbAsync();
+      return { probed: true };
+    }
     await probeCompletionCatalog(this, this, connectionId);
     await this.#syncConnectionsToDbAsync();
     return { probed: true };

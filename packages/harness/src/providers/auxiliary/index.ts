@@ -9,6 +9,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 import { ExpectationDriver, type ExpectationActor } from "@inhuman.tools/expectations/driver";
+import { fail } from "@inhuman.tools/harness-diagnostics";
 import {
   parseProviderRegistration,
   PROVIDER_SDK_CONTRACT,
@@ -70,6 +71,15 @@ function workerHostFor(runtimeRoot: string): LocalMlWorkerHost {
   return host;
 }
 
+/** Mirrored onto `spec.live.download` by the intern reaction; the UI renders it as progress. */
+export type LocalMlDownloadState = {
+  readonly phase: "downloading" | "ready" | "error";
+  readonly completedBytes: number;
+  readonly totalBytes: number;
+  readonly currentFile: string;
+  readonly error?: string;
+};
+
 export class LocalMlDriverConnection extends ExpectationDriver<never, LocalMlConfig> {
   static override configurationSchema = localMlConfigSchema;
   static override secretsSchema = localMlSecretsSchema;
@@ -77,6 +87,7 @@ export class LocalMlDriverConnection extends ExpectationDriver<never, LocalMlCon
   @observable.shallow override accessor state: {
     models: string[];
     modelNames: Record<string, string>;
+    download?: LocalMlDownloadState;
   } = { models: [], modelNames: {} };
 
   static async adopt(args: DriverAdoptArgs, callback: AdoptCallback): Promise<DriverAdoptBags> {
@@ -151,15 +162,10 @@ export class LocalMlDriverConnection extends ExpectationDriver<never, LocalMlCon
     });
     if (!check.ok) throw new Error(check.message);
 
-    const downloaded = await downloadHuggingFaceModel({
-      repoId,
-      modelsRoot,
-      runtimeNeededBytes: check.runtimeNeededBytes,
-      token: secrets.hfToken,
-      signal: args.signal,
-    });
+    // Weights download in the background after the connection is adopted; holding
+    // the create RPC open for a multi-GB transfer outlives every HTTP/flow timeout.
     settings.model = repoId;
-    settings.localPath = downloaded.modelDir;
+    settings.localPath = resolveManagedModelDir(modelsRoot, repoId);
     return {
       name: (args.name ?? "").trim() || repoId.split("/").pop() || "local-ml",
       settings,
@@ -167,14 +173,108 @@ export class LocalMlDriverConnection extends ExpectationDriver<never, LocalMlCon
     };
   }
 
+  /** Test seam for the background weights download (mirrors `probeFetch` on the API driver). */
+  static downloadFetch: typeof fetch = fetch;
+
   override async bootstrap(): Promise<void> {
     const model = this.settings.model.trim();
+    const models = model === "" ? [] : [model];
+    const modelNames = model === "" ? {} : { [model]: model };
+    if (this.settings.source === "path") {
+      const valid = validateLocalModelPath(this.settings.localPath);
+      if (!valid.ok) throw new Error(valid.message);
+      runInAction(() => {
+        this.state = {
+          models,
+          modelNames,
+          download: { phase: "ready", completedBytes: 0, totalBytes: 0, currentFile: "" },
+        };
+      });
+      return;
+    }
     runInAction(() => {
       this.state = {
-        models: model === "" ? [] : [model],
-        modelNames: model === "" ? {} : { [model]: model },
+        models,
+        modelNames,
+        download: { phase: "downloading", completedBytes: 0, totalBytes: 0, currentFile: "" },
       };
     });
+    void this.#downloadWeights();
+  }
+
+  #modelsRoot(): string {
+    return this.settings.modelsRoot.trim() || join(homedir(), ".harness", "models");
+  }
+
+  async #downloadWeights(): Promise<void> {
+    const repoId = this.settings.model.trim();
+    const cls = this.constructor as typeof LocalMlDriverConnection;
+    const token = this.secrets.get("hfToken");
+    try {
+      await downloadHuggingFaceModel({
+        repoId,
+        modelsRoot: this.#modelsRoot(),
+        token: typeof token === "string" && token.trim() !== "" ? token.trim() : undefined,
+        fetchImpl: cls.downloadFetch,
+        onProgress: (event) => {
+          runInAction(() => {
+            this.state = {
+              ...this.state,
+              download: {
+                phase: "downloading",
+                completedBytes: event.completedBytes,
+                totalBytes: event.totalBytes,
+                currentFile: event.currentFile,
+              },
+            };
+          });
+        },
+      });
+      runInAction(() => {
+        const prev = this.state.download;
+        this.state = {
+          ...this.state,
+          download: {
+            phase: "ready",
+            completedBytes: prev?.totalBytes ?? 0,
+            totalBytes: prev?.totalBytes ?? 0,
+            currentFile: "",
+          },
+        };
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      fail(`local-ml download ${repoId}`, error);
+      runInAction(() => {
+        const prev = this.state.download;
+        this.state = {
+          ...this.state,
+          download: {
+            phase: "error",
+            completedBytes: prev?.completedBytes ?? 0,
+            totalBytes: prev?.totalBytes ?? 0,
+            currentFile: prev?.currentFile ?? "",
+            error: message,
+          },
+        };
+      });
+    }
+  }
+
+  /** embed/decide refuse while weights are incomplete so callers take their fallback path. */
+  #assertWeightsReady(): void {
+    const download = this.state.download;
+    if (download === undefined || download.phase === "ready") return;
+    if (download.phase === "error") {
+      throw new Error(
+        `LOCAL_ML_MODEL_UNAVAILABLE: weights for ${this.settings.model} failed to download: ${download.error ?? "unknown error"}. Retry from Settings → Connections.`,
+      );
+    }
+    const percent =
+      download.totalBytes > 0 ? Math.floor((download.completedBytes / download.totalBytes) * 100) : 0;
+    throw new Error(
+      `LOCAL_ML_MODEL_DOWNLOADING: weights for ${this.settings.model} are still downloading (${percent}%). Try again after the download completes.`,
+    );
   }
 
   protected override resolve(): ExpectationActor<never> {
@@ -199,6 +299,7 @@ export class LocalMlDriverConnection extends ExpectationDriver<never, LocalMlCon
   }
 
   async embed(req: ConnectionEmbedRequest): Promise<EmbedResult> {
+    this.#assertWeightsReady();
     const baseUrl = await workerHostFor(this.#runtimeRoot()).ensureStarted();
     const modelId = req.model || this.settings.model;
     const modelPath = this.#resolveModelPath(modelId);
@@ -219,6 +320,7 @@ export class LocalMlDriverConnection extends ExpectationDriver<never, LocalMlCon
   }
 
   async decide(req: ConnectionDecisionRequest): Promise<DecisionResult> {
+    this.#assertWeightsReady();
     const baseUrl = await workerHostFor(this.#runtimeRoot()).ensureStarted();
     const modelId = req.model || this.settings.model;
     const modelPath = this.#resolveModelPath(modelId);

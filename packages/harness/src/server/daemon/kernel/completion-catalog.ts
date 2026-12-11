@@ -93,6 +93,23 @@ export async function probeCompletionCatalog(
  * Warm it after the row and its secrets are on disk, and again at boot for
  * rows adopted by an older process.
  */
+function isAuxiliaryConnection(spec: ConnectionSpec): boolean {
+  const can = spec.driver.abilityClaim;
+  return !can.includes("completion") && (can.includes("embedding") || can.includes("decision"));
+}
+
+function warmAuxiliaryConnection(host: CompletionCatalogHost, internOwner: object, id: string): void {
+  const secrets = kernelSecrets(host);
+  const runAux = () =>
+    host.runtime
+      .internDiscovery(host.doc.root, internOwner, id, {
+        secrets,
+        awareness: host.doc.awareness,
+      })
+      .catch((error: unknown) => fail(`connect/auxiliary ${id}`, error));
+  void (host.runInContext !== undefined ? host.runInContext(runAux) : runAux());
+}
+
 export function warmCompletionCatalog(host: CompletionCatalogHost, internOwner: object, id?: string): void {
   if (id !== undefined) {
     const spec = host.doc.root.connections[id];
@@ -100,21 +117,19 @@ export function warmCompletionCatalog(host: CompletionCatalogHost, internOwner: 
       return;
     }
     if (!spec.driver.abilityClaim.includes("completion")) {
-      if (spec.driver.abilityClaim.includes("embedding") || spec.driver.abilityClaim.includes("decision")) {
-        const secrets = kernelSecrets(host);
-        const runAux = () =>
-          host.runtime
-            .internDiscovery(host.doc.root, internOwner, id, {
-              secrets,
-              awareness: host.doc.awareness,
-            })
-            .catch((error: unknown) => fail(`connect/auxiliary ${id}`, error));
-        void (host.runInContext !== undefined ? host.runInContext(runAux) : runAux());
-      }
+      if (isAuxiliaryConnection(spec)) warmAuxiliaryConnection(host, internOwner, id);
       return;
     }
+    void probeCompletionCatalog(host, internOwner, id);
+    return;
   }
-  void probeCompletionCatalog(host, internOwner, id);
+  void probeCompletionCatalog(host, internOwner);
+  // Auxiliary connections intern at boot so local-ml resumes its background
+  // weights download after a daemon restart without waiting for first embed.
+  for (const [key, spec] of Object.entries(host.doc.root.connections)) {
+    if (spec == null || spec.configuration.enabled === false) continue;
+    if (isAuxiliaryConnection(spec)) warmAuxiliaryConnection(host, internOwner, key);
+  }
 }
 
 /**

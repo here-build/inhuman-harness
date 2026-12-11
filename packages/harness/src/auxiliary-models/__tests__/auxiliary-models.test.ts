@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { AuxiliaryApiDriverConnection } from "../../providers/auxiliary/index.js";
+import { AuxiliaryApiDriverConnection, LocalMlDriverConnection } from "../../providers/auxiliary/index.js";
 import {
   callDecisionsEndpoint,
   callEmbeddingsEndpoint,
@@ -123,7 +123,7 @@ describe("4 GiB free disk space guardrail", () => {
         return new Response(
           JSON.stringify({
             siblings: [
-              { rfilename: "config.json", size: 18 },
+              { rfilename: "config.json", size: '{"model_type":"qwen3"}'.length },
               {
                 rfilename: "model.safetensors",
                 size: shardBytes.length,
@@ -274,5 +274,168 @@ describe("API endpoint model auto-selection & protocol", () => {
       },
     });
     expect(dec.answers.safe).toEqual({ type: "noul", value: true, probability: 0.91 });
+  });
+});
+
+describe("background weights download: resume, single-flight, non-blocking adopt", () => {
+  const shardBytes = Buffer.from("safetensors-mock-payload");
+  const shardSha = createHash("sha256").update(shardBytes).digest("hex");
+  const configBody = '{"model_type":"qwen3"}';
+
+  function manifestResponse(): Response {
+    return new Response(
+      JSON.stringify({
+        siblings: [
+          { rfilename: "config.json", size: configBody.length },
+          { rfilename: "model.safetensors", size: shardBytes.length, lfs: { size: shardBytes.length, oid: shardSha } },
+        ],
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  }
+
+  it("resumes an interrupted shard transfer via Range instead of restarting", async () => {
+    const modelsRoot = makeTempDir("aux-resume-");
+    const half = 12;
+    const rangeSeen: string[] = [];
+    let shardAttempt = 0;
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.includes("/api/models/")) return manifestResponse();
+      if (url.endsWith("/config.json")) return new Response(configBody, { status: 200 });
+      shardAttempt += 1;
+      const range = new Headers(init?.headers).get("Range");
+      if (range !== null) rangeSeen.push(range);
+      if (shardAttempt === 1) {
+        // First attempt dies mid-shard after `half` bytes; the delay lets the
+        // write stream flush them to disk before the error, like a real socket reset.
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new Uint8Array(shardBytes.subarray(0, half)));
+            setTimeout(() => controller.error(new Error("connection reset")), 20);
+          },
+        });
+        return new Response(stream, { status: 200 });
+      }
+      if (range === `bytes=${half}-`) {
+        return new Response(new Uint8Array(shardBytes.subarray(half)), { status: 206 });
+      }
+      return new Response(new Uint8Array(shardBytes), { status: 200 });
+    };
+
+    await expect(
+      downloadHuggingFaceModel({
+        repoId: "org/tiny-embed",
+        modelsRoot,
+        fetchImpl: mockFetch,
+        availableBytesOverride: 12 * GIB,
+      }),
+    ).rejects.toThrow("connection reset");
+    const partFile = join(modelsRoot, "org--tiny-embed", "model.safetensors.part");
+    expect(existsSync(partFile)).toBe(true);
+    expect(readFileSync(partFile).length).toBe(half);
+
+    const downloaded = await downloadHuggingFaceModel({
+      repoId: "org/tiny-embed",
+      modelsRoot,
+      fetchImpl: mockFetch,
+      availableBytesOverride: 12 * GIB,
+    });
+    expect(rangeSeen).toEqual([`bytes=${half}-`]);
+    expect(readFileSync(join(downloaded.modelDir, "model.safetensors")).equals(shardBytes)).toBe(true);
+  });
+
+  it("restarts a shard cleanly when the server ignores Range (200 instead of 206)", async () => {
+    const modelsRoot = makeTempDir("aux-no-range-");
+    const dir = join(modelsRoot, "org--tiny-embed");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "model.safetensors.part"), shardBytes.subarray(0, 12));
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes("/api/models/")) return manifestResponse();
+      if (url.endsWith("/config.json")) return new Response(configBody, { status: 200 });
+      return new Response(new Uint8Array(shardBytes), { status: 200 });
+    };
+    const downloaded = await downloadHuggingFaceModel({
+      repoId: "org/tiny-embed",
+      modelsRoot,
+      fetchImpl: mockFetch,
+      availableBytesOverride: 12 * GIB,
+    });
+    expect(readFileSync(join(downloaded.modelDir, "model.safetensors")).equals(shardBytes)).toBe(true);
+  });
+
+  it("single-flights concurrent downloads of the same repo into one fetch sequence", async () => {
+    const modelsRoot = makeTempDir("aux-single-");
+    let shardFetches = 0;
+    let manifestFetches = 0;
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes("/api/models/")) {
+        manifestFetches += 1;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        return manifestResponse();
+      }
+      if (url.endsWith("/config.json")) return new Response(configBody, { status: 200 });
+      shardFetches += 1;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return new Response(new Uint8Array(shardBytes), { status: 200 });
+    };
+    const options = { repoId: "org/tiny-embed", modelsRoot, fetchImpl: mockFetch, availableBytesOverride: 12 * GIB };
+    const [a, b] = await Promise.all([downloadHuggingFaceModel(options), downloadHuggingFaceModel(options)]);
+    expect(a.modelDir).toBe(b.modelDir);
+    expect(manifestFetches).toBe(1);
+    expect(shardFetches).toBe(1);
+  });
+
+  it("adopt returns immediately without fetching weights; bootstrap downloads in the background and embed refuses until ready", async () => {
+    const root = makeTempDir("aux-bg-");
+    const modelsRoot = join(root, "models");
+    const runtimeRoot = join(root, "runtime");
+    mkdirSync(runtimeRoot, { recursive: true });
+    writeFileSync(join(runtimeRoot, ".ready"), "test\n");
+
+    const origGlobalFetch = globalThis.fetch;
+    const origDownloadFetch = LocalMlDriverConnection.downloadFetch;
+    const resolveFetches: string[] = [];
+    globalThis.fetch = (async (input: unknown) => {
+      const url = String(input);
+      if (url.includes("/api/models/")) return manifestResponse();
+      resolveFetches.push(url);
+      throw new Error(`adopt must not fetch weights: ${url}`);
+    }) as typeof fetch;
+
+    let releaseShard!: () => void;
+    const shardGate = new Promise<void>((resolve) => {
+      releaseShard = resolve;
+    });
+    LocalMlDriverConnection.downloadFetch = (async (input: unknown) => {
+      const url = String(input);
+      if (url.includes("/api/models/")) return manifestResponse();
+      if (url.endsWith("/config.json")) return new Response(configBody, { status: 200 });
+      await shardGate;
+      return new Response(new Uint8Array(shardBytes), { status: 200 });
+    }) as typeof fetch;
+
+    try {
+      const bags = await LocalMlDriverConnection.adopt(
+        { name: "", settings: { source: "hf", model: "org/tiny-embed", modelsRoot, runtimeRoot }, secrets: {} },
+        async () => ({ kind: "dismiss" }),
+      );
+      expect(resolveFetches).toEqual([]);
+      expect(bags.settings?.localPath).toBe(join(modelsRoot, "org--tiny-embed"));
+
+      const conn = new LocalMlDriverConnection("local-ml-test", bags.settings, {});
+      await conn.bootstrap();
+      expect(conn.state.download?.phase).toBe("downloading");
+      await expect(conn.embed({ model: "", inputs: ["hello"] })).rejects.toThrow("LOCAL_ML_MODEL_DOWNLOADING");
+
+      releaseShard();
+      await vi.waitFor(() => expect(conn.state.download?.phase).toBe("ready"));
+      expect(readFileSync(join(modelsRoot, "org--tiny-embed", "model.safetensors")).equals(shardBytes)).toBe(true);
+    } finally {
+      globalThis.fetch = origGlobalFetch;
+      LocalMlDriverConnection.downloadFetch = origDownloadFetch;
+    }
   });
 });
