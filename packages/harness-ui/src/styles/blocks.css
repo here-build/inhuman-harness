@@ -1839,7 +1839,7 @@
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 6;
     line-clamp: 6;
-    max-block-size: 9lh;
+    max-block-size: var(--rt-slot-content-max, 9lh);
     overflow: hidden;
     overflow-wrap: anywhere;
   }

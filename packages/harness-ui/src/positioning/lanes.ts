@@ -10,12 +10,20 @@ export interface LaneSlotInput {
   readonly align?: "start" | "end";
   /** Optional gap separating adjacent notes below the current slot. */
   readonly gap?: number;
+  /**
+   * When true, `naturalHeight` is the slot's base (minimum) height used for
+   * collision placement, while the slot's content may expand into the remaining
+   * corridor down to `min(spanBottom, next.top - gap, limitBottom)`.
+   */
+  readonly elastic?: boolean;
 }
 
 export interface LaneSlotOutput {
   readonly id: string;
   readonly top: number;
   readonly height: number;
+  /** Available vertical corridor height for elastic slots (omitted for non-elastic slots). */
+  readonly contentMax?: number;
 }
 
 /**
@@ -37,6 +45,7 @@ export function solveLaneSlots(
     readonly naturalHeight: number;
     readonly gap: number;
     readonly rawBottom: number;
+    readonly elastic: boolean;
   }[] = [];
 
   for (const slot of slots) {
@@ -56,6 +65,7 @@ export function solveLaneSlots(
       naturalHeight: slot.naturalHeight,
       gap,
       rawBottom,
+      elastic: Boolean(slot.elastic),
     });
 
     cursor = top + slot.naturalHeight + gap;
@@ -94,11 +104,12 @@ export function solveLaneSlots(
     /* The slot box itself must not outgrow the pane either, or its overflow
        would still stretch the scroll range past the transcript's end. */
     const foot = Math.min(entry.rawBottom, paneFoot, next != null ? next.top - entry.gap : Infinity);
-    const height = Math.max(entry.naturalHeight, foot - entry.top);
+    const height = Math.round(Math.max(entry.naturalHeight, foot - entry.top));
     return {
       id: entry.id,
       top: Math.round(entry.top),
-      height: Math.round(height),
+      height,
+      ...(entry.elastic ? { contentMax: height } : {}),
     };
   });
 }
@@ -108,6 +119,36 @@ export interface UseLaneLayoutOptions {
   readonly enabled?: boolean;
   /** CSS dependency key that triggers re-measurement when beats or notes change. */
   readonly version?: number | string;
+}
+
+const BASE_CONTENT_LINES = 9;
+const DEFAULT_LINE_HEIGHT_PX = 20;
+const BOTTOM_AIR_PX = 12;
+
+interface ElasticMeasurement {
+  readonly noteEl: HTMLElement | null;
+  readonly lh: number;
+  readonly tailHeight: number;
+  readonly baseContentMax: number;
+  readonly baseHeight: number;
+}
+
+function measureElasticSlot(slot: HTMLElement, noteEl: HTMLElement | null, noteHeight: number): ElasticMeasurement {
+  const contentEl = slot.querySelector<HTMLElement>(".auxiliary-content");
+  const tailEl = contentEl?.firstElementChild instanceof HTMLElement ? contentEl.firstElementChild : null;
+  const contentStyle = contentEl ? getComputedStyle(contentEl) : null;
+  const parsedLh = contentStyle ? Number.parseFloat(contentStyle.lineHeight) : NaN;
+  const parsedFs = contentStyle ? Number.parseFloat(contentStyle.fontSize) : NaN;
+  const lh =
+    Number.isFinite(parsedLh) && parsedLh > 0
+      ? parsedLh
+      : Number.isFinite(parsedFs) && parsedFs > 0
+        ? parsedFs * 1.45
+        : DEFAULT_LINE_HEIGHT_PX;
+  const baseContentMax = BASE_CONTENT_LINES * lh;
+  const tailHeight = tailEl ? Math.max(tailEl.offsetHeight, tailEl.getBoundingClientRect().height) : noteHeight;
+  const baseHeight = tailHeight > baseContentMax ? baseContentMax + lh : tailHeight;
+  return { noteEl, lh, tailHeight, baseContentMax, baseHeight };
 }
 
 /**
@@ -163,8 +204,19 @@ export function useLaneLayout({ timelineRef, enabled = true, version }: UseLaneL
       const parsedGap = Number.parseFloat(rawGap);
       const defaultGap = Number.isFinite(parsedGap) ? parsedGap : 24;
 
+      const tape = timeline.closest<HTMLElement>(".tape");
+      const transcript = timeline.closest<HTMLElement>(".transcript");
+      const composer = tape?.querySelector<HTMLElement>(".composer");
+      const composerHeight = composer && !composer.hidden ? composer.offsetHeight : 0;
+      const docBottom = transcript
+        ? transcript.getBoundingClientRect().bottom - paneRect.top + composerHeight - BOTTOM_AIR_PX
+        : paneRect.height + composerHeight - (composerHeight > 0 ? BOTTOM_AIR_PX : 0);
+      const footerLimit = Math.max(paneRect.height, docBottom);
+
       const inputs: LaneSlotInput[] = [];
       const slotMap = new Map<string, HTMLElement>();
+      const elasticMap = new Map<string, ElasticMeasurement>();
+      let hasElastic = false;
 
       let slotIndex = 0;
       for (const slot of pane.querySelectorAll<HTMLElement>(".annotation-slot")) {
@@ -176,6 +228,20 @@ export function useLaneLayout({ timelineRef, enabled = true, version }: UseLaneL
         const noteHeight = noteEl
           ? Math.max(noteEl.offsetHeight, noteEl.getBoundingClientRect().height)
           : slot.offsetHeight;
+
+        const elastic = slot.hasAttribute("data-elastic");
+        if (elastic) hasElastic = true;
+
+        const id = String(slotIndex);
+        slotIndex += 1;
+        slotMap.set(id, slot);
+
+        let naturalHeight = noteHeight;
+        if (elastic) {
+          const measurement = measureElasticSlot(slot, noteEl, noteHeight);
+          elasticMap.set(id, measurement);
+          naturalHeight = measurement.baseHeight;
+        }
 
         const isModelSlot = slot.classList.contains("model-slot");
         const lastRow = Number(slot.dataset.modelLastRow);
@@ -192,28 +258,52 @@ export function useLaneLayout({ timelineRef, enabled = true, version }: UseLaneL
           if (endRect) {
             spanBottom = endRect.top - paneRect.top;
           }
+        } else if (elastic && footerLimit > 0) {
+          spanBottom = footerLimit;
         } else if (paneRect.height > 0) {
           spanBottom = paneRect.height;
         }
 
-        const id = String(slotIndex);
-        slotIndex += 1;
-        slotMap.set(id, slot);
         inputs.push({
           id,
           startTop,
-          naturalHeight: noteHeight,
+          naturalHeight,
           spanBottom,
           align: isModelSlot ? "end" : "start",
+          elastic,
         });
       }
 
-      const solved = solveLaneSlots(inputs, defaultGap, paneRect.height);
+      const solved = solveLaneSlots(inputs, defaultGap, hasElastic ? footerLimit : paneRect.height);
+      const scrollportHeight =
+        tape && tape.clientHeight > 0
+          ? tape.clientHeight
+          : window.innerHeight > 0
+            ? window.innerHeight
+            : Infinity;
+
       for (const item of solved) {
         const slot = slotMap.get(item.id);
         if (!slot) continue;
         slot.style.setProperty("--rt-slot-top", `${item.top}px`);
         slot.style.setProperty("--rt-slot-height", `${item.height}px`);
+        if (item.contentMax != null) {
+          const meta = elasticMap.get(item.id);
+          if (meta) {
+            const parsedStickyTop = meta.noteEl ? Number.parseFloat(getComputedStyle(meta.noteEl).top) : NaN;
+            const stickyTop = Number.isFinite(parsedStickyTop) && parsedStickyTop >= 0 ? parsedStickyTop : 16;
+            const viewportCap = Number.isFinite(scrollportHeight)
+              ? Math.max(meta.baseContentMax, scrollportHeight - stickyTop - BOTTOM_AIR_PX)
+              : Infinity;
+            const corridor = Math.min(item.contentMax, viewportCap);
+            const clipped = meta.tailHeight > corridor + 1;
+            const targetContentMax = Math.round(clipped ? Math.max(meta.baseContentMax, corridor - meta.lh) : corridor);
+            const nextVal = `${targetContentMax}px`;
+            if (slot.style.getPropertyValue("--rt-slot-content-max") !== nextVal) {
+              slot.style.setProperty("--rt-slot-content-max", nextVal);
+            }
+          }
+        }
       }
     };
 
@@ -236,6 +326,8 @@ export function useLaneLayout({ timelineRef, enabled = true, version }: UseLaneL
 
     const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(schedule) : null;
     observer?.observe(timeline);
+    const tapeEl = timeline.closest<HTMLElement>(".tape");
+    if (tapeEl) observer?.observe(tapeEl);
     const main = timeline.querySelector<HTMLElement>(".timeline-main");
     if (main) observer?.observe(main);
     const observeNotes = (): void => {

@@ -566,7 +566,7 @@ describe("Tape", () => {
     // round; it holds to the tape end because no later thought follows it. The
     // folded strip spans the same rounds through --end-row (the tape's end here).
     expect(html).toContain(
-      'class="annotation-slot side-right" data-kind="thoughts" data-beat-row="1" style="--beat-row:1;--end-row:3"',
+      'class="annotation-slot side-right" data-kind="thoughts" data-elastic="" data-beat-row="1" style="--beat-row:1;--end-row:3"',
     );
     expect(html.match(/data-kind="thoughts"/g)).toHaveLength(1);
     expect(html).toContain(

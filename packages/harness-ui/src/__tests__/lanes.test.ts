@@ -110,6 +110,39 @@ describe("solveLaneSlots", () => {
         { id: "n3", top: 300, height: 160 },
       ],
     },
+    {
+      name: "expands elastic slot contentMax into available corridor without pushing subsequent slots",
+      inputs: [
+        { id: "thoughts", startTop: 0, naturalHeight: 180, spanBottom: 900, elastic: true },
+        { id: "progress", startTop: 500, naturalHeight: 60, spanBottom: 900 },
+      ],
+      gap: 24,
+      limit: 900,
+      expected: [
+        { id: "thoughts", top: 0, height: 476, contentMax: 476 },
+        { id: "progress", top: 500, height: 400 },
+      ],
+    },
+    {
+      name: "clamps elastic slot to base naturalHeight when next slot is packed tightly",
+      inputs: [
+        { id: "thoughts", startTop: 0, naturalHeight: 180, spanBottom: 900, elastic: true },
+        { id: "model", startTop: 190, naturalHeight: 48, spanBottom: 238, align: "end" },
+      ],
+      gap: 24,
+      limit: 900,
+      expected: [
+        { id: "thoughts", top: 0, height: 180, contentMax: 180 },
+        { id: "model", top: 204, height: 48 },
+      ],
+    },
+    {
+      name: "allows last elastic slot to use extended limitBottom (footer air)",
+      inputs: [{ id: "thoughts", startTop: 0, naturalHeight: 180, spanBottom: 1020, elastic: true }],
+      gap: 24,
+      limit: 1020,
+      expected: [{ id: "thoughts", top: 0, height: 1020, contentMax: 1020 }],
+    },
   ])("$name", ({ inputs, gap, limit, expected }) => {
     expect(solveLaneSlots(inputs, gap, limit)).toEqual(expected);
   });

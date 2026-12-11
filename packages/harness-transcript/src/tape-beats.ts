@@ -168,7 +168,9 @@ export function agentSpans<T extends { readonly agents: readonly AgentMark[]; re
 }
 
 /** Each lane persists independently until its next entity, or the tape end. */
-export function stickyBeats<T extends { readonly mark: ProgressMark | null; readonly thoughts: readonly unknown[] }>(
+export function stickyBeats<
+  T extends { readonly mark: ProgressMark | null; readonly thoughts: readonly unknown[]; readonly ask?: boolean },
+>(
   beats: readonly T[],
 ): (T & { readonly row: number; readonly titleEnd: number; readonly thoughtsEnd: number })[] {
   let titleEnd = beats.length + 1;
@@ -179,7 +181,7 @@ export function stickyBeats<T extends { readonly mark: ProgressMark | null; read
     const row = index + 1;
     timeline.push({ ...beat, row, titleEnd, thoughtsEnd });
     if (beat.mark != null) titleEnd = row;
-    if (beat.thoughts.length > 0) thoughtsEnd = row;
+    if (beat.thoughts.length > 0 || beat.ask) thoughtsEnd = row;
   }
   return timeline.toReversed();
 }

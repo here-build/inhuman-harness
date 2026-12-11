@@ -2100,6 +2100,7 @@ function TimelineLayout<T extends TimelineItem>({
         className="annotation-slot side-right"
         key={`${first.id}:thoughts`}
         data-kind="thoughts"
+        data-elastic=""
         data-beat-row={first.row}
         data-end-row={endRow}
         data-prev-row={prevRow}

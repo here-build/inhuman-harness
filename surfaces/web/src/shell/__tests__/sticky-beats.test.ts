@@ -39,6 +39,24 @@ describe("sticky side-note spans", () => {
     expect(beats[0]).not.toHaveProperty("row");
   });
 
+  it("ends thoughtsEnd at the next user ask even when the ask has no thoughts", () => {
+    const beats = [
+      { ...beat("ask-1"), ask: true },
+      beat("round-1", false, true),
+      beat("round-2", false, false),
+      { ...beat("ask-2"), ask: true },
+      beat("round-3", false, false),
+    ];
+    const spans = stickyBeats(beats);
+    expect(spans.map(({ row, thoughtsEnd }) => [row, thoughtsEnd])).toEqual([
+      [1, 2],
+      [2, 4],
+      [3, 4],
+      [4, 6],
+      [5, 6],
+    ]);
+  });
+
   it("supports empty tapes, adjacent anchors, and notes extending to the tape end", () => {
     expect(stickyBeats([])).toEqual([]);
     expect(stickyBeats([beat("one", true, true), beat("two", true, true)])).toMatchObject([
