@@ -9,6 +9,7 @@ import {
   daemonRunning,
   DOOR_MISSES_TO_LEAVE,
   DOOR_PROBE_MS,
+  ensureWebToken,
   writeDoorRecord,
 } from "@inhuman.tools/harness";
 import type { ProjectRow } from "@inhuman.tools/harness-contract";
@@ -80,6 +81,8 @@ export class WebDoorCommand extends KernelCommand {
         .split(",")
         .map((origin) => origin.trim())
         .filter((origin) => origin !== ""),
+      // Stable across restarts so open browser tabs keep their session (see ensureWebToken).
+      authToken: await ensureWebToken(kernel),
     };
     let app;
     try {

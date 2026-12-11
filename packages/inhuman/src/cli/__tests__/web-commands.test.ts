@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
 
+import { ensureWebToken, webTokenPath } from "@inhuman.tools/harness";
 import { createUnixRpc, type KernelRpc } from "@inhuman.tools/harness-sdk";
 import { afterEach, expect, it } from "vitest";
 
@@ -194,6 +195,17 @@ it("liveDoor asks the real URL: a listening server counts, a closed port does no
   expect(await liveDoor(dir)).toEqual({ pid: process.pid, port, url });
   await new Promise<void>((resolve) => server.close(() => resolve()));
   expect(await liveDoor(dir)).toBeUndefined();
+});
+
+it("ensureWebToken mints an owner-only secret once and reuses it across door restarts", async () => {
+  dir = await mkdtemp(join(tmpdir(), "ihdoor-"));
+  const first = await ensureWebToken(dir);
+  expect(first).toMatch(/^[0-9a-f]{64}$/);
+  expect((await stat(webTokenPath(dir))).mode & 0o777).toBe(0o600);
+  // A restarting door keeps the same secret, so an open tab's session cookie stays valid.
+  expect(await ensureWebToken(dir)).toBe(first);
+  await rm(webTokenPath(dir), { force: true });
+  expect(await ensureWebToken(dir)).not.toBe(first);
 });
 
 it("routes `start` and `web` with their flags and keeps them out of eval routing", () => {

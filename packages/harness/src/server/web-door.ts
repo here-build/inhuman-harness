@@ -1,5 +1,6 @@
 /* eslint-disable security/detect-non-literal-fs-filename -- door record and log paths are inside the caller's kernel root */
 import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { closeSync, openSync } from "node:fs";
 import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -15,6 +16,31 @@ export function doorRecordPath(kernel: string): string {
 
 export function doorLogPath(kernel: string): string {
   return join(kernel, "web.log");
+}
+
+export function webTokenPath(kernel: string): string {
+  return join(kernel, "web.token");
+}
+
+/**
+ * The browser-facing door secret stays stable across door restarts so open tabs keep
+ * their session cookie. A per-run token would 401 every room reconnect after a restart,
+ * which the client sees as the kernel socket dropping for good. Owner-only file beside
+ * the door record, the same trust level as `daemon.token`.
+ */
+export async function ensureWebToken(kernel: string): Promise<string> {
+  const tokenPath = webTokenPath(kernel);
+  try {
+    const existing = (await readFile(tokenPath, "utf8")).trim();
+    if (existing !== "") return existing;
+  } catch {
+    // First door start on this kernel: mint a token below.
+  }
+  const token = randomBytes(32).toString("hex");
+  await mkdir(kernel, { recursive: true, mode: 0o700 });
+  await writeFile(tokenPath, `${token}\n`, { encoding: "utf8", mode: 0o600 });
+  await chmod(tokenPath, 0o600);
+  return token;
 }
 
 export function parseDoorRecord(text: string): DoorRecord | undefined {
