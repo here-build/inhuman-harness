@@ -30,6 +30,7 @@ export type ModelCatalogSource = AccountSource & {
   /** The connection's own display name, e.g. `ChatGPT`. */
   readonly name?: string;
   readonly driver?: { readonly name?: string; readonly abilityClaim?: readonly string[] } | null;
+  readonly configuration?: { readonly enabled?: unknown };
   readonly settings?: { readonly baseUrl?: unknown } | null;
   readonly live?: {
     readonly models?: unknown;
@@ -93,7 +94,7 @@ export function completionWires(
   const large: ModelWire[] = [];
   if (connections == null) return [];
   for (const [key, spec] of Object.entries(connections)) {
-    if (spec == null || !completes(spec)) continue;
+    if (spec == null || spec.configuration?.enabled === false || !completes(spec)) continue;
     const connection = spec.id.trim() === "" ? key : spec.id;
     const name = wireName(spec, connection);
     const account = wireAccount(spec, name);

@@ -41,6 +41,20 @@ describe("completion model choices", () => {
     ]);
   });
 
+  it("omits disabled connections even with cached models or a sign-in prompt", () => {
+    const wires = completionWires({
+      cached: { ...face("cached", ["cached-model"]), configuration: { enabled: false } },
+      chatgpt: {
+        ...face("chatgpt", []),
+        configuration: { enabled: false },
+        live: { auth: "needs-auth" },
+      },
+      active: { ...face("active", ["active-model"]), configuration: { enabled: true } },
+      implicit: face("implicit", ["other-model"]),
+    });
+    expect(wires.map((wire) => wire.connection)).toEqual(["active", "implicit"]);
+  });
+
   it("keeps unauthorized accounts visible while hiding even cached models", () => {
     const wires = completionWires({
       expired: {
