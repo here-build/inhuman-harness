@@ -11,6 +11,7 @@ import {
 import { Checkbox } from "@inhuman.tools/harness-ui/primitives/checkbox";
 import { TextField } from "@inhuman.tools/harness-ui/primitives/text-field";
 import type { FlowStep } from "@inhuman.tools/rpc-core/flow";
+import { observer } from "mobx-react-lite";
 
 import { useDial } from "../../client/context.js";
 import { ConnectStep, createConnectFlowPort } from "../connect-step.js";
@@ -41,6 +42,7 @@ export type Conn = {
     readonly keyMask?: unknown;
     readonly account?: unknown;
     readonly tools?: unknown;
+    readonly download?: unknown;
   };
   readonly driver?: {
     readonly name?: string;
@@ -132,6 +134,45 @@ export function connectionDetail(
   const who = account.description === "…" ? "" : account.description;
   const line = [who, account.balance].filter((part) => part !== "").join(" · ");
   return line !== "" ? line : statusLabel(state);
+}
+
+export type DownloadFace = {
+  readonly phase: "downloading" | "ready" | "error";
+  readonly completedBytes: number;
+  readonly totalBytes: number;
+  readonly currentFile: string;
+  readonly error: string;
+};
+
+/** Narrows `spec.live.download`, the local-ml background weights download self-report. */
+export function downloadFace(live: Conn["live"]): DownloadFace | null {
+  const raw = live?.download;
+  if (!isRecord(raw)) return null;
+  const phase = raw.phase;
+  if (phase !== "downloading" && phase !== "ready" && phase !== "error") return null;
+  return {
+    phase,
+    completedBytes: typeof raw.completedBytes === "number" ? raw.completedBytes : 0,
+    totalBytes: typeof raw.totalBytes === "number" ? raw.totalBytes : 0,
+    currentFile: typeof raw.currentFile === "string" ? raw.currentFile : "",
+    error: typeof raw.error === "string" ? raw.error : "",
+  };
+}
+
+export function downloadPercent(download: DownloadFace): number {
+  return download.totalBytes > 0 ? Math.min(100, Math.floor((download.completedBytes / download.totalBytes) * 100)) : 0;
+}
+
+export function formatGiB(bytes: number): string {
+  return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+}
+
+export function downloadLine(download: DownloadFace): string {
+  if (download.phase === "error") return `Download failed: ${shownName(download.error, "unknown error")}`;
+  const size =
+    download.totalBytes > 0 ? ` · ${formatGiB(download.completedBytes)} / ${formatGiB(download.totalBytes)}` : "";
+  const file = download.currentFile !== "" ? ` · ${download.currentFile}` : "";
+  return `Downloading weights · ${downloadPercent(download)}%${size}${file}`;
 }
 
 export function statusLabel(state: string | null | undefined): string {
@@ -342,7 +383,7 @@ export function useConnectionRun() {
   return { dial, ready, flowPort, notice, setNotice, success, run, reconnect, flow };
 }
 
-export function ConnectionRow({
+export const ConnectionRow = observer(function ConnectionRowView({
   id,
   spec,
   mcp = false,
@@ -363,7 +404,14 @@ export function ConnectionRow({
 }) {
   const account = wireAccount(spec, spec.driver?.name ?? "");
   const name = shownName(spec.name, id);
-  const detail = mcp ? mcpLoginLine(spec, name) : connectionDetail(account, spec.readyState);
+  const download = downloadFace(spec.live);
+  const downloadActive = download != null && download.phase !== "ready";
+  const detail = mcp
+    ? mcpLoginLine(spec, name)
+    : downloadActive
+      ? downloadLine(download)
+      : connectionDetail(account, spec.readyState);
+  const failed = account.failed || download?.phase === "error";
   const enabled = useLiveToggle(spec.configuration?.enabled !== false, (next) => onPatchEnabled(id, next));
   const [busy, setBusy] = useState(false);
   const act = (fn: () => Promise<string>) => {
@@ -378,7 +426,7 @@ export function ConnectionRow({
       <div className="settings-row-main">
         <div className="settings-grow">
           <p className="truncate text-sm font-strong">{name}</p>
-          <p className={`truncate text-sm ${account.failed ? "text-danger" : "text-muted"}`}>{detail}</p>
+          <p className={`truncate text-sm ${failed ? "text-danger" : "text-muted"}`}>{detail}</p>
         </div>
         <Switch
           isSelected={enabled.checked}
@@ -419,4 +467,4 @@ export function ConnectionRow({
       />
     </div>
   );
-}
+});

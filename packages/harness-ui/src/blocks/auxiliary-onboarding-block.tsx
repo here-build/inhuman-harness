@@ -347,6 +347,10 @@ export function AuxiliaryOnboardingBlock({
                     <p className="aux-onboarding-caption">
                       Native safetensors on Metal / CUDA (no GGUF quantization loss). Installation requires at least {AUX_MIN_FREE_DISK_GIB} GB of free disk space remaining after download.
                     </p>
+                    <p className="aux-onboarding-caption">
+                      Weights download in the background after you continue — the app stays usable meanwhile (memory
+                      search falls back to lexical FTS), and progress is shown in Settings → Connections.
+                    </p>
                     <TextField
                       label="HuggingFace token (optional)"
                       type="password"

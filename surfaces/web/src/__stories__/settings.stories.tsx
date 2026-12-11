@@ -107,6 +107,86 @@ export const Connections: Story = {
   },
 };
 
+const LOCAL_ML: WireSpec = {
+  id: "qwen3-embedding-8b",
+  name: "Qwen3-Embedding-8B",
+  driver: "local-ml",
+  can: ["embedding"],
+  models: ["Qwen/Qwen3-Embedding-8B"],
+};
+
+let downloadSpec: ConnectionSpec | undefined;
+
+function downloadStage(phase: "downloading" | "error"): Staged {
+  const made = kernel({ projects: [PROJECT], wires: [...WIRES, LOCAL_ML] });
+  made.root.applyKvs([{ form: "kv-set", key: "auxiliaryOnboardingDone", value: "true" }]);
+  const spec = made.root.connections["qwen3-embedding-8b"];
+  downloadSpec = spec;
+  spec.configuration = { source: "hf", model: "Qwen/Qwen3-Embedding-8B" };
+  spec.stampProcess({
+    readyState: "ready",
+    error: "",
+    live: {
+      models: ["Qwen/Qwen3-Embedding-8B"],
+      download: {
+        phase,
+        completedBytes: 4 * 1024 ** 3,
+        totalBytes: 16 * 1024 ** 3,
+        currentFile: "model-00001-of-00004.safetensors",
+        ...(phase === "error" ? { error: "connection reset" } : {}),
+      },
+    },
+  });
+  const directory = project(PROJECT, []);
+  return {
+    dial: new StoryDial({ kernel: made, projects: [directory] }),
+    at: `/p/${encodeURIComponent(PROJECT)}`,
+  };
+}
+
+/** A local model whose weights are still downloading: progress bar, percent, and the fallback note. */
+export const LocalModelDownloading: Story = {
+  args: { stage: () => downloadStage("downloading") },
+  play: async ({ canvasElement }) => {
+    const dialog = await open(canvasElement, "Connections");
+    await expect(dialog.getByRole("status", { name: "Qwen3-Embedding-8B model download progress" })).toBeVisible();
+    const line = "Downloading weights · 25% · 4.0 GB / 16.0 GB · model-00001-of-00004.safetensors";
+    await expect(dialog.getAllByText(line).length).toBeGreaterThan(0);
+    await expect(dialog.getByText(/local-ml · Downloading…/)).toBeVisible();
+    await expect(dialog.queryByRole("button", { name: "Retry download" })).toBeNull();
+
+    // The card must re-render as the background download reports new progress,
+    // not freeze at the value it first mounted with.
+    downloadSpec!.stampProcess({
+      readyState: "ready",
+      error: "",
+      live: {
+        models: ["Qwen/Qwen3-Embedding-8B"],
+        download: {
+          phase: "downloading",
+          completedBytes: 8 * 1024 ** 3,
+          totalBytes: 16 * 1024 ** 3,
+          currentFile: "model-00002-of-00004.safetensors",
+        },
+      },
+    });
+    await waitFor(() =>
+      expect(dialog.getAllByText(/Downloading weights · 50% · 8\.0 GB \/ 16\.0 GB/).length).toBeGreaterThan(0),
+    );
+  },
+};
+
+/** A failed weights download surfaces the error and a retry door. */
+export const LocalModelDownloadFailed: Story = {
+  args: { stage: () => downloadStage("error") },
+  play: async ({ canvasElement }) => {
+    const dialog = await open(canvasElement, "Connections");
+    await expect(dialog.getByText(/local-ml · Download failed/)).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Retry download" })).toBeVisible();
+    await expect(dialog.getAllByText(/Download failed: connection reset/).length).toBeGreaterThan(0);
+  },
+};
+
 /** Models only. Each row is a switch; MCP servers live on their own page. */
 export const Models: Story = {
   args: { stage },

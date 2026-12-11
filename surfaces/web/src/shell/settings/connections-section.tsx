@@ -21,6 +21,9 @@ import { ConnectStep, createConnectFlowPort } from "../connect-step.js";
 import {
   asText,
   ConnectionRow,
+  downloadFace,
+  downloadLine,
+  downloadPercent,
   Empty,
   Group,
   isDaemonReady,
@@ -165,6 +168,7 @@ export const AllConnections = observer(function AllConnectionsView() {
             onLogout={(connectionId) => run(() => dial.control.connections.logout({ connectionId }))}
             onDelete={(connectionId) => run(() => dial.control.connections.delete({ connectionId }))}
             onReconnect={reconnect}
+            onRetryDownload={(connectionId) => run(() => dial.control.connections.refreshModels({ connectionId }))}
           />
         ))}
       </div>
@@ -294,7 +298,7 @@ const RemoteAccess = observer(function RemoteAccessView() {
   );
 });
 
-function ConnectionCard({
+const ConnectionCard = observer(function ConnectionCardView({
   id,
   spec,
   disabled,
@@ -302,6 +306,7 @@ function ConnectionCard({
   onLogout,
   onDelete,
   onReconnect,
+  onRetryDownload,
 }: {
   readonly id: string;
   readonly spec: Conn;
@@ -310,6 +315,7 @@ function ConnectionCard({
   readonly onLogout: (id: string) => Promise<string>;
   readonly onDelete: (id: string) => Promise<string>;
   readonly onReconnect: (id: string, name: string) => Promise<void>;
+  readonly onRetryDownload: (id: string) => Promise<string>;
 }) {
   const driver = shownName(spec.driver?.name, "unknown");
   const account = wireAccount(spec, driver);
@@ -321,7 +327,17 @@ function ConnectionCard({
     setBusy(true);
     void fn().then(() => setBusy(false));
   };
-  const status = !enabled.checked ? "Disabled" : account.needsAuth ? "Needs auth" : statusLabel(spec.readyState);
+  const download = downloadFace(spec.live);
+  const downloadActive = download != null && download.phase !== "ready";
+  const status = !enabled.checked
+    ? "Disabled"
+    : downloadActive
+      ? download.phase === "error"
+        ? "Download failed"
+        : "Downloading…"
+      : account.needsAuth
+        ? "Needs auth"
+        : statusLabel(spec.readyState);
   const live = spec.live ?? {};
   const identity = isRecord(live.identity) ? live.identity : {};
   const tools = Array.isArray(live.tools) ? live.tools.length : null;
@@ -344,6 +360,7 @@ function ConnectionCard({
         .join("; "),
     ],
     ["Tools", tools == null ? "" : String(tools)],
+    ["Download", downloadActive ? downloadLine(download) : ""],
     ["Error", shownName(account.detail, asText(spec.error))],
   ];
   const factItems: SettingsFactItem[] = [
@@ -360,7 +377,7 @@ function ConnectionCard({
       <div className="settings-row-main">
         <div className="settings-grow">
           <div className="text-sm font-strong">{name}</div>
-          <div className={account.failed ? "text-sm text-danger" : "text-sm text-muted"}>
+          <div className={account.failed || download?.phase === "error" ? "text-sm text-danger" : "text-sm text-muted"}>
             {[driver, status, account.description].filter((part) => part !== "" && part !== "…").join(" · ")}
           </div>
         </div>
@@ -368,6 +385,24 @@ function ConnectionCard({
           Enabled
         </Checkbox>
       </div>
+      {download?.phase === "downloading" ? (
+        <div className="flex flex-col gap-1" role="status" aria-label={`${name} model download progress`}>
+          <div className="text-sm text-muted">{downloadLine(download)}</div>
+          <div className="h-1 w-full overflow-hidden rounded bg-black/10">
+            <div
+              className="h-full rounded bg-current transition-[width]"
+              style={{ width: `${downloadPercent(download)}%` }}
+            />
+          </div>
+        </div>
+      ) : null}
+      {download?.phase === "error" ? (
+        <div className="settings-actions">
+          <Button variant="secondary" disabled={disabled || busy} onClick={() => act(() => onRetryDownload(id))}>
+            Retry download
+          </Button>
+        </div>
+      ) : null}
       {account.failed ? (
         <ReconnectDoorBlock
           name={name}
@@ -394,7 +429,7 @@ function ConnectionCard({
       </div>
     </div>
   );
-}
+});
 
 /** Completion model provider connections management view. */
 export const Connections = observer(function ConnectionsView() {
