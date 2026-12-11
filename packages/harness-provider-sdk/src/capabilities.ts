@@ -200,6 +200,8 @@ export type CapabilityConnection = {
   webSearch?(req: ConnectionWebSearchRequest): Promise<WebSearchCapabilityResult>;
   webExtract?(req: ConnectionWebExtractRequest): Promise<WebExtractCapabilityResult>;
   embed?(req: ConnectionEmbedRequest): Promise<EmbedResult>;
+  /** Optional usable state budget after reserving space for the decision questions. */
+  decisionStateMaxChars?(model: string, questions: ConnectionDecisionRequest["questions"]): number;
   decide?(req: ConnectionDecisionRequest): Promise<DecisionResult>;
 };
 

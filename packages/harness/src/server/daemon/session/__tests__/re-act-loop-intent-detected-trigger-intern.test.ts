@@ -1,6 +1,8 @@
 import { CompletionJob, publishKernelSeat, SessionDocument, SessionTurn } from "@inhuman.tools/harness-model";
+import type { CapabilityConnection } from "@inhuman.tools/harness-provider-sdk";
 import { expect, onTestFinished, test } from "vitest";
 
+import { scriptedConnectionId } from "../../../testkit/scripted-model.js";
 import { assessTextOnlyContinueIntern } from "../re-act-loop-intent-detected-trigger.js";
 import {
   boundaries,
@@ -172,4 +174,25 @@ test("an already-aborted assessment settles without dispatching the provider", a
     completed: true,
     outcome: "failed",
   });
+});
+
+test("a native judge on the default-enabled kernel continues promised work and settles on abstain", async () => {
+  const live = await liveSession();
+  await live.kernel.patchConfig({ judgeConnectionId: scriptedConnectionId(), judgeModel: "decisions" });
+  const connection: CapabilityConnection = await live.session.orchestrator.ensure(scriptedConnectionId());
+  const states: string[] = [];
+  connection.decide = async ({ state, model }) => {
+    states.push(state);
+    const choice = states.length === 1 ? "continue" : "abstain";
+    return { model, answers: { "intent-trigger": { type: "choice", choice, confidence: 0.9, probabilities: {} } } };
+  };
+  const { turn } = await startTurn(live);
+  const progress = "База создана, сейчас настраиваю формулы…";
+  const done = "Формулы настроены.";
+  live.model.reply({ text: progress });
+  live.model.reply({ text: done });
+  await wait(() => turn.reducerExited);
+  expect(states).toEqual([progress, done]);
+  expect(boundaries(turn).map((chunk) => chunk.decision?.intent?.verdict)).toEqual(["continue", "seal"]);
+  expect(turn.lastTurnIncomplete).toBe(false);
 });

@@ -4,6 +4,7 @@ import {
   clipSpeech,
   decideContinuation,
   INTERN_SYSTEM,
+  intentChoiceVote,
   LENGTH_CONTINUE_NOTE,
   parseTextOnlyContinueVote,
   RE_ACT_LOOP_INTENT_DETECTED_TRIGGER_NOTE,
@@ -78,13 +79,28 @@ describe("text-only continue vote", () => {
   });
 });
 
+describe("native choice votes", () => {
+  it.each([
+    ["continue", 0.9, "continue"],
+    ["ask", 0.8, "question"],
+    ["done", 1, "seal"],
+    ["abstain", 1, "seal"],
+    ["continue", 0.5, "seal"],
+    ["unknown", 0.1, null],
+    ["continue", NaN, null],
+  ] as const)("maps %s with confidence %s", (choice, confidence, expected) => {
+    const vote = intentChoiceVote(choice, confidence);
+    expect(vote && verdictOf(vote)).toBe(expected);
+  });
+});
+
 describe("clipSpeech", () => {
   it("trims, and keeps head and tail of long speech", () => {
     expect(clipSpeech("  hi  ")).toBe("hi");
     const long = `${"a".repeat(3000)}${"b".repeat(3000)}`;
     const clipped = clipSpeech(long);
-    expect(clipped).toBe(`${long.slice(0, 2000)}\n…\n${long.slice(-2000)}`);
-    expect(clipped.length).toBe(4003);
+    expect(clipped).toBe(`${long.slice(0, 1998)}\n…\n${long.slice(-1999)}`);
+    expect(clipped.length).toBe(4000);
   });
 });
 
@@ -137,7 +153,7 @@ describe("decideContinuation", () => {
     const decision = decideContinuation({ lengthStopped: false, text: "<think>plan</think>  I will write tests.  " });
     expect(decision).toEqual({ action: "judge", speech: "I will write tests." });
     const long = decideContinuation({ lengthStopped: false, text: "x".repeat(9000) });
-    expect(long.action === "judge" && long.speech.length).toBe(4003);
+    expect(long.action === "judge" && long.speech.length).toBe(4000);
   });
 
   it("spoken text with reasoning still goes to the judge", () => {

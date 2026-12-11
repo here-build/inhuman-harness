@@ -1,11 +1,13 @@
 /**
- * Text-only continuation intern (A). Isolated json_schema, judge wire,
+ * Text-only continuation intern (A). Isolated classification, judge wire,
  * one shot. Returns a typed assessment, including unavailability; it never
  * authorizes a model invocation itself. The round boundary owns arbitration.
  */
 import {
   clipSpeech,
   INTERN_SYSTEM,
+  INTENT_TRIGGER_QUESTIONS,
+  intentChoiceVote,
   LENGTH_CONTINUE_NOTE as CORE_LENGTH_NOTE,
   parseTextOnlyContinueVote,
   RE_ACT_LOOP_INTENT_DETECTED_TRIGGER_NOTE as CORE_RE_ACT_NOTE,
@@ -24,7 +26,12 @@ import {
   isJsonSchemaUnsupported,
   SessionTurn,
 } from "@inhuman.tools/harness-model/session";
-import type { CompleteRequest, CompleteResult } from "@inhuman.tools/harness-provider-sdk";
+import type {
+  CompleteRequest,
+  CompleteResult,
+  ConnectionDecisionRequest,
+  DecisionResult,
+} from "@inhuman.tools/harness-provider-sdk";
 import { splitThink } from "@inhuman.tools/tool-call-normalize";
 
 import type { PromptMessageFactory } from "./ports.js";
@@ -54,13 +61,7 @@ export function internJudgeWire(
     fallback.judgeConnection ||
     ""
   ).trim();
-  const named = (
-    kvs.decisionModel ||
-    fallback.decisionModel ||
-    kvs.judgeModel ||
-    fallback.judgeModel ||
-    ""
-  ).trim();
+  const named = (kvs.decisionModel || fallback.decisionModel || kvs.judgeModel || fallback.judgeModel || "").trim();
   const configured = connection !== "" ? configuredModel(connection).trim() : "";
   const model = (named || configured).trim();
   if (connection === "" || model === "") return null;
@@ -88,6 +89,30 @@ export function thoughtWithoutAnswer(completion: CompletionExpectation): boolean
 }
 
 export type ReActLoopIntentDetectedTriggerComplete = (req: CompleteRequest) => Promise<CompleteResult>;
+
+/** Adapt a native choice to the same persisted vote that a structured completion produces. */
+export async function completeIntentDecision(
+  req: CompleteRequest,
+  decide: (request: ConnectionDecisionRequest) => Promise<DecisionResult>,
+  maxChars?: number,
+): Promise<CompleteResult> {
+  const speech = req.promptText ?? req.round.userPrompt;
+  req.signal?.throwIfAborted();
+  const result = await decide({
+    model: req.model,
+    state: clipSpeech(speech, maxChars),
+    questions: INTENT_TRIGGER_QUESTIONS,
+    signal: req.signal,
+  });
+  req.signal?.throwIfAborted();
+  const answer = result.answers?.["intent-trigger"];
+  const vote = answer?.type === "choice" ? intentChoiceVote(answer.choice, answer.confidence) : null;
+  if (vote === null) throw new Error("response schema: invalid intent-trigger choice");
+  const text = JSON.stringify(vote);
+  req.round.stampAnswer({ calls: [], text });
+  req.round.succeed("settled", "", "null", { result: { text } });
+  return { text };
+}
 
 export async function assessTextOnlyContinueIntern(opts: {
   readonly speech: string;
@@ -132,7 +157,7 @@ export async function assessTextOnlyContinueIntern(opts: {
       opts.complete({
         connectionId: opts.wire.connection,
         model: opts.wire.model,
-        promptText: intern.userPrompt,
+        promptText: speech,
         responseSchemaJson: intern.responseSchema == null ? undefined : JSON.stringify(intern.responseSchema),
         round: intern,
         signal: internAbort,
