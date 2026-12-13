@@ -23,15 +23,19 @@ function collectExistingProviderModels(
       name?: string;
       driver?: { abilityClaim?: readonly string[] } | null;
       configuration?: { model?: unknown };
-      live?: { models?: unknown };
+      live?: { models?: unknown; decisionModels?: unknown };
     };
     if (!spec.driver?.abilityClaim?.includes("completion")) continue;
     const connectionName = (spec.name ?? connectionId).trim() || connectionId;
+    const decisionModels = Array.isArray(spec.live?.decisionModels)
+      ? spec.live.decisionModels.filter((m): m is string => typeof m === "string" && m.trim() !== "")
+      : [];
     const liveModels = Array.isArray(spec.live?.models)
       ? spec.live.models.filter((m): m is string => typeof m === "string" && m.trim() !== "")
       : [];
     const fallbackModel = typeof spec.configuration?.model === "string" ? spec.configuration.model.trim() : "";
-    const models = liveModels.length > 0 ? liveModels : fallbackModel !== "" ? [fallbackModel] : [];
+    const combined = [...decisionModels, ...(liveModels.length > 0 ? liveModels : fallbackModel !== "" ? [fallbackModel] : [])];
+    const models = [...new Set(combined)];
     for (const model of models) {
       out.push({ connectionId, connectionName, model });
     }

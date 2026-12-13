@@ -35,6 +35,7 @@
   },
   "dependencies": {
     "@here.build/arrival": "^0.11.0",
+    "@inhuman.tools/env-capability-decision": "workspace:^",
     "@inhuman.tools/env-capability-decision-structured": "workspace:^",
     "@inhuman.tools/policy": "workspace:^"
   },

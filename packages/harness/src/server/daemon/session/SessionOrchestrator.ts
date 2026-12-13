@@ -52,6 +52,10 @@ import {
   type CompleteRequest,
   type CompleteResult,
   connectionSupports,
+  type DecideChoiceRequest,
+  type DecideChoiceResult,
+  type DecideYesnoRequest,
+  type DecideYesnoResult,
 } from "@inhuman.tools/harness-provider-sdk";
 import { interpretSchemeRepl, liveModelsOf, workspaceModuleLoader } from "@inhuman.tools/harness-scheme";
 import { dispatchUniversalMemoryTool } from "@inhuman.tools/plugin-offload-tingle";
@@ -133,7 +137,11 @@ import { PROJECT_LAYER_POLL_MS, readProjectAuthorization } from "./project-autho
 import { assessTextOnlyContinueIntern } from "./re-act-loop-intent-detected-trigger.js";
 import type { SessionDaemon } from "./SessionDaemon.js";
 import { resolveCompactStrategyPath } from "../../defaults/index.js";
-import { internedComplete } from "../../drivers/interned-complete.js";
+import {
+  internedComplete,
+  internedDecideChoice,
+  internedDecideYesno,
+} from "../../drivers/interned-complete.js";
 import { pickWebExtractConnection, pickWebSearchConnection } from "../../drivers/web-search/pick.js";
 import { KernelToolCatalog, sessionCatalog } from "../../toolkit/tool-table.js";
 import type { KernelDaemon } from "../kernel/KernelDaemon.js";
@@ -162,6 +170,7 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
   readonly #reActLoopIntentDetectedTriggerHaltKeys = new Set<string>();
   /** Cutoff round → prefix key of the ambient completion still running. */
   readonly #ambientInflight = new Map<CompletionJob, string>();
+  readonly #decisionAborts = new Set<AbortController>();
   readonly #flights = new CompletionFlights((req) => this.#driveCompletion(req));
   /**
    * Rounds already open at {@link activate}. Recovery does not replay them
@@ -215,6 +224,8 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
       scope.checkShell = async () => ({ action: "allow", findings: [] });
     }
     scope.complete = (req) => this.complete(req);
+    scope.decideChoice = (req) => this.decideChoice(req);
+    scope.decideYesno = (req) => this.decideYesno(req);
     scope.judgeFallbackKvs = this.kernel.root.kvs;
     scope.judgeConfiguredModel = (connectionId: string) => this.#configuredModel(connectionId);
     scope.kernelId = this.sessionDaemon.kernel.kernelId;
@@ -1474,6 +1485,71 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
       });
   }
 
+  decideChoice(req: DecideChoiceRequest): Promise<DecideChoiceResult> {
+    return this.#runDecision(req, (signal) => internedDecideChoice(this, { ...req, signal }));
+  }
+
+  decideYesno(req: DecideYesnoRequest): Promise<DecideYesnoResult> {
+    return this.#runDecision(req, (signal) => internedDecideYesno(this, { ...req, signal }));
+  }
+
+  async #runDecision<T>(
+    req: {
+      readonly connectionId: string;
+      readonly model: string;
+      readonly round?: CompletionExpectation;
+      readonly signal?: AbortSignal;
+    },
+    run: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    if (!this.canApplyResults) return Promise.reject(new SessionOwnershipError());
+    const ownership = this.sessionDaemon.sessionRuntime.ownershipSignal;
+    const abort = new AbortController();
+    this.#decisionAborts.add(abort);
+    const onOwnershipLost = () => abort.abort("park");
+    const onCallerAbort = () => abort.abort(ownership.aborted ? "park" : req.signal?.reason);
+    ownership.addEventListener("abort", onOwnershipLost, { once: true });
+    req.signal?.addEventListener("abort", onCallerAbort, { once: true });
+    if (ownership.aborted) onOwnershipLost();
+    else if (req.signal?.aborted) onCallerAbort();
+
+    const round = req.round;
+    const stopRetrySettings =
+      round == null
+        ? undefined
+        : reaction(
+            () => ({
+              maxMs: this.kernel.root.retryMaxMs,
+              maxAttempts: this.kernel.root.retryMaxAttempts,
+              backgroundMaxAttempts: this.kernel.root.retryBackgroundMaxAttempts,
+              foreground: this.sessionDaemon.kernel.foregroundSessionIds().has(this.session.root.sessionId),
+            }),
+            ({ foreground, ...limits }) => {
+              runInAction(() => {
+                round.stampRetryLimits(limits);
+                round.retryForeground = foreground;
+              });
+            },
+            { fireImmediately: true, equals: comparer.structural },
+          );
+    if (round != null) this.originCompletions.add(round);
+
+    try {
+      return await this.sessionDaemon.kernel.runInStoreContext(
+        () => run(abort.signal),
+        this.session.root.sessionId,
+      );
+    } catch (error) {
+      if (error instanceof ConnectionMiss && round != null) this.originCompletions.delete(round);
+      throw error;
+    } finally {
+      this.#decisionAborts.delete(abort);
+      stopRetrySettings?.();
+      ownership.removeEventListener("abort", onOwnershipLost);
+      req.signal?.removeEventListener("abort", onCallerAbort);
+    }
+  }
+
   /**
    * Open completions honor will not start. `startedAtMs` means the attempt
    * already began. Tape completions belong to the turn resolution strategy. Only isolated
@@ -1497,6 +1573,9 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
   #stopCompletions(reason?: unknown): void {
     this.#disposeCompletions();
     this.#flights.abortAll(reason);
+    for (const abort of this.#decisionAborts) {
+      abort.abort(reason);
+    }
   }
 
   async #driveCompletion(req: CompleteRequest): Promise<CompleteResult> {
@@ -1901,6 +1980,7 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
       wire,
       haltKeys: this.#reActLoopIntentDetectedTriggerHaltKeys,
       home: turn,
+      decideChoice: (req) => this.decideChoice(req),
       complete: (req) => this.complete(req),
       signal,
     });

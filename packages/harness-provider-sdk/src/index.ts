@@ -10,7 +10,12 @@ export { AUTH_INTERACTION_KINDS as AUTH_INTERACTION_KINDS } from "./schemas/inde
 export * from "./attachments.js";
 export * from "./blobs.js";
 export * from "./capabilities.js";
-export { CAPABILITY_KINDS as CAPABILITY_KINDS } from "./schemas/index.js";
+export * from "./decide.js";
+export {
+  CAPABILITY_KINDS as CAPABILITY_KINDS,
+  DECISION_FEATURES as DECISION_FEATURES,
+  DECISION_PROTOCOLS as DECISION_PROTOCOLS,
+} from "./schemas/index.js";
 export * from "./descriptor.js";
 export * from "./driver.js";
 export * from "./identity.js";
@@ -22,6 +27,9 @@ export {
   capabilityKindSchema as capabilityKindSchema,
   capabilityRequestSchema as capabilityRequestSchema,
   completeRequestSchema as completeRequestSchema,
+  decisionCapabilitiesSchema as decisionCapabilitiesSchema,
+  decisionFeatureSchema as decisionFeatureSchema,
+  decisionProtocolSchema as decisionProtocolSchema,
   decisionQuestionSchema as decisionQuestionSchema,
   decisionRequestSchema as decisionRequestSchema,
   driverConnectionClassSchema as driverConnectionClassSchema,

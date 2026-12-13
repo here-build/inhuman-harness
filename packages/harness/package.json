@@ -57,6 +57,7 @@
     "@here.build/collections": "^0.10.0",
     "@inhuman.tools/activity": "workspace:^",
     "@inhuman.tools/chunked-websocket": "workspace:^",
+    "@inhuman.tools/decision-protocol": "workspace:^",
     "@inhuman.tools/continuation": "workspace:^",
     "@inhuman.tools/env-capability-module-prompt": "workspace:^",
     "@inhuman.tools/error-with-invariant": "workspace:^",

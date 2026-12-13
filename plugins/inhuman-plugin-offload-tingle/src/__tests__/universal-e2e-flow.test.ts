@@ -137,13 +137,29 @@ async function startMockAuxiliaryServer(): Promise<{
       return;
     }
     if (req.method === "POST" && req.url === "/v1/decisions") {
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(
-        JSON.stringify({
-          model: "ai-sage/Giga-Embeddings-instruct-3B-0826",
-          answers: { allow: { type: "noul", value: true, probability: 0.97 } },
-        }),
-      );
+      let body = "";
+      req.on("data", (chunk) => {
+        body += String(chunk);
+      });
+      req.on("end", () => {
+        const parsed = JSON.parse(body || "{}") as { questions?: Record<string, unknown> };
+        // The capability probe sends an empty body; a real /decisions endpoint rejects it with a
+        // validation error (400/422), which is how probeDecisionCapabilities detects the protocol.
+        if (parsed.questions === undefined || Object.keys(parsed.questions).length === 0) {
+          res.writeHead(422, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "state and questions are required" }));
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            model: "ai-sage/Giga-Embeddings-instruct-3B-0826",
+            answers: {
+              allow: { type: "noul", noul: true, probabilities: { true: 0.97, false: 0.03 }, confidence: 0.97 },
+            },
+          }),
+        );
+      });
       return;
     }
     res.writeHead(404);
@@ -199,7 +215,12 @@ describe("universal memory end-to-end flows", { timeout: 90_000 }, () => {
         state: "Read workspace note",
         questions: { allow: { type: "noul", instructions: "Allow read?" } },
       });
-      expect(decisionCheck.answers.allow).toEqual({ type: "noul", value: true, probability: 0.97 });
+      expect(decisionCheck.answers.allow).toEqual({
+        type: "noul",
+        noul: true,
+        probabilities: { true: 0.97, false: 0.03 },
+        confidence: 0.97,
+      });
 
       await kernel.createProject({
         projectId: "proj-srv",

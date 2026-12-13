@@ -54,7 +54,7 @@ test("promised work with metadata consumes its persisted intent allowance and th
   await configureJudge(live);
   const { turn } = await startTurn(live);
   for (let index = 0; index < 3; index += 1) {
-    live.model.judge({ text: JSON.stringify({ intent: true, awaiting_user: false }) });
+    live.model.judge({ text: JSON.stringify({ choice: "continue" }) });
     live.model.reply({
       text: "I will inspect the files now.",
       calls: [

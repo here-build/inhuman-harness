@@ -13,6 +13,12 @@ import nodePath from "node:path";
 
 import { DefaultedMap, DefaultedWeakMap } from "@here.build/collections";
 import type { PromptComplete } from "@inhuman.tools/env-capability-module-prompt";
+import type {
+  DecideChoiceRequest,
+  DecideChoiceResult,
+  DecideYesnoRequest,
+  DecideYesnoResult,
+} from "@inhuman.tools/harness-provider-sdk";
 import {
   type AckCall,
   type AckState,
@@ -478,6 +484,9 @@ export class LicenseScope {
   onPolicyError: ((text: string | null) => void) | undefined;
   /** Session intern port. Remainder `dotprompt/run` calls this with a homed round. */
   complete: PromptComplete | undefined;
+  /** Session intern ports for explicit choice and yes/no decisions (native or structured-output). */
+  decideChoice: ((req: DecideChoiceRequest) => Promise<DecideChoiceResult>) | undefined;
+  decideYesno: ((req: DecideYesnoRequest) => Promise<DecideYesnoResult>) | undefined;
   /** Kernel `kv.json` last-choice. Session mint does not re-seed these. */
   judgeFallbackKvs: Readonly<Record<string, string>> = {};
   /** Connection `settings.model` for a named judge wire. */

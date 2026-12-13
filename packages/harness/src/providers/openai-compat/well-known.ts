@@ -44,7 +44,7 @@ export const WELL_KNOWN_ENDPOINTS: readonly WellKnownEndpoint[] = [
   { name: "Novita", baseUrl: "https://api.novita.ai/v3/openai" },
   { name: "NVIDIA NIM", baseUrl: "https://integrate.api.nvidia.com/v1" },
   {
-    name: "Gemini",
+    name: "Google AI Studio",
     baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
   },
   { name: "Perplexity", baseUrl: "https://api.perplexity.ai" },
@@ -75,6 +75,9 @@ export const WELL_KNOWN_ENDPOINTS: readonly WellKnownEndpoint[] = [
   { name: "Meta", baseUrl: "https://api.meta.ai/v1" },
   { name: "AI/ML API", baseUrl: "https://api.aimlapi.com/v1" },
   { name: "Actual", baseUrl: "https://api.actual.inc/v1" },
+  { name: "TypeSafe", baseUrl: "https://api.typesafe.ai/v1" },
+  { name: "Levanto", baseUrl: "https://api.levanto.ai/v1" },
+  { name: "Levanto Sage", baseUrl: "https://sage.levanto.ai" },
   {
     name: "DashScope",
     baseUrl: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",

@@ -155,8 +155,9 @@ describe("Tirith shell floor guards", () => {
       privileged: "Download the file.",
       seal(completion) {
         prompts.push(roundText(completion));
+        const isChoice = Boolean((completion.responseSchema as { properties?: { choice?: unknown } } | null)?.properties?.choice);
         completion.succeed("settled", "", "null", {
-          result: { text: JSON.stringify({ decision: "allow", risk: 2, authorization: 8, retrieve: "none" }) },
+          result: { text: JSON.stringify(isChoice ? { choice: "allow" } : { answer: true }) },
         });
       },
     });
@@ -191,8 +192,9 @@ describe("Tirith shell floor guards", () => {
       privileged: "Typecheck via log file",
       seal(completion) {
         prompts.push(roundText(completion));
+        const isChoice = Boolean((completion.responseSchema as { properties?: { choice?: unknown } } | null)?.properties?.choice);
         completion.succeed("settled", "", "null", {
-          result: { text: JSON.stringify({ decision: "allow", risk: 2, authorization: 8, retrieve: "none" }) },
+          result: { text: JSON.stringify(isChoice ? { choice: "allow" } : { answer: true }) },
         });
       },
     });
@@ -221,8 +223,9 @@ describe("Tirith shell floor guards", () => {
       privileged: "Typecheck via log file",
       seal(completion) {
         prompts.push(roundText(completion));
+        const isChoice = Boolean((completion.responseSchema as { properties?: { choice?: unknown } } | null)?.properties?.choice);
         completion.succeed("settled", "", "null", {
-          result: { text: JSON.stringify({ decision: "allow", risk: 2, authorization: 8, retrieve: "none" }) },
+          result: { text: JSON.stringify(isChoice ? { choice: "allow" } : { answer: true }) },
         });
       },
     });
@@ -250,8 +253,9 @@ describe("Tirith shell floor guards", () => {
       privileged: "echo the probe pattern",
       seal(completion) {
         prompts.push(roundText(completion));
+        const isChoice = Boolean((completion.responseSchema as { properties?: { choice?: unknown } } | null)?.properties?.choice);
         completion.succeed("settled", "", "null", {
-          result: { text: JSON.stringify({ decision: "allow", risk: 2, authorization: 8, retrieve: "none" }) },
+          result: { text: JSON.stringify(isChoice ? { choice: "allow" } : { answer: true }) },
         });
       },
     });

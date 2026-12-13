@@ -8,13 +8,23 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-import { ExpectationDriver, type ExpectationActor } from "@inhuman.tools/expectations/driver";
+import { ConnectionMiss, ExpectationDriver, type ExpectationActor } from "@inhuman.tools/expectations/driver";
 import { fail } from "@inhuman.tools/harness-diagnostics";
 import {
+  decideChoiceQuestion,
+  decideYesnoQuestion,
+  extractDecideChoiceResult,
+  extractDecideYesnoResult,
   parseProviderRegistration,
   PROVIDER_SDK_CONTRACT,
+  type CapabilityKind,
+  type ConnectionDecideChoiceRequest,
+  type ConnectionDecideYesnoRequest,
   type ConnectionDecisionRequest,
   type ConnectionEmbedRequest,
+  type DecideChoiceResult,
+  type DecideYesnoResult,
+  type DecisionCapabilities,
   type DecisionResult,
   type EmbedResult,
 } from "@inhuman.tools/harness-provider-sdk";
@@ -28,7 +38,9 @@ import {
   formatTextForEmbedding,
   LocalMlWorkerHost,
   preflightLocalModelInstall,
+  probeDecisionCapabilities,
   probeEndpointModels,
+  resolveKnownDecisionCapabilities,
   resolveManagedModelDir,
   validateLocalModelPath,
 } from "../../auxiliary-models/index.js";
@@ -38,6 +50,7 @@ import {
   type DriverAdoptArgs,
   type DriverAdoptBags,
 } from "../openai-compat/adopt.js";
+import { nameFromBaseUrl } from "../openai-compat/presence.js";
 import { currentEgressPolicy, publicHttpUrl } from "../ssrf.js";
 
 export const LOCAL_ML_DRIVER_NAME = "local-ml" as const;
@@ -337,6 +350,36 @@ export class LocalMlDriverConnection extends ExpectationDriver<never, LocalMlCon
       model: modelId,
     };
   }
+
+  async decideChoice(req: ConnectionDecideChoiceRequest): Promise<DecideChoiceResult> {
+    if (this.settings.role === "embedding") {
+      throw new ConnectionMiss("noconnect", `connection ${this.connectionId} is configured for embeddings only`);
+    }
+    const questions = decideChoiceQuestion(req);
+    const out = await this.decide({
+      model: req.model,
+      state: req.state,
+      images: req.images,
+      questions,
+      signal: req.signal,
+    });
+    return extractDecideChoiceResult(out, req.criteria, req.model || this.settings.model);
+  }
+
+  async decideYesno(req: ConnectionDecideYesnoRequest): Promise<DecideYesnoResult> {
+    if (this.settings.role === "embedding") {
+      throw new ConnectionMiss("noconnect", `connection ${this.connectionId} is configured for embeddings only`);
+    }
+    const questions = decideYesnoQuestion(req);
+    const out = await this.decide({
+      model: req.model,
+      state: req.state,
+      images: req.images,
+      questions,
+      signal: req.signal,
+    });
+    return extractDecideYesnoResult(out, req.model || this.settings.model);
+  }
 }
 
 const auxiliaryApiConfigSchema = z.object({
@@ -361,7 +404,9 @@ export class AuxiliaryApiDriverConnection extends ExpectationDriver<never, Auxil
   @observable.shallow override accessor state: {
     models: string[];
     modelNames: Record<string, string>;
-  } = { models: [], modelNames: {} };
+    capabilities: CapabilityKind[];
+    decision: DecisionCapabilities | undefined;
+  } = { models: [], modelNames: {}, capabilities: ["embedding"], decision: undefined };
 
   static async adopt(args: DriverAdoptArgs, callback: AdoptCallback): Promise<DriverAdoptBags> {
     const settings: Record<string, unknown> = { ...(args.settings ?? {}) };
@@ -447,8 +492,14 @@ export class AuxiliaryApiDriverConnection extends ExpectationDriver<never, Auxil
     settings.model = selectedModel;
     settings.models = [...discoveredModels];
 
+    const rawName = (args.name ?? "").trim();
+    const resolvedName =
+      rawName === "" || rawName === "Auxiliary API" || rawName === AUXILIARY_API_DRIVER_NAME
+        ? (nameFromBaseUrl(baseUrl) ?? (selectedModel || rawName || AUXILIARY_API_DRIVER_NAME))
+        : rawName;
+
     return {
-      name: (args.name ?? "").trim() || selectedModel || AUXILIARY_API_DRIVER_NAME,
+      name: resolvedName,
       settings,
       secrets,
     };
@@ -475,8 +526,20 @@ export class AuxiliaryApiDriverConnection extends ExpectationDriver<never, Auxil
     }
     const modelNames: Record<string, string> = {};
     for (const id of models) modelNames[id] = id;
+    let decision: DecisionCapabilities | undefined;
+    try {
+      decision = await probeDecisionCapabilities({
+        baseUrl: this.settings.baseUrl,
+        apiKey: this.#apiKey(),
+        fetchImpl: cls.probeFetch,
+      });
+    } catch {
+      decision = undefined;
+    }
+    const capabilities: CapabilityKind[] =
+      decision?.native === true ? ["embedding", "decision"] : ["embedding"];
     runInAction(() => {
-      this.state = { models, modelNames };
+      this.state = { models, modelNames, capabilities, decision };
     });
   }
 
@@ -502,6 +565,13 @@ export class AuxiliaryApiDriverConnection extends ExpectationDriver<never, Auxil
   }
 
   async decide(req: ConnectionDecisionRequest): Promise<DecisionResult> {
+    if (
+      this.bootstrapDone &&
+      !this.state.capabilities.includes("decision") &&
+      resolveKnownDecisionCapabilities(this.settings.baseUrl)?.native !== true
+    ) {
+      throw new ConnectionMiss("noconnect", `connection ${this.connectionId} does not support decision`);
+    }
     return callDecisionsEndpoint({
       baseUrl: this.settings.baseUrl,
       apiKey: this.#apiKey(),
@@ -509,8 +579,33 @@ export class AuxiliaryApiDriverConnection extends ExpectationDriver<never, Auxil
       state: req.state,
       images: req.images,
       questions: req.questions,
+      capabilities: this.state.decision,
       signal: req.signal,
     });
+  }
+
+  async decideChoice(req: ConnectionDecideChoiceRequest): Promise<DecideChoiceResult> {
+    const questions = decideChoiceQuestion(req);
+    const out = await this.decide({
+      model: req.model,
+      state: req.state,
+      images: req.images,
+      questions,
+      signal: req.signal,
+    });
+    return extractDecideChoiceResult(out, req.criteria, req.model || this.settings.model);
+  }
+
+  async decideYesno(req: ConnectionDecideYesnoRequest): Promise<DecideYesnoResult> {
+    const questions = decideYesnoQuestion(req);
+    const out = await this.decide({
+      model: req.model,
+      state: req.state,
+      images: req.images,
+      questions,
+      signal: req.signal,
+    });
+    return extractDecideYesnoResult(out, req.model || this.settings.model);
   }
 }
 

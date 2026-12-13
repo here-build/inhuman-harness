@@ -3,7 +3,7 @@
  * A set `sageApiKey`, including an empty string, does not fall through to `SAGE_API_KEY`.
  * This package does not call `api.runtime.decisions`.
  */
-import { sageDecideCapability } from "@inhuman.tools/env-capability-decision-sage";
+import { sageDecideCapability, type DecideComplete } from "@inhuman.tools/env-capability-decision-sage";
 import { authorize } from "@inhuman.tools/policy";
 import {
   acknowledgeBlock,
@@ -13,6 +13,7 @@ import {
   authorizeOperands,
   blocked,
   configRecord,
+  llmComplete,
   operands,
   type BeforeToolCallEvent,
   type Block,
@@ -39,7 +40,7 @@ export default plugin;
 export async function handle(
   event: BeforeToolCallEvent,
   api: OpenClawApi,
-  _ctx: HookCtx = {},
+  ctx: HookCtx = {},
   env: NodeJS.ProcessEnv = {},
 ): Promise<Block | undefined> {
   const record = configRecord(api);
@@ -60,12 +61,26 @@ export async function handle(
   } else {
     key = present(env.SAGE_API_KEY);
   }
+  const hostComplete = llmComplete(api, ctx);
+  const complete: DecideComplete | undefined =
+    hostComplete === undefined
+      ? undefined
+      : (req) => {
+          if (req.kind !== "yesno" && req.kind !== "choose") {
+            throw new Error(`unsupported sage fallback request: ${req.kind}`);
+          }
+          return hostComplete(req);
+        };
+  const config = {
+    ...(key === undefined ? {} : { apiKey: key }),
+    ...(complete === undefined ? {} : { complete }),
+  };
   return authorizeOperands(
     parsed.calls,
     async (text) => {
       const verdict = await authorize(text, {
         capability: sageDecideCapability,
-        ...(key === undefined ? {} : { config: { apiKey: key } }),
+        ...(Object.keys(config).length === 0 ? {} : { config }),
         ...(programEnv === undefined ? {} : { env: programEnv }),
       });
       return verdict === "allow" ? "allow" : "deny";

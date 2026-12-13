@@ -48,6 +48,7 @@ export interface ConnectInitialFlow {
 }
 
 const AUTH_STATUS = /(?:^|\D)40[13](?:\D|$)/;
+const GCP_KEY_MISMATCH = /google cloud \(vertex ai\) key|does not have the generative language api enabled/i;
 const TIMEOUT = /\b(?:ETIMEDOUT|UND_ERR_(?:CONNECT|HEADERS|BODY)_TIMEOUT)\b|\btimed?\s*out\b/i;
 const REFUSED = /\bECONNREFUSED\b|connection refused/i;
 
@@ -61,6 +62,7 @@ export function connectError(provider: string, message: string): ConnectFailure 
 }
 
 function summaryFor(name: string, line: string): { readonly kind: FailureKind; readonly summary: string } {
+  if (GCP_KEY_MISMATCH.test(line)) return { kind: "auth", summary: line };
   if (AUTH_STATUS.test(line)) return { kind: "auth", summary: "The key was refused. Reconnect." };
   if (TIMEOUT.test(line)) return { kind: "connection", summary: `No answer from ${name}.` };
   if (REFUSED.test(line)) {

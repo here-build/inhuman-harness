@@ -14,9 +14,24 @@ import type {
 } from "@inhuman.tools/harness-model";
 
 import { parseWith } from "./parse.js";
-import { CAPABILITY_KINDS, capabilityKindSchema, capabilityRequestSchema } from "./schemas/provider.js";
+import {
+  CAPABILITY_KINDS,
+  capabilityKindSchema,
+  capabilityRequestSchema,
+  type DECISION_FEATURES,
+  type DECISION_PROTOCOLS,
+} from "./schemas/provider.js";
 
 export type CapabilityKind = (typeof CAPABILITY_KINDS)[number];
+export type DecisionProtocol = (typeof DECISION_PROTOCOLS)[number];
+export type DecisionFeature = (typeof DECISION_FEATURES)[number];
+
+export type DecisionCapabilities = {
+  readonly protocol: DecisionProtocol;
+  readonly endpointUrl: string;
+  readonly native: boolean;
+  readonly features: readonly DecisionFeature[];
+};
 
 /** Sync tags of the harness-model Expectation kinds each `can` token claims. */
 export const CAPABILITY_EXPECTATION = {
@@ -170,6 +185,51 @@ export type DecisionResult = {
   readonly model: string;
 };
 
+export type DecideChoiceFields = {
+  readonly model: string;
+  readonly state: string;
+  readonly instructions: string;
+  readonly criteria: Readonly<Record<string, string>>;
+  readonly images?: readonly string[];
+  readonly systemNote?: string;
+  /** Optional homed CompletionExpectation for session tracking/structured-output dispatch. */
+  readonly round?: CompletionExpectation;
+  readonly signal?: AbortSignal;
+};
+
+export type DecideChoiceRequest = DecideChoiceFields & {
+  readonly connectionId: string;
+};
+export type ConnectionDecideChoiceRequest = DecideChoiceFields;
+export type DecideChoiceResult = {
+  readonly choice: string;
+  readonly model: string;
+  readonly confidence?: number;
+  readonly probabilities?: Readonly<Record<string, number>>;
+};
+
+export type DecideYesnoFields = {
+  readonly model: string;
+  readonly state: string;
+  readonly instructions: string;
+  readonly images?: readonly string[];
+  readonly systemNote?: string;
+  /** Optional homed CompletionExpectation for session tracking/structured-output dispatch. */
+  readonly round?: CompletionExpectation;
+  readonly signal?: AbortSignal;
+};
+
+export type DecideYesnoRequest = DecideYesnoFields & {
+  readonly connectionId: string;
+};
+export type ConnectionDecideYesnoRequest = DecideYesnoFields;
+export type DecideYesnoResult = {
+  readonly answer: boolean;
+  readonly model: string;
+  readonly confidence?: number;
+  readonly probabilities?: { readonly true: number; readonly false: number };
+};
+
 export type CapabilityRequest =
   | { readonly kind: "completion"; readonly request: CompleteRequest }
   | { readonly kind: "mcp"; readonly request: McpCallRequest }
@@ -203,6 +263,8 @@ export type CapabilityConnection = {
   /** Optional usable state budget after reserving space for the decision questions. */
   decisionStateMaxChars?(model: string, questions: ConnectionDecisionRequest["questions"]): number;
   decide?(req: ConnectionDecisionRequest): Promise<DecisionResult>;
+  decideChoice?(req: ConnectionDecideChoiceRequest): Promise<DecideChoiceResult>;
+  decideYesno?(req: ConnectionDecideYesnoRequest): Promise<DecideYesnoResult>;
 };
 
 export function parseCapabilityRequest(value: unknown): CapabilityRequest {
@@ -212,4 +274,20 @@ export function parseCapabilityRequest(value: unknown): CapabilityRequest {
 export function connectionSupports(connection: CapabilityConnection, kind: CapabilityKind): boolean {
   const method = CAPABILITY_METHOD[kind];
   return typeof connection[method] === "function";
+}
+
+export function connectionSupportsDecideChoice(connection: CapabilityConnection): boolean {
+  return (
+    typeof connection.decideChoice === "function" ||
+    typeof connection.decide === "function" ||
+    typeof connection.complete === "function"
+  );
+}
+
+export function connectionSupportsDecideYesno(connection: CapabilityConnection): boolean {
+  return (
+    typeof connection.decideYesno === "function" ||
+    typeof connection.decide === "function" ||
+    typeof connection.complete === "function"
+  );
 }

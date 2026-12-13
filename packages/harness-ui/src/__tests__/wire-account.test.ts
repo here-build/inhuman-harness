@@ -135,6 +135,24 @@ describe("wire account", () => {
     expect(accountAnnotation(account, NOW)).toBe("");
   });
 
+  it("preserves Google Cloud key mismatch guidance instead of generic key-refused copy", () => {
+    const mismatch =
+      "You are using a Google Cloud (Vertex AI) key, which is not supported by Google AI Studio. Use a Google AI Studio API key or a Google Cloud / Vertex AI provider.";
+    const account = wireAccount(
+      {
+        readyState: "failed",
+        error: mismatch,
+        live: { auth: "needs-auth" },
+      },
+      "Google AI Studio",
+    );
+    expect(account).toMatchObject({
+      failed: true,
+      needsAuth: true,
+      description: mismatch,
+    });
+  });
+
   it("spells durations in units, rounded the way the status rail does", () => {
     expect(spellRemaining(30_000)).toBe("1m");
     expect(spellRemaining(61 * 60_000)).toBe("1h");

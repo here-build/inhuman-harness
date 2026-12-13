@@ -2,11 +2,12 @@
  * OpenCode permission hook on Sage.
  * `{env:UNSET}` arrives as `""` and is not a key. `JEV_API_KEY` is not read.
  */
-import { sageDecideCapability } from "@inhuman.tools/env-capability-decision-sage";
+import { sageDecideCapability, type DecideComplete } from "@inhuman.tools/env-capability-decision-sage";
 import { authorize, type AckFlag } from "@inhuman.tools/policy";
 import {
   acknowledgeFlagsOf,
   applyAcknowledgement,
+  completeOf,
   prepareCall,
   programOf,
   voteDocuments,
@@ -29,6 +30,7 @@ export type SageOptions = {
   readonly deadlineMs?: number;
   readonly acknowledgeFlags?: readonly AckFlag[];
   readonly sageApiKey?: string;
+  readonly complete?: DecideComplete;
 };
 
 export async function evaluateCall(call: PermissionCall, options?: SageOptions): Promise<Decision> {
@@ -41,12 +43,16 @@ async function decideCall(call: PermissionCall, options?: SageOptions): Promise<
   const env = options?.env ?? process.env;
   const key = present(options?.sageApiKey) ?? present(env.SAGE_API_KEY);
   const source = programOf(options, env);
+  const config = {
+    ...(key === undefined ? {} : { apiKey: key }),
+    ...(options?.complete === undefined ? {} : { complete: options.complete }),
+  };
   return voteDocuments(
     prepared.documents,
     (document) =>
       authorize(document, {
         capability: sageDecideCapability,
-        ...(key === undefined ? {} : { config: { apiKey: key } }),
+        ...(Object.keys(config).length === 0 ? {} : { config }),
         ...source,
       }),
     options?.deadlineMs,
@@ -69,8 +75,20 @@ export async function register(ctx: PermissionHost, options?: SageOptions): Prom
     ...(acknowledgeFlags.length === 0 ? {} : { acknowledgeFlags }),
     ...(sageApiKey === undefined ? {} : { sageApiKey }),
   };
+  const hostComplete = completeOf(ctx);
+  const complete: DecideComplete | undefined =
+    resolved.complete ??
+    (hostComplete === undefined
+      ? undefined
+      : (req) => {
+          if (req.kind !== "yesno" && req.kind !== "choose") {
+            throw new Error(`unsupported sage fallback request: ${req.kind}`);
+          }
+          return hostComplete(req);
+        });
+  const withComplete: SageOptions = complete === undefined ? resolved : { ...resolved, complete };
   await ctx.permission.hook("evaluate", async (event) => {
-    const verdict = await evaluateCall(event, resolved);
+    const verdict = await evaluateCall(event, withComplete);
     if (verdict === "ask" && event.effect === "deny") return;
     if (verdict !== "skip") event.effect = verdict;
   });

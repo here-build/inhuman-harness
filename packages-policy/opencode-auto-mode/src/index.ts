@@ -6,6 +6,11 @@
  * This package is the structured-output seat. Sage and Jev are sibling packages.
  */
 import {
+  decisionCapability,
+  resolveDecisionConfigFromEnv,
+  type DecisionCapabilityConfig,
+} from "@inhuman.tools/env-capability-decision";
+import {
   decideAnswer,
   decidePrompt,
   structuredOutputDecideCapability,
@@ -81,6 +86,8 @@ export type EvaluateOptions = {
    * the factory is handed it to put in front of the model.
    */
   readonly complete?: DecideComplete;
+  /** Optional decision-model endpoint/protocol/model config; falls back to `complete` on error. */
+  readonly decision?: DecisionCapabilityConfig;
   /** Anchor for relative and absolute resource paths. Default is the process cwd. */
   readonly cwd?: string;
   /** Per-vote judge budget; expiry denies. */
@@ -200,10 +207,21 @@ async function decideCall(call: PermissionCall, options?: EvaluateOptions): Prom
   if (prepared.kind !== "ask") return prepared.kind;
   const env = options?.env ?? process.env;
   const source = programOf(options, env);
+  const decision = options?.decision ?? resolveDecisionConfigFromEnv(env);
   return voteDocuments(
     prepared.documents,
     (document) => {
       if (options?.judge !== undefined) return options.judge(document);
+      if (decision !== undefined) {
+        return authorize(document, {
+          capability: decisionCapability,
+          config: {
+            ...decision,
+            ...(options?.complete === undefined ? {} : { complete: options.complete }),
+          },
+          ...source,
+        });
+      }
       return authorize(document, {
         capability: structuredOutputDecideCapability,
         ...(options?.complete === undefined ? {} : { config: { complete: options.complete } }),
@@ -237,6 +255,24 @@ function modelOf(value: unknown): JudgeModel | undefined {
   return { id, providerID, ...(typeof variant === "string" ? { variant } : {}) };
 }
 
+function decisionOf(record: Readonly<Record<string, unknown>>): DecisionCapabilityConfig | undefined {
+  const nested =
+    typeof record.decision === "object" && record.decision !== null && !Array.isArray(record.decision)
+      ? (record.decision as Record<string, unknown>)
+      : record;
+  const baseUrl = present(typeof nested.baseUrl === "string" ? nested.baseUrl : typeof record.decisionUrl === "string" ? record.decisionUrl : undefined);
+  const apiKey = present(typeof nested.apiKey === "string" ? nested.apiKey : typeof record.decisionApiKey === "string" ? record.decisionApiKey : undefined);
+  const model = present(typeof nested.model === "string" ? nested.model : typeof record.decisionModel === "string" ? record.decisionModel : undefined);
+  const protocolRaw = present(typeof nested.protocol === "string" ? nested.protocol : typeof record.decisionProtocol === "string" ? record.decisionProtocol : undefined);
+  if (baseUrl === undefined && model === undefined && protocolRaw === undefined) return undefined;
+  return {
+    ...(baseUrl === undefined ? {} : { baseUrl }),
+    ...(apiKey === undefined ? {} : { apiKey }),
+    ...(model === undefined ? {} : { model }),
+    ...(protocolRaw === undefined ? {} : { protocol: protocolRaw as DecisionCapabilityConfig["protocol"] }),
+  };
+}
+
 export async function register(ctx: PermissionHost, options?: EvaluateOptions): Promise<void> {
   const record: Record<string, unknown> = {};
   const raw = ctx.options;
@@ -246,10 +282,12 @@ export async function register(ctx: PermissionHost, options?: EvaluateOptions): 
   const program = typeof record.program === "string" ? record.program : undefined;
   const programPath = typeof record.programPath === "string" ? record.programPath : undefined;
   const acknowledgeFlags = options === undefined ? acknowledgeFlagsOf(record) : [];
+  const decision = options === undefined ? decisionOf(record) : options.decision;
   const resolved: EvaluateOptions = options ?? {
     ...(program === undefined ? {} : { program }),
     ...(programPath === undefined ? {} : { programPath }),
     ...(acknowledgeFlags.length === 0 ? {} : { acknowledgeFlags }),
+    ...(decision === undefined ? {} : { decision }),
   };
   const complete = resolved.complete ?? completeOf(ctx, modelOf(record.model));
   const withComplete: EvaluateOptions = complete === undefined ? resolved : { ...resolved, complete };

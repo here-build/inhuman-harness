@@ -2,9 +2,21 @@
  * Remote & local HTTP client helpers for `/v1/models`, `/v1/embeddings`, and `/v1/decisions`
  * — including single-model auto-selection when an endpoint exposes exactly one model.
  */
-import type { DecisionAnswer, DecisionQuestion, EmbedPurpose, EmbedResult } from "@inhuman.tools/harness-provider-sdk";
+import type {
+  DecisionAnswer,
+  DecisionCapabilities,
+  DecisionProtocol,
+  DecisionQuestion,
+  EmbedPurpose,
+  EmbedResult,
+} from "@inhuman.tools/harness-provider-sdk";
 
 import { formatTextForEmbedding } from "./catalog.js";
+import {
+  buildDecisionCapabilities,
+  executeDecisionRequest,
+  resolveKnownDecisionCapabilities,
+} from "./decision-protocol.js";
 
 export type EndpointModelsProbe = {
   readonly models: readonly string[];
@@ -149,99 +161,33 @@ export async function callEmbeddingsEndpoint(options: {
 export async function callDecisionsEndpoint(options: {
   readonly baseUrl: string;
   readonly apiKey?: string;
+  readonly headers?: Readonly<Record<string, string>>;
   readonly model: string;
   readonly state: string;
   readonly images?: readonly string[];
   readonly questions: Readonly<Record<string, DecisionQuestion>>;
+  readonly capabilities?: DecisionCapabilities;
+  readonly protocol?: DecisionProtocol;
   readonly fetchImpl?: typeof fetch;
   readonly signal?: AbortSignal;
-}): Promise<{ readonly answers: Record<string, DecisionAnswer>; readonly model: string }> {
-  const fetchFn = options.fetchImpl ?? fetch;
-  const base = normalizeBaseUrl(options.baseUrl);
-  const res = await fetchFn(`${base}/decisions`, {
-    method: "POST",
-    headers: authHeaders(options.apiKey),
-    body: JSON.stringify({
-      model: options.model,
-      state: options.state,
-      ...(options.images !== undefined && options.images.length > 0 ? { images: options.images } : {}),
-      questions: options.questions,
-    }),
+}): Promise<{ readonly answers: Readonly<Record<string, DecisionAnswer>>; readonly model: string }> {
+  const capabilities =
+    options.capabilities ??
+    (options.protocol !== undefined
+      ? buildDecisionCapabilities(options.baseUrl, options.protocol)
+      : resolveKnownDecisionCapabilities(options.baseUrl) ??
+        buildDecisionCapabilities(options.baseUrl, "jev", `${normalizeBaseUrl(options.baseUrl)}/decisions`));
+
+  return executeDecisionRequest({
+    capabilities,
+    baseUrl: options.baseUrl,
+    apiKey: options.apiKey,
+    headers: options.headers,
+    model: options.model,
+    state: options.state,
+    images: options.images,
+    questions: options.questions,
+    fetchImpl: options.fetchImpl,
     signal: options.signal,
   });
-
-  if (res.ok) {
-    const body = (await res.json()) as {
-      answers?: Record<string, DecisionAnswer>;
-      model?: unknown;
-    };
-    return {
-      answers: body.answers ?? {},
-      model: typeof body.model === "string" && body.model !== "" ? body.model : options.model,
-    };
-  }
-
-  // Fallback for standard OpenAI-compatible generative endpoints that do not expose `/decisions`.
-  if (res.status !== 404 && res.status !== 405 && res.status !== 501) {
-    const detail = await res.text().catch(() => "");
-    throw new Error(
-      `POST ${base}/decisions failed with HTTP ${res.status}${detail ? `: ${detail.slice(0, 240)}` : ""}`,
-    );
-  }
-
-  return callDecisionsViaChatCompletions(options);
-}
-
-async function callDecisionsViaChatCompletions(options: {
-  readonly baseUrl: string;
-  readonly apiKey?: string;
-  readonly model: string;
-  readonly state: string;
-  readonly questions: Readonly<Record<string, DecisionQuestion>>;
-  readonly fetchImpl?: typeof fetch;
-  readonly signal?: AbortSignal;
-}): Promise<{ readonly answers: Record<string, DecisionAnswer>; readonly model: string }> {
-  const fetchFn = options.fetchImpl ?? fetch;
-  const base = normalizeBaseUrl(options.baseUrl);
-  const promptSpec = Object.entries(options.questions).map(([key, q]) => ({ key, ...q }));
-  const system =
-    "You are a calibrated structured decision engine. Return ONLY valid JSON with top-level key `answers` mapping each question key to its answer: " +
-    'for `choice`: `{"type":"choice","choice":"<key>","probabilities":{"<key>":0.9},"confidence":0.9}`; ' +
-    'for `noul`: `{"type":"noul","noul":true,"probabilities":{"true":0.9,"false":0.1},"confidence":0.9}`; ' +
-    'for `score`: `{"type":"score","score":5,"probabilities":{},"confidence":0.8}`; ' +
-    'for `ranking`: `{"type":"ranking","scores":[0.9,0.2]}`.';
-
-  const res = await fetchFn(`${base}/chat/completions`, {
-    method: "POST",
-    headers: authHeaders(options.apiKey),
-    body: JSON.stringify({
-      model: options.model,
-      temperature: 0,
-      response_format: { type: "json_object" },
-      messages: [
-        { role: "system", content: system },
-        {
-          role: "user",
-          content: JSON.stringify({ state: options.state, questions: promptSpec }),
-        },
-      ],
-    }),
-    signal: options.signal,
-  });
-  if (!res.ok) {
-    const detail = await res.text().catch(() => "");
-    throw new Error(
-      `Decision chat fallback failed with HTTP ${res.status}${detail ? `: ${detail.slice(0, 240)}` : ""}`,
-    );
-  }
-  const body = (await res.json()) as {
-    model?: unknown;
-    choices?: Array<{ message?: { content?: unknown } }>;
-  };
-  const rawText = String(body.choices?.[0]?.message?.content ?? "{}");
-  const parsed = JSON.parse(rawText) as { answers?: Record<string, DecisionAnswer> };
-  return {
-    answers: parsed.answers ?? {},
-    model: typeof body.model === "string" && body.model !== "" ? body.model : options.model,
-  };
 }

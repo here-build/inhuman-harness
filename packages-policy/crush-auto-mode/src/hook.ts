@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 
+import { resolveDecisionConfigFromEnv } from "@inhuman.tools/env-capability-decision";
 import { structuredOutputDecideCapability } from "@inhuman.tools/env-capability-decision-structured";
 import {
   acknowledgeRequirement,
@@ -17,7 +18,7 @@ import {
   type AckFlag,
 } from "@inhuman.tools/policy";
 
-import { evaluateCall, judgeWith, type Call, type Judge } from "./index.js";
+import { decisionJudge, evaluateCall, judgeWith, type Call, type Judge } from "./index.js";
 
 export type HookDecision = { readonly decision: "allow" } | { readonly decision: "deny"; readonly reason: string };
 
@@ -108,6 +109,8 @@ export function programSource(env: NodeJS.ProcessEnv): { readonly env?: NodeJS.P
 }
 
 export function structuredJudge(env: NodeJS.ProcessEnv): Judge {
+  const decisionConfig = resolveDecisionConfigFromEnv(env);
+  if (decisionConfig !== undefined) return decisionJudge(decisionConfig, programSource(env));
   return judgeWith(structuredOutputDecideCapability, {}, programSource(env));
 }
 

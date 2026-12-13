@@ -45,6 +45,7 @@ import { action, comparer, type IReactionDisposer, observable, reaction, runInAc
 
 import type { BypassSections } from "./bypass.js";
 import { classifierArgs } from "./cluster.js";
+import { policyDecisionCapability } from "./decision-capability.js";
 import { evidenceCuts, evidenceIdentity } from "./evidence.js";
 import type { LicenseScope } from "./scope.js";
 import {
@@ -52,6 +53,7 @@ import {
   identityTokens,
   isAscii,
   parseSoftDenyVote,
+  verifySoftDenyDecision,
   type SoftDenyCheck,
   type SoftDenyOutcome,
   type SoftDenySections,
@@ -391,9 +393,10 @@ export async function runBypassJudge(
   deadline.unref();
   try {
     const cuts = evidenceCuts(job);
+    const bypassSignal = AbortSignal.any([abort.signal, scope.signal]);
     const state = await execState(source, {
-      capabilities: [policyEnvCapability, promptIsolatedCapability],
-      signal: AbortSignal.any([abort.signal, scope.signal]),
+      capabilities: [policyEnvCapability, promptIsolatedCapability, policyDecisionCapability],
+      signal: bypassSignal,
       config: {
         privileged: cuts.privileged,
         taskJson: sections.taskJson,
@@ -406,7 +409,10 @@ export async function runBypassJudge(
         connectionId: route.connection,
         completionModel: route.model,
         purpose: "policy-bypass",
+        signal: bypassSignal,
         complete: scope.complete,
+        decideChoice: scope.decideChoice,
+        decideYesno: scope.decideYesno,
       },
     });
     try {
@@ -571,7 +577,7 @@ export class ClassifierHandle {
           let state;
           try {
             state = await execState(plan.source, {
-              capabilities: [policyEnvCapability, promptIsolatedCapability],
+              capabilities: [policyEnvCapability, promptIsolatedCapability, policyDecisionCapability],
               signal: attemptAbort.signal,
               config: {
                 privileged: plan.privileged,
@@ -595,7 +601,10 @@ export class ClassifierHandle {
                 connectionId: plan.connection,
                 completionModel: plan.model,
                 purpose: plan.soft === undefined ? "policy-ask" : "policy-soft-deny",
+                signal: attemptAbort.signal,
                 complete: this.scope.complete,
+                decideChoice: this.scope.decideChoice,
+                decideYesno: this.scope.decideYesno,
               },
             });
           } catch (error) {
@@ -698,7 +707,16 @@ export class ClassifierHandle {
   ): Promise<ClassifierVote> {
     const fn = classifierResources(runCtx).softDeny[cluster];
     if (fn === undefined) return { fail: `no soft-deny/${cluster}` };
-    const first = parseSoftDenyVote(await this.#applySoft(runCtx, fn, 1), 1, plan.check);
+    const parseSoft = (raw: unknown, round: 1 | 2): SoftDenyOutcome => {
+      if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
+        const rec = raw as Record<string, unknown>;
+        if (Object.hasOwn(rec, "quote") || Object.hasOwn(rec, ":quote")) {
+          return parseSoftDenyVote(raw, round, plan.check);
+        }
+      }
+      return verifySoftDenyDecision(raw, round, plan.check);
+    };
+    const first = parseSoft(await this.#applySoft(runCtx, fn, 1), 1);
     const settle = (outcome: SoftDenyOutcome, round: 1 | 2): ClassifierVote => {
       if (outcome.kind === "fail") return { fail: outcome.reason };
       if (outcome.kind === "need-agent-answer") return { decision: "deny", reason: outcome.reason, round };
@@ -712,7 +730,7 @@ export class ClassifierHandle {
         round: 1,
       };
     }
-    return settle(parseSoftDenyVote(await this.#applySoft(runCtx, fn, 2), 2, plan.check), 2);
+    return settle(parseSoft(await this.#applySoft(runCtx, fn, 2), 2), 2);
   }
 
   async #applySoft(runCtx: RunContext, fn: Parameters<typeof applyCallback>[0], round: 1 | 2): Promise<unknown> {

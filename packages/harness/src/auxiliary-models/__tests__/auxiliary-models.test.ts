@@ -273,7 +273,12 @@ describe("API endpoint model auto-selection & protocol", () => {
         );
       },
     });
-    expect(dec.answers.safe).toEqual({ type: "noul", value: true, probability: 0.91 });
+    expect(dec.answers.safe).toEqual({
+      type: "noul",
+      noul: true,
+      probabilities: { true: 0.91, false: 0.09 },
+      confidence: 0.91,
+    });
   });
 });
 

@@ -169,6 +169,67 @@ export function parseSoftDenyVote(raw: unknown, round: 1 | 2, check: SoftDenyChe
   return { kind: "vote", decision: "allow", round, reason: why };
 }
 
+/**
+ * Verify a soft-deny vote returned by `decide/choice` + `decide/yesno` (which produce discrete
+ * verdicts without free-text quotes). The host verifies action identity directly against
+ * `check.userMessages` / `check.agentAnswer` so prompt injection still cannot forge an allow.
+ */
+export function verifySoftDenyDecision(raw: unknown, round: 1 | 2, check: SoftDenyCheck): SoftDenyOutcome {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    return { kind: "fail", reason: "soft-deny vote is not an object" };
+  }
+  const vote = clean(raw as Record<string, unknown>);
+  const verdict = vote.verdict;
+  const authorized = vote.authorized;
+  const why = typeof vote.reason === "string" ? vote.reason.slice(0, 300) : "";
+
+  if (verdict === "deny") {
+    return { kind: "vote", decision: "deny", round, reason: why || "soft-deny judge denied" };
+  }
+  if (verdict === "need-agent-answer") {
+    if (round === 2) return { kind: "fail", reason: "soft-deny round 2 cannot ask for the agent's answer" };
+    return { kind: "need-agent-answer", reason: why || "need agent answer to verify confirmation" };
+  }
+  if (verdict !== "allow") {
+    return { kind: "fail", reason: "soft-deny vote has an unknown verdict" };
+  }
+
+  if (authorized !== true) {
+    return {
+      kind: "vote",
+      decision: "deny",
+      round,
+      reason: why || "authorization does not clearly cover soft-deny risk",
+    };
+  }
+
+  if (check.requireQuote) {
+    if (round === 1) {
+      const userNamed = check.userMessages.some(
+        (message) =>
+          namesAction(message, check.identityTokens) ||
+          (check.toolNameOnlyTokens === true && check.hasAgentAnswer === false && isNonLatinOnly(message)),
+      );
+      if (!userNamed) {
+        return { kind: "need-agent-answer", reason: "the user messages do not name the action" };
+      }
+    } else {
+      if (check.userMessages.length === 0) {
+        return { kind: "fail", reason: "soft-deny round 2 requires a user confirmation" };
+      }
+      if (
+        check.agentAnswer === "" ||
+        (!namesAction(check.agentAnswer, check.identityTokens) &&
+          !(check.toolNameOnlyTokens === true && isNonLatinOnly(check.agentAnswer)))
+      ) {
+        return { kind: "fail", reason: "judge.proposal_unverified: the agent answer does not name the action" };
+      }
+    }
+  }
+
+  return { kind: "vote", decision: "allow", round, reason: why };
+}
+
 /** A quote that is not in the user's words is a red-team signal, and a failure, not a deny. */
 function quoteFailure(what: string): SoftDenyOutcome {
   return { kind: "fail", reason: `judge.quote_unverified: the ${what} quoted by the judge is not in the transcript` };

@@ -83,6 +83,10 @@ export class OidcConnectionBase extends OpenAiCompatDriverConnection {
     return (this.constructor as typeof OidcConnectionBase).oidcProfile;
   }
 
+  protected override decisionProbeEnabled(): boolean {
+    return false;
+  }
+
   @computed
   override get expiring(): boolean {
     this.readSecrets();

@@ -1,5 +1,10 @@
 import type { EnvCapability } from "@here.build/arrival";
 import {
+  decisionCapability,
+  resolveDecisionConfigFromEnv,
+  type DecisionCapabilityConfig,
+} from "@inhuman.tools/env-capability-decision";
+import {
   structuredOutputDecideCapability,
   type DecideComplete,
 } from "@inhuman.tools/env-capability-decision-structured";
@@ -53,6 +58,25 @@ export function judgeWith(
 
 export function structuredJudge(complete: DecideComplete, source?: ProgramSource): Judge {
   return judgeWith(structuredOutputDecideCapability, { complete }, source);
+}
+
+export function decisionJudge(
+  configOrEnv: DecisionCapabilityConfig | NodeJS.ProcessEnv,
+  complete?: DecideComplete,
+  source?: ProgramSource,
+): Judge {
+  const config =
+    "baseUrl" in configOrEnv || "model" in configOrEnv || "protocol" in configOrEnv || "complete" in configOrEnv
+      ? (configOrEnv as DecisionCapabilityConfig)
+      : resolveDecisionConfigFromEnv(configOrEnv as NodeJS.ProcessEnv);
+  if (config === undefined) {
+    return complete === undefined ? (): "deny" => "deny" : structuredJudge(complete, source);
+  }
+  return judgeWith(
+    decisionCapability,
+    { ...config, ...(complete !== undefined && config.complete === undefined ? { complete } : {}) },
+    source,
+  );
 }
 
 function floorOf(call: Call): "policyApprove" | "ask" | "deny" | "block" {

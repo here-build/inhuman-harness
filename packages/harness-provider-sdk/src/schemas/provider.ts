@@ -12,6 +12,27 @@ export const CAPABILITY_KINDS = ["completion", "mcp", "web-search", "web-extract
 
 export const capabilityKindSchema = z.enum(CAPABILITY_KINDS);
 
+export const DECISION_PROTOCOLS = [
+  "jev",
+  "openai-decisions",
+  "gemini-decisions",
+  "levanto-sage",
+  "chat-completions",
+] as const;
+
+export const decisionProtocolSchema = z.enum(DECISION_PROTOCOLS);
+
+export const DECISION_FEATURES = ["noul", "choice", "score", "ranking", "images", "batch"] as const;
+
+export const decisionFeatureSchema = z.enum(DECISION_FEATURES);
+
+export const decisionCapabilitiesSchema = z.object({
+  protocol: decisionProtocolSchema,
+  endpointUrl: z.string().trim().min(1),
+  native: z.boolean(),
+  features: z.array(decisionFeatureSchema).readonly(),
+});
+
 export const multiplicitySchema = z.enum(["add-by-default", "add-as-secondary"]);
 
 const nonempty = z.string().trim().min(1, "non-empty string required");

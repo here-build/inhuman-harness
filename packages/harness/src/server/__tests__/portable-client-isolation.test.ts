@@ -912,19 +912,24 @@ describe("portable client isolation & managed authorization", () => {
   it("routes live auto-mode judge completions through kernel judgeConnection/judgeModel without stale snapshots and stamps policy-ask purpose", async () => {
     const dir = tempDir("portable-judge-live-");
     const db = new SqliteKvStore(join(dir, "harness.db"));
+    const judgeReply = (post: unknown) => {
+      const schema = (
+        post as {
+          response_format?: { json_schema?: { schema?: { properties?: { choice?: unknown; answer?: unknown } } } };
+        }
+      )?.response_format?.json_schema?.schema;
+      return {
+        content: JSON.stringify(schema?.properties?.answer != null ? { answer: true } : { choice: "allow" }),
+        finish_reason: "stop",
+      };
+    };
     const compatJudge1 = await listenCompat({
       models: [{ id: "judge-m1" }],
-      reply: () => ({
-        content: JSON.stringify({ decision: "allow", risk: 2, authorization: 9, retrieve: "none" }),
-        finish_reason: "stop",
-      }),
+      reply: judgeReply,
     });
     const compatJudge2 = await listenCompat({
       models: [{ id: "judge-m2" }],
-      reply: () => ({
-        content: JSON.stringify({ decision: "allow", risk: 2, authorization: 9, retrieve: "none" }),
-        finish_reason: "stop",
-      }),
+      reply: judgeReply,
     });
     const kernel = new KernelDaemon({
       contour: "server",
@@ -1051,8 +1056,8 @@ describe("portable client isolation & managed authorization", () => {
       isJudgePurpose2: exp2 !== undefined && isPolicyJudgePurpose(exp2.purpose),
       isTurnJudge: isPolicyJudgePurpose("turn"),
     }).toEqual({
-      judge1Models: ["judge-m1"],
-      judge2Models: ["judge-m2"],
+      judge1Models: ["judge-m1", "judge-m1"],
+      judge2Models: ["judge-m2", "judge-m2"],
       purpose1: "policy-ask",
       purpose2: "policy-ask",
       isJudgePurpose1: true,

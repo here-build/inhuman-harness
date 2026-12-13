@@ -126,7 +126,7 @@ test("new input arriving during a final-answer judgment survives the awaited det
   await configureJudge(live);
   let release!: () => void;
   live.model.judge({
-    text: '{"intent":false,"awaiting_user":false}',
+    text: '{"choice":"done"}',
     gate: new Promise<void>((resolve) => {
       release = resolve;
     }),
@@ -168,7 +168,7 @@ test.each(["cancel", "rewind"] as const)("%s prevents a late judge from admittin
   const { turn } = await startTurn(live);
   if (prior != null) turn.turnTail = prior;
   live.model.judge({
-    text: '{"intent":true,"awaiting_user":false}',
+    text: '{"choice":"continue"}',
     ignoreAbort: true,
     gate: new Promise<void>((resolve) => {
       release = resolve;

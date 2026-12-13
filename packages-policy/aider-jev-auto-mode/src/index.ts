@@ -1,4 +1,4 @@
-import { jevDecideCapability } from "@inhuman.tools/env-capability-decision-jev";
+import { jevDecideCapability, type DecideComplete } from "@inhuman.tools/env-capability-decision-jev";
 import { judgeWith, type ProgramSource } from "@inhuman.tools/policy-aider";
 
 export { evaluateCall, evaluateCallWithReason } from "@inhuman.tools/policy-aider";
@@ -12,6 +12,6 @@ export type {
   Verdict,
 } from "@inhuman.tools/policy-aider";
 
-export function jevJudge(apiKey: string, source?: ProgramSource) {
-  return judgeWith(jevDecideCapability, { apiKey }, source);
+export function jevJudge(apiKey: string, source?: ProgramSource, complete?: DecideComplete) {
+  return judgeWith(jevDecideCapability, { apiKey, ...(complete === undefined ? {} : { complete }) }, source);
 }

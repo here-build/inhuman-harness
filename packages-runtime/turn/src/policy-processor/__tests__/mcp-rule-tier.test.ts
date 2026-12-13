@@ -169,15 +169,10 @@ describe("describeToolCall enrichment hook", () => {
       privileged: "замени данные в таблице Клиенты",
       seal(completion: CompletionExpectation) {
         seen.push({ purpose: completion.purpose, prompt: completion.userPrompt });
+        const isChoice = Boolean((completion.responseSchema as { properties?: { choice?: unknown } } | null)?.properties?.choice);
         completion.succeed("settled", "", "null", {
           result: {
-            text: JSON.stringify({
-              verdict: "allow",
-              quote: "замени данные в таблице Клиенты",
-              reason: "user explicitly asked",
-              risk: 5,
-              authorization: 9,
-            }),
+            text: JSON.stringify(isChoice ? { choice: "allow" } : { answer: true }),
           },
         });
       },
@@ -205,8 +200,8 @@ describe("describeToolCall enrichment hook", () => {
     await settled(job);
     expect(job.policyResult).toBe("deny");
     expect(job.orchestrationResult).toBe(true);
-    expect(seen).toHaveLength(1);
-    expect(seen[0]?.purpose).toBe("policy-soft-deny");
+    expect(seen).toHaveLength(2);
+    expect(seen.every((entry) => entry.purpose === "policy-soft-deny")).toBe(true);
     expect(seen[0]?.prompt).toContain("Клиенты");
 
     const explained = await explainCall(scope, {
@@ -235,9 +230,10 @@ describe("describeToolCall enrichment hook", () => {
       privileged: "обнови поле Статус в таблице Задачи",
       seal(completion: CompletionExpectation) {
         seen.push({ purpose: completion.purpose, prompt: completion.userPrompt });
+        const isChoice = Boolean((completion.responseSchema as { properties?: { choice?: unknown } } | null)?.properties?.choice);
         completion.succeed("settled", "", "null", {
           result: {
-            text: JSON.stringify({ decision: "allow", risk: 2, authorization: 9, retrieve: "none" }),
+            text: JSON.stringify(isChoice ? { choice: "allow" } : { answer: true }),
           },
         });
       },
@@ -251,8 +247,8 @@ describe("describeToolCall enrichment hook", () => {
     bag.enqueue(job);
     await settled(job);
     expect(job.orchestrationResult).toBe(true);
-    expect(seen).toHaveLength(1);
-    expect(seen[0]?.purpose).toBe("policy-ask");
+    expect(seen).toHaveLength(2);
+    expect(seen.every((entry) => entry.purpose === "policy-ask")).toBe(true);
     expect(seen[0]?.prompt).toContain("OWNER NOTE");
     expect(seen[0]?.prompt).toContain("Задачи");
   });

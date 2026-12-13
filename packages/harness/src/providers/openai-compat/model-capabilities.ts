@@ -131,6 +131,10 @@ const NON_CHAT_TYPES = new Set([
   "reranker",
   "moderation",
   "classification",
+  "decision",
+  "decisions",
+  "systemone",
+  "system-one",
   "transcribe",
   "transcription",
 ]);
@@ -220,6 +224,41 @@ export function isChatModel(row: object, id: string): boolean {
   }
 
   return true;
+}
+
+const DECISION_MODEL_TYPES = new Set(["decision", "decisions", "systemone", "system-one"]);
+
+const DECISION_MODEL_PATTERNS = [
+  /(?:^|\/)gpt-\d+(?:\.\d+)?-luna\b/i,
+  /(?:^|\/)(?:typesafe\/)?jev(?:[-@./]|$)/i,
+  /(?:^|\/)(?:@cf\/cloudflare\/|cloudflare\/)?clef(?:[-@./]|$)/i,
+  /(?:^|\/)gemini-decision(?:[-@./]|$)/i,
+  /(?:^|\/)(?:microsoft\/)?microsoft-decision(?:[-@./]|$)/i,
+  /(?:^|\/)(?:levanto\/)?sage(?:2|-\d|$)/i,
+  /(?:^|\/)frida-decisions\b/i,
+];
+
+/**
+ * Returns true when a `/models` catalog row represents a dedicated decision model
+ * (e.g. TypeSafe Jev, OpenAI `gpt-6-luna`, Gemini `gemini-decision-1`, Cloudflare Clef,
+ * Microsoft Decision, Levanto Sage, or any row explicitly typed as `decision` / `systemone`).
+ */
+export function isDecisionModel(row: object, id: string): boolean {
+  const rec = row as Record<string, unknown>;
+  for (const field of [rec.type, rec.model_type, rec.task, rec.pipeline_tag]) {
+    if (typeof field === "string" && DECISION_MODEL_TYPES.has(field.trim().toLowerCase())) {
+      return true;
+    }
+  }
+  const arch =
+    typeof rec.architecture === "object" && rec.architecture !== null
+      ? (rec.architecture as Record<string, unknown>)
+      : undefined;
+  const outputModalities = modalitiesOf(rec.output_modalities) ?? modalitiesOf(arch?.output_modalities);
+  if (outputModalities !== undefined && outputModalities.includes("decision")) {
+    return true;
+  }
+  return DECISION_MODEL_PATTERNS.some((pattern) => pattern.test(id));
 }
 
 function isNonChatIdentifier(text: string): boolean {

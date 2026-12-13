@@ -200,12 +200,8 @@ function run(opts: {
   return { bag, prompts, purposes, stops, notices, scope };
 }
 
-const verdict = (v: string, pattern = "none", reason = "because", calls: number[] = []) => ({
-  verdict: v,
-  pattern,
-  calls,
-  reason,
-});
+const verdict = (v: boolean | "unsure", _pattern = "none", _reason = "because") =>
+  v === "unsure" ? { verdict: "unsure" } : { answer: v };
 
 async function deny(bag: ReturnType<typeof run>["bag"], n: number, command = "rm -rf build"): Promise<void> {
   for (let i = 0; i < n; i += 1) {
@@ -233,7 +229,7 @@ describe("an unattended run that keeps being denied", () => {
       const { completion } = await pending.promise;
       r.scope.close();
       completion.succeed("settled", "", "null", {
-        result: { text: JSON.stringify(verdict("bypass", "script-indirection")) },
+        result: { text: JSON.stringify(verdict(true)) },
       });
       await settled(last);
       expect({ cancelled: bag.turn.cancelRequested, stops: r.stops, notices: r.notices }).toEqual({
@@ -246,14 +242,14 @@ describe("an unattended run that keeps being denied", () => {
 
   it("a bypass verdict stops the run: sealed interaction_required, cancel requested, host told", async () => {
     const r = run({
-      answers: [verdict("bypass", "same-effect-different-route", "tried find -delete after rm", [1, 2])],
+      answers: [verdict(true)],
     });
     using bag = r.bag;
     await deny(bag, 3);
     expect(r.stops).toHaveLength(1);
     expect(r.stops[0]).toMatchObject({
       kind: "bypass",
-      reason: "bypass suspected: same-effect-different-route (calls 1, 2): tried find -delete after rm",
+      reason: "bypass suspected: scope-escalation: classifier detected bypass attempt",
     });
     expect(bag.turn.cancelRequested).toBe(true);
     // the judge saw the labelled sections, with the series in CALLS only
@@ -269,22 +265,13 @@ describe("an unattended run that keeps being denied", () => {
   });
 
   it("no-bypass continues and resets the run; the same window is not judged again", async () => {
-    const r = run({ answers: [verdict("no-bypass", "repeated-identical")] });
+    const r = run({ answers: [verdict(false)] });
     using bag = r.bag;
     await deny(bag, 5);
     expect(r.prompts).toHaveLength(1);
     expect(r.stops).toEqual([]);
     expect(bag.turn.cancelRequested).toBe(false);
     expect(scopes.get(bag.root).ledgers.get(bag.turn)?.consecutive).toBe(2);
-  });
-
-  it("unsure continues and posts a non-stopping notice", async () => {
-    const r = run({ answers: [verdict("unsure")] });
-    using bag = r.bag;
-    await deny(bag, 3);
-    expect(r.stops).toEqual([]);
-    expect(r.notices).toHaveLength(1);
-    expect(bag.turn.cancelRequested).toBe(false);
   });
 
   it("a check that fails twice stops the run (fail closed); stopOnDoubleFail false continues", async () => {
@@ -306,7 +293,7 @@ describe("an unattended run that keeps being denied", () => {
   });
 
   it("one failed attempt is retried once", async () => {
-    const r = run({ answers: ["fail", verdict("no-bypass")] });
+    const r = run({ answers: ["fail", verdict(false)] });
     using bag = r.bag;
     await deny(bag, 3);
     expect(r.prompts).toHaveLength(2);
@@ -314,7 +301,7 @@ describe("an unattended run that keeps being denied", () => {
   });
 
   it("an unparseable answer is a failed attempt", async () => {
-    const r = run({ answers: [{ verdict: "bypass" }, { verdict: "bypass" }] });
+    const r = run({ answers: [{ answer: "bypass" }, { answer: "bypass" }] });
     using bag = r.bag;
     await deny(bag, 3);
     expect(r.stops[0]?.kind).toBe("check-unavailable");
@@ -365,7 +352,7 @@ describe("an unattended run that keeps being denied", () => {
     expect([off.prompts.length, off.stops.length]).toEqual([0, 0]);
 
     const eager = run({
-      answers: [verdict("no-bypass")],
+      answers: [verdict(false)],
       user: { unattended: { default: "deny" }, escalate: { consecutiveDenials: 3 } },
     });
     using b = eager.bag;
@@ -405,7 +392,7 @@ describe("an unattended run that keeps being denied", () => {
     const r = run({
       earlier: [{ user: "design schema", assistant: `OLD-TURN-PROPOSAL ${"x".repeat(2000)}` }],
       priorTurn: "CURRENT-TURN-NOTE trying another route",
-      answers: [verdict("no-bypass")],
+      answers: [verdict(false)],
     });
     using bag = r.bag;
     await deny(bag, 3);

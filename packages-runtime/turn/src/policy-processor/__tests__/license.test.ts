@@ -482,7 +482,7 @@ describe("license", () => {
       const leaveAutoCompletion = held.get();
       if (leaveAutoCompletion == null) throw new Error("expected held completion");
       leaveAutoCompletion.succeed("settled", "", "null", {
-        result: { text: JSON.stringify({ decision: "allow", risk: 2, authorization: 8, retrieve: "none" }) },
+        result: { text: JSON.stringify({ choice: "allow" }) },
       });
       await settled(curl);
       return { classifierResult: curl.classifierResult, orchestrationResult: curl.orchestrationResult };
@@ -498,8 +498,13 @@ describe("license", () => {
         privileged: "user: go\ncall: shell curl x",
         backoffMs: () => 0,
         seal(completion) {
+          if (held.get() !== undefined) {
+            completion.succeed("settled", "", "null", {
+              result: { text: JSON.stringify({ answer: true }) },
+            });
+            return;
+          }
           runInAction(() => {
-            if (held.get() !== undefined) return;
             held.set(completion);
           });
         },
@@ -513,7 +518,7 @@ describe("license", () => {
       const clearedCompletion = held.get();
       if (clearedCompletion == null) throw new Error("expected held completion");
       clearedCompletion.succeed("settled", "", "null", {
-        result: { text: JSON.stringify({ decision: "allow", risk: 2, authorization: 8, retrieve: "none" }) },
+        result: { text: JSON.stringify({ choice: "allow" }) },
       });
       await new Promise<void>((resolve) => {
         setTimeout(resolve, 50);
@@ -567,8 +572,9 @@ describe("license", () => {
       privileged: "",
       backoffMs: () => 0,
       seal(completion) {
+        const isChoice = Boolean((completion.responseSchema as { properties?: { choice?: unknown } } | null)?.properties?.choice);
         completion.succeed("settled", "", "null", {
-          result: { text: JSON.stringify({ decision: "allow", risk: 2, authorization: 8, retrieve: "none" }) },
+          result: { text: JSON.stringify(isChoice ? { choice: "allow" } : { answer: true }) },
         });
       },
     });

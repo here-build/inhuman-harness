@@ -8,13 +8,25 @@ import { describe, expect, it } from "vitest";
 
 import {
   admitCapability,
+  buildDecideChoicePrompt,
+  buildDecideYesnoPrompt,
   CAPABILITY_EXPECTATION,
   CAPABILITY_KINDS,
   CAPABILITY_METHOD,
   connectionSupports,
+  connectionSupportsDecideChoice,
+  connectionSupportsDecideYesno,
+  decideChoiceQuestion,
+  decideChoiceResponseSchema,
+  decideYesnoQuestion,
+  decideYesnoResponseSchema,
+  extractDecideChoiceResult,
+  extractDecideYesnoResult,
   isCapabilityKind,
   parseCapabilityKind,
   parseCapabilityRequest,
+  parseDecideChoiceJson,
+  parseDecideYesnoJson,
   type CapabilityConnection,
 } from "../index.js";
 
@@ -123,5 +135,88 @@ describe("capability shape", () => {
     expect(connectionSupports(connection, "completion")).toBe(true);
     expect(connectionSupports(connection, "mcp")).toBe(false);
     expect(connectionSupports(connection, "web-search")).toBe(false);
+    expect(connectionSupportsDecideChoice(connection)).toBe(true);
+    expect(connectionSupportsDecideYesno(connection)).toBe(true);
+
+    const decisionOnly: CapabilityConnection = {
+      connectionId: "aux-1",
+      decideChoice: async () => ({ choice: "allow", model: "sage" }),
+      decideYesno: async () => ({ answer: true, model: "sage" }),
+    };
+    expect(connectionSupports(decisionOnly, "completion")).toBe(false);
+    expect(connectionSupportsDecideChoice(decisionOnly)).toBe(true);
+    expect(connectionSupportsDecideYesno(decisionOnly)).toBe(true);
+  });
+
+  it("builds schemas, prompts, and parses decideChoice / decideYesno results", () => {
+    const criteria = { allow: "safe", deny: "unsafe" };
+    expect(decideChoiceResponseSchema(criteria)).toEqual({
+      type: "object",
+      additionalProperties: false,
+      required: ["choice"],
+      properties: {
+        choice: { type: "string", enum: ["allow", "deny"] },
+      },
+    });
+    expect(decideYesnoResponseSchema()).toEqual({
+      type: "object",
+      additionalProperties: false,
+      required: ["answer"],
+      properties: {
+        answer: { type: "boolean" },
+      },
+    });
+
+    const choicePrompt = buildDecideChoicePrompt({
+      instructions: "Classify tool call",
+      criteria,
+      state: "ls -la",
+    });
+    expect(choicePrompt.user).toContain("Classify tool call");
+    expect(choicePrompt.user).toContain("- allow: safe");
+    expect(choicePrompt.user).toContain("ls -la");
+
+    const yesnoPrompt = buildDecideYesnoPrompt({
+      instructions: "Is this a bypass?",
+      state: "echo hi",
+    });
+    expect(yesnoPrompt.user).toContain("Is this a bypass?");
+    expect(yesnoPrompt.user).toContain("echo hi");
+
+    expect(parseDecideChoiceJson('{"choice":"allow"}', criteria, "m1")).toEqual({
+      choice: "allow",
+      model: "m1",
+    });
+    expect(() => parseDecideChoiceJson('{"choice":"maybe"}', criteria, "m1")).toThrow(/invalid choice/);
+
+    expect(parseDecideYesnoJson('{"answer":false}', "m1")).toEqual({
+      answer: false,
+      model: "m1",
+    });
+    expect(() => parseDecideYesnoJson('{"answer":"yes"}', "m1")).toThrow(/non-boolean/);
+
+    const qChoice = decideChoiceQuestion({ instructions: "Pick", criteria });
+    expect(
+      extractDecideChoiceResult(
+        { model: "sage", answers: { decision: { type: "choice", choice: "deny", confidence: 0.9, probabilities: {} } } },
+        criteria,
+        "fallback",
+      ),
+    ).toEqual({ choice: "deny", model: "sage", confidence: 0.9, probabilities: {} });
+    expect(qChoice.decision.type).toBe("choice");
+
+    const qYesno = decideYesnoQuestion({ instructions: "Ok?" });
+    expect(qYesno.decision.type).toBe("noul");
+    expect(
+      extractDecideYesnoResult(
+        { model: "sage", answers: { decision: { type: "noul", noul: true, confidence: 0.8, probabilities: { true: 0.8, false: 0.2 } } } },
+        "fallback",
+      ),
+    ).toEqual({
+      answer: true,
+      model: "sage",
+      confidence: 0.8,
+      probabilities: { true: 0.8, false: 0.2 },
+    });
   });
 });

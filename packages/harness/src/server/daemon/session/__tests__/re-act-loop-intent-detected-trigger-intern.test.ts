@@ -14,13 +14,13 @@ import {
   wait,
 } from "./fixtures/live-continuation.js";
 
-const vote = (intent: boolean, awaiting_user = false) => JSON.stringify({ intent, awaiting_user });
+const vote = (choice: "continue" | "done" | "ask") => JSON.stringify({ choice });
 
 // The provider port is controlled; assessment, expansion, reducer exit and replica projection are real.
 test.each([
   {
     name: "final answer",
-    reply: { text: vote(false) },
+    reply: { text: vote("done") },
     status: "judged",
     verdict: "seal",
     incomplete: false,
@@ -28,7 +28,7 @@ test.each([
   },
   {
     name: "question",
-    reply: { text: vote(true, true) },
+    reply: { text: vote("ask") },
     status: "judged",
     verdict: "question",
     incomplete: false,
@@ -44,7 +44,7 @@ test.each([
   },
   {
     name: "invalid vote",
-    reply: { text: '{"intent":true}' },
+    reply: { text: '{"choice":"bogus"}' },
     status: "invalid",
     verdict: null,
     incomplete: true,
@@ -110,7 +110,7 @@ test("caches unsupported schema only for that configured judge wire", async () =
   }
   await live.kernel.patchConfig({ judgeModel: "another-model" });
   const { turn } = await startTurn(live);
-  live.model.judge({ text: vote(false) });
+  live.model.judge({ text: vote("done") });
   live.model.reply({ text: "Done." });
   await wait(() => turn.reducerExited);
   expect({
@@ -126,7 +126,7 @@ test("the production judge deadline bounds a provider that ignores abort, and it
   await configureJudge(live);
   let release!: () => void;
   live.model.judge({
-    text: '{"intent":true,"awaiting_user":false}',
+    text: vote("continue"),
     ignoreAbort: true,
     gate: new Promise<void>((resolve) => {
       release = resolve;
@@ -183,8 +183,8 @@ test("a native judge on the default-enabled kernel continues promised work and s
   const states: string[] = [];
   connection.decide = async ({ state, model }) => {
     states.push(state);
-    const choice = states.length === 1 ? "continue" : "abstain";
-    return { model, answers: { "intent-trigger": { type: "choice", choice, confidence: 0.9, probabilities: {} } } };
+    const choice = states.length === 1 ? "continue" : "done";
+    return { model, answers: { decision: { type: "choice", choice, confidence: 0.9, probabilities: {} } } };
   };
   const { turn } = await startTurn(live);
   const progress = "База создана, сейчас настраиваю формулы…";

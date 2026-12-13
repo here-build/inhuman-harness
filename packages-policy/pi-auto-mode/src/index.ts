@@ -11,6 +11,11 @@ import path from "node:path";
 
 import type { EnvCapability } from "@here.build/arrival";
 import {
+  decisionCapability,
+  resolveDecisionConfigFromEnv,
+  type DecisionCapabilityConfig,
+} from "@inhuman.tools/env-capability-decision";
+import {
   decideAnswer,
   decidePrompt,
   structuredOutputDecideCapability,
@@ -66,7 +71,9 @@ export type GateOptions = {
   readonly judge?: Judge;
   readonly enabled?: boolean;
   readonly binding?: BackendBinding;
-  /** Model completion for the default (structured) capability; ignored when a `binding` is given. */
+  /** Optional decision-model endpoint/protocol/model config; falls back to `complete` on error. */
+  readonly decision?: DecisionCapabilityConfig;
+  /** Model completion for the default (structured) capability or decision fallback; ignored when a `binding` is given. */
   readonly complete?: DecideComplete;
   /** Anchor for relative and absolute tool paths. Default is the process cwd. */
   readonly cwd?: string;
@@ -317,15 +324,24 @@ async function decide(call: ToolCall, options: GateOptions, probe: Probe): Promi
     } else if (options.binding?.kind === "deny") {
       verdict = "deny";
     } else {
-      const binding = options.binding ?? {
-        kind: "capability" as const,
-        capability: structuredOutputDecideCapability,
-        ...(options.complete === undefined ? {} : { config: { complete: options.complete } }),
-      };
+      const envDecision = options.decision;
+      const rawBinding =
+        options.binding ??
+        (envDecision !== undefined
+          ? { kind: "capability" as const, capability: decisionCapability, config: envDecision }
+          : {
+              kind: "capability" as const,
+              capability: structuredOutputDecideCapability,
+              ...(options.complete === undefined ? {} : { config: { complete: options.complete } }),
+            });
+      const config =
+        options.complete !== undefined && rawBinding.config?.complete === undefined
+          ? { ...(rawBinding.config ?? {}), complete: options.complete }
+          : rawBinding.config;
       verdict = await withDeadline(
         authorize(document, {
-          capability: binding.capability,
-          ...(binding.config === undefined ? {} : { config: binding.config }),
+          capability: rawBinding.capability,
+          ...(config === undefined ? {} : { config }),
           ...(options.program === undefined ? {} : { program: options.program }),
         }),
         options.deadlineMs,
@@ -454,7 +470,9 @@ export function register(pi: PiHost, options?: RegisterOptions, hooks?: GateHook
     ...(options?.acknowledge === undefined ? {} : { acknowledge: options.acknowledge }),
   };
   pi.on("session_start", (_event, ctx) => {
-    const warn = hooks?.warnUnconfigured?.(seat) ?? piComplete(ctx) === undefined;
+    const envDecision = options?.decision ?? resolveDecisionConfigFromEnv(seat.env);
+    const warn =
+      hooks?.warnUnconfigured?.(seat) ?? (envDecision === undefined && piComplete(ctx) === undefined);
     if (!ctx.hasUI || !enabledNow(seat, ctx) || !warn) return;
     ctx.ui.notify(
       hooks?.warnUnconfigured === undefined
@@ -472,8 +490,9 @@ export function register(pi: PiHost, options?: RegisterOptions, hooks?: GateHook
         if (text?.trim() === "") return blocked("authorization program is empty");
         if (text !== undefined) program = text;
       }
-      const binding = hooks?.bind?.(seat);
-      const complete = piComplete(ctx);
+      const binding = hooks?.bind?.(seat) ?? options?.binding;
+      const decision = binding === undefined ? (options?.decision ?? resolveDecisionConfigFromEnv(seat.env)) : undefined;
+      const complete = options?.complete ?? piComplete(ctx);
       // Flags only tighten, so the project file is read whether or not it is trusted. A file that does
       // not parse throws here and blocks the call with its message.
       const flags = mergeAcknowledge(
@@ -489,6 +508,7 @@ export function register(pi: PiHost, options?: RegisterOptions, hooks?: GateHook
         ...(program === undefined ? {} : { program }),
         ...(seat.judge === undefined ? {} : { judge: seat.judge }),
         ...(binding === undefined ? {} : { binding }),
+        ...(decision === undefined ? {} : { decision }),
         ...(complete === undefined ? {} : { complete }),
       });
     } catch (error) {

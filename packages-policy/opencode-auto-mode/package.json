@@ -26,6 +26,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@inhuman.tools/env-capability-decision": "workspace:^",
     "@inhuman.tools/env-capability-decision-structured": "workspace:^",
     "@inhuman.tools/policy": "workspace:^"
   },

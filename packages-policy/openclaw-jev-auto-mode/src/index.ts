@@ -13,6 +13,7 @@ import {
   authorizeOperands,
   blocked,
   configRecord,
+  llmComplete,
   operands,
   type BeforeToolCallEvent,
   type Block,
@@ -39,7 +40,7 @@ export default plugin;
 export async function handle(
   event: BeforeToolCallEvent,
   api: OpenClawApi,
-  _ctx: HookCtx = {},
+  ctx: HookCtx = {},
   env: NodeJS.ProcessEnv = {},
 ): Promise<Block | undefined> {
   const record = configRecord(api);
@@ -60,12 +61,17 @@ export async function handle(
   } else {
     key = present(env.TYPESAFE_API_KEY) ?? present(env.JEV_API_KEY);
   }
+  const complete = llmComplete(api, ctx);
+  const config = {
+    ...(key === undefined ? {} : { apiKey: key }),
+    ...(complete === undefined ? {} : { complete }),
+  };
   return authorizeOperands(
     parsed.calls,
     async (text) => {
       const verdict = await authorize(text, {
         capability: jevDecideCapability,
-        ...(key === undefined ? {} : { config: { apiKey: key } }),
+        ...(Object.keys(config).length === 0 ? {} : { config }),
         ...(programEnv === undefined ? {} : { env: programEnv }),
       });
       return verdict === "allow" ? "allow" : "deny";

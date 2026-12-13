@@ -29,6 +29,34 @@ importers:
         specifier: 5.0.5
         version: 5.0.5(@opentelemetry/api@1.9.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@7.3.7(@types/node@24.19.2)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))
 
+  env-capabilities/env-capability-decision:
+    dependencies:
+      '@here.build/arrival':
+        specifier: ^0.11.0
+        version: 0.11.0(typescript@6.0.3)
+      '@inhuman.tools/decision-protocol':
+        specifier: workspace:^
+        version: link:../../packages/decision-protocol
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@-internal-/eslint-configs':
+        specifier: workspace:*
+        version: link:../../internal/eslint-config
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      eslint:
+        specifier: 10.13.0
+        version: 10.13.0(jiti@2.7.0)
+      typescript:
+        specifier: 6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: 5.0.5
+        version: 5.0.5(@opentelemetry/api@1.9.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@7.3.7(@types/node@24.19.2)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))
+
   env-capabilities/env-capability-decision-jev:
     dependencies:
       '@here.build/arrival':
@@ -372,6 +400,9 @@ importers:
       '@here.build/arrival':
         specifier: ^0.11.0
         version: 0.11.0(typescript@6.0.3)
+      '@inhuman.tools/env-capability-decision':
+        specifier: workspace:^
+        version: link:../../env-capabilities/env-capability-decision
       '@inhuman.tools/env-capability-decision-structured':
         specifier: workspace:^
         version: link:../../env-capabilities/env-capability-decision-structured
@@ -450,6 +481,9 @@ importers:
       '@here.build/arrival':
         specifier: ^0.11.0
         version: 0.11.0(typescript@6.0.3)
+      '@inhuman.tools/env-capability-decision':
+        specifier: workspace:^
+        version: link:../../env-capabilities/env-capability-decision
       '@inhuman.tools/env-capability-decision-structured':
         specifier: workspace:^
         version: link:../../env-capabilities/env-capability-decision-structured
@@ -528,6 +562,9 @@ importers:
       '@here.build/arrival':
         specifier: ^0.11.0
         version: 0.11.0(typescript@6.0.3)
+      '@inhuman.tools/env-capability-decision':
+        specifier: workspace:^
+        version: link:../../env-capabilities/env-capability-decision
       '@inhuman.tools/env-capability-decision-structured':
         specifier: workspace:^
         version: link:../../env-capabilities/env-capability-decision-structured
@@ -603,6 +640,9 @@ importers:
 
   packages-policy/openclaw-auto-mode:
     dependencies:
+      '@inhuman.tools/env-capability-decision':
+        specifier: workspace:^
+        version: link:../../env-capabilities/env-capability-decision
       '@inhuman.tools/env-capability-decision-structured':
         specifier: workspace:^
         version: link:../../env-capabilities/env-capability-decision-structured
@@ -684,6 +724,9 @@ importers:
 
   packages-policy/opencode-auto-mode:
     dependencies:
+      '@inhuman.tools/env-capability-decision':
+        specifier: workspace:^
+        version: link:../../env-capabilities/env-capability-decision
       '@inhuman.tools/env-capability-decision-structured':
         specifier: workspace:^
         version: link:../../env-capabilities/env-capability-decision-structured
@@ -768,6 +811,9 @@ importers:
       '@here.build/arrival':
         specifier: ^0.11.0
         version: 0.11.0(typescript@6.0.3)
+      '@inhuman.tools/env-capability-decision':
+        specifier: workspace:^
+        version: link:../../env-capabilities/env-capability-decision
       '@inhuman.tools/env-capability-decision-structured':
         specifier: workspace:^
         version: link:../../env-capabilities/env-capability-decision-structured
@@ -1217,6 +1263,24 @@ importers:
         specifier: ^8.22.0
         version: 8.22.0
 
+  packages/decision-protocol:
+    devDependencies:
+      '@-internal-/eslint-configs':
+        specifier: workspace:*
+        version: link:../../internal/eslint-config
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      eslint:
+        specifier: 10.13.0
+        version: 10.13.0(jiti@2.7.0)
+      typescript:
+        specifier: 6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: 5.0.5
+        version: 5.0.5(@opentelemetry/api@1.9.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@7.3.7(@types/node@24.19.2)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))
+
   packages/env-capability-module-prompt:
     dependencies:
       '@here.build/arrival':
@@ -1344,6 +1408,9 @@ importers:
       '@inhuman.tools/continuation':
         specifier: workspace:^
         version: link:../../packages-continuation/continuation
+      '@inhuman.tools/decision-protocol':
+        specifier: workspace:^
+        version: link:../decision-protocol
       '@inhuman.tools/env-capability-module-prompt':
         specifier: workspace:^
         version: link:../env-capability-module-prompt

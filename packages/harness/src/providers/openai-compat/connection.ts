@@ -29,9 +29,45 @@ import {
   ExpectationDriver,
 } from "@inhuman.tools/expectations/driver";
 import { step, trace } from "@inhuman.tools/harness-diagnostics";
-import { CompletionExpectation } from "@inhuman.tools/harness-model";
-import type { CompleteResult, ConnectionCompleteRequest } from "@inhuman.tools/harness-provider-sdk";
+import { asUserPrompt } from "@inhuman.tools/harness-commons";
+import {
+  CompletionExpectation,
+  CompletionJob,
+  PromptMessage,
+  SessionDocument,
+  SessionSystemPrompt,
+  SessionTurn,
+} from "@inhuman.tools/harness-model";
+import {
+  buildDecideChoicePrompt,
+  buildDecideYesnoPrompt,
+  decideChoiceQuestion,
+  decideChoiceResponseSchema,
+  decideYesnoQuestion,
+  decideYesnoResponseSchema,
+  extractDecideChoiceResult,
+  extractDecideYesnoResult,
+  parseDecideChoiceJson,
+  parseDecideYesnoJson,
+  type CapabilityKind,
+  type CompleteResult,
+  type ConnectionCompleteRequest,
+  type ConnectionDecideChoiceRequest,
+  type ConnectionDecideYesnoRequest,
+  type ConnectionDecisionRequest,
+  type DecideChoiceResult,
+  type DecideYesnoResult,
+  type DecisionCapabilities,
+  type DecisionResult,
+} from "@inhuman.tools/harness-provider-sdk";
 import { action, autorun, computed, type IReactionDisposer, observable, runInAction, when } from "mobx";
+
+import {
+  buildDecisionCapabilities,
+  executeDecisionRequest,
+  probeDecisionCapabilities,
+  resolveKnownDecisionCapabilities,
+} from "#harness/auxiliary-models/decision-protocol.js";
 
 import { accountGetterFor, paintAccountHint } from "./account-look.js";
 import { OpenAiCompatChatActor, OpenAiCompatResponsesActor } from "./actor.js";
@@ -46,10 +82,12 @@ import {
   type CacheFlavor,
 } from "./cache-affinity.js";
 import { describeFetchLine, describeHttpFailure, REQUEST_TIMEOUT_MS, wrapFetchFailure } from "./fetch-failure.js";
+import { detectGoogleCloudKeyMismatch } from "./google-key-mismatch.js";
 import { headersRecord, type FetchInput, type HeaderInit } from "./fetch-types.js";
 import { detectedLocalOffers } from "./local-offers.js";
 import {
   isChatModel,
+  isDecisionModel,
   modelCapabilitiesOf,
   modelNameOf,
   modelPricingOf,
@@ -105,7 +143,7 @@ export function handshakeTimeoutMs(url: string): number {
   return REMOTE_HANDSHAKE_MS;
 }
 
-/** OpenAI-compat extras: invocation catalog plus the account/key face. */
+/** OpenAI-compat extras: invocation catalog plus the account/key face and discovered runtime capabilities. */
 export function openaiCompatLiveState(): {
   catalogName: string;
   account: AccountSnapshot | undefined;
@@ -113,10 +151,15 @@ export function openaiCompatLiveState(): {
   /** `undefined` is omitted by the kernel mirror, which clears a previous `"needs-auth"` on `spec.live`. */
   auth: "needs-auth" | undefined;
   models: string[];
+  decisionModels: string[];
   windows: Record<string, number>;
   modelCapabilities: Record<string, ModelCapabilities>;
   modelNames: Record<string, string>;
   modelPricing: Record<string, ModelPricing>;
+  /** Runtime capabilities discovered after connection bootstrap. */
+  capabilities: CapabilityKind[];
+  /** Detected decision protocol and supported question features. */
+  decision: DecisionCapabilities | undefined;
 } {
   return {
     catalogName: "",
@@ -124,10 +167,13 @@ export function openaiCompatLiveState(): {
     keyMask: "",
     auth: undefined,
     models: [],
+    decisionModels: [],
     windows: {},
     modelCapabilities: {},
     modelNames: {},
     modelPricing: {},
+    capabilities: ["completion"],
+    decision: undefined,
   };
 }
 
@@ -338,6 +384,7 @@ export class OpenAiCompatDriverConnection extends ExpectationDriver<
     this.#startClock();
 
     await this.#probe();
+    await this.#probeDecisionProtocol();
     void this.#probeCacheFlavor(this.state.models).catch(() => {});
     this.#healthTimer = setInterval(() => {
       void this.#probe().catch(() => {});
@@ -390,27 +437,45 @@ export class OpenAiCompatDriverConnection extends ExpectationDriver<
     }
     if (!response.ok) {
       const body = await response.text();
+      const policy = currentEgressPolicy() ?? this.#egressPolicy;
+      const gcpMismatch = await detectGoogleCloudKeyMismatch({
+        baseUrl: this.#baseUrl || this.settings.baseUrl,
+        status: response.status,
+        body,
+        apiKey: this.secretField("apiKey"),
+        fetchImpl: (probeUrl, init) => runWithEgressPolicy(policy, () => harnessFetch(probeUrl, init)),
+      });
       const detail = body.trim().slice(0, 240);
       const error = new Error(
-        describeHttpFailure({
-          why: "models probe",
-          method: "GET",
-          url,
-          status: response.status,
-          detail,
-        }),
+        gcpMismatch ??
+          describeHttpFailure({
+            why: "models probe",
+            method: "GET",
+            url,
+            status: response.status,
+            detail,
+          }),
       );
       this.#noteProbeFail(error);
       throw error;
     }
     const ids: string[] = [];
+    const decisionIds: string[] = [];
     const windows: Record<string, number> = {};
     const modelCapabilities = Object.create(null) as Record<string, ModelCapabilities>;
     const modelNames = Object.create(null) as Record<string, string>;
     const modelPricing = Object.create(null) as Record<string, ModelPricing>;
     for (const row of modelRows(await response.json())) {
       const id = modelId(row);
-      if (id === null || !isChatModel(row, id)) continue;
+      if (id === null) continue;
+      if (isDecisionModel(row, id)) {
+        decisionIds.push(id);
+        const name = modelNameOf(row, id);
+        if (name !== undefined) modelNames[id] = name;
+        const pricing = modelPricingOf(row);
+        if (pricing !== undefined) modelPricing[id] = pricing;
+      }
+      if (!isChatModel(row, id)) continue;
       ids.push(id);
       const window = contextWindowOf(row);
       if (window != null) windows[id] = window;
@@ -431,6 +496,7 @@ export class OpenAiCompatDriverConnection extends ExpectationDriver<
     }
     runInAction(() => {
       this.state.models = ids;
+      this.state.decisionModels = decisionIds;
       this.state.windows = windows;
       this.state.modelCapabilities = modelCapabilities;
       this.state.modelNames = modelNames;
@@ -441,6 +507,54 @@ export class OpenAiCompatDriverConnection extends ExpectationDriver<
     step(
       `probe completed: connection=${this.connectionId} healthy=true models=${ids.length} ${ids.length === 0 ? "(none)" : ids.slice(0, 8).join(",") + (ids.length > 8 ? ",…" : "")}`,
     );
+  }
+
+  /** Override in subclasses (e.g. OIDC subscription drivers) to skip decision protocol probing. */
+  protected decisionProbeEnabled(): boolean {
+    return this.settings.decisionProbe !== false;
+  }
+
+  /**
+   * Detect which decision protocol this endpoint supports after `/models` handshake
+   * and advertise discovered capabilities/features on `this.state` (mirrored to `spec.live`).
+   * Never throws: failures degrade cleanly to simulated `chat-completions`.
+   */
+  async #probeDecisionProtocol(): Promise<void> {
+    if (!this.decisionProbeEnabled() && this.settings.decisionProtocol === undefined) {
+      runInAction(() => {
+        this.state.capabilities = ["completion"];
+        this.state.decision = undefined;
+      });
+      return;
+    }
+    const shouldProbeUnknown =
+      this.settings.decisionProbe === true ||
+      (this.settings.decisionProbe !== false && this.state.decisionModels.length > 0);
+    const timeoutMs = handshakeTimeoutMs(this.#baseUrl);
+    try {
+      const detected = await probeDecisionCapabilities({
+        baseUrl: this.#baseUrl,
+        apiKey: this.secretField("apiKey"),
+        headers: this.#headers,
+        preferredProtocol: this.settings.decisionProtocol,
+        probeUnknown: shouldProbeUnknown,
+        fetchImpl: (input, init) => this.handshakeFetch(input, init),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      runInAction(() => {
+        this.state.decision = detected;
+        this.state.capabilities = detected.native ? ["completion", "decision"] : ["completion"];
+      });
+      step(
+        `decision protocol probed: connection=${this.connectionId} protocol=${detected.protocol} native=${detected.native} features=${detected.features.join(",")}`,
+      );
+    } catch {
+      const fallback = buildDecisionCapabilities(this.#baseUrl, "chat-completions");
+      runInAction(() => {
+        this.state.decision = fallback;
+        this.state.capabilities = ["completion"];
+      });
+    }
   }
 
   /**
@@ -684,6 +798,180 @@ export class OpenAiCompatDriverConnection extends ExpectationDriver<
       ...(req.round.responseThought === "" ? {} : { thought: req.round.responseThought }),
       ...(req.round.responseThoughtKind == null ? {} : { thoughtKind: req.round.responseThoughtKind }),
     };
+  }
+
+  /**
+   * Executes structured decision questions (`noul` / `choice` / `score` / `ranking`)
+   * using the detected native decision protocol (Jev/SystemOne, OpenAI Decisions,
+   * Gemini Decisions, Levanto Sage) or simulated `/chat/completions` fallback.
+   */
+  async decide(req: ConnectionDecisionRequest): Promise<DecisionResult> {
+    const waitSignal = req.signal;
+    await this.waitUntilSendReady(waitSignal);
+    if (this.needsAuth) {
+      throw new ConnectionMiss("needs-auth", `connection ${this.connectionId} needs auth — reconnect`);
+    }
+    if (this.readyState === "failed" || !this.fresh) {
+      throw new ConnectionMiss("not-ready", `connection ${this.connectionId} is not send-ready`);
+    }
+    const baseUrl = this.#baseUrl || this.settings.baseUrl;
+    const capabilities =
+      this.state.decision ??
+      (this.settings.decisionProtocol !== undefined && this.settings.decisionProtocol !== "auto"
+        ? buildDecisionCapabilities(baseUrl, this.settings.decisionProtocol)
+        : resolveKnownDecisionCapabilities(baseUrl) ?? buildDecisionCapabilities(baseUrl, "chat-completions"));
+
+    return executeDecisionRequest({
+      capabilities,
+      baseUrl,
+      apiKey: this.secretField("apiKey"),
+      headers: this.#headers,
+      model: req.model || this.settings.model || this.state.decisionModels[0] || this.state.models[0] || "",
+      state: req.state,
+      images: req.images,
+      questions: req.questions,
+      fetchImpl: (input, init) => this.authorizedFetch(input, init, req.signal),
+      signal: req.signal,
+    });
+  }
+
+  async decideChoice(req: ConnectionDecideChoiceRequest): Promise<DecideChoiceResult> {
+    if (this.state.decision?.native === true) {
+      const questions = decideChoiceQuestion(req);
+      const out = await this.decide({
+        model: req.model,
+        state: req.state,
+        images: req.images,
+        questions,
+        signal: req.signal,
+      });
+      const result = extractDecideChoiceResult(out, req.criteria, req.model || this.settings.model || "");
+      if (req.round != null && !req.round.isDone) {
+        const text = JSON.stringify({ choice: result.choice });
+        req.round.stampAnswer({ calls: [], text });
+        req.round.succeed("settled", "", "null", { result: { text } });
+      }
+      return result;
+    }
+
+    const prompt = buildDecideChoicePrompt(req);
+    const schema = decideChoiceResponseSchema(req.criteria);
+    const completed = await this.#runStructuredDecision({
+      model: req.model,
+      prompt,
+      schema,
+      systemNote: req.systemNote,
+      round: req.round,
+      signal: req.signal,
+    });
+    return parseDecideChoiceJson(completed.text, req.criteria, req.model || this.settings.model || "");
+  }
+
+  async decideYesno(req: ConnectionDecideYesnoRequest): Promise<DecideYesnoResult> {
+    if (this.state.decision?.native === true) {
+      const questions = decideYesnoQuestion(req);
+      const out = await this.decide({
+        model: req.model,
+        state: req.state,
+        images: req.images,
+        questions,
+        signal: req.signal,
+      });
+      const result = extractDecideYesnoResult(out, req.model || this.settings.model || "");
+      if (req.round != null && !req.round.isDone) {
+        const text = JSON.stringify({ answer: result.answer });
+        req.round.stampAnswer({ calls: [], text });
+        req.round.succeed("settled", "", "null", { result: { text } });
+      }
+      return result;
+    }
+
+    const prompt = buildDecideYesnoPrompt(req);
+    const schema = decideYesnoResponseSchema();
+    const completed = await this.#runStructuredDecision({
+      model: req.model,
+      prompt,
+      schema,
+      systemNote: req.systemNote,
+      round: req.round,
+      signal: req.signal,
+    });
+    return parseDecideYesnoJson(completed.text, req.model || this.settings.model || "");
+  }
+
+  async #runStructuredDecision(args: {
+    readonly model: string;
+    readonly prompt: { readonly system: string; readonly user: string };
+    readonly schema: Record<string, unknown>;
+    readonly systemNote?: string;
+    readonly round?: CompletionExpectation;
+    readonly signal?: AbortSignal;
+  }): Promise<CompleteResult> {
+    const responseSchemaJson = JSON.stringify(args.schema);
+    if (args.round != null) {
+      runInAction(() => {
+        if (args.round!.promptMessages.length === 0) {
+          args.round!.promptMessages.push(
+            new PromptMessage({ role: "system", content: args.prompt.system }),
+            new PromptMessage({ role: "user", content: args.prompt.user }),
+          );
+        }
+        if (args.round!.responseSchema == null) {
+          args.round!.responseSchema = args.schema;
+        }
+        if (args.round!.completionMode !== "isolated") {
+          args.round!.completionMode = "isolated";
+        }
+      });
+      const out = await this.complete({
+        model: args.model,
+        promptText: args.prompt.user,
+        responseSchemaJson,
+        systemNote: args.systemNote,
+        signal: args.signal,
+        round: args.round,
+      });
+      if (args.round.outcome != null && args.round.outcome !== "successful") {
+        throw new Error(args.round.failReason?.trim() || args.round.endDetail?.trim() || "decision completion failed");
+      }
+      return out;
+    }
+
+    const doc = SessionDocument.create("decide-ephemeral", "/");
+    try {
+      const round = new CompletionExpectation({
+        connectionId: this.connectionId,
+        model: args.model,
+        completionMode: "isolated",
+        purpose: "isolated-prompt",
+        promptText: asUserPrompt(args.prompt.user),
+        promptMessages: [
+          new PromptMessage({ role: "system", content: args.prompt.system }),
+          new PromptMessage({ role: "user", content: args.prompt.user }),
+        ],
+        responseSchema: args.schema,
+      });
+      doc.root.head = new SessionTurn({
+        turnTail: new SessionSystemPrompt(),
+        prompt: asUserPrompt(args.prompt.user),
+        doneWork: [new CompletionJob({ expectation: round })],
+        queue: [],
+      });
+      const out = await this.complete({
+        model: args.model,
+        promptText: args.prompt.user,
+        responseSchemaJson,
+        systemNote: args.systemNote,
+        signal: args.signal,
+        round,
+      });
+      if (round.outcome != null && round.outcome !== "successful") {
+        throw new Error(round.failReason?.trim() || round.endDetail?.trim() || "decision completion failed");
+      }
+      return out;
+    } finally {
+      doc.destroy();
+    }
   }
 
   protected override resolve(expectation: CompletionExpectation): ExpectationActor<CompletionExpectation> {

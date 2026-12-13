@@ -4,9 +4,15 @@
  * Code-mode `exec` is left to the host. `apply_patch` is judged per derived path, not by patch text.
  */
 import {
+  decisionCapability,
+  resolveDecisionConfigFromEnv,
+  type DecisionCapabilityConfig,
+} from "@inhuman.tools/env-capability-decision";
+import {
   decideAnswer,
   decidePrompt,
   structuredOutputDecideCapability,
+  type DecideComplete,
   type DecideRequest,
 } from "@inhuman.tools/env-capability-decision-structured";
 import {
@@ -223,6 +229,45 @@ export function matcherFor(api: OpenClawApi): readonly string[] | undefined {
   }
 }
 
+export function llmComplete(api: OpenClawApi, ctx: HookCtx = {}): DecideComplete | undefined {
+  const llm = api.runtime?.llm;
+  if (llm === undefined) return undefined;
+  return async (request: DecideRequest) => {
+    const prompt = decidePrompt(request);
+    const result = await llm.complete({
+      messages: [
+        { role: "system", content: prompt.system },
+        { role: "user", content: prompt.user },
+      ],
+      responseFormat: {
+        type: "json_schema",
+        json_schema: { name: "decision", strict: true, schema: prompt.schema },
+      },
+      purpose: "policy judge",
+      ...(ctx.abortSignal === undefined ? {} : { signal: ctx.abortSignal }),
+    });
+    return decideAnswer(result.text);
+  };
+}
+
+function decisionFromConfig(record: Readonly<Record<string, unknown>>): DecisionCapabilityConfig | undefined {
+  const nested =
+    typeof record.decision === "object" && record.decision !== null && !Array.isArray(record.decision)
+      ? (record.decision as Record<string, unknown>)
+      : record;
+  const baseUrl = present(typeof nested.baseUrl === "string" ? nested.baseUrl : typeof record.decisionUrl === "string" ? record.decisionUrl : undefined);
+  const apiKey = present(typeof nested.apiKey === "string" ? nested.apiKey : typeof record.decisionApiKey === "string" ? record.decisionApiKey : undefined);
+  const model = present(typeof nested.model === "string" ? nested.model : typeof record.decisionModel === "string" ? record.decisionModel : undefined);
+  const protocolRaw = present(typeof nested.protocol === "string" ? nested.protocol : typeof record.decisionProtocol === "string" ? record.decisionProtocol : undefined);
+  if (baseUrl === undefined && model === undefined && protocolRaw === undefined) return undefined;
+  return {
+    ...(baseUrl === undefined ? {} : { baseUrl }),
+    ...(apiKey === undefined ? {} : { apiKey }),
+    ...(model === undefined ? {} : { model }),
+    ...(protocolRaw === undefined ? {} : { protocol: protocolRaw as DecisionCapabilityConfig["protocol"] }),
+  };
+}
+
 export async function handle(
   event: BeforeToolCallEvent,
   api: OpenClawApi,
@@ -240,9 +285,22 @@ export async function handle(
   if (parsed.kind === "skip") return acknowledgeBlock(flags, event.toolName, []);
   if (parsed.kind === "invalid") return blocked("missing command or path");
   const programEnv = authorizationEnv(record, env);
+  const decision = decisionFromConfig(record) ?? resolveDecisionConfigFromEnv(env);
+  const complete = llmComplete(api, ctx);
   return authorizeOperands(
     parsed.calls,
     async (text) => {
+      if (decision !== undefined) {
+        const verdict = await authorize(text, {
+          capability: decisionCapability,
+          config: {
+            ...decision,
+            ...(complete === undefined ? {} : { complete }),
+          },
+          ...(programEnv === undefined ? {} : { env: programEnv }),
+        });
+        return verdict === "allow" ? "allow" : "deny";
+      }
       const decisions = api.runtime?.decisions;
       if (decisions !== undefined) {
         const raw = await decisions.evaluate({
@@ -256,31 +314,9 @@ export async function handle(
         if (!("unavailable" in raw) && (raw.value === "allow" || raw.value === "deny")) return raw.value;
         if (!roleOff) return "deny";
       }
-      const llm = api.runtime?.llm;
       const verdict = await authorize(text, {
         capability: structuredOutputDecideCapability,
-        ...(llm === undefined
-          ? {}
-          : {
-              config: {
-                complete: async (request: DecideRequest) => {
-                  const prompt = decidePrompt(request);
-                  const result = await llm.complete({
-                    messages: [
-                      { role: "system", content: prompt.system },
-                      { role: "user", content: prompt.user },
-                    ],
-                    responseFormat: {
-                      type: "json_schema",
-                      json_schema: { name: "decision", strict: true, schema: prompt.schema },
-                    },
-                    purpose: "policy judge",
-                    ...(ctx.abortSignal === undefined ? {} : { signal: ctx.abortSignal }),
-                  });
-                  return decideAnswer(result.text);
-                },
-              },
-            }),
+        ...(complete === undefined ? {} : { config: { complete } }),
         ...(programEnv === undefined ? {} : { env: programEnv }),
       });
       return verdict === "allow" ? "allow" : "deny";

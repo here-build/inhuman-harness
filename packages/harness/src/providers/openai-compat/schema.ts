@@ -39,6 +39,15 @@ export const openaiCompatConfigurationSchema = z.looseObject(
     /** Off by default: the probe costs two completion calls at bootstrap. */
     cacheProbe: z.boolean().optional(),
     /**
+     * Decision model wire protocol override. `"auto"` (default) resolves well-known hosts
+     * without network I/O and probes unknown endpoints with non-billable empty POSTs.
+     */
+    decisionProtocol: z
+      .enum(["auto", "jev", "openai-decisions", "gemini-decisions", "levanto-sage", "chat-completions"])
+      .optional(),
+    /** Disable bootstrap decision-endpoint probing for custom unknown hosts when `false`. */
+    decisionProbe: z.boolean().optional(),
+    /**
      * Manual context window when the server omits it from /models, keyed by
      * `${connectionId}:${model}`. Atria omits `context_length` entirely.
      */

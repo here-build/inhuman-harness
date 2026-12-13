@@ -1,4 +1,8 @@
 import type { EnvCapability } from "@here.build/arrival";
+import {
+  decisionCapability,
+  type DecisionCapabilityConfig,
+} from "@inhuman.tools/env-capability-decision";
 import { authorize, checkToolPath, defaultPolicy as policy, withDeadline } from "@inhuman.tools/policy";
 
 export type Verdict = "allow" | "deny";
@@ -35,6 +39,10 @@ export function judgeWith(
       ...(source?.program === undefined ? {} : { program: source.program }),
       ...(source?.env === undefined ? {} : { env: source.env }),
     });
+}
+
+export function decisionJudge(config: DecisionCapabilityConfig, source?: ProgramSource): Judge {
+  return judgeWith(decisionCapability, config, source);
 }
 
 function floorOf(call: Call): "policyApprove" | "ask" | "deny" | "block" {
