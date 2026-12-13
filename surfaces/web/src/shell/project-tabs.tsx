@@ -1,4 +1,4 @@
-import { ProjectTabMenu, ProjectTabsBlock, glyph, type ProjectTabItem } from "@inhuman.tools/harness-ui";
+import { ProjectTabMenu, ProjectTabsBlock, SessionLight, glyph, type ProjectTabItem } from "@inhuman.tools/harness-ui";
 import { IconFolder, IconLayoutGrid, IconRobot } from "@tabler/icons-react";
 import { observer } from "mobx-react-lite";
 
@@ -94,7 +94,7 @@ export const ProjectTabs = observer(function ProjectTabsView({
       ),
     );
     const pulse = projectPulse(lights);
-    const waiting = lights.filter((light) => light === "waiting-for-you").length;
+    const approvals = lights.filter((light) => light === "waiting-for-you").length;
 
     const hrefSession =
       sessionId != null && (held?.root.sessions[sessionId] != null || shapeById.get(sessionId)?.workspacePath === path)
@@ -110,10 +110,15 @@ export const ProjectTabs = observer(function ProjectTabsView({
       label: name,
       title: path,
       status:
-        waiting > 0 ? (
-          <span className="tabular-nums text-warning">{waiting}</span>
+        approvals > 0 ? (
+          <span
+            className="tabular-nums text-warning"
+            title={`${approvals} pending approval${approvals === 1 ? "" : "s"}`}
+          >
+            {approvals}
+          </span>
         ) : pulse === "running" ? (
-          <span role="img" aria-label="running" className="inline-block size-2 shrink-0 rounded-xs bg-success" />
+          <SessionLight light="running" />
         ) : null,
       menu: active ? (
         <ProjectTabMenu path={path} name={name} newSessionLabel="New session" onMint={() => onMint(path)} />

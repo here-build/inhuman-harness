@@ -5150,19 +5150,69 @@
   }
 
   .rail-light {
-    display: inline-block;
-    inline-size: 0.5rem;
-    block-size: 0.5rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 0.75rem;
+    block-size: 0.75rem;
     flex-shrink: 0;
-    border-radius: var(--radius-xs);
   }
 
-  .rail-light[data-state="running"] {
+  .rail-light-dots {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 2px;
+    inline-size: 0.5625rem;
+    block-size: 0.5625rem;
+  }
+
+  .rail-light-dot {
+    border-radius: 9999px;
     background: var(--success);
+    animation: rail-dot-shimmer 1.4s ease-in-out infinite;
   }
 
-  .rail-light[data-state]:not([data-state="running"]) {
-    border: 2px solid var(--warning);
+  .rail-light-dot:nth-child(2) {
+    animation-delay: 0.25s;
+  }
+
+  .rail-light-dot:nth-child(3) {
+    animation-delay: 0.75s;
+  }
+
+  .rail-light-dot:nth-child(4) {
+    animation-delay: 0.5s;
+  }
+
+  .rail-light[data-state="waiting-for-you"] {
+    color: var(--warning);
+  }
+
+  .rail-light[data-state="question"] {
+    color: var(--subtle);
+    opacity: 0.8;
+  }
+
+  .rail-light-glyph {
+    display: block;
+    flex-shrink: 0;
+  }
+
+  @keyframes rail-dot-shimmer {
+    0%,
+    100% {
+      opacity: 0.22;
+    }
+    50% {
+      opacity: 1;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .rail-light-dot {
+      animation: none;
+      opacity: 0.85;
+    }
   }
 
   .settings-nav-item {

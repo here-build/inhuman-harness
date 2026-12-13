@@ -9,10 +9,11 @@ export type ShapeReadableDial = {
   readonly recentSessions?: { readonly list: readonly SessionSummaryRow[]; readonly synced?: boolean };
 };
 
-/** Session IDs currently blocked on at least one `pending_approvals` row. */
+/** Session IDs currently blocked on at least one approval request (`ask` or `combined`). */
 export function pendingApprovalSessionIds(dial: ShapeReadableDial): Set<string> {
   const ids = new Set<string>();
   for (const approval of dial.pendingApprovals?.list ?? []) {
+    if (approval.kind === "ack") continue;
     if (approval.sessionId !== "") ids.add(approval.sessionId);
   }
   return ids;

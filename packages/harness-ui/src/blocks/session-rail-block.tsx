@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { IconPlus } from "@tabler/icons-react";
+import { IconPlus, IconQuestionMark } from "@tabler/icons-react";
 
 import { Button } from "../primitives/button.js";
 import { FieldInput, Label, SearchField } from "../primitives/form-controls.js";
@@ -8,7 +8,10 @@ import { Link } from "../primitives/navigation.js";
 import { useVoice } from "../voice/index.js";
 
 /** Liveness indicator rendered beside a session row in the rail. */
-export type RowLight = "running" | "waiting-for-you" | "idle";
+export type RowLight = "running" | "waiting-for-you" | "question" | "idle";
+
+/** Hover explanation for a finished session whose last message has questions or suggestions. */
+export const QUESTION_LIGHT_TITLE = "Agent finished work, but its last message has questions or suggestions";
 
 /** Pure presentation model for one session row in the sidebar rail. */
 export interface SessionRailItem {
@@ -205,21 +208,22 @@ function RailRow({ row, onNavigate }: { readonly row: SessionRailItem; readonly 
   const title = row.title ?? row.label;
   const detail = row.detail ?? "";
   const age = row.age ?? "";
+  const baseTitle = detail === "" ? title : `${title} — ${detail}`;
+  const rowTitle = row.light === "question" ? `${baseTitle} — ${QUESTION_LIGHT_TITLE}` : baseTitle;
 
   return (
-    <li>
+    <li title={rowTitle}>
       <Link
         className={rowClass}
         href={row.href}
         aria-current={row.selected ? "page" : undefined}
-        title={detail === "" ? title : `${title} — ${detail}`}
         onClick={(event) => {
           if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
           event.preventDefault();
           onNavigate(row.href);
         }}
       >
-        <Light light={row.light} />
+        <SessionLight light={row.light} />
         <span className="rail-session-label">{row.label}</span>
         {detail === "" ? null : <span className="rail-session-detail">{detail}</span>}
         {age === "" ? null : <time className="rail-session-age">{age}</time>}
@@ -228,14 +232,45 @@ function RailRow({ row, onNavigate }: { readonly row: SessionRailItem; readonly 
   );
 }
 
-function Light({ light }: { readonly light: RowLight }) {
-  if (light === "idle") return <span aria-hidden className="rail-light" />;
-  return (
-    <span
-      role="img"
-      aria-label={light === "waiting-for-you" ? "waiting for you" : light}
-      className="rail-light"
-      data-state={light}
-    />
-  );
+/** Visual indicator for a session's current state (running dots, approval question, muted question, or spacer). */
+export function SessionLight({ light }: { readonly light: RowLight }) {
+  switch (light) {
+    case "running":
+      return (
+        <span role="img" aria-label="running" title="Running" className="rail-light" data-state="running">
+          <span aria-hidden className="rail-light-dots">
+            <span className="rail-light-dot" />
+            <span className="rail-light-dot" />
+            <span className="rail-light-dot" />
+            <span className="rail-light-dot" />
+          </span>
+        </span>
+      );
+    case "waiting-for-you":
+      return (
+        <span
+          role="img"
+          aria-label="waiting for approval"
+          title="Waiting for approval"
+          className="rail-light"
+          data-state="waiting-for-you"
+        >
+          <IconQuestionMark size={13} stroke={2.5} aria-hidden className="rail-light-glyph" />
+        </span>
+      );
+    case "question":
+      return (
+        <span
+          role="img"
+          aria-label={QUESTION_LIGHT_TITLE}
+          title={QUESTION_LIGHT_TITLE}
+          className="rail-light"
+          data-state="question"
+        >
+          <IconQuestionMark size={13} stroke={1.75} aria-hidden className="rail-light-glyph" />
+        </span>
+      );
+    case "idle":
+      return <span aria-hidden className="rail-light" />;
+  }
 }

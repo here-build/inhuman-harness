@@ -116,6 +116,16 @@ describe("wave 4B-1 LiveShape rail and project tabs (#38)", () => {
             summary: "npm test",
             createdAtMs: 300,
           },
+          {
+            approvalId: "ack-1",
+            kernelId: "local",
+            sessionId: "s-beta",
+            turnId: "t-2",
+            kind: "ack",
+            object: "shell",
+            summary: "echo ok",
+            createdAtMs: 301,
+          },
         ],
         deletes: [],
       });
@@ -156,7 +166,10 @@ describe("wave 4B-1 LiveShape rail and project tabs (#38)", () => {
     expect(text).toContain("Alpha Ask");
     expect(text).toContain("Beta Run");
     expect(text).not.toContain("Subagent Hidden");
-    expect(container.querySelector('[aria-label="running"]')).not.toBeNull();
+    const runningLight = container.querySelector('[aria-label="running"]');
+    expect(runningLight).not.toBeNull();
+    expect(runningLight?.querySelectorAll(".rail-light-dot").length).toBe(4);
+    expect(container.querySelector('[data-state="waiting-for-you"]')).not.toBeNull();
     expect(text).toContain("1");
   });
 });

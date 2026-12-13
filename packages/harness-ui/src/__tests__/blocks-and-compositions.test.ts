@@ -17,6 +17,7 @@ import {
   PictureChipsBlock,
   PictureDropSurface,
   ProjectTabsBlock,
+  QUESTION_LIGHT_TITLE,
   ReasoningEffortControl,
   SessionRailBlock,
   SessionSidebar,
@@ -645,6 +646,41 @@ describe("blocks and compositions", () => {
     scrollHeight = 520;
     await render(h(TerminalBlock, { command: "tail -f log", output: "line 1\nline 2\nline 3", outcome: "live" }));
     expect(scrollTop).toBe(50);
+  });
+
+  it("renders running dots, approval question, muted question with hover explanation, and idle spacer", async () => {
+    await render(
+      h(SessionRailBlock, {
+        mode: "project",
+        heading: "repo",
+        items: [
+          { key: "run", href: "#run", label: "Running session", light: "running", selected: false },
+          { key: "ask", href: "#ask", label: "Approval session", light: "waiting-for-you", selected: false },
+          { key: "q", href: "#q", label: "Question session", light: "question", selected: false },
+          { key: "idle", href: "#idle", label: "Idle session", light: "idle", selected: false },
+        ],
+        onNavigate: () => undefined,
+      }),
+    );
+
+    const runLight = container.querySelector('[data-state="running"]');
+    expect(runLight?.getAttribute("aria-label")).toBe("running");
+    expect(runLight?.querySelectorAll(".rail-light-dot").length).toBe(4);
+
+    const askLight = container.querySelector('[data-state="waiting-for-you"]');
+    expect(askLight?.getAttribute("aria-label")).toBe("waiting for approval");
+    expect(askLight?.getAttribute("title")).toBe("Waiting for approval");
+    expect(askLight?.querySelector("svg")).not.toBeNull();
+
+    const questionLight = container.querySelector('[data-state="question"]');
+    expect(questionLight?.getAttribute("aria-label")).toBe(QUESTION_LIGHT_TITLE);
+    expect(questionLight?.getAttribute("title")).toBe(QUESTION_LIGHT_TITLE);
+    expect(questionLight?.querySelector("svg")).not.toBeNull();
+    const questionRow = container.querySelector('a[href="#q"]')?.closest("li");
+    expect(questionRow?.getAttribute("title")).toContain(QUESTION_LIGHT_TITLE);
+
+    const idleLink = container.querySelector('a[href="#idle"]');
+    expect(idleLink?.querySelector<HTMLElement>(".rail-light")?.dataset.state).toBeUndefined();
   });
 });
 

@@ -15,27 +15,27 @@ describe("shortAge", () => {
 });
 
 describe("orderSessions", () => {
-  it("pins waiting, then running, and breaks ties by recency", () => {
-    const light = { a: "idle", b: "running", c: "waiting-for-you", d: "idle" } as const;
-    const at = { a: 10, b: 1, c: 2, d: 50 };
-    const ids = ["a", "b", "c", "d"] as const;
+  it("pins waiting, then running, and sorts question with idle by recency", () => {
+    const light = { a: "idle", b: "running", c: "waiting-for-you", d: "question", e: "idle" } as const;
+    const at = { a: 10, b: 1, c: 2, d: 50, e: 25 };
+    const ids = ["a", "b", "c", "d", "e"] as const;
     expect(
       orderSessions(
         ids,
         (id) => light[id],
         (id) => at[id],
       ),
-    ).toEqual(["c", "b", "d", "a"]);
+    ).toEqual(["c", "b", "d", "e", "a"]);
   });
 });
 
 describe("overviewList", () => {
-  it("keeps waiting and running, and otherwise the newest dozen", () => {
-    const light = { wait: "waiting-for-you", run: "running", old: "idle", new: "idle" } as const;
-    const at = { wait: 1, run: 2, old: 3, new: 9 };
+  it("keeps waiting and running, excludes finished questions from attention, and otherwise keeps the newest dozen", () => {
+    const light = { wait: "waiting-for-you", run: "running", q: "question", old: "idle", new: "idle" } as const;
+    const at = { wait: 1, run: 2, q: 99, old: 3, new: 9 };
     expect(
       overviewList(
-        ["old", "run", "new", "wait"],
+        ["old", "q", "run", "new", "wait"],
         (id) => light[id],
         (id) => at[id],
       ),

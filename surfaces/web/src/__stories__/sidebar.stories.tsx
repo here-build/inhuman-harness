@@ -85,7 +85,7 @@ export const Running: Story = { args: { stage: sessionStage(running, { others: n
 /** Every row lit from its kernel glance: running, waiting on an approval, a question left for you, idle. */
 export const AllSessions: Story = { args: { stage: sessionStage(conversation, { others: elsewhere }) } };
 
-/** The open session waits on you: its row rings amber. */
+/** The open session waits on approval: its row shows a yellow question mark. */
 export const WaitingForYou: Story = { args: { stage: sessionStage(() => approval("diff"), { others: neighbours }) } };
 
 /** Many conversations, long and non-Latin titles truncate in the rail. */
@@ -174,7 +174,7 @@ export const ManyProjects: Story = {
   },
 };
 
-/** Waiting outranks running: a count on one tab, a success dot on the other. */
+/** Approvals outrank running: an approval count on one tab, running dots on the other. */
 export const TabStatus: Story = {
   args: {
     stage: () => ({
