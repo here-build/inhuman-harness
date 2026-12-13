@@ -267,16 +267,86 @@ describe("reasoningProfileFor", () => {
       toggleCacheImpact: "drops-full",
     });
 
+    for (const model of [
+      "models/gemini-4-hydrogen",
+      "models/gemini-4-neon",
+      "google/gemini-4-hydrogen",
+      "~google/gemini-hydrogen-latest",
+      "~google/gemini-neon-latest",
+    ]) {
+      expect(reasoningProfileFor(model)).toEqual({
+        supportsReasoning: true,
+        canDisable: false,
+        supportedEfforts: ["low", "medium", "high", "xhigh"],
+        effortSwitchCacheImpact: "drops-full",
+        toggleCacheImpact: "drops-full",
+      });
+    }
+
+    for (const model of [
+      "models/gemini-4-carbon",
+      "models/gemini-4-argon",
+      "~google/gemini-carbon-latest",
+      "models/gemini-pro-latest",
+    ]) {
+      expect(reasoningProfileFor(model)).toEqual({
+        supportsReasoning: true,
+        canDisable: false,
+        supportedEfforts: ["low", "medium", "high"],
+        effortSwitchCacheImpact: "drops-full",
+        toggleCacheImpact: "drops-full",
+      });
+    }
+
+    expect(reasoningProfileFor("models/gemini-flash-latest")).toEqual({
+      supportsReasoning: true,
+      canDisable: true,
+      supportedEfforts: ["none", "minimal", "low", "medium", "high"],
+      effortSwitchCacheImpact: "drops-full",
+      toggleCacheImpact: "drops-full",
+    });
+    expect(reasoningProfileFor("models/gemini-2.0-flash").supportsReasoning).toBe(false);
+    expect(reasoningProfileFor("models/gemini-1.5-pro").supportsReasoning).toBe(false);
+
+    expect(reasoningProfileFor("anthropic/claude-opus-4.7").supportedEfforts).toEqual([
+      "none",
+      "low",
+      "medium",
+      "high",
+      "max",
+    ]);
+    expect(reasoningProfileFor("anthropic/claude-opus-5.5").supportedEfforts).toEqual([
+      "none",
+      "low",
+      "medium",
+      "high",
+      "max",
+    ]);
+    expect(reasoningProfileFor("~anthropic/claude-opus-latest").supportedEfforts).toEqual([
+      "none",
+      "low",
+      "medium",
+      "high",
+      "max",
+    ]);
+
     expect(reasoningProfileFor("mistralai/magistral-medium").supportsReasoning).toBe(true);
     expect(reasoningProfileFor("minimax/minimax-m2").supportsReasoning).toBe(true);
+    expect(reasoningProfileFor("minimax/minimax-m4").supportsReasoning).toBe(true);
     expect(reasoningProfileFor("nemotron-super-thinking").supportsReasoning).toBe(true);
   });
 
   it("respects catalog hints for reasoningEfforts and explicit supportsReasoning=false", () => {
     const overridden = reasoningProfileFor("claude-sonnet-4-6", {
-      reasoningEfforts: ["low", "high"],
+      reasoningEfforts: ["high", "low"],
     });
     expect(overridden.supportedEfforts).toEqual(["none", "low", "high"]);
+
+    const openrouterDescending = reasoningProfileFor("~google/gemini-hydrogen-latest", {
+      supportsReasoning: true,
+      reasoningEfforts: ["xhigh", "high", "medium", "low"],
+    });
+    expect(openrouterDescending.supportedEfforts).toEqual(["low", "medium", "high", "xhigh"]);
 
     const explicitlyDisabled = reasoningProfileFor("claude-sonnet-4-6", {
       supportsReasoning: false,

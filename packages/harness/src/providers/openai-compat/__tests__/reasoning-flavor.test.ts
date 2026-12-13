@@ -230,6 +230,31 @@ describe("reasoning flavor", () => {
       }).echo,
     ).toBe("always");
     expect(
+      reasoningDialectFor("gemini", "xhigh", {
+        api: "chat",
+        model: "models/gemini-4-hydrogen",
+        hasTools: false,
+      }).body,
+    ).toEqual({
+      extra_body: { google: { thinking_config: { include_thoughts: true, thinking_level: "xhigh" } } },
+    });
+    expect(
+      reasoningDialectFor("gemini", "xhigh", {
+        api: "chat",
+        model: "models/gemini-4-carbon",
+        hasTools: false,
+      }).body,
+    ).toEqual({
+      extra_body: { google: { thinking_config: { include_thoughts: true, thinking_level: "high" } } },
+    });
+    expect(
+      reasoningDialectFor("openrouter", "none", {
+        api: "chat",
+        model: "~google/gemini-carbon-latest",
+        hasTools: false,
+      }).body,
+    ).toEqual({ reasoning: { effort: "low", exclude: false } });
+    expect(
       reasoningDialectFor("openrouter", "medium", {
         api: "chat",
         model: "z-ai/glm-5.3",

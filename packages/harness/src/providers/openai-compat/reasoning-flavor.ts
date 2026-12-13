@@ -131,8 +131,9 @@ function cannotDisable(flavor: ReasoningFlavor, model: string): boolean {
   if (id.includes("glm-5")) return true;
   if (id.includes("deepseek-r1") || id.includes("deepseek-reasoner")) return true;
   if (/(?:^|\/)(?:qwq|qvq)/.test(id)) return true;
-  if (flavor === "gemini") return id.includes("pro") || /gemini-[34]/.test(id);
-  if (id.includes("gemini-2.5-pro") || /gemini-[34]/.test(id)) return true;
+  const isGemini3Or4 = /gemini-(?:[34](?:$|[-._:])|(?:argon|carbon|hydrogen|neon)(?:$|[-._:]))/.test(id);
+  if (flavor === "gemini") return id.includes("pro") || isGemini3Or4;
+  if (id.includes("gemini-2.5-pro") || id.includes("gemini-pro-latest") || isGemini3Or4) return true;
   return false;
 }
 
@@ -191,14 +192,19 @@ function clampEffort(flavor: ReasoningFlavor, model: string, effort: ReasoningEf
   return effort;
 }
 
-function geminiThinkingLevel(effort: WireEffort): "minimal" | "low" | "medium" | "high" {
+function geminiSupportsXhigh(id: string): boolean {
+  return /gemini-(?:4-(?:hydrogen|neon)|(?:hydrogen|neon)(?:$|[-._:]))/.test(id);
+}
+
+function geminiThinkingLevel(effort: WireEffort, model: string): "minimal" | "low" | "medium" | "high" | "xhigh" {
   if (effort === "minimal") return "minimal";
   if (effort === "low") return "low";
   if (effort === "medium" || effort === "default") return "medium";
+  if ((effort === "xhigh" || effort === "max") && geminiSupportsXhigh(modelId(model))) return "xhigh";
   return "high";
 }
 
-function geminiChatBody(effort: WireEffort | null): Record<string, unknown> {
+function geminiChatBody(effort: WireEffort | null, model: string): Record<string, unknown> {
   if (effort === "none") {
     return {
       extra_body: {
@@ -209,7 +215,7 @@ function geminiChatBody(effort: WireEffort | null): Record<string, unknown> {
     };
   }
   const thinking_config: Record<string, unknown> = { include_thoughts: true };
-  if (effort != null) thinking_config.thinking_level = geminiThinkingLevel(effort);
+  if (effort != null) thinking_config.thinking_level = geminiThinkingLevel(effort, model);
   return { extra_body: { google: { thinking_config } } };
 }
 
@@ -285,7 +291,7 @@ function chatBody(flavor: ReasoningFlavor, model: string, effort: WireEffort | n
     case "grok":
       return effort == null ? EMPTY_BODY : { reasoning_effort: effort };
     case "gemini":
-      return geminiChatBody(effort);
+      return geminiChatBody(effort, model);
     case "groq":
       return groqChatBody(effort);
     case "openrouter":

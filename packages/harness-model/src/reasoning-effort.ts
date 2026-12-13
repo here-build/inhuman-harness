@@ -59,14 +59,25 @@ const DEFAULT_ENABLED_REASONING_PROFILE: ModelReasoningProfile = {
   toggleCacheImpact: "drops-full",
 };
 
+const EFFORT_RANK: Readonly<Record<ReasoningEffort, number>> = {
+  none: 0,
+  minimal: 1,
+  low: 2,
+  medium: 3,
+  high: 4,
+  xhigh: 5,
+  max: 6,
+};
+
 function applyHintEfforts(profile: ModelReasoningProfile, hint?: ReasoningProfileHint): ModelReasoningProfile {
   if (!profile.supportsReasoning || !hint?.reasoningEfforts?.length) {
     return profile;
   }
-  const efforts: readonly ReasoningEffort[] =
-    profile.canDisable && !hint.reasoningEfforts.includes("none")
-      ? ["none", ...hint.reasoningEfforts]
-      : [...hint.reasoningEfforts];
+  const unique = new Set<ReasoningEffort>(hint.reasoningEfforts);
+  if (profile.canDisable) {
+    unique.add("none");
+  }
+  const efforts: readonly ReasoningEffort[] = [...unique].sort((a, b) => EFFORT_RANK[a] - EFFORT_RANK[b]);
   return {
     ...profile,
     supportedEfforts: efforts,
@@ -80,7 +91,7 @@ function classifyNormalizedModel(
 ): ModelReasoningProfile {
   // Anthropic (claude-*)
   if (id.startsWith("claude-")) {
-    if (/^claude-(?:[a-z0-9-]+-)?4[.-][56](?:$|[-._:])/.test(id)) {
+    if (/^claude-(?:[a-z]+-)?(?:4[.-][5-9]|[5-9](?:[.-]\d+)?|latest)(?:$|[-._:])/.test(id)) {
       return {
         supportsReasoning: true,
         canDisable: true,
@@ -267,7 +278,25 @@ function classifyNormalizedModel(
   }
 
   // Google / Gemini
-  if (/^(?:gemini-2\.5-pro|gemini-3)/.test(id)) {
+  if (/^gemini-(?:4-(?:hydrogen|neon)|(?:hydrogen|neon)(?:$|[-._:]))/.test(id)) {
+    return {
+      supportsReasoning: true,
+      canDisable: false,
+      supportedEfforts: ["low", "medium", "high", "xhigh"],
+      effortSwitchCacheImpact: "drops-full",
+      toggleCacheImpact: "drops-full",
+    };
+  }
+  if (/^gemini-(?:4(?:$|[-._:])|(?:argon|carbon)(?:$|[-._:])|pro-latest(?:$|[-._:]))/.test(id)) {
+    return {
+      supportsReasoning: true,
+      canDisable: false,
+      supportedEfforts: ["low", "medium", "high"],
+      effortSwitchCacheImpact: "drops-full",
+      toggleCacheImpact: "drops-full",
+    };
+  }
+  if (/^gemini-(?:2\.5-pro|3(?:$|[-._:]))/.test(id)) {
     return {
       supportsReasoning: true,
       canDisable: false,
@@ -276,7 +305,7 @@ function classifyNormalizedModel(
       toggleCacheImpact: "drops-full",
     };
   }
-  if (/^gemini-2\.5/.test(id)) {
+  if (/^gemini-(?:2\.5|flash(?:-lite)?-latest(?:$|[-._:]))/.test(id)) {
     return {
       supportsReasoning: true,
       canDisable: true,
@@ -289,7 +318,7 @@ function classifyNormalizedModel(
   // Other known reasoning families or explicit thinking tag / catalog hint
   if (
     id.startsWith("magistral") ||
-    /^minimax-m[12]/.test(id) ||
+    /^minimax-m[1-9]/.test(id) ||
     /^nemotron.*thinking/.test(id) ||
     hasThinkingTag ||
     hint?.supportsReasoning === true
@@ -319,7 +348,7 @@ export function reasoningProfileFor(model: string, hint?: ReasoningProfileHint):
 
   const hasThinkingTag = trimmed.includes(":thinking");
   const withoutTag = trimmed.replace(/:thinking\b.*$/, "");
-  const normalized = withoutTag.replace(/^(?:[a-z0-9._-]+\/)+/, "");
+  const normalized = withoutTag.replace(/^(?:[~a-z0-9._-]+\/)+/, "");
 
   const baseProfile = classifyNormalizedModel(normalized, hasThinkingTag, hint);
   return applyHintEfforts(baseProfile, hint);

@@ -283,4 +283,50 @@ describe("ReasoningEffortPicker", () => {
     });
     expect(start.mock.calls).toEqual([[{ sessionId: "s-1", prompt: "hello" }]]);
   });
+
+  it("exposes Gemini 4 hydrogen efforts including xhigh and stays visible after resetting to default", async () => {
+    const geminiWires = completionWires({
+      gemini: {
+        id: "gemini",
+        driver: { abilityClaim: ["completion"] },
+        configuration: { baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai" },
+        live: { models: ["models/gemini-4-hydrogen", "models/gemini-4-neon", "models/gemini-4-carbon"] },
+      },
+    });
+    const sess = makeSession("models/gemini-4-hydrogen", "gemini");
+    sess.root.kvs.reasoningEffort = "high";
+    state.dial!.session = sess;
+
+    await render(
+      h(ReasoningEffortPicker, {
+        model: { connection: "gemini", model: "models/gemini-4-hydrogen" },
+        wires: geminiWires,
+      }),
+    );
+
+    expect(geminiWires[0]?.baseUrl).toBe("https://generativelanguage.googleapis.com/v1beta/openai");
+
+    expect(trigger().textContent).toBe("high effort");
+    await interact(() => user.click(trigger()));
+    expect(within(menu()).getAllByRole("menuitemradio").map((item) => item.textContent)).toEqual([
+      "default",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+    ]);
+
+    await interact(() => user.click(within(menu()).getByRole("menuitemradio", { name: "default" })));
+    expect(patchSettings).toHaveBeenCalledExactlyOnceWith({
+      sessionId: "s-1",
+      reasoningEffort: null,
+    });
+
+    await act(async () => {
+      runInAction(() => {
+        delete sess.root.kvs.reasoningEffort;
+      });
+    });
+    expect(trigger().textContent).toBe("default effort");
+  });
 });

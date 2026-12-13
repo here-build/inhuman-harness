@@ -30,7 +30,7 @@ export type ModelCatalogSource = AccountSource & {
   /** The connection's own display name, e.g. `ChatGPT`. */
   readonly name?: string;
   readonly driver?: { readonly name?: string; readonly abilityClaim?: readonly string[] } | null;
-  readonly configuration?: { readonly enabled?: unknown };
+  readonly configuration?: { readonly enabled?: unknown; readonly baseUrl?: unknown };
   readonly settings?: { readonly baseUrl?: unknown } | null;
   readonly live?: {
     readonly models?: unknown;
@@ -101,9 +101,10 @@ export function completionWires(
     const modelNames = parseModelNames(spec.live?.modelNames);
     const modelPricing = parseModelPricing(spec.live?.modelPricing);
     const modelCapabilities = parseModelCapabilities(spec.live?.modelCapabilities);
+    const rawBaseUrl = spec.configuration?.baseUrl ?? spec.settings?.baseUrl;
     const baseUrl =
-      typeof spec.settings?.baseUrl === "string" && spec.settings.baseUrl.trim() !== ""
-        ? spec.settings.baseUrl.trim()
+      typeof rawBaseUrl === "string" && rawBaseUrl.trim() !== ""
+        ? rawBaseUrl.trim()
         : undefined;
     const rawModels = account.needsAuth ? [] : modelIds(spec.live?.models, modelNames);
     if (rawModels.length === 0 && !account.needsAuth) continue;
@@ -174,7 +175,7 @@ function completes(spec: ModelCatalogSource): boolean {
 function isOpenRouter(spec: ModelCatalogSource, connection: string, name: string): boolean {
   if (spec.driver?.name === "openrouter") return true;
   if (connection.toLowerCase() === "openrouter" || name.toLowerCase() === "openrouter") return true;
-  const baseUrl = spec.settings?.baseUrl;
+  const baseUrl = spec.configuration?.baseUrl ?? spec.settings?.baseUrl;
   return typeof baseUrl === "string" && baseUrl.toLowerCase().includes("openrouter.ai");
 }
 
