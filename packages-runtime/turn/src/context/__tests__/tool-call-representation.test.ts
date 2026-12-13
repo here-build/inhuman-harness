@@ -67,7 +67,7 @@ it("user detail keeps original arguments while model compaction uses omission me
 });
 const atMicro = "y".repeat(SQUEEZE_MICRO_MIN_CHARS);
 const below = "short-ok";
-const reduced = `${over.slice(0, SQUEEZE_COMPACT_CHARS)}…(+50 chars)`;
+const reduced = `${over.slice(0, SQUEEZE_COMPACT_CHARS)}…(+50 chars; shown 0–${SQUEEZE_COMPACT_CHARS} of ${over.length}, next offset: ${SQUEEZE_COMPACT_CHARS})`;
 
 const rows = [
   {

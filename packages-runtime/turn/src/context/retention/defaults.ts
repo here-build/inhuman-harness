@@ -19,7 +19,7 @@ export const DEFAULT_CONTEXT_RETENTION: ContextRetention = {
     "tool.web.search": { keep: { rounds: 2 }, leave: "stub" },
     "tool.web.fetch": { keep: "turn", leave: "stub" },
     "tool.mcp": { keep: "turn", leave: "stub" },
-    "tool.program": { keep: "turn", leave: { head: 400 } },
+    "tool.program": { keep: ["turn", { rounds: 8 }], leave: { head: 400 } },
     "tool.agent": { keep: "compaction" },
     "tool.comm": { keep: "round", leave: "stub", minChars: 200 },
     "tool.write": { keep: "compaction" },

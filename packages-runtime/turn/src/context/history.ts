@@ -46,10 +46,11 @@ import { refOfNode, textRemainder, toolRemainder, visualRef, type StubFacts } fr
 import { effectiveRule, kindRule } from "./retention/resolve.js";
 import { parseJobStamp } from "./retention/stamp.js";
 import { buildView, horizonExpired, newestOf, type RetentionView, type ViewOptions } from "./retention/view.js";
-import { isProgramEnvelope, OMITTED_PROGRAM, spawnProgramOperations } from "./spawn-history.js";
+import { isProgramEnvelope, omittedEnvelopeSummary, spawnProgramOperations } from "./spawn-history.js";
 import {
   liftToolImages,
   paintObservation,
+  squeezeProgrammaticParts,
   squeezeProgrammaticText,
   squeezeToolCall,
   toolImageLine,
@@ -63,6 +64,7 @@ export type HistoryToolCall = {
   readonly id: string;
   readonly name: string;
   readonly argsJson: string;
+  readonly thoughtSignature?: string;
 };
 
 export type HistoryUserPart =
@@ -253,7 +255,7 @@ function stubFacts(
       job instanceof AgentCallJob
         ? spawnDescriptionArgs(job)
         : spawnProgramOperations(job) !== null
-          ? OMITTED_PROGRAM
+          ? omittedEnvelopeSummary(job)
           : job.args,
     full: sealedText(job),
     ok: snap?.ok !== false,
@@ -290,8 +292,7 @@ function toolContent(
     );
   }
   const parts = job.resultParts();
-  if (parts !== undefined)
-    return parts.length === 0 ? "" : parts.map((part) => ({ ...part, text: squeezeProgrammaticText(job, part.text) }));
+  if (parts !== undefined) return parts.length === 0 ? "" : squeezeProgrammaticParts(job, parts);
   const text = job.resultText();
   if (text !== "") return squeezeProgrammaticText(job, text);
   const receipt = job.receiptJson;
@@ -543,7 +544,8 @@ function formatAttachmentContext(
     sections.push(formatAttachmentLine(attachment));
     if (attachment.meta?.inlined !== true) continue;
     const bytes =
-      readAttachment?.(attachment.id) ?? (attachment.sha256 === undefined ? null : (readBlob?.(attachment.sha256) ?? null));
+      readAttachment?.(attachment.id) ??
+      (attachment.sha256 === undefined ? null : (readBlob?.(attachment.sha256) ?? null));
     if (bytes === null) continue;
     const decoded = UTF8.decode(bytes);
     const body =
@@ -635,7 +637,7 @@ function historyToolCall(
           kind: "omitted",
           ref,
           summary: {
-            ...OMITTED_PROGRAM,
+            ...omittedEnvelopeSummary(job),
             operations: operations.map((operation) =>
               isProgramEnvelope(operation)
                 ? {
@@ -644,7 +646,7 @@ function historyToolCall(
                     arguments: {
                       kind: "omitted",
                       ref: `${refOfNode(operation) ?? "job:?"}#args`,
-                      summary: OMITTED_PROGRAM,
+                      summary: omittedEnvelopeSummary(operation),
                     },
                   }
                 : historyToolCall(
@@ -694,26 +696,44 @@ function* emitCompletionOnTape(completion: CompletionExpectation, ctx: Projectio
     ),
   );
   const visible = stored.filter((call) => !round.suppressed.has(call.id));
-  const calls: HistoryToolCall[] = [];
-  const summaries: string[] = [];
-  for (const call of visible) {
-    if (call.arguments.kind === "complete") calls.push({ id: call.id, name: call.name, argsJson: call.arguments.json });
-    else summaries.push(modelCallSummary({ ...call, arguments: call.arguments }));
-  }
-  const allSuppressed = stored.length > 0 && visible.length === 0;
-  if (summaries.length > 0) summaries.unshift(MODEL_OMISSION_GUIDANCE);
-  const responseText = [completion.responseText, ...summaries].filter((part) => part !== "").join("\n\n");
   const dropThinking = thinkingExpired(completion, ctx);
   const sameEndpoint = completion.connectionId === ctx.view.tip.connectionId && completion.model === ctx.view.tip.model;
-  const thought = dropThinking ? "" : completion.responseThought;
-  const encrypted = dropThinking || !sameEndpoint ? "" : (completion.responseReasoningEncrypted?.trim() ?? "");
+  const signatureById = sameEndpoint
+    ? new Map(
+        completion.responseCalls
+          .map((call) => [call.toolCallId, call.thoughtSignature.trim()] as const)
+          .filter(([, sig]) => sig !== ""),
+      )
+    : new Map<string, string>();
+  const calls: HistoryToolCall[] = [];
+  let hasOmittedCalls = false;
+  for (const call of visible) {
+    if (call.arguments.kind === "complete") {
+      const thoughtSignature = signatureById.get(call.id);
+      calls.push({
+        id: call.id,
+        name: call.name,
+        argsJson: call.arguments.json,
+        ...(thoughtSignature === undefined ? {} : { thoughtSignature }),
+      });
+    } else hasOmittedCalls = true;
+  }
+  const allSuppressed = stored.length > 0 && visible.length === 0;
+  // Never inject synthetic harness summaries into `assistant.content`: models in-context-learn
+  // to emit `[Historical tool call ...]` text instead of native tool_calls.
+  const responseText = completion.responseText;
+  const onlyOmittedCalls = hasOmittedCalls && calls.length === 0 && responseText === "";
+  const thought = dropThinking || onlyOmittedCalls ? "" : completion.responseThought;
+  const encrypted =
+    dropThinking || onlyOmittedCalls || !sameEndpoint ? "" : (completion.responseReasoningEncrypted?.trim() ?? "");
   if (
-    responseText !== "" ||
-    calls.length > 0 ||
-    thought !== "" ||
-    encrypted !== "" ||
-    allSuppressed ||
-    ctx.echoEmptyThought
+    !onlyOmittedCalls &&
+    (responseText !== "" ||
+      calls.length > 0 ||
+      thought !== "" ||
+      encrypted !== "" ||
+      allSuppressed ||
+      ctx.echoEmptyThought)
   ) {
     prior.push({
       role: "assistant",
@@ -727,7 +747,9 @@ function* emitCompletionOnTape(completion: CompletionExpectation, ctx: Projectio
   // A tool row answers a call in this same projection, or it is not emitted: no orphan results.
   const imageRows: HistoryMessage[] = [];
   const historicalRows: HistoryMessage[] = [];
-  // Native results answer exact native calls. Abbreviated calls and results are historical text.
+  const omittedRecords: string[] = [];
+  // Native results answer exact native calls. Abbreviated calls and results are historical text
+  // emitted outside the assistant role so the model's output prior stays strictly native.
   for (const call of visible) {
     const job = byId.get(call.id);
     const content = job === undefined ? IN_FLIGHT_TOOL : toolContent(job, round.silent.has(call.id), completion, ctx);
@@ -737,11 +759,18 @@ function* emitCompletionOnTape(completion: CompletionExpectation, ctx: Projectio
         toolCallId: call.id,
         content,
       });
-    else
-      historicalRows.push({
-        role: "user",
-        content: `[Historical tool result ${call.id}: ${call.name}]\n${typeof content === "string" ? content : JSON.stringify(content)}`,
-      });
+    else {
+      const renderedResult =
+        typeof content === "string"
+          ? content
+          : content
+              .map((part) => (part.type === "text" ? part.text : ""))
+              .filter((part) => part !== "")
+              .join("\n");
+      omittedRecords.push(
+        `${modelCallSummary({ ...call, arguments: call.arguments })}\n[Historical tool result ${call.id}: ${call.name}]\n${renderedResult}`,
+      );
+    }
     if (job instanceof ToolCallJob && job.completed) {
       const row = toolImageRow(
         job,
@@ -752,6 +781,12 @@ function* emitCompletionOnTape(completion: CompletionExpectation, ctx: Projectio
       const recalled = recalledVisual(job, ctx);
       if (recalled !== null) imageRows.push(recalled);
     }
+  }
+  if (omittedRecords.length > 0) {
+    historicalRows.push({
+      role: "user",
+      content: [MODEL_OMISSION_GUIDANCE, ...omittedRecords].join("\n\n"),
+    });
   }
   prior.push(...historicalRows, ...imageRows);
   for (const row of prior) yield row;

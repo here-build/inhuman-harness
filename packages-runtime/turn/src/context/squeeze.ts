@@ -33,12 +33,21 @@ export const SQUEEZE_COMPACT_CHARS = 5000;
 /** Below this, micro is a no-op — replacing a short answer with a path is pointless. */
 export const SQUEEZE_MICRO_MIN_CHARS = 100;
 
+/** Hard ceiling on the sum of inline characters across one multi-form `ProgrammaticJob` result. */
+export const SQUEEZE_PROGRAM_TOTAL_CHARS = 20_000;
+/** Minimum inline preview kept per form even after `SQUEEZE_PROGRAM_TOTAL_CHARS` is exhausted. */
+export const SQUEEZE_OVERFLOW_PART_CHARS = 600;
+
 export type SqueezeInput = {
   readonly to: SqueezeTo;
   readonly payload: unknown;
   readonly persistable: boolean;
   /** `job:<ref>` the model passes to `context_recall`. Without it a reduced result carries no pointer. */
   readonly recallRef?: string;
+  /** Byte/character offset of this part inside the sealed full job output when `recallRef` points at a multi-part job. */
+  readonly recallOffset?: number;
+  /** Optional override for the per-item inline character ceiling (defaults to `SQUEEZE_COMPACT_CHARS`). */
+  readonly maxChars?: number;
   readonly name: string;
 };
 
@@ -51,15 +60,17 @@ export function paintObservation(payload: unknown): string {
 
 export function squeezeObservation(input: SqueezeInput): string {
   const { to, payload, persistable, name } = input;
-  const pointer = persistable && input.recallRef !== undefined ? recallComment(input.recallRef) : "";
+  const baseOffset = input.recallOffset ?? 0;
+  const cap = input.maxChars ?? SQUEEZE_COMPACT_CHARS;
+  const pointer = persistable && input.recallRef !== undefined ? recallComment(input.recallRef, baseOffset) : "";
 
   if (typeof payload === "string") {
     if (to === "micro") {
       if (payload.length < SQUEEZE_MICRO_MIN_CHARS) return payload;
       if (!persistable) return clearedStub(name);
-      return pointer === "" ? compactBody(payload).text : pointer;
+      return pointer === "" ? compactBody(payload, baseOffset, cap).text : pointer;
     }
-    const { text, reduced } = compactBody(payload);
+    const { text, reduced } = compactBody(payload, baseOffset, cap);
     if (reduced && pointer !== "") return `${pointer}\n${text}`;
     return text;
   }
@@ -72,8 +83,8 @@ export function squeezeObservation(input: SqueezeInput): string {
   }
 
   const { text, reduced } = toSExprStringWithElisions(payload, {
-    maxTotalChars: SQUEEZE_COMPACT_CHARS,
-    maxStringChars: SQUEEZE_COMPACT_CHARS,
+    maxTotalChars: cap,
+    maxStringChars: cap,
   });
   if (reduced && pointer !== "") return `${pointer}\n${text}`;
   return text;
@@ -86,17 +97,20 @@ function squeezeValue(payload: unknown): string {
   });
 }
 
-function compactBody(payload: string): { text: string; reduced: boolean } {
-  if (payload.length <= SQUEEZE_COMPACT_CHARS) return { text: payload, reduced: false };
-  const dropped = payload.length - SQUEEZE_COMPACT_CHARS;
+function compactBody(payload: string, baseOffset = 0, cap = SQUEEZE_COMPACT_CHARS): { text: string; reduced: boolean } {
+  if (payload.length <= cap) return { text: payload, reduced: false };
+  const dropped = payload.length - cap;
+  const nextOffset = baseOffset + cap;
   return {
-    text: `${payload.slice(0, SQUEEZE_COMPACT_CHARS)}…(+${dropped} chars)`,
+    text: `${payload.slice(0, cap)}…(+${dropped} chars; shown 0–${cap} of ${payload.length}, next offset: ${nextOffset})`,
     reduced: true,
   };
 }
 
-function recallComment(ref: string): string {
-  return `;;full response: context_recall ${JSON.stringify({ ref })}`;
+function recallComment(ref: string, offset = 0): string {
+  return offset > 0
+    ? `;;full response: context_recall ${JSON.stringify({ ref, offset })}`
+    : `;;full response: context_recall ${JSON.stringify({ ref })}`;
 }
 
 function clearedStub(name: string): string {
@@ -183,18 +197,45 @@ export function compactToolLine(job: ToolCallJob | ProgrammaticJob): string {
   if (job instanceof ToolCallJob && job.regenerateable) return "";
   if (job instanceof ToolCallJob) return squeezeToolCall(job, "compact");
   const parts = job.resultParts();
-  if (parts !== undefined) return parts.map((part) => squeezeProgrammaticText(job, part.text)).join("\n");
+  if (parts !== undefined)
+    return squeezeProgrammaticParts(job, parts)
+      .map((part) => part.text)
+      .join("\n");
   const text = job.resultText();
   return squeezeProgrammaticText(job, text !== "" ? text : (job.receiptJson ?? ""));
 }
 
+/** Squeeze each statement result individually while tracking its true byte offset and total program inline budget. */
+export function squeezeProgrammaticParts<T extends { readonly text: string }>(
+  job: ProgrammaticJob,
+  parts: readonly T[],
+): T[] {
+  let offset = 0;
+  let shownBudget = 0;
+  return parts.map((part) => {
+    const remaining = SQUEEZE_PROGRAM_TOTAL_CHARS - shownBudget;
+    const partCap = Math.max(SQUEEZE_OVERFLOW_PART_CHARS, Math.min(SQUEEZE_COMPACT_CHARS, remaining));
+    const text = squeezeProgrammaticText(job, part.text, offset, partCap);
+    shownBudget += Math.min(part.text.length, partCap);
+    offset += part.text.length + 1;
+    return { ...part, text };
+  });
+}
+
 /** scheme_repl / exam results ride the same cap and pointer as tool results. */
-export function squeezeProgrammaticText(job: ProgrammaticJob, text: string): string {
+export function squeezeProgrammaticText(
+  job: ProgrammaticJob,
+  text: string,
+  recallOffset = 0,
+  maxChars = SQUEEZE_COMPACT_CHARS,
+): string {
   return squeezeObservation({
     to: "compact",
     payload: text,
     persistable: true,
     ...refField(job),
+    ...(recallOffset > 0 ? { recallOffset } : {}),
+    ...(maxChars !== SQUEEZE_COMPACT_CHARS ? { maxChars } : {}),
     name: "",
   });
 }

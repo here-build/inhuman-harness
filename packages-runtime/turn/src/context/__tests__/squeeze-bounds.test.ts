@@ -39,7 +39,7 @@ describe("reduced observations point at the graph, not at disk", () => {
       name: "x",
     });
     expect(out).toBe(
-      `;;full response: context_recall {"ref":"job:abcd1234"}\n${over.slice(0, SQUEEZE_COMPACT_CHARS)}…(+10 chars)`,
+      `;;full response: context_recall {"ref":"job:abcd1234"}\n${over.slice(0, SQUEEZE_COMPACT_CHARS)}…(+10 chars; shown 0–${SQUEEZE_COMPACT_CHARS} of ${over.length}, next offset: ${SQUEEZE_COMPACT_CHARS})`,
     );
     expect(existsSync(path.join(tmpdir(), "harness-squeeze-0"))).toBe(false);
   });
@@ -47,7 +47,9 @@ describe("reduced observations point at the graph, not at disk", () => {
   it("without a ref the result is only truncated", () => {
     const out = squeezeObservation({ to: "compact", payload: over, persistable: true, name: "x" });
     expect(out.startsWith(";;full response")).toBe(false);
-    expect(out).toContain("…(+10 chars)");
+    expect(out).toContain(
+      `…(+10 chars; shown 0–${SQUEEZE_COMPACT_CHARS} of ${over.length}, next offset: ${SQUEEZE_COMPACT_CHARS})`,
+    );
   });
 
   it("a regeneratable result carries no pointer: re-invoking is the address", () => {

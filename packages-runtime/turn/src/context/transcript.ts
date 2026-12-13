@@ -560,11 +560,7 @@ export function sliceCompactEat(
     for (let i = rounds.length - 1; i >= 0; i -= 1) {
       const round = rounds[i]!;
       const turn = owningTurn(round.response);
-      if (
-        round.prompt !== "" ||
-        turnPromptAttachments(round.response).length > 0 ||
-        (turn?.visuals.length ?? 0) > 0
-      ) {
+      if (round.prompt !== "" || turnPromptAttachments(round.response).length > 0 || (turn?.visuals.length ?? 0) > 0) {
         counted += 1;
       }
       idx = i;
@@ -724,7 +720,10 @@ export function textOfCell(cell: unknown): string {
   if (completion != null) {
     const attachments = turnPromptAttachments(completion);
     const attachText = attachments.length === 0 ? "" : formatAttachmentCompactBlock(attachments);
-    return [attachText, completion.userPrompt, completion.responseText].filter((part) => part !== "").join("\n").trim();
+    return [attachText, completion.userPrompt, completion.responseText]
+      .filter((part) => part !== "")
+      .join("\n")
+      .trim();
   }
   return "";
 }

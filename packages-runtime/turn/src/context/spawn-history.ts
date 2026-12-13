@@ -17,9 +17,15 @@ import {
 import { BACKGROUND_TOOL, IN_FLIGHT_TOOL } from "./observations.js";
 import { refOfNode } from "./retention/render.js";
 import { parseJobStamp } from "./retention/stamp.js";
-import { squeezeObservation, squeezeProgrammaticText, squeezeToolCall } from "./squeeze.js";
+import { compactToolLine, squeezeObservation } from "./squeeze.js";
 
 export const OMITTED_PROGRAM = { description: "Delegated work; enclosing program source omitted." };
+
+export function omittedEnvelopeSummary(job: ToolCallJob | ProgrammaticJob): { readonly description: string } {
+  const rawDesc = typeof job.args?.description === "string" ? job.args.description.trim() : "";
+  const firstLine = (rawDesc.split(/\r?\n/, 1)[0] ?? "").trim().slice(0, 200);
+  return firstLine === "" ? OMITTED_PROGRAM : { description: `${firstLine} (${OMITTED_PROGRAM.description})` };
+}
 
 /** A spawn-bearing invocation's executed operations, including intermediate receipts.
  * Every program inside this envelope loses its source, even a sibling that did
@@ -66,7 +72,11 @@ export function spawnHistoryText(root: ToolCallJob | ProgrammaticJob): string | 
   const rows = [root, ...operations].map((job) => {
     const name = job instanceof ToolCallJob ? job.name : job.toolName;
     const args =
-      job instanceof AgentCallJob ? spawnDescriptionArgs(job) : isProgramEnvelope(job) ? OMITTED_PROGRAM : job.args;
+      job instanceof AgentCallJob
+        ? spawnDescriptionArgs(job)
+        : isProgramEnvelope(job)
+          ? omittedEnvelopeSummary(job)
+          : job.args;
     const ref = refOfNode(job);
     const argsRef = `${ref ?? "job:?"}#args`;
     const argumentsView: ModelArguments =
@@ -77,14 +87,7 @@ export function spawnHistoryText(root: ToolCallJob | ProgrammaticJob): string | 
       argumentsView.kind === "omitted"
         ? modelCallSummary({ id: job.toolCallId, name, arguments: argumentsView })
         : `Original arguments: ${argumentsView.json}`;
-    const programText = job instanceof ProgrammaticJob ? job.resultText() : "";
-    const result = !job.completed
-      ? job.background
-        ? BACKGROUND_TOOL
-        : IN_FLIGHT_TOOL
-      : job instanceof ToolCallJob
-        ? squeezeToolCall(job, "compact")
-        : squeezeProgrammaticText(job, programText === "" ? (job.receiptJson ?? "") : programText);
+    const result = !job.completed ? (job.background ? BACKGROUND_TOOL : IN_FLIGHT_TOOL) : compactToolLine(job);
     return { label: `[${name} ${job.toolCallId}]`, args: argText, result, agent: job instanceof AgentCallJob };
   });
   // Preserve worker identities before a large mixed-operation receipt reaches

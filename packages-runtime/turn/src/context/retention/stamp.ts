@@ -89,7 +89,7 @@ export function stampJobRetention(
   const names = namesOfJob(job);
   const rule = ruleFor(policy, { kind, names, ...(opts.hint === undefined ? {} : { hint: opts.hint }) });
   const argsRule =
-    job instanceof ToolCallJob && WRITE_ARG_TOOLS.has(job.name)
+    (job instanceof ToolCallJob && WRITE_ARG_TOOLS.has(job.name)) || job instanceof ProgrammaticJob
       ? ruleFor(policy, { kind: "tool.args.write", names: [] })
       : undefined;
   job.retentionJson = JSON.stringify({

@@ -710,6 +710,87 @@ describe("spawn briefs in caller history", () => {
   it("exposes deprecated projectHistory alias pointing to projectModelHistory", () => {
     expect(projectHistory).toBe(projectModelHistory);
   });
+
+  it("squeezes multi-form ProgrammaticJob parts individually with true context_recall offsets and preserves trailing short forms in spawn history", () => {
+    const shortLead = "{:ok #t}";
+    const bigMiddle = "M".repeat(6200);
+    const shortTail = "{:after-big 42}";
+    const ordinary = new ProgrammaticJob({
+      toolCallId: "multi-form",
+      argsJson: JSON.stringify({ expr: "(list 1 2 3)" }),
+      outcomeJson: JSON.stringify({ ok: true, value: [shortLead, bigMiddle, shortTail] }),
+      completed: true,
+    });
+    const out = history("multi-form-offsets", [
+      completion("q", { calls: nativeCalls(["multi-form", "scheme_repl", JSON.stringify(ordinary.args)]) }),
+      ordinary,
+      completion("next"),
+    ]);
+    const toolRow = out.find((row) => row.role === "tool" && row.toolCallId === "multi-form");
+    const expectedSecondOffset = shortLead.length + 1;
+    const expectedNextOffset = expectedSecondOffset + 5000;
+    const fullText = ordinary.resultText();
+    expect(Array.isArray(toolRow?.content)).toBe(true);
+    const parts = (toolRow?.content as readonly { readonly text: string }[]).map((part) => part.text);
+    expect(parts[0]).toBe(shortLead);
+    expect(parts[1]).toContain(`"offset":${expectedSecondOffset}`);
+    expect(parts[1]).toContain(`next offset: ${expectedNextOffset}`);
+    expect(fullText.slice(expectedNextOffset, expectedNextOffset + 5)).toBe("MMMMM");
+    expect(fullText.slice(expectedSecondOffset + bigMiddle.length + 1)).toBe(shortTail);
+    expect(parts[2]).toBe(shortTail);
+
+    const spawnBearing = new ProgrammaticJob({
+      toolCallId: "spawn-multi",
+      argsJson: JSON.stringify({
+        description: "Check workspace and ask quick-search",
+        expr: '(agent/ask \'quick-search "secret brief")',
+      }),
+      outcomeJson: JSON.stringify({ ok: true, value: ["A".repeat(5500), "{:tail-survived #t}"] }),
+      completed: true,
+      children: [spawn("spawn-multi:inner")],
+    });
+    const spawnOut = history("spawn-multi-history", [
+      completion("q", { calls: nativeCalls(["spawn-multi", "scheme_repl", JSON.stringify(spawnBearing.args)]) }),
+      spawnBearing,
+      completion("next"),
+    ]);
+    const spawnText = JSON.stringify(spawnOut);
+    expect(spawnText).toContain("Check workspace and ask quick-search");
+    expect(spawnText).toContain(omitted.description);
+    expect(spawnText).toContain("{:tail-survived #t}");
+    for (const row of spawnOut) {
+      if (row.role === "assistant") {
+        const content = typeof row.content === "string" ? row.content : JSON.stringify(row.content ?? "");
+        expect(content).not.toContain("History abbreviation");
+        expect(content).not.toContain("[Historical tool call");
+      }
+    }
+  });
+
+  it("caps total inline characters across a huge multi-form ProgrammaticJob while keeping exact recall offsets and trailing short forms", () => {
+    const bigForms = Array.from({ length: 6 }, (_, index) => String(index).repeat(5200));
+    const trailingShort = "{:done #t}";
+    const hugeBatch = new ProgrammaticJob({
+      toolCallId: "huge-batch",
+      argsJson: JSON.stringify({ expr: "(many-reads)" }),
+      outcomeJson: JSON.stringify({ ok: true, value: [...bigForms, trailingShort] }),
+      completed: true,
+    });
+    const out = history("huge-batch-cap", [
+      completion("q", { calls: nativeCalls(["huge-batch", "scheme_repl", JSON.stringify(hugeBatch.args)]) }),
+      hugeBatch,
+      completion("next"),
+    ]);
+    const toolRow = out.find((row) => row.role === "tool" && row.toolCallId === "huge-batch");
+    const parts = (toolRow?.content as readonly { readonly text: string }[]).map((part) => part.text);
+    // Forms 0..3 consume 4 * 5000 = 20_000 chars; forms 4..5 clamp to 600-char previews; trailing short stays intact.
+    expect(parts[0]).toContain("shown 0–5000 of 5200");
+    expect(parts[4]).toContain("shown 0–600 of 5200");
+    expect(parts[5]).toContain("shown 0–600 of 5200");
+    expect(parts[6]).toBe(trailingShort);
+    const totalRendered = parts.reduce((sum, text) => sum + text.length, 0);
+    expect(totalRendered).toBeLessThan(24_000);
+  });
 });
 
 describe("user attachments projection", () => {
@@ -752,7 +833,9 @@ describe("user attachments projection", () => {
     ];
     const user1 = rows1.find((r) => r.role === "user");
     expect(typeof user1?.content).toBe("string");
-    expect(user1?.content).toContain('[Attachment id=att-pdf-1 name="report.pdf" kind=pdf mime=application/pdf size=4096 | 4 pages (1 scan page)]');
+    expect(user1?.content).toContain(
+      '[Attachment id=att-pdf-1 name="report.pdf" kind=pdf mime=application/pdf size=4096 | 4 pages (1 scan page)]',
+    );
     expect(user1?.content).toContain('<attachment id="att-txt-1" name="notes.txt">\nhello from txt\n</attachment>');
 
     // 2. Fallback to readBlob via sha256 when readAttachment returns null, plus combined text + visual
@@ -781,7 +864,7 @@ describe("user attachments projection", () => {
         readVisual: (id) => (id === "vis-1" ? Uint8Array.from([1, 2, 3]) : null),
       }),
     ];
-    const user2 = rows2.filter((r) => r.role === "user").at(-1);
+    const user2 = rows2.findLast((r) => r.role === "user");
     expect(Array.isArray(user2?.content)).toBe(true);
     const parts = user2?.content as readonly { type: string; text?: string }[];
     expect(parts[0]?.type).toBe("text");
