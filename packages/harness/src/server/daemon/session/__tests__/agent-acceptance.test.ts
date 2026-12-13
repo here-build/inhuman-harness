@@ -511,4 +511,79 @@ describe("agent acceptance step 3", () => {
       }),
     ]);
   });
+
+  it("delivers responseSchema requirements to the worker and rejects non-JSON agent__respond onto the worker so it can retry", async () => {
+    const { kernel, project, session } = await openPluginHarness();
+    const schema = {
+      type: "object",
+      properties: { packagePath: { type: "string" } },
+      required: ["packagePath"],
+      additionalProperties: false,
+    };
+    const ask = new AgentCallJob({
+      name: AGENT_ASK,
+      argsJson: JSON.stringify({ message: "Locate scheme-program" }),
+      responseSchema: schema,
+      humanApprove: true,
+      orchestrationResult: true,
+    });
+    session.root.head = closedTurn(ask);
+    await when(
+      () =>
+        ask.workerSessionId !== "" &&
+        kernel.sessionDoc(ask.workerSessionId)?.root.findTurnByAgentRequestId(ask.uuid) != null,
+      { timeout: TIMEOUT },
+    );
+
+    const workerSession = await project.session(ask.workerSessionId);
+    const inboundTurn = workerSession.root.findTurnByAgentRequestId(ask.uuid);
+    const inboundText = JSON.stringify(workerSession.doc.toNodeRows());
+    expect(inboundTurn).not.toBeNull();
+    expect(inboundText).toContain("Response schema required");
+    expect(inboundText).toContain("packagePath");
+
+    const badRespond = new AgentCallbackJob({
+      name: "agent__respond",
+      argsJson: JSON.stringify({
+        requestId: ask.uuid,
+        response: "- **Main package:** `packages-runtime/scheme-program`",
+      }),
+      humanApprove: true,
+    });
+    runInAction(() => {
+      inboundTurn!.pushChild(badRespond);
+    });
+    await when(() => badRespond.completed, { timeout: TIMEOUT });
+    expect({
+      badOk: badRespond.outcomeSnap?.ok,
+      badMentionsRetry: badRespond.outcomeSnap?.text?.includes("Call agent__respond again"),
+      parentStillOpen: !ask.completed,
+      callbackStillOpen: workerSession.root.agentCallbacks[ask.uuid] === "caller",
+    }).toEqual({
+      badOk: false,
+      badMentionsRetry: true,
+      parentStillOpen: true,
+      callbackStillOpen: true,
+    });
+
+    const goodRespond = new AgentCallbackJob({
+      name: "agent__respond",
+      argsJson: JSON.stringify({
+        requestId: ask.uuid,
+        response: JSON.stringify({ packagePath: "packages-runtime/scheme-program" }),
+      }),
+      humanApprove: true,
+    });
+    runInAction(() => {
+      inboundTurn!.pushChild(goodRespond);
+    });
+    await when(() => ask.completed && goodRespond.completed, { timeout: TIMEOUT });
+    expect({
+      goodOk: goodRespond.outcomeSnap?.ok,
+      parentValue: ask.outcomeSnap?.ok ? ask.outcomeSnap.value : null,
+    }).toEqual({
+      goodOk: true,
+      parentValue: { packagePath: "packages-runtime/scheme-program" },
+    });
+  });
 });

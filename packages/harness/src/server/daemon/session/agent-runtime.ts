@@ -565,9 +565,21 @@ async function continueAgentCall(
   stampWorker(job, worker, host.caller.sessionId, () => {
     job.workerSessionId = workerId;
   });
-  await host.kernel.broadcastAgentRequest(workerId, job.uuid, host.caller.sessionId, promptText);
+  await host.kernel.broadcastAgentRequest(
+    workerId,
+    job.uuid,
+    host.caller.sessionId,
+    withResponseSchemaPrompt(promptText, job.responseSchema),
+  );
   const delivered = host.kernel.sessionDoc(workerId) ?? worker;
   if (delivered != null) await host.kernel.flushSession(delivered);
+}
+
+function withResponseSchemaPrompt(promptText: string, schema: unknown): string {
+  if (schema == null) return promptText;
+  const serialized = JSON.stringify(schema);
+  const requirement = `Response schema required: finish this request with the \`agent__respond\` JSON tool whose \`response\` string is valid raw JSON matching ${serialized} (do not wrap in Markdown prose or code fences).`;
+  return promptText.trim() === "" ? requirement : `${promptText}\n\n${requirement}`;
 }
 
 /** An agent call owns a disposable child, including when its recipe is named. */
@@ -676,7 +688,12 @@ export async function executeAgentCall(
       job.workerSessionId = namedWorkerId;
     });
     // The derived worker id needs no caller write first; the enqueue is the durable delivery.
-    await host.kernel.broadcastAgentRequest(namedWorkerId, job.uuid, host.caller.sessionId, job.speech);
+    await host.kernel.broadcastAgentRequest(
+      namedWorkerId,
+      job.uuid,
+      host.caller.sessionId,
+      withResponseSchemaPrompt(job.speech, job.responseSchema),
+    );
     const delivered = host.kernel.sessionDoc(namedWorkerId) ?? worker;
     if (delivered != null) await host.kernel.flushSession(delivered);
     return;
@@ -831,16 +848,21 @@ export async function settleAgentCallback(
   const alreadySettled = call.completed;
   if (!alreadySettled) {
     let reject: string | null = null;
+    const args = job.args ?? {};
+    const hasTypedValue = "value" in args && validateTypedOutcome(call, args.value, host) != null;
     if (!call.voidLegal) {
       if (job.name === AGENT_VOID) reject = ASK_NEEDS_RESPONSE;
-      else {
-        const args = job.args ?? {};
-        if (
-          !("value" in args && validateTypedOutcome(call, args.value, host) != null) &&
-          job.argString("response").trim() === ""
-        ) {
-          reject = ASK_NEEDS_RESPONSE;
-        }
+      else if (!hasTypedValue && job.argString("response").trim() === "") {
+        reject = ASK_NEEDS_RESPONSE;
+      }
+    }
+    if (reject == null && job.name !== AGENT_VOID && !hasTypedValue && call.responseSchema != null) {
+      const schemaJson = JSON.stringify(call.responseSchema);
+      try {
+        assertResponseMatchesSchema(job.argString("response"), schemaJson);
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        reject = `${detail}. Call agent__respond again for requestId ${JSON.stringify(requestId)} with response set to a valid raw JSON string matching schema ${schemaJson} (no Markdown prose or code fences).`;
       }
     }
     if (reject != null) {
