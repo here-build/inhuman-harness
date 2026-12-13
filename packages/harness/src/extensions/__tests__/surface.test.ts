@@ -30,7 +30,8 @@ import { pluginManifestSchema, pluginStateSchema } from "../schemas/plugin-manif
 import { PluginSurfaceError } from "../surface-error.js";
 import { Proc, type ReducerDecl, type Registry, type Val } from "../value.js";
 
-const OPEN_PAGE_NOTE = "This page is still open. Validate, drop, or keep working — not a new user turn.";
+const openTaskNote = (id: string) =>
+  `Active task ${id} is still open. Call task__validate when ready, task__drop to abandon/replace, or keep working — not a new user turn.`;
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const TASKS = join(HERE, "../../../../../plugins/inhuman-plugin-tasks");
@@ -1327,7 +1328,7 @@ describe("tasks, offload, and goal", () => {
     });
     const opened = await round();
     expect(opened.originAtoms).toEqual([]);
-    expect(notes.peek("foreground").map((note) => note.text)).toEqual([`t1\nt2\n\n${OPEN_PAGE_NOTE}`]);
+    expect(notes.peek("foreground").map((note) => note.text)).toEqual([`[active] t1\nt2\n\n${openTaskNote("t1")}`]);
     const firstOpen = notes.peek("foreground")[0]?.id ?? "";
     notes.consume("foreground", [firstOpen], "placed-open");
     const again = await round();
@@ -1405,8 +1406,9 @@ describe("tasks, offload, and goal", () => {
     expect(await call("after", { "task-id": "t2", after: "t1" }, "edge")).toBe("after");
     expect(await call("after", { "task-id": "t2", after: "t1" }, "edge-again")).toBe("after");
     expect(await call("start", { "task-id": "t1" }, "start")).toBe("started");
-    expect(toJS(await call("incomplete", {}, "open"))).toMatchObject({
+    expect(toJS(await call("incomplete", {}, "open"))).toEqual({
       open: true,
+      text: `[active] t1\nt2 (after: t1)\n\n${openTaskNote("t1")}`,
     });
     const beforeExam = session.log.length;
     await expect(call("validate", { "task-id": "t1" }, "exam")).rejects.toThrow(/protected action/);
@@ -1414,7 +1416,7 @@ describe("tasks, offload, and goal", () => {
     expect(await call("drop", { "task-id": "t2", reason: "replaced" }, "drop-2")).toBe("dropped");
     expect(toJS(await call("incomplete", {}, "still-open"))).toEqual({
       open: true,
-      text: `t1\n\n${OPEN_PAGE_NOTE}`,
+      text: `[active] t1\n\n${openTaskNote("t1")}`,
     });
     expect(await call("drop", { "task-id": "t1", reason: "done by hand" }, "drop-1")).toBe("dropped");
     expect(toJS(await call("incomplete", {}, "quiet"))).toEqual({ open: false, text: "" });
@@ -1488,7 +1490,10 @@ describe("tasks, offload, and goal", () => {
       callId: "set",
     });
     expect((await round()).originAtoms).toEqual([]);
-    expect(notes.peek("goal-bot").map((note) => note.text)).toEqual(["ship"]);
+    expect(notes.peek("goal-bot").map((note) => note.text)).toEqual([
+      expect.stringContaining("Active session goal (1 continuation round(s) left): ship"),
+    ]);
+    expect(notes.peek("goal-bot")[0]?.text).toContain("goal__complete");
     expect(toJS(await projectionOf(owner))).toMatchObject({
       status: "active",
       loops: 1,
@@ -1500,7 +1505,9 @@ describe("tasks, offload, and goal", () => {
       "r1",
     );
     expect((await round()).originAtoms).toEqual([]);
-    expect(notes.peek("goal-bot").map((note) => note.text)).toEqual(["ship"]);
+    expect(notes.peek("goal-bot").map((note) => note.text)).toEqual([
+      expect.stringContaining("Active session goal (0 continuation round(s) left): ship"),
+    ]);
     expect(toJS(await projectionOf(owner))).toMatchObject({
       status: "exhausted",
       loops: 0,
@@ -1732,7 +1739,10 @@ describe("tasks, offload, and goal", () => {
     const missed = await round();
     expect(missed.originAtoms).toEqual([]);
     expect(notes.peek("planner")).toHaveLength(1);
-    expect(notes.peek("planner").map((note) => note.text)).toEqual(["ship"]);
+    expect(notes.peek("planner").map((note) => note.text)).toEqual([
+      expect.stringContaining("Active session plan (1 step(s) left): ship"),
+    ]);
+    expect(notes.peek("planner")[0]?.text).toContain("plan__complete");
     expect(toJS(await projectionOf(plan))).toMatchObject({
       status: "active",
       steps: 1,
@@ -1769,7 +1779,9 @@ describe("tasks, offload, and goal", () => {
     const fused = await round();
     expect(fused.originAtoms).toEqual([]);
     expect(notes.peek("planner")).toHaveLength(1);
-    expect(notes.peek("planner").map((note) => note.text)).toEqual(["ship\nship: use the public API"]);
+    expect(notes.peek("planner")[0]?.text).toContain(
+      "Active session plan (0 step(s) left): ship\nship: use the public API",
+    );
     expect(toJS(await projectionOf(plan))).toMatchObject({
       status: "done",
       steps: 0,

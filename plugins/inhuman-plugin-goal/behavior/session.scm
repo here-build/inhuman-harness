@@ -10,9 +10,11 @@
                           :loops (max 0 (- (:loops state) 1)))
                     (if (equal? (:type action) "block")
                         (dict :text (:text state) :status "blocked" :loops (:loops state))
-                        (if (equal? (:type action) "clear")
-                            (dict :text "" :status "none" :loops 0)
-                            state))))))
+                        (if (equal? (:type action) "complete")
+                            (dict :text (:text state) :status "completed" :loops (:loops state))
+                            (if (equal? (:type action) "clear")
+                                (dict :text "" :status "none" :loops 0)
+                                state)))))))
 
 (define/method 'get
   :kind 'query
@@ -25,8 +27,11 @@
   :input (s/object (s/field "text" (s/string)) (s/field "loops" (s/number)))
   :output (s/string)
   :handler (lambda (input state)
-             (state/propose (dict :type "set" :text (:text input) :loops (:loops input)))
-             (:text input)))
+             (if (or (equal? (:text input) "") (< (:loops input) 1))
+                 (refuse "goal needs non-empty text and loops of at least 1")
+                 (begin
+                   (state/propose (dict :type "set" :text (:text input) :loops (:loops input)))
+                   (:text input)))))
 
 (define/method 'tick
   :kind 'command
@@ -36,13 +41,28 @@
              (state/propose (dict :type "tick"))
              (:loops state)))
 
+(define/method 'complete
+  :kind 'command
+  :input (s/object)
+  :output (s/string)
+  :handler (lambda (input state)
+             (if (equal? (:status state) "none")
+                 (refuse "no active session goal to complete")
+                 (begin
+                   (when (not (equal? (:status state) "completed"))
+                     (state/propose (dict :type "complete")))
+                   "completed"))))
+
 (define/method 'block
   :kind 'command
   :input (s/object)
   :output (s/string)
   :handler (lambda (input state)
-             (state/propose (dict :type "block"))
-             "blocked"))
+             (if (equal? (:status state) "none")
+                 (refuse "no session goal is set to block")
+                 (begin
+                   (state/propose (dict :type "block"))
+                   "blocked"))))
 
 (define/method 'clear
   :kind 'command

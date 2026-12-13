@@ -97,8 +97,8 @@
                (if (refusal? page)
                    page
                    (if (not (equal? (:status page) "active"))
-                       (refuse "cannot validate task — only the active page validates. Call start on it first, then validate.")
-                       (let ((pair (exam/apply (:program page))))
+                       (refuse "cannot validate task — only the active task can be validated. Call task__start on it first, then task__validate.")
+                       (let ((pair (exam/require-verdict (exam/apply (:program page)))))
                          (let ((limbo (call/method 'tasks 'validate :task-id (:taskId input))))
                            (if (refusal? limbo)
                                limbo

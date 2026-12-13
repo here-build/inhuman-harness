@@ -190,7 +190,7 @@ function examEnvironment(): Map<string, Proc> {
 }
 
 function filePort(name: (typeof FILE_PORTS)[number]): Proc {
-  const call = (values: readonly Val[]): Promise<string> => callCatalog(name, fileArgs(name, values));
+  const call = (values: readonly Val[]): Promise<Val> => callCatalog(name, fileArgs(name, values));
   return new Proc(name, call as unknown as Proc["call"]);
 }
 
@@ -230,7 +230,7 @@ function fileArgs(name: (typeof FILE_PORTS)[number], values: readonly Val[]): Re
   return { [FILE_FIELD[name]]: head, ...options };
 }
 
-async function callCatalog(name: string, args: Record<string, unknown>): Promise<string> {
+async function callCatalog(name: string, args: Record<string, unknown>): Promise<Val> {
   const slot = examToolCtx.getStore();
   invariant(slot != null, `${name}: kernel tool catalog is missing`);
   const parent = slot.invocation;
@@ -241,9 +241,28 @@ async function callCatalog(name: string, args: Record<string, unknown>): Promise
   );
   const call = { id: randomUUID(), type: "function" as const, function: { name, arguments: JSON.stringify(args) } };
   const inner = new ToolCallHandler({ catalog: slot.catalog }).admit(call, slot.catalog, { session, parent });
-  // Settles on the inner receipt; a failed receipt rejects with its text.
-  const value: unknown = await inner.then(undefined, (error: unknown) => {
-    throw new Error(String(error));
-  });
-  return typeof value === "string" ? value : JSON.stringify(value ?? "");
+  // Non-zero exit codes from `shell` mark `outcomeSnap.ok = false`, yet carry a complete `{ exitCode, stdout, stderr }`
+  // payload that task examiners inspect to record a false completion verdict rather than crashing validation.
+  return inner.then(
+    (value: unknown) => {
+      if (value !== undefined) return jsonToVal(value);
+      const snap = inner.outcomeSnap;
+      if (snap !== undefined && "value" in snap && snap.value !== undefined) return jsonToVal(snap.value);
+      return snap !== undefined && typeof snap.text === "string" ? snap.text : "";
+    },
+    (error: unknown) => {
+      const snap = inner.outcomeSnap;
+      if (
+        name === "shell" &&
+        snap !== undefined &&
+        "value" in snap &&
+        snap.value !== null &&
+        typeof snap.value === "object" &&
+        typeof (snap.value as { exitCode?: unknown }).exitCode === "number"
+      ) {
+        return jsonToVal(snap.value);
+      }
+      throw new Error(String(error));
+    },
+  );
 }

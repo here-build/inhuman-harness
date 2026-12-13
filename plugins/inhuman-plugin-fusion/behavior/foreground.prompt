@@ -7,7 +7,7 @@ behavior:
     plan:
       plugin: fusion
       scope: session
-      methods: [get, advance, recall, block]
+      methods: [get, advance, recall, complete, block]
     offload:
       plugin: offload-tingle
       scope: project

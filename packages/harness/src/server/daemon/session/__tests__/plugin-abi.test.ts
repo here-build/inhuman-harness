@@ -148,4 +148,63 @@ it("task program errors teach recovery before creation and after a program has b
   expect(await create("replacement", documented)).toContain('"ok":true');
   await invoke("task__start", { taskId: "replacement" });
   expect(await invoke("task__validate", { taskId: "replacement" })).toContain('"value":[true,');
+
+  const trailingDefine = await create("define-only", '(define status (read_file "status.txt"))');
+  expect(trailingDefine).toContain("No task was created");
+  expect(trailingDefine).toContain("validationProgram ends with (define ...)");
+  expect(trailingDefine).not.toContain("exam program has no value");
+
+  const multiDefine = [
+    '(define current (read_file "status.txt"))',
+    '(define (ready? text) (equal? text "ready"))',
+    '(tasks/write-completion-verdict (ready? current) "status checked via defines")',
+  ].join("\n");
+  expect(await create("define-only", multiDefine)).toContain('"ok":true');
+  await invoke("task__start", { taskId: "define-only" });
+  expect(await invoke("task__validate", { taskId: "define-only" })).toContain(
+    '"value":[true,"status checked via defines"]',
+  );
+
+  // Structured ports (`list_dir` -> list, `json/parse`, `shell` -> dict even on non-zero exitCode)
+  writeFileSync(join(workspace, "meta.json"), JSON.stringify({ ready: false }));
+  const structuredProgram = [
+    '(define files (list_dir "." :depth 1))',
+    '(define has-meta (not (equal? #f (member "meta.json" files))))',
+    '(define parsed (json/parse (read_file "meta.json")))',
+    '(define probe (shell "test -f sentinel.ok"))',
+    "(tasks/write-completion-verdict",
+    "  (and has-meta (equal? (:ready parsed) #t) (equal? (:exitCode probe) 0))",
+    '  (str "has-meta=" has-meta " ready=" (:ready parsed) " exit=" (:exitCode probe)))',
+  ].join("\n");
+  expect(await create("structured-ports", structuredProgram)).toContain('"ok":true');
+  await invoke("task__start", { taskId: "structured-ports" });
+  // Non-zero shell exitCode returns a false verdict instead of crashing validation, returning the task to pending.
+  expect(await invoke("task__validate", { taskId: "structured-ports" })).toContain(
+    '"value":[false,"has-meta=#t ready=#f exit=1"]',
+  );
+  writeFileSync(join(workspace, "meta.json"), JSON.stringify({ ready: true }));
+  writeFileSync(join(workspace, "sentinel.ok"), "ok");
+  await invoke("task__start", { taskId: "structured-ports" });
+  expect(await invoke("task__validate", { taskId: "structured-ports" })).toContain(
+    '"value":[true,"has-meta=#t ready=#t exit=0"]',
+  );
+
+  // Returning `#t` without calling `tasks/write-completion-verdict` surfaces taskExamDoor instead of a raw `first` crash.
+  expect(await create("missing-stamp", '(equal? (read_file "status.txt") "ready")')).toContain('"ok":true');
+  await invoke("task__start", { taskId: "missing-stamp" });
+  const missingStamp = await invoke("task__validate", { taskId: "missing-stamp" });
+  expect(missingStamp).toContain("non-verdict value");
+  expect(missingStamp).toContain("task__drop");
+  expect(missingStamp).toContain("new taskId");
+  await invoke("task__drop", { taskId: "missing-stamp", reason: "forgot verdict stamp" });
+
+  // Runtime type errors inside the Scheme examiner also route through taskExamDoor.
+  expect(await create("type-bug", '(tasks/write-completion-verdict (equal? (+ 1 "bad") 2) "never")')).toContain(
+    '"ok":true',
+  );
+  await invoke("task__start", { taskId: "type-bug" });
+  const typeBug = await invoke("task__validate", { taskId: "type-bug" });
+  expect(typeBug).toContain("task__drop");
+  expect(typeBug).toContain("new taskId");
+  await invoke("task__drop", { taskId: "type-bug", reason: "type mismatch in examiner" });
 });

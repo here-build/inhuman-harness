@@ -59,15 +59,21 @@
                   (:program state)))))
 
 (define (headline page)
-  (if (equal? (:subject page) "")
-      (:id page)
-      (string-append (:id page) " " (:subject page))))
+  (let ((base (if (equal? (:subject page) "")
+                  (:id page)
+                  (string-append (:id page) " " (:subject page)))))
+    (if (empty? (:preds page))
+        base
+        (string-append base " (after: " (string-join (:preds page) ", ") ")"))))
 
 (define (pending-lines pages)
   (map headline (filter (lambda (page) (equal? (:status page) "pending")) pages)))
 
-(define open-page-note
-  "This page is still open. Validate, drop, or keep working — not a new user turn.")
+(define (open-task-note active)
+  (string-append
+    "Active task "
+    (:id active)
+    " is still open. Call task__validate when ready, task__drop to abandon/replace, or keep working — not a new user turn."))
 
 (define (recitation state)
   (let ((active (find-page (:pages state) (:active state)))
@@ -75,9 +81,9 @@
     (if (equal? active #f)
         (string-join pending "\n")
         (string-append
-          (string-join (append (list (headline active)) pending) "\n")
+          (string-join (append (list (string-append "[active] " (headline active))) pending) "\n")
           "\n\n"
-          open-page-note))))
+          (open-task-note active)))))
 
 (define (start-page state id)
   (let ((page (find-page (:pages state) id)))
@@ -168,11 +174,11 @@
   :output (s/string)
   :handler (lambda (input state)
              (if (equal? (:task-id input) "")
-                 (refuse "task-id must not be empty — pass the id you want the page to have")
+                 (refuse "taskId must not be empty — pass a unique non-empty taskId")
                  (if (equal? (:program input) "")
                      (refuse "task__create did not save the exam lambda")
                      (if (not (equal? (find-page (:pages state) (:task-id input)) #f))
-                         (refuse "duplicate task — that id already has a page. Pick a new task-id.")
+                         (refuse "duplicate task — that taskId already exists. Pick a new taskId.")
                          (begin
                            (state/propose
                              (dict :type "create"
@@ -212,7 +218,7 @@
                    (refuse "unknown task — take an id from the task list and call start again")
                    (if (and (not (equal? (:status page) "pending"))
                             (not (equal? (:status page) "active")))
-                       (refuse "cannot start task — only a pending page can be started. Leave this one and start a pending id.")
+                       (refuse "cannot start task — only a pending task can be started. Leave this one and start a pending taskId.")
                        (begin
                          (when (equal? (:status page) "pending")
                            (state/propose (dict :type "start" :task-id (:task-id input))))
@@ -241,14 +247,14 @@
   :output (s/string)
   :handler (lambda (input state)
              (if (equal? (:task-id input) (:after input))
-                 (refuse "cannot after a page on itself — the prerequisite has to be a different task. Pass that task's id as after.")
+                 (refuse "cannot depend a task on itself — the prerequisite has to be a different task. Pass that task's id as after.")
                  (let ((page (find-page (:pages state) (:task-id input))))
                    (if (or (equal? page #f)
                            (equal? (find-page (:pages state) (:after input)) #f))
-                       (refuse "unknown task — both ids have to be pages. Take them from the task list and call after again.")
+                       (refuse "unknown task — both ids must refer to existing tasks. Create both tasks first, then call task__after.")
                        (if (or (equal? (:status page) "completed")
                                (equal? (:status page) "dropped"))
-                           (refuse "cannot after task — a completed or dropped page takes no prerequisites. Add the edge to a pending or active page instead.")
+                           (refuse "cannot add dependency — a completed or dropped task takes no prerequisites. Add the edge to a pending or active task instead.")
                            (begin
                              (state/propose (dict :type "after"
                                                   :task-id (:task-id input)
@@ -281,7 +287,7 @@
                (if (equal? page #f)
                    (refuse "unknown task — take an id from the task list and call validate again")
                    (if (not (equal? (:status page) "active"))
-                       (refuse "cannot validate task — only the active page validates. Call start on it first, then validate.")
+                       (refuse "cannot validate task — only the active task can be validated. Call task__start on it first, then task__validate.")
                        (begin
                          (state/propose (dict :type "limbo" :task-id (:task-id input)))
                          "limbo"))))))

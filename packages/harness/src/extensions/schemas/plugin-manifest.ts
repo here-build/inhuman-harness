@@ -98,6 +98,7 @@ export const consentedPluginSchema = z
     sourceVersion: z.string().default(""),
     rootPath: z.string(),
     enabled: z.boolean(),
+    hasForegroundBot: z.boolean().optional(),
     extensions: extensionsSchema,
   })
   .transform((row) => ({
@@ -107,6 +108,7 @@ export const consentedPluginSchema = z
     sourceVersion: row.sourceVersion,
     rootPath: row.rootPath,
     enabled: row.enabled,
+    hasForegroundBot: row.hasForegroundBot ?? row.extensions["tools.inhuman"].bots.length > 0,
     modules: row.extensions["tools.inhuman"].plugins.map((entry) => entry.importPath),
   }));
 export const loadedCommandSchema = z.object({

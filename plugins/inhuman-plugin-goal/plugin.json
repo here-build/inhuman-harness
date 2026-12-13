@@ -2,9 +2,10 @@
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "goal",
   "version": "0.5.1",
-  "description": "Single-session goal. The foreground hook continues it. /goal is a command file.",
+  "description": "Keeps the agent working toward a session goal across turns until finished or blocked. Adds /goal.",
   "extensions": {
     "tools.inhuman": {
+      "abi": "./behavior/tools.scm",
       "bots": [
         "./behavior/foreground.prompt"
       ],

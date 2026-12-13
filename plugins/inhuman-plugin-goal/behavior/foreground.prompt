@@ -7,6 +7,6 @@ behavior:
     goal:
       plugin: goal
       scope: session
-      methods: [get, set, tick, block]
+      methods: [get, set, tick, complete, block]
 ---
 Continue the session goal until it blocks or the loop count is spent.

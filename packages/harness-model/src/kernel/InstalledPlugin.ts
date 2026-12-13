@@ -16,6 +16,8 @@ export class InstalledPlugin extends Model<any, KernelRoot | null> {
   @state accessor enabled: boolean = true;
   /** False keeps this plugin's foreground bot off the foreground agent. */
   @state accessor foreground: boolean = true;
+  /** True when the plugin declares at least one `attach: foreground` bot. */
+  @state accessor hasForegroundBot: boolean = false;
   /** Declared InhumanPlugin specifiers (`plugin.json` `plugins[].importPath`). */
   @state.list accessor modules: string[] = [];
   @state accessor installedAt: number = Date.now();
@@ -33,6 +35,7 @@ export class InstalledPlugin extends Model<any, KernelRoot | null> {
           rootPath?: string;
           enabled?: boolean;
           foreground?: boolean;
+          hasForegroundBot?: boolean;
           /** Declared `extensions.tools.inhuman.plugins[].importPath`. */
           modules?: readonly string[];
           installedAt?: number;

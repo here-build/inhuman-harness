@@ -2,9 +2,10 @@
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "fusion",
   "version": "0.5.1",
-  "description": "Session planner. One round-end note fuses the plan with a granted memory read.",
+  "description": "Maintains a live session plan and pulls relevant project memory at the end of each round. Adds /plan.",
   "extensions": {
     "tools.inhuman": {
+      "abi": "./behavior/tools.scm",
       "bots": [
         "./behavior/foreground.prompt"
       ],

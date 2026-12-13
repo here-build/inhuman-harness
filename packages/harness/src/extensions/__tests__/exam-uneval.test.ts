@@ -179,6 +179,47 @@ describe("exam uneval", () => {
     expect(value).toEqual([true, "read"]);
   });
 
+  it("captures and applies multi-form programs with top-level (define ...) bindings and intermediate steps", async () => {
+    const seen: string[] = [];
+    const environment = new Map<string, Proc>([
+      [
+        "list_dir",
+        binding("list_dir", () => {
+          seen.push("list_dir");
+          return ["README.md", "DESIGN.md"];
+        }),
+      ],
+      [
+        "read_file",
+        binding("read_file", () => {
+          seen.push("read_file");
+          return "ready";
+        }),
+      ],
+      [
+        "tasks/write-completion-verdict",
+        binding("tasks/write-completion-verdict", (values) => {
+          seen.push("verdict");
+          return [values[0] === true, typeof values[1] === "string" ? values[1] : ""];
+        }),
+      ],
+    ]);
+    const program = [
+      '(define files (list_dir "."))',
+      "(define (has? target) (not (equal? #f (member target files))))",
+      '(read_file "README.md")',
+      '(tasks/write-completion-verdict (and (has? "README.md") (has? "DESIGN.md")) "both-present")',
+    ].join("\n");
+    const captured = await probe(`(exam/capture ${JSON.stringify(program)})`, new Map());
+    const result = await probe(`(exam/apply ${JSON.stringify(captured)})`, environment);
+    expect(seen).toEqual(["list_dir", "read_file", "verdict"]);
+    expect(result).toEqual([true, "both-present"]);
+
+    await expect(probe(`(exam/capture ${JSON.stringify("(define x 1)")})`, new Map())).rejects.toThrow(
+      /validationProgram ends with \(define \.\.\.\) and returns no verdict/,
+    );
+  });
+
   it("captures the tasks create program the same way", async () => {
     const tools = readFileSync(join(TASKS, "behavior/tools.scm"), "utf8");
     const registry = await loadProgram({

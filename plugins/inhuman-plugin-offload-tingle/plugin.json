@@ -2,7 +2,7 @@
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "offload-tingle",
   "version": "0.5.2",
-  "description": "Cited project memory. Programmatic InhumanPlugin with SQLite FTS5 MCP or pluggable backend, plus Scheme state adapter.",
+  "description": "Persistent project memory backed by source citations for saving and searching codebase facts.",
   "extensions": {
     "tools.inhuman": {
       "plugins": [

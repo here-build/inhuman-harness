@@ -106,7 +106,13 @@ describe("behavior host", () => {
     }).toEqual({
       entered: true,
       hookFailures: [],
-      notes: [{ id: "note-0", text: "ship it", mode: "activating" }],
+      notes: [
+        {
+          id: "note-0",
+          text: expect.stringContaining("Active session goal (1 continuation round(s) left): ship it"),
+          mode: "activating",
+        },
+      ],
       log: [{ type: "set", text: "ship it", loops: 2 }, { type: "tick" }],
     });
   });

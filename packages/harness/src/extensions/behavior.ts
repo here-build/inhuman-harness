@@ -22,7 +22,7 @@ import {
 } from "@here.build/arrival";
 import { schemaCapability } from "@here.build/arrival/capabilities/schema";
 import { CONSTANT_CTX } from "@here.build/arrival/host-internals";
-import { APair, AString, ASymbol, nil, schemeFalse } from "@here.build/arrival/reflect-internals";
+import { APair, AString, ASymbol, nil, schemeFalse, schemeTrue } from "@here.build/arrival/reflect-internals";
 import { isOptionalTag, stripOptionalSuffix, tagToJsonSchema } from "@here.build/arrival/schema-tag";
 import { toolContinuationSchema } from "@inhuman.tools/plugin-sdk";
 
@@ -70,7 +70,13 @@ export const behaviorCapability = EnvCapability.define("behavior", {
     "exam/capture": symbol.macro`exam/capture`((code) =>
       expandUnary("behavior/exam-capture", itemsOf(code), "exam/capture"),
     ),
+    "exam/require-stamp": symbol.macro`exam/require-stamp`((code) =>
+      expandUnary("behavior/exam-require-stamp", itemsOf(code), "exam/require-stamp"),
+    ),
     "exam/apply": symbol.macro`exam/apply`((code) => expandUnary("behavior/exam-apply", itemsOf(code), "exam/apply")),
+    "exam/require-verdict": symbol.macro`exam/require-verdict`((code) =>
+      expandUnary("behavior/exam-require-verdict", itemsOf(code), "exam/require-verdict"),
+    ),
     "state/propose": symbol.macro`state/propose`((code) =>
       expandUnary("behavior/propose", itemsOf(code), "state/propose"),
     ),
@@ -142,6 +148,14 @@ export const behaviorCapability = EnvCapability.define("behavior", {
         return jsToScheme(this.runCtx, await captureExam(source));
       },
     ),
+    "behavior/exam-require-stamp": symbol.native`behavior/exam-require-stamp`(
+      { input: [sz.schemeValue], output: [sz.schemeValue] },
+      function (program: unknown) {
+        const source = asString(jsToVal(plain(program)), "exam lambda");
+        requireExamStamp(source);
+        return jsToScheme(this.runCtx, source);
+      },
+    ),
     "behavior/exam-call": symbol.native`behavior/exam-call`(
       { input: [sz.schemeValue, sz.schemeValue], output: [sz.schemeValue] },
       async function (name: unknown, args: unknown) {
@@ -151,8 +165,12 @@ export const behaviorCapability = EnvCapability.define("behavior", {
         PluginSurfaceError.invariant(proc != null, `exam environment lacks ${key}`);
         const list = jsToVal(plain(args));
         const values = Array.isArray(list) ? list : [];
-        const result = proc.call(values, new Map(), frameOf(ctx)) as Val | Promise<Val>;
-        return dataOf(await result);
+        try {
+          const result = proc.call(values, new Map(), frameOf(ctx)) as Val | Promise<Val>;
+          return dataOf(await result);
+        } catch (error) {
+          throw new ExamPortFailure(error);
+        }
       },
     ),
     "behavior/exam-apply": symbol.native`behavior/exam-apply`(
@@ -160,6 +178,12 @@ export const behaviorCapability = EnvCapability.define("behavior", {
       async function (source: unknown) {
         const text = asString(jsToVal(plain(source)), "exam lambda");
         return dataOf(await applyExam(text, liveCtx("exam/apply")));
+      },
+    ),
+    "behavior/exam-require-verdict": symbol.native`behavior/exam-require-verdict`(
+      { input: [sz.schemeValue], output: [sz.schemeValue] },
+      function (value: unknown) {
+        return dataOf(requireExamVerdict(jsToVal(plain(value))));
       },
     ),
     "behavior/propose": symbol.native`behavior/propose`(
@@ -455,6 +479,9 @@ async function captureExam(source: string): Promise<string> {
   if (forms.length === 0) {
     throw new ExamProgramError("capture", new Error("the program is empty"));
   }
+  if (forms.some(isDefineForm)) {
+    return closedForm(buildWireframe, desugarExamDefines(forms));
+  }
   const only = forms[0];
   if (forms.length === 1) return closedForm(buildWireframe, only);
   const params: string[] = [];
@@ -480,10 +507,91 @@ function closedForm(buildWireframe: WireBuilder, form: SchemeValue): string {
     isBaseName: (name: string) => !EXAM_PORTS.has(name),
   });
   const out = wire.main.egress;
-  PluginSurfaceError.invariant(out != null, "exam program has no value");
+  if (out == null) {
+    throw new ExamProgramError(
+      "capture",
+      new Error(
+        'validationProgram produces no value — finish with an expression such as (tasks/write-completion-verdict ok "evidence")',
+      ),
+    );
+  }
   const feeding = wire.main.wires.find((edge) => edge.consumer.node === out);
   PluginSurfaceError.invariant(feeding != null, "exam program has no lambda");
   return feeding.source;
+}
+
+function isDefineForm(form: SchemeValue): boolean {
+  return form instanceof APair && form.car instanceof ASymbol && form.car.__name__ === "define";
+}
+
+function makeExamList(items: readonly SchemeValue[]): SchemeValue {
+  let tail: SchemeValue = nil;
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    tail = new APair(items[i]!, tail);
+  }
+  return tail;
+}
+
+function desugarExamDefines(forms: readonly SchemeValue[]): SchemeValue {
+  const last = forms[forms.length - 1]!;
+  if (isDefineForm(last)) {
+    throw new ExamProgramError(
+      "capture",
+      new Error(
+        'validationProgram ends with (define ...) and returns no verdict — finish with (tasks/write-completion-verdict ok "evidence")',
+      ),
+    );
+  }
+  const bindings: SchemeValue[] = [];
+  const stepSymbols: ASymbol[] = [];
+  for (let i = 0; i < forms.length - 1; i += 1) {
+    const form = forms[i]!;
+    if (form instanceof APair && isDefineForm(form)) {
+      const rest = form.cdr;
+      if (!(rest instanceof APair)) {
+        throw new ExamProgramError("capture", new Error("malformed (define ...) in validationProgram"));
+      }
+      const target = rest.car;
+      const bodyTail = rest.cdr;
+      if (target instanceof ASymbol) {
+        if (!(bodyTail instanceof APair) || bodyTail.cdr !== nil) {
+          throw new ExamProgramError(
+            "capture",
+            new Error(`(define ${String(target.__name__)} ...) expects a single value expression`),
+          );
+        }
+        bindings.push(makeExamList([target, bodyTail.car as SchemeValue]));
+      } else if (target instanceof APair && target.car instanceof ASymbol) {
+        if (!(bodyTail instanceof APair)) {
+          throw new ExamProgramError(
+            "capture",
+            new Error(`(define (${String(target.car.__name__)} ...) ...) requires a body`),
+          );
+        }
+        const lambdaForm = new APair(new ASymbol("lambda"), new APair(target.cdr as SchemeValue, bodyTail));
+        bindings.push(makeExamList([target.car, lambdaForm]));
+      } else {
+        throw new ExamProgramError("capture", new Error("unsupported (define ...) target in validationProgram"));
+      }
+    } else {
+      const stepSym = new ASymbol(`__exam_step_${stepSymbols.length}`);
+      stepSymbols.push(stepSym);
+      bindings.push(makeExamList([stepSym, form]));
+    }
+  }
+  const body =
+    stepSymbols.length === 0
+      ? last
+      : makeExamList([
+          new ASymbol("if"),
+          makeExamList([
+            new ASymbol("and"),
+            ...stepSymbols.map((sym) => makeExamList([new ASymbol("or"), sym, schemeTrue])),
+          ]),
+          last,
+          schemeFalse,
+        ]);
+  return makeExamList([new ASymbol("letrec*"), makeExamList(bindings), body]);
 }
 
 function flattenExamForms(forms: readonly SchemeValue[]): SchemeValue[] {
@@ -526,6 +634,81 @@ function lambdaParams(source: string, form: SchemeValue): string[] {
   });
 }
 
+class ExamPortFailure extends Error {
+  readonly portCause: unknown;
+
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause));
+    this.name = "ExamPortFailure";
+    this.portCause = cause;
+  }
+}
+
+function findExamPortFailure(error: unknown): ExamPortFailure | null {
+  let cursor: unknown = error;
+  for (let depth = 0; depth < 8 && cursor != null; depth += 1) {
+    if (cursor instanceof ExamPortFailure) return cursor;
+    cursor = typeof cursor === "object" && "cause" in cursor ? (cursor as { cause?: unknown }).cause : null;
+  }
+  return null;
+}
+
+function requireExamStamp(source: string): void {
+  const { params } = splitLambda(source);
+  if (!params.includes(STAMP_PORT)) {
+    throw new ExamProgramError(
+      "capture",
+      new Error(
+        `validationProgram does not call (${STAMP_PORT} ok "evidence") — returning a boolean or value alone does not record a verdict`,
+      ),
+    );
+  }
+}
+
+function requireExamVerdict(value: Val): Val {
+  if (Array.isArray(value) && value.length === 2 && typeof value[0] === "boolean" && typeof value[1] === "string") {
+    return value;
+  }
+  throw new ExamProgramError(
+    "apply",
+    new Error(
+      `validationProgram returned a non-verdict value instead of calling (${STAMP_PORT} ok "evidence") on every branch`,
+    ),
+  );
+}
+
+const examJsonCapability = EnvCapability.define("harness/exam-json", {
+  symbols: (symbol, sz) => ({
+    "json/parse": symbol.rosetta`json/parse: parse a JSON string into Arrival data (dicts, lists, primitives)`(
+      {
+        input: [sz.string],
+        output: [sz.dynamic],
+        provenance: "pipe",
+        cacheClass: "pure",
+      },
+      function (raw: string): unknown {
+        try {
+          return JSON.parse(raw) as unknown;
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          throw new Error(`json/parse: invalid JSON (${detail})`);
+        }
+      },
+    ),
+    "json/stringify": symbol.rosetta`json/stringify: serialize an Arrival value to a JSON string`(
+      {
+        input: [sz.dynamic],
+        output: [sz.string],
+        provenance: "pipe",
+        cacheClass: "pure",
+      },
+      function (value): string {
+        return JSON.stringify(schemeToJs(value));
+      },
+    ),
+  }),
+});
+
 /**
  * Parse a stored exam lambda and run it. Every parameter is supplied from the
  * environment of this call. Nothing is closed over from the capture.
@@ -542,17 +725,22 @@ async function applyExam(source: string, ctx: Ctx): Promise<Val> {
     .map((name) => `(define (${name} . args) (behavior/exam-call ${JSON.stringify(name)} args))`)
     .join("\n");
   return behaviorAls.run(ctx, async () => {
-    await exec(prelude, { capabilities: [behaviorCapability], scope });
+    await exec(prelude, { capabilities: [behaviorCapability, examJsonCapability], scope });
     const value = await exec("", {
-      capabilities: [behaviorCapability],
+      capabilities: [behaviorCapability, examJsonCapability],
       scope,
       program: { forms: forms as readonly SchemeValue[], source, strict: false },
     }).catch((error: unknown) => {
+      const portFailure = findExamPortFailure(error);
+      if (portFailure !== null) {
+        throw portFailure.portCause instanceof Error ? portFailure.portCause : new Error(portFailure.message);
+      }
       const cause = unwrapBehaviorError(error);
-      if (cause instanceof ArrivalError && cause["arrival/error-category"] === "unbound-variable") {
+      if (cause instanceof PluginSurfaceError) throw cause;
+      if (cause instanceof ArrivalError || cause instanceof Error) {
         throw new ExamProgramError("apply", cause);
       }
-      throw error;
+      throw new ExamProgramError("apply", new Error(String(cause)));
     });
     const list = Array.isArray(value) ? value : [value];
     return jsToVal(list[list.length - 1]);

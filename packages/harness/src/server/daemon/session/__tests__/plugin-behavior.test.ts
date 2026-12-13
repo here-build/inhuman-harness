@@ -288,6 +288,78 @@ test("session plugin state lives on the session document and a rewind restores t
   });
 }, 15_000);
 
+test("goal__complete and goal__block in scheme_repl exit the goal loop early without burning remaining rounds", async () => {
+  const { kernel, session } = await withPlugins({
+    "@inhuman.tools/plugin-goal": join(PLUGINS, "inhuman-plugin-goal"),
+    "@inhuman.tools/plugin-tasks": join(PLUGINS, "inhuman-plugin-tasks"),
+  });
+
+  const turn1 = new SessionTurn({
+    turnTail: new SessionSystemPrompt(),
+    prompt: prompt.user`finish auth`,
+  });
+  session.root.head = turn1;
+  await when(() => completionsOf(turn1).length === 1, { timeout: TIMEOUT });
+  await goal(kernel, "s1", "set", { text: "refactor auth", loops: 10 });
+  modelOf(session).reply({
+    calls: [
+      responseCall(
+        "repl-complete",
+        "scheme_repl",
+        JSON.stringify({ expr: '(goal__complete :summary "auth refactored and verified")' }),
+      ),
+    ],
+  });
+  await when(() => completionsOf(turn1).length === 2, { timeout: TIMEOUT });
+  modelOf(session).reply({ text: "All done!" });
+  await when(() => turn1.reducerExited, { timeout: TIMEOUT });
+
+  expect(completionsOf(turn1).length).toBe(2);
+  expect(toJS(await goal(kernel, "s1", "get", {}))).toEqual({
+    text: "refactor auth",
+    status: "completed",
+    loops: 10,
+  });
+
+  // Blocking an active goal on user clarification also halts continuation immediately.
+  await goal(kernel, "s1", "set", { text: "deploy prod", loops: 8 });
+  const turn2 = new SessionTurn({
+    turnTail: new SessionSystemPrompt(),
+    prompt: prompt.user`deploy`,
+  });
+  session.root.head = turn2;
+  await when(() => completionsOf(turn2).length === 1, { timeout: TIMEOUT });
+  modelOf(session).reply({
+    calls: [
+      responseCall(
+        "repl-block",
+        "scheme_repl",
+        JSON.stringify({
+          expr: [
+            '(task__create :taskId "prep" :subject "Prepare release" :description "prep" :validationProgram "(tasks/write-completion-verdict #t \\"ok\\")")',
+            '(task__create :taskId "ship" :subject "Ship release" :description "ship" :validationProgram "(tasks/write-completion-verdict #t \\"ok\\")")',
+            '(task__after :taskId "ship" :after "prep")',
+            '(goal__block :reason "Need production deploy token from user")',
+          ].join("\n"),
+        }),
+      ),
+    ],
+  });
+  await when(() => completionsOf(turn2).length === 2, { timeout: TIMEOUT });
+  const afterBlock = completionsOf(turn2)[1]!;
+  modelOf(session).reply({ text: "Please provide the production deploy token." });
+  await when(() => turn2.reducerExited, { timeout: TIMEOUT });
+
+  expect(completionsOf(turn2).length).toBe(2);
+  expect(toJS(await goal(kernel, "s1", "get", {}))).toEqual({
+    text: "deploy prod",
+    status: "blocked",
+    loops: 8,
+  });
+  expect(afterBlock.systemNote).toContain("ship Ship release (after: prep)");
+  expect(afterBlock.systemNote).not.toContain("This page");
+}, 20_000);
+
 function inlinePackage(npmName: string, pluginName: string, files: Record<string, string>, extension?: object): string {
   const root = mkdtempSync(join(tmpdir(), "harness-behavior-plugin-"));
   const all = {

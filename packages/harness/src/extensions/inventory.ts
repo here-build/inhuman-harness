@@ -7,7 +7,7 @@ import { activePluginArtifactCache } from "./cache.js";
 import { buildPluginGraph } from "./graph.js";
 import { isPackageFormSpecifier, packageNameOfSpecifier } from "./import-paths.js";
 import { jailedInside } from "./jail.js";
-import { hasCachedPluginText, isImmutablePluginRoot, readPluginText } from "./manifest.js";
+import { hasCachedPluginText, isImmutablePluginRoot, readPluginText, resolvePackageSurface } from "./manifest.js";
 import {
   consentedPluginSchema,
   inhumanExtensionSchema,
@@ -101,7 +101,18 @@ function assembleInventory(
   }
   return {
     plugins: presence.map((node) => {
-      const manifest = readPluginManifest(node.root, immutable || isImmutablePluginRoot(node.root));
+      const nodeImmutable = immutable || isImmutablePluginRoot(node.root);
+      const manifest = readPluginManifest(node.root, nodeImmutable);
+      let hasForegroundBot = manifest.extensions["tools.inhuman"].bots.length > 0;
+      if (hasForegroundBot) {
+        try {
+          hasForegroundBot = resolvePackageSurface(node.root, { immutable: nodeImmutable }).bots.some(
+            (bot) => bot.foreground,
+          );
+        } catch {
+          /* preserve manifest bots hint when surface resolution fails so broken plugins keep their row state */
+        }
+      }
       return consentedPluginSchema.parse({
         pluginName: node.pluginName,
         description: manifest.description,
@@ -109,6 +120,7 @@ function assembleInventory(
         sourceVersion: node.version,
         rootPath: node.root,
         enabled: !disabled.has(node.pluginName),
+        hasForegroundBot,
         extensions: { "tools.inhuman": manifest.extensions["tools.inhuman"] },
       });
     }),

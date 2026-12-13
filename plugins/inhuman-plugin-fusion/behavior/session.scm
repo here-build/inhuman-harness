@@ -15,9 +15,11 @@
                         (plan (:text state) (:status state) (:steps state) (:text action))
                         (if (equal? (:type action) "block")
                             (plan (:text state) "blocked" (:steps state) (:recall state))
-                            (if (equal? (:type action) "clear")
-                                (plan "" "none" 0 "")
-                                state)))))))
+                            (if (equal? (:type action) "complete")
+                                (plan (:text state) "done" 0 (:recall state))
+                                (if (equal? (:type action) "clear")
+                                    (plan "" "none" 0 "")
+                                    state))))))))
 
 (define/method 'get
   :kind 'query
@@ -63,13 +65,28 @@
                    (state/propose (dict :type "recall" :text (:text input)))
                    (:text input)))))
 
+(define/method 'complete
+  :kind 'command
+  :input (s/object)
+  :output (s/string)
+  :handler (lambda (input state)
+             (if (equal? (:status state) "none")
+                 (refuse "no session plan is open to complete")
+                 (begin
+                   (when (not (equal? (:status state) "done"))
+                     (state/propose (dict :type "complete")))
+                   "done"))))
+
 (define/method 'block
   :kind 'command
   :input (s/object)
   :output (s/string)
   :handler (lambda (input state)
-             (state/propose (dict :type "block"))
-             "blocked"))
+             (if (equal? (:status state) "none")
+                 (refuse "no session plan is open to block")
+                 (begin
+                   (state/propose (dict :type "block"))
+                   "blocked"))))
 
 (define/method 'clear
   :kind 'command

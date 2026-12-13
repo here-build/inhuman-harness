@@ -218,6 +218,7 @@ export function projectKernelConfigToRoot(into: KernelRoot, input: KernelProject
         rootPath: rec.rootPath,
         enabled: rec.enabled,
         foreground: file?.plugins[rec.pluginName]?.foreground !== false,
+        hasForegroundBot: rec.hasForegroundBot,
         modules: [...rec.modules],
       });
     }

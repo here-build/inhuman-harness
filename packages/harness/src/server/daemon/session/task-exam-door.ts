@@ -15,7 +15,7 @@ export function taskExamDoor(error: ExamProgramError, name: string, raw: unknown
   return [
     fact,
     `1. ${recovery}`,
-    '2. Write checks as Scheme calls: (read_file "path") returns file text; (equal? actual expected) compares values. Finish with (tasks/write-completion-verdict ok "evidence").',
+    '2. Write checks as Scheme calls: (read_file "path") returns file text; (list_dir "dir"), (grep "pat"), (glob "*.ts"), and (fff_search "q") return lists of strings; (shell "cmd") returns {:exitCode :stdout :stderr}; (json/parse str) parses JSON; (equal? actual expected) compares values. Finish with (tasks/write-completion-verdict ok "evidence").',
     '3. Adapt this working shape to the task requirements: (tasks/write-completion-verdict (equal? (read_file "status.txt") "ready") "status.txt must contain exactly ready")',
     "The program is JSON string data at the tool boundary; its contents use Scheme syntax. It runs later during task__validate, after task__start.",
   ].join("\n");

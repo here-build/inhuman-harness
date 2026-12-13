@@ -55,6 +55,12 @@ You are the project's verified recall scout:
    - On verified hit (\`items\` non-empty): set \`response\` to JSON \`{"kind":"hit","pack":<packFromFind>}\`.
    - On miss (\`items\` empty or all candidates invalidated): set \`response\` to JSON \`{"kind":"miss","reason":"no retained facts matched"}\`.`;
 
+const OFFLOAD_DESCRIPTION =
+  "Save durable workspace memory (verified decisions, user corrections, dead ends, and repository facts) from a completed unit of work for future sessions. Unlike context_need (which only guides in-session compaction), offload persists across sessions.";
+
+const TINGLE_DESCRIPTION =
+  "Declare a memory tingle — a non-guaranteed hunch that persistent cross-session memory may hold relevant prior decisions, corrections, dead ends, or repo facts. A delegated memory scout receives your recent conversation slices and reasons autonomously (verifying live workspace anchors); recall may arrive later or not at all, so fire tingle alongside your regular tool calls without stalling your work on a guaranteed hit.";
+
 export type OffloadTinglePluginOptions = {
   /** Custom universal async store factory (`SqliteUniversalStore` / `PostgresUniversalStore` / `InMemoryUniversalStore`). */
   readonly universalStoreFactory?: (workspaceRoot: string) => UniversalMemoryStore | Promise<UniversalMemoryStore>;
@@ -85,7 +91,7 @@ export function createOffloadTinglePlugin(options?: OffloadTinglePluginOptions):
         new InhumanTool({
           type: "function",
           name: "offload",
-          description: "Transfer retention of this completed unit.",
+          description: OFFLOAD_DESCRIPTION,
           class: "effect",
           representation: "both",
           input: offloadInputSchema,
@@ -125,7 +131,7 @@ export function createOffloadTinglePlugin(options?: OffloadTinglePluginOptions):
         new InhumanTool({
           type: "function",
           name: "tingle",
-          description: "Return relevant retained context, if any.",
+          description: TINGLE_DESCRIPTION,
           class: "read",
           representation: "both",
           input: tingleInputSchema,
@@ -167,7 +173,7 @@ export function createOffloadTinglePlugin(options?: OffloadTinglePluginOptions):
         new InhumanTool({
           type: "function",
           name: "offload",
-          description: "Transfer retention of this completed unit.",
+          description: OFFLOAD_DESCRIPTION,
           class: "effect",
           representation: "both",
           input: offloadInputSchema,
@@ -197,7 +203,7 @@ export function createOffloadTinglePlugin(options?: OffloadTinglePluginOptions):
         new InhumanTool({
           type: "function",
           name: "tingle",
-          description: "Return relevant retained context, if any.",
+          description: TINGLE_DESCRIPTION,
           class: "read",
           representation: "both",
           input: tingleInputSchema,
@@ -257,7 +263,7 @@ export function createOffloadTinglePlugin(options?: OffloadTinglePluginOptions):
       new InhumanTool({
         type: "bot-call",
         name: "offload",
-        description: "Transfer retention of this completed unit.",
+        description: OFFLOAD_DESCRIPTION,
         target: "writer",
         input: offloadInputSchema,
         output: retentionResultSchema,
@@ -276,7 +282,7 @@ export function createOffloadTinglePlugin(options?: OffloadTinglePluginOptions):
       new InhumanTool({
         type: "bot-call",
         name: "tingle",
-        description: "Return relevant retained context, if any.",
+        description: TINGLE_DESCRIPTION,
         class: "read",
         target: "scout",
         input: tingleInputSchema,
