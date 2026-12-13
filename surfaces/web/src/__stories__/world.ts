@@ -417,7 +417,7 @@ const REMOTE_OFFERS: readonly (readonly [string, string])[] = [
   ["Mistral", "https://api.mistral.ai/v1"],
   ["Together", "https://api.together.ai/v1"],
   ["xAI", "https://api.x.ai/v1"],
-  ["Gemini", "https://generativelanguage.googleapis.com/v1beta/openai"],
+  ["Google AI Studio", "https://generativelanguage.googleapis.com/v1beta/openai"],
   ["Fireworks", "https://api.fireworks.ai/inference/v1"],
   ["Cerebras", "https://api.cerebras.ai/v1"],
   ["Perplexity", "https://api.perplexity.ai"],
@@ -993,6 +993,26 @@ export class StoryDial {
       },
       patch: async (input) => {
         this.#record("control.projects.patch", input);
+        const proj =
+          this.projects.get(input.projectId) ??
+          (this.project?.root.projectId === input.projectId || this.project?.root.path === input.projectId
+            ? this.project
+            : null);
+        if (proj != null) {
+          runInAction(() => {
+            if (input.defaultPermissionMode !== undefined) {
+              proj.root.defaultPermissionMode = input.defaultPermissionMode ?? "";
+            }
+            const pushKv = (key: string, val: string | null | undefined) => {
+              if (val === undefined) return;
+              proj.root.applyKvs([val === null ? { form: "kv-clear", key } : { form: "kv-set", key, value: val }]);
+            };
+            pushKv("model", input.defaultModel);
+            pushKv("connection", input.defaultConnectionId);
+            pushKv("reasoningEffort", input.defaultReasoningEffort);
+            pushKv("context", input.defaultContext);
+          });
+        }
         return { ok: true as const };
       },
       delete: async (input) => {
@@ -1147,6 +1167,15 @@ export class StoryDial {
             if (input.enabled !== undefined) spec.configuration = { ...spec.configuration, enabled: input.enabled };
             if (input.name !== undefined) spec.name = input.name;
             if (input.settings !== undefined) spec.configuration = { ...spec.configuration, ...input.settings };
+            if (input.excludedTools !== undefined) {
+              const existing = Array.isArray(spec.configuration?.tools)
+                ? (spec.configuration.tools as unknown[]).filter(
+                    (r): r is string => typeof r === "string" && !r.trim().startsWith("!"),
+                  )
+                : [];
+              const excludes = input.excludedTools.map((toolName) => `!${toolName}`);
+              spec.configuration = { ...spec.configuration, tools: [...existing, ...excludes] };
+            }
           });
         }
         return { ok: true as const };
@@ -1380,22 +1409,35 @@ export class StoryDial {
         const spec = input.spec.trim();
         const root = this.kernel?.root;
         if (spec === "" || root == null) throw new Error("Package or path is required.");
-        const known: Readonly<Record<string, { readonly name: string; readonly description: string } | undefined>> = {
+        const known: Readonly<
+          Record<
+            string,
+            { readonly name: string; readonly description: string; readonly hasForegroundBot: boolean } | undefined
+          >
+        > = {
           "@inhuman.tools/plugin-tasks": {
             name: "tasks",
-            description: "Session notebook pages with a frozen exam, and project promotion of an accepted task.",
+            hasForegroundBot: true,
+            description:
+              "Structured task checklist for the session with verification criteria and promotion to project tasks.",
           },
           "@inhuman.tools/plugin-fusion": {
             name: "fusion",
-            description: "Session planner. One round-end note fuses the plan with a granted memory read.",
+            hasForegroundBot: true,
+            description:
+              "Maintains a live session plan and pulls relevant project memory at the end of each round. Adds /plan.",
           },
           "@inhuman.tools/plugin-goal": {
             name: "goal",
-            description: "Single-session goal. The foreground hook continues it. /goal is a command file.",
+            hasForegroundBot: true,
+            description:
+              "Keeps the agent working toward a session goal across turns until finished or blocked. Adds /goal.",
           },
           "@inhuman.tools/plugin-offload-tingle": {
             name: "offload-tingle",
-            description: "Cited project memory. Writer commits; scout searches. SQLite is an optional adapter.",
+            hasForegroundBot: false,
+            description:
+              "Persistent project memory backed by source citations for saving and searching codebase facts.",
           },
         };
         const seed = known[spec];
@@ -1412,6 +1454,7 @@ export class StoryDial {
             sourceVersion: "0.1.0",
             enabled: true,
             foreground: true,
+            hasForegroundBot: seed?.hasForegroundBot ?? false,
           });
         });
         return { plugin: pluginName, npmName: spec };
@@ -1644,11 +1687,26 @@ function applyStoryConfig(root: KernelRoot, args: Record<string, unknown>): void
   pushKv("context", args.defaultContext);
   pushKv("judgeConnection", args.judgeConnectionId);
   pushKv("judgeModel", args.judgeModel);
+  pushKv("decisionConnection", args.decisionConnectionId);
+  pushKv("decisionModel", args.decisionModel);
+  pushKv("embeddingMode", args.embeddingMode);
+  pushKv("embeddingConnection", args.embeddingConnectionId);
+  pushKv("embeddingModel", args.embeddingModel);
+  pushKv("summaryConnection", args.summaryConnectionId);
+  pushKv("summaryModel", args.summaryModel);
+  pushKv("auxiliaryOnboardingDone", args.auxiliaryOnboardingDone);
   pushKv("web-search-connection", args.webSearchConnectionId);
   pushKv("web-extract-connection", args.webExtractConnectionId);
   pushKv("web.keyless_fallback", args.webKeylessFallback);
   if (typeof args.compact === "string") root.compactStrategy = args.compact;
   if (typeof args.compactKeepTurns === "number") root.compactKeepTurns = args.compactKeepTurns;
+  if (typeof args.retryMaxAttempts === "number") root.retryMaxAttempts = args.retryMaxAttempts;
+  if (typeof args.retryBackgroundMaxAttempts === "number") {
+    root.retryBackgroundMaxAttempts = args.retryBackgroundMaxAttempts;
+  }
+  if (args.authorization !== undefined) {
+    root.authorizationJson = args.authorization === null ? "" : JSON.stringify(args.authorization);
+  }
   if (typeof args.contextGlowRemaining === "string") root.contextGlowRemaining = args.contextGlowRemaining;
   if (typeof args.autoModeClassifier === "string") root.autoModeClassifier = args.autoModeClassifier;
   if (

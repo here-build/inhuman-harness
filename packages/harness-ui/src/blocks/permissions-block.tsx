@@ -33,6 +33,7 @@ export interface StoredPermissionRowView {
   readonly expires: string;
   readonly source: string;
   readonly revocable: boolean;
+  readonly sourceLabel?: string;
 }
 
 /** Pure presentation data for the permissions inspector body. */
@@ -99,7 +100,7 @@ export function StoredPermissionList<Row extends StoredPermissionRowView>({
                 Revoke
               </Button>
             ) : (
-              <span className="permissions-subtle">in settings</span>
+              <span className="permissions-subtle">{row.sourceLabel ?? "Policy config"}</span>
             )}
           </div>
         </article>
@@ -118,6 +119,47 @@ export interface PermissionsBodyBlockProps<Row extends StoredPermissionRowView> 
   readonly children?: ReactNode;
 }
 
+/** Diagnostic table rendering the resolved Ask / Soft-deny cells per policy class. */
+export function PermissionsMatrixBlock({
+  mode,
+  classes,
+}: {
+  readonly mode: string;
+  readonly classes: readonly PermissionClassRowView[];
+}) {
+  return (
+    <section aria-label="Mode and classes">
+      <h3 className="permissions-heading">
+        Effective matrix (<span className="permissions-mode">{mode}</span>)
+      </h3>
+      <table className="permissions-table">
+        <thead>
+          <tr>
+            <th scope="col">Class</th>
+            <th scope="col">Ask</th>
+            <th scope="col">Soft-deny</th>
+          </tr>
+        </thead>
+        <tbody>
+          {classes.map((row) => (
+            <tr key={row.id}>
+              <th scope="row" className="mono">
+                {row.id}
+              </th>
+              <td title={row.ask.title}>
+                {row.ask.text} <LayerBadge layer={row.ask.layer} />
+              </td>
+              <td title={row.softDeny.title}>
+                {row.softDeny.text} <LayerBadge layer={row.softDeny.layer} />
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
+  );
+}
+
 /** Renders the resolved policy matrix, stored grants, active flags, and stored acknowledgements. */
 export function PermissionsBodyBlock<Row extends StoredPermissionRowView>({
   view,
@@ -132,35 +174,7 @@ export function PermissionsBodyBlock<Row extends StoredPermissionRowView>({
           {warning}
         </p>
       ))}
-      <section aria-label="Mode and classes">
-        <h3 className="permissions-heading">
-          Mode: <span className="permissions-mode">{view.mode}</span>
-        </h3>
-        <table className="permissions-table">
-          <thead>
-            <tr>
-              <th scope="col">Class</th>
-              <th scope="col">Ask</th>
-              <th scope="col">Soft-deny</th>
-            </tr>
-          </thead>
-          <tbody>
-            {view.classes.map((row) => (
-              <tr key={row.id}>
-                <th scope="row" className="mono">
-                  {row.id}
-                </th>
-                <td title={row.ask.title}>
-                  {row.ask.text} <LayerBadge layer={row.ask.layer} />
-                </td>
-                <td title={row.softDeny.title}>
-                  {row.softDeny.text} <LayerBadge layer={row.softDeny.layer} />
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </section>
+      <PermissionsMatrixBlock mode={view.mode} classes={view.classes} />
       <StoredPermissionList
         title="Stored grants"
         rows={view.grants}

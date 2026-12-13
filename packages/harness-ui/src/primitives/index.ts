@@ -105,4 +105,5 @@ export * as Navigation from "./navigation.js";
 export * as Feedback from "./feedback.js";
 export * as Anchored from "./anchored.js";
 
+export { FieldLabelHintContext, useFieldLabelHint } from "./label-hint.js";
 export { ModalDialog, type ModalDialogProps } from "./modal-dialog.js";

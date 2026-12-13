@@ -1,16 +1,163 @@
 import { useId, useState } from "react";
-import { RegistrySearchBlock as RegistrySearch, type ConnectInitialFlow } from "@inhuman.tools/harness-ui";
+import { RegistrySearchBlock as RegistrySearch, Switch, type ConnectInitialFlow } from "@inhuman.tools/harness-ui";
 import { Button } from "@inhuman.tools/harness-ui/primitives/button";
+import { Checkbox } from "@inhuman.tools/harness-ui/primitives/checkbox";
 import { TextField } from "@inhuman.tools/harness-ui/primitives/text-field";
 import { observer } from "mobx-react-lite";
 
-import { ConnectionRow, isMcp, listedConnections, Notice, report, Success, useConnectionRun } from "./shared.js";
+import {
+  asText,
+  ConnectionRow,
+  Group,
+  isMcp,
+  isRecord,
+  listedConnections,
+  Notice,
+  openProject,
+  report,
+  Success,
+  useConnectionRun,
+  type Conn,
+} from "./shared.js";
 import { ConnectStep } from "../connect-step.js";
 
-/** MCP server connections and official-registry search view. */
+function readLiveToolNames(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const names: string[] = [];
+  for (const item of raw) {
+    if (typeof item === "string" && item.trim() !== "") {
+      names.push(item.trim());
+    } else if (isRecord(item)) {
+      const name = asText(item.serverToolName).trim() || asText(item.name).trim();
+      if (name !== "") names.push(name);
+    }
+  }
+  return names;
+}
+
+function readExcludedTools(configuration: { readonly [key: string]: unknown } | undefined): Set<string> {
+  const raw = configuration?.tools;
+  if (!Array.isArray(raw)) return new Set();
+  const out = new Set<string>();
+  for (const item of raw) {
+    if (typeof item === "string" && item.trim().startsWith("!")) {
+      const tool = item.trim().slice(1).trim();
+      if (tool !== "") out.add(tool);
+    }
+  }
+  return out;
+}
+
+const McpServerCard = observer(function McpServerCardView({
+  id,
+  spec,
+  projectPath,
+  disabled,
+  onPatchEnabled,
+  onPatchProject,
+  onPatchExcludedTools,
+  onLogout,
+  onDelete,
+  onReconnect,
+}: {
+  readonly id: string;
+  readonly spec: Conn;
+  readonly projectPath: string | null;
+  readonly disabled: boolean;
+  readonly onPatchEnabled: (id: string, enabled: boolean) => Promise<string>;
+  readonly onPatchProject: (id: string, project: string) => Promise<string>;
+  readonly onPatchExcludedTools: (id: string, excluded: readonly string[]) => Promise<string>;
+  readonly onLogout: (id: string) => Promise<string>;
+  readonly onDelete: (id: string) => Promise<string>;
+  readonly onReconnect: (id: string, name: string) => Promise<void>;
+}) {
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const tools = readLiveToolNames(spec.live?.tools);
+  const excluded = readExcludedTools(spec.configuration);
+  const pinnedProject = asText(spec.configuration?.project).trim();
+  const isPinnedHere = projectPath != null && pinnedProject === projectPath;
+  const enabledToolCount = tools.filter((name) => !excluded.has(name)).length;
+
+  return (
+    <ConnectionRow
+      id={id}
+      spec={spec}
+      mcp
+      showFacts
+      disabled={disabled}
+      onPatchEnabled={onPatchEnabled}
+      onLogout={onLogout}
+      onDelete={onDelete}
+      onReconnect={onReconnect}
+      extraActions={
+        tools.length > 0 ? (
+          <Button
+            variant="ghost"
+            aria-expanded={toolsOpen}
+            disabled={disabled}
+            onClick={() => setToolsOpen((prev) => !prev)}
+          >
+            {`Tools (${enabledToolCount}/${tools.length})`}
+          </Button>
+        ) : null
+      }
+      extraBody={
+        <>
+          {projectPath != null ? (
+            <div className="flex items-center justify-between gap-2 text-xs text-muted">
+              <span>
+                {isPinnedHere
+                  ? "Pinned to this project (available to project & session bots)"
+                  : pinnedProject !== ""
+                    ? `Pinned to ${pinnedProject}`
+                    : "Global server (available across all projects)"}
+              </span>
+              <Switch
+                isSelected={isPinnedHere}
+                isDisabled={disabled}
+                aria-label={`Pin ${spec.name ?? id} to this project`}
+                onChange={(next) => void onPatchProject(id, next ? projectPath : "")}
+              >
+                Pin to project
+              </Switch>
+            </div>
+          ) : null}
+          {toolsOpen && tools.length > 0 ? (
+            <div className="flex flex-col gap-1 border-t border-line pt-2">
+              <p className="text-xs text-muted">Uncheck tools to hide them from the model.</p>
+              <div className="flex flex-wrap gap-3">
+                {tools.map((tool) => {
+                  const allowed = !excluded.has(tool);
+                  return (
+                    <Checkbox
+                      key={tool}
+                      isSelected={allowed}
+                      isDisabled={disabled}
+                      onChange={(nextAllowed) => {
+                        const next = new Set(excluded);
+                        if (nextAllowed) next.delete(tool);
+                        else next.add(tool);
+                        void onPatchExcludedTools(id, [...next]);
+                      }}
+                    >
+                      <span className="mono text-xs">{tool}</span>
+                    </Checkbox>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+        </>
+      }
+    />
+  );
+});
+
+/** MCP server connections, tool filters, project pinning, and official-registry search view. */
 export const McpServers = observer(function McpView() {
   const noticeId = useId();
   const { dial, ready, flowPort, notice, setNotice, success, run, reconnect, flow } = useConnectionRun();
+  const projectPath = openProject(dial);
   const [adding, setAdding] = useState(false);
   const [adopting, setAdopting] = useState(false);
   const [activeFlow, setActiveFlow] = useState<{
@@ -82,60 +229,87 @@ export const McpServers = observer(function McpView() {
     <>
       <Notice id={noticeId} message={notice} />
       <Success message={success} />
-      <RegistrySearch
-        noticeId={notice === "" ? undefined : noticeId}
-        searchMcp={ready ? (input) => dial.control.registries.searchMcp(input) : null}
-        rows={servers}
-        disabled={!ready || adopting}
-        onNotice={setNotice}
-        onAdopt={(hit) => adopt({ name: hit.title, input: hit.install }, false)}
-      />
-      <div className="settings-actions">
-        <Button variant="secondary" disabled={!ready} onClick={() => setAdding((open) => !open)}>
-          Add MCP
-        </Button>
-      </div>
-      {adding ? (
-        <div className="text-sm">
-          <TextField
-            label="URL or command"
-            value={endpoint}
-            inputClassName="mono"
-            aria-describedby={notice === "" ? undefined : noticeId}
-            placeholder="https://… or npx @scope/server"
-            spellCheck={false}
-            onChange={setEndpoint}
-          />
+      <Group
+        title="Add server"
+        intro="Find an integration in the official MCP registry, or connect any remote HTTP endpoint or local stdio command."
+      >
+        <RegistrySearch
+          noticeId={notice === "" ? undefined : noticeId}
+          searchMcp={ready ? (input) => dial.control.registries.searchMcp(input) : null}
+          rows={servers}
+          disabled={!ready || adopting}
+          onNotice={setNotice}
+          onAdopt={(hit) => adopt({ name: hit.title, input: hit.install }, false)}
+        />
+        <div className="settings-actions">
           <Button
-            className="mt-2"
             variant="secondary"
-            disabled={adopting || endpoint.trim() === ""}
-            onClick={() => adopt({ input: endpoint.trim() }, true)}
+            disabled={!ready}
+            aria-expanded={adding}
+            onClick={() => setAdding((open) => !open)}
           >
-            Connect
+            Connect custom URL or command
           </Button>
         </div>
-      ) : null}
-      <p className="text-sm text-muted">
-        {servers.length === 0 ? "No MCP server is connected." : "Off keeps a server out of new sessions."}
-      </p>
-      <div className="settings-list">
-        {servers.map(([id, spec]) => (
-          <ConnectionRow
-            key={id}
-            id={id}
-            spec={spec}
-            mcp
-            disabled={!ready}
-            onPatchEnabled={(connectionId, enabled) =>
-              run(() => dial.control.connections.patch({ connectionId, enabled }))
-            }
-            onLogout={(connectionId) => run(() => dial.control.connections.logout({ connectionId }))}
-            onDelete={(connectionId) => run(() => dial.control.connections.delete({ connectionId }))}
-            onReconnect={reconnect}
-          />
-        ))}
-      </div>
+        {adding ? (
+          <div className="settings-row">
+            <TextField
+              label="URL or command"
+              value={endpoint}
+              inputClassName="mono"
+              aria-describedby={notice === "" ? undefined : noticeId}
+              placeholder="https://… or npx @scope/server"
+              spellCheck={false}
+              onChange={setEndpoint}
+            />
+            <div className="settings-actions">
+              <Button
+                variant="default"
+                disabled={adopting || endpoint.trim() === ""}
+                onClick={() => adopt({ input: endpoint.trim() }, true)}
+              >
+                Connect
+              </Button>
+              <Button variant="ghost" onClick={() => setAdding(false)}>
+                Cancel
+              </Button>
+            </div>
+          </div>
+        ) : null}
+      </Group>
+
+      <Group
+        title="Connected servers"
+        intro={
+          servers.length === 0
+            ? "No MCP server is connected."
+            : "Off keeps a server out of new sessions. Pin a server to this project to grant it to project-scoped bots."
+        }
+      >
+        <div className="settings-list">
+          {servers.map(([id, spec]) => (
+            <McpServerCard
+              key={id}
+              id={id}
+              spec={spec}
+              projectPath={projectPath}
+              disabled={!ready}
+              onPatchEnabled={(connectionId, enabled) =>
+                run(() => dial.control.connections.patch({ connectionId, enabled }))
+              }
+              onPatchProject={(connectionId, project) =>
+                run(() => dial.control.connections.patch({ connectionId, settings: { project } }))
+              }
+              onPatchExcludedTools={(connectionId, excludedTools) =>
+                run(() => dial.control.connections.patch({ connectionId, excludedTools: [...excludedTools] }))
+              }
+              onLogout={(connectionId) => run(() => dial.control.connections.logout({ connectionId }))}
+              onDelete={(connectionId) => run(() => dial.control.connections.delete({ connectionId }))}
+              onReconnect={reconnect}
+            />
+          ))}
+        </div>
+      </Group>
     </>
   );
 });

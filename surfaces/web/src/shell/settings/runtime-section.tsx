@@ -1,19 +1,38 @@
 import { useEffect, useState } from "react";
 import { parseCompactTrigger } from "@inhuman.tools/harness-model/shared";
-import { PercentSlider, Setting, SettingsGroup, TriggerRange } from "@inhuman.tools/harness-ui";
+import {
+  PercentSlider,
+  Radio,
+  RadioGroup,
+  Setting,
+  SettingsGroup,
+  Switch,
+  TriggerRange,
+} from "@inhuman.tools/harness-ui";
 import { DropdownSelect } from "@inhuman.tools/harness-ui/primitives/anchored";
 import { Button } from "@inhuman.tools/harness-ui/primitives/button";
 import { Disclosure, DisclosurePanel, FieldButton } from "@inhuman.tools/harness-ui/primitives/navigation";
 import { observer } from "mobx-react-lite";
 
-import { asText, Check, Field, isDaemonReady, Notice, runControl } from "./shared.js";
+import { RemoteAccess } from "./connections-section.js";
+import { asText, Field, isDaemonReady, Notice, runControl } from "./shared.js";
 import { useDial } from "../../client/context.js";
+import { useThemePreference, type ThemePreference } from "../theme-preference.js";
 
 /** `90%`, `0.9` and `90` name the same share; anything the harness would ignore is null. */
 function percentOf(text: string): number | null {
   const ratio = parseCompactTrigger(text);
   return ratio == null ? null : Math.round(ratio * 100);
 }
+
+const SHELL_WINDOW_PRESETS: readonly { readonly id: string; readonly bytes: number; readonly label: string }[] = [
+  { id: "0", bytes: 0, label: "Off — exit code only (0 KB)" },
+  { id: "4096", bytes: 4096, label: "4 KB" },
+  { id: "8192", bytes: 8192, label: "8 KB" },
+  { id: "16384", bytes: 16384, label: "16 KB" },
+  { id: "32768", bytes: 32768, label: "32 KB" },
+  { id: "65536", bytes: 65536, label: "64 KB (maximum)" },
+];
 
 type RuntimeDraft = {
   compact: string;
@@ -63,7 +82,7 @@ function runtimeDraft(root: unknown): RuntimeDraft {
     classifier: asText(record?.autoModeClassifier),
     throttle: String(record?.approvalAskThrottleMs ?? 0),
     speculative: String(record?.speculativePolicyProcessingTools ?? 0),
-    tail: String(record?.shellTailBytes ?? 0),
+    tail: String(record?.shellTailBytes ?? 16384),
     statusline: asText(record?.statusline),
     refresh: asText(record?.statuslineRefresh),
     superKey: record?.superKey === "cmd" ? "cmd" : "ctrl",
@@ -74,303 +93,464 @@ function runtimeDraft(root: unknown): RuntimeDraft {
   };
 }
 
-/** Kernel runtime configuration view (compaction, approvals, output, loop limits). */
+function statuslineModeOf(raw: string): "dir" | "git" | "custom" {
+  const trimmed = raw.trim();
+  if (trimmed === "") return "dir";
+  if (trimmed === "git") return "git";
+  return "custom";
+}
+
+function refreshModeOf(raw: string): "round" | "turn" | "10s" | "30s" | "custom" {
+  const trimmed = raw.trim();
+  if (trimmed === "" || trimmed === "round") return "round";
+  if (trimmed === "turn") return "turn";
+  if (trimmed === "10s") return "10s";
+  if (trimmed === "30s") return "30s";
+  return "custom";
+}
+
+/** Live-apply kernel runtime, interface theme, TUI preferences, and remote relay configuration view. */
 export const Runtime = observer(function RuntimeView() {
   const dial = useDial();
   const ready = isDaemonReady(dial);
+  const isLocal = dial.contour === "local";
   const root = dial.kernel?.root;
+  const [scheme, setScheme] = useThemePreference();
   const [notice, setNotice] = useState("");
-  const [saved, setSaved] = useState(false);
   const [draft, setDraft] = useState(() => runtimeDraft(root));
-  useEffect(() => setDraft(runtimeDraft(root)), [root]);
+  const [customStatusMode, setCustomStatusMode] = useState(false);
+  const [customRefreshMode, setCustomRefreshMode] = useState(false);
+
+  useEffect(() => {
+    const next = runtimeDraft(root);
+    setDraft(next);
+    setCustomStatusMode(statuslineModeOf(next.statusline) === "custom");
+    setCustomRefreshMode(refreshModeOf(next.refresh) === "custom");
+  }, [
+    root,
+    root?.compactStrategy,
+    root?.compactTriggers?.hard,
+    root?.compactTriggers?.soft,
+    root?.compactKeepTurns,
+    root?.contextGlowRemaining,
+    root?.autoModeClassifier,
+    root?.approvalAskThrottleMs,
+    root?.speculativePolicyProcessingTools,
+    root?.shellTailBytes,
+    root?.statusline,
+    root?.statuslineRefresh,
+    root?.superKey,
+    root?.hideFloorTools,
+    root?.reActLoopIntentDetectedTrigger?.enabled,
+    root?.retryMaxAttempts,
+    root?.retryBackgroundMaxAttempts,
+  ]);
+
+  const patch = (payload: Parameters<typeof dial.control.kernel.patchConfig>[0]) => {
+    setNotice("");
+    void runControl(ready, () => dial.control.kernel.patchConfig(payload)).then((error) => {
+      if (error !== "") setNotice(error);
+      return undefined;
+    });
+  };
+
   const soft = percentOf(draft.soft);
   const hard = percentOf(draft.hard);
   const glow = percentOf(draft.glow);
+  const effectiveSoft = soft ?? 80;
+  const effectiveHard = hard ?? 90;
+  const effectiveGlow = glow ?? 75;
+  const glowStartsAtUsed = Math.max(0, Math.round(effectiveSoft * (1 - effectiveGlow / 100)));
   const off = [soft == null ? "Soft" : "", hard == null ? "Hard" : ""].filter((name) => name !== "");
+
+  const shellPresets = SHELL_WINDOW_PRESETS.some((item) => item.id === draft.tail)
+    ? SHELL_WINDOW_PRESETS.map((item) => ({ id: item.id, label: item.label }))
+    : [
+        ...SHELL_WINDOW_PRESETS.map((item) => ({ id: item.id, label: item.label })),
+        { id: draft.tail, label: `Custom (${draft.tail} bytes)` },
+      ];
+
+  const activeStatusMode = customStatusMode ? "custom" : statuslineModeOf(draft.statusline);
+  const activeRefreshMode = customRefreshMode ? "custom" : refreshModeOf(draft.refresh);
+
   return (
     <>
       <Notice message={notice} />
-      <div className="flex flex-col gap-4" onChangeCapture={() => setSaved(false)}>
+      <div className="flex flex-col gap-4">
+        <SettingsGroup title="Appearance" intro="Color scheme for this browser workspace.">
+          <RadioGroup label="Theme" value={scheme} onChange={(value) => setScheme(value as ThemePreference)}>
+            <Radio value="system">System</Radio>
+            <Radio value="light">Light</Radio>
+            <Radio value="dark">Dark</Radio>
+          </RadioGroup>
+        </SettingsGroup>
+
         <SettingsGroup
           title="Compaction"
-          intro="Long conversations are summarized so they keep fitting the model's context window."
+          intro="Long conversations are summarized automatically so they keep fitting the model's context window."
         >
-          <Setting
-            label="Compact strategy"
-            hint={
-              <>
-                <span className="block">The program that writes the summary when a conversation is compacted.</span>
-                <span className="block mt-1">
-                  The default ships with the harness and updates with it. To change how summaries are written, point
-                  this at your own file rather than editing a copy.
-                </span>
-              </>
-            }
-          >
-            <Field
-              label="Compact strategy"
-              value={draft.compact}
-              onChange={(compact) => setDraft({ ...draft, compact })}
-            />
-          </Setting>
           <TriggerRange
-            soft={soft ?? 80}
-            hard={hard ?? 90}
+            soft={effectiveSoft}
+            hard={effectiveHard}
             note={
               off.length === 0
                 ? undefined
-                : `${off.join(" and ")} trigger ${off.length === 1 ? "is" : "are"} off in config.json. Moving the handles turns ${off.length === 1 ? "it" : "them"} on.`
+                : `${off.join(" and ")} trigger ${off.length === 1 ? "is" : "are"} off in config.json. Moving a handle turns ${off.length === 1 ? "it" : "them"} on.`
             }
             hint={
               <>
-                <span className="block">Both handles are shares of the model's context window that are in use.</span>
+                <span className="block">Both handles measure the share of the model's context window in use.</span>
                 <span className="block mt-1">
-                  <b>Soft</b> is where the context rail runs out and starts warning you. Nothing is forced there.
+                  <b>Soft</b> warns on the context rail without interrupting the turn.
                 </span>
                 <span className="block mt-1">
-                  <b>Hard</b> is where the harness compacts the conversation by itself. Hard never sits below soft.
+                  <b>Hard</b> triggers automatic compaction. Hard never sits below Soft.
                 </span>
               </>
             }
             onChange={(nextSoft, nextHard) => {
-              setSaved(false);
               setDraft({ ...draft, soft: `${nextSoft}%`, hard: `${nextHard}%` });
+            }}
+            onCommit={(nextSoft, nextHard) => {
+              const s = `${nextSoft}%`;
+              const h = `${nextHard}%`;
+              setDraft((prev) => ({ ...prev, soft: s, hard: h }));
+              patch({ compactTriggers: { soft: s, hard: h } });
             }}
           />
           <Setting
             label="Turns to keep"
-            hint="How many of the most recent turns stay word for word when older ones are summarized. At least 1."
-          >
-            <Field numeric label="Turns to keep" value={draft.keep} onChange={(keep) => setDraft({ ...draft, keep })} />
-          </Setting>
-        </SettingsGroup>
-        <SettingsGroup title="Approvals" intro="How tool calls that need a decision are judged and presented.">
-          <Setting
-            label="Auto classifier"
-            hint={
-              <>
-                <span className="block">
-                  The program that decides an ask in auto mode when no rule covers the call.
-                </span>
-                <span className="block mt-1">
-                  Point it at your own file to change the judgment. The default updates with the harness.
-                </span>
-              </>
-            }
+            hint="How many of the most recent turns remain verbatim when older history is compacted. Must be a whole number of 1 or more."
           >
             <Field
-              label="Auto classifier"
+              numeric
+              label="Turns to keep"
+              disabled={!ready}
+              value={draft.keep}
+              onChange={(keep) => setDraft({ ...draft, keep })}
+              onCommit={() => {
+                const keep = Number(draft.keep);
+                if (draft.keep.trim() === "" || !Number.isSafeInteger(keep) || keep < 1) {
+                  setNotice("Turns to keep requires a whole number of 1 or more.");
+                  return;
+                }
+                patch({ compactKeepTurns: keep });
+              }}
+            />
+          </Setting>
+          <Setting
+            label="Compact strategy"
+            hint="Optional path to a custom compaction program (.scm). Leave empty to use the built-in strategy that updates with the harness."
+          >
+            <Field
+              label="Compact strategy"
+              placeholder="Built-in default"
+              disabled={!ready}
+              value={draft.compact}
+              onChange={(compact) => setDraft({ ...draft, compact })}
+              onCommit={() => patch({ compact: draft.compact.trim() })}
+            />
+          </Setting>
+        </SettingsGroup>
+
+        <SettingsGroup
+          title="Auto mode judge & approvals"
+          intro="How tool calls requiring a decision are evaluated by the Auto mode judge or presented for confirmation."
+        >
+          <Setting
+            label="Auto mode judge program"
+            hint="Optional path to a custom Scheme judge program for auto mode. Leave empty to use the built-in judge backed by your Decision model."
+          >
+            <Field
+              label="Auto mode judge program"
+              placeholder="Built-in default"
+              disabled={!ready}
               value={draft.classifier}
               onChange={(classifier) => setDraft({ ...draft, classifier })}
+              onCommit={() => patch({ autoModeClassifier: draft.classifier.trim() })}
             />
           </Setting>
-          <Setting
-            label="Approval pause (ms)"
-            hint="When an approval prompt appears while you are typing, its confirm keys stay covered for this long so a stray keystroke cannot approve a call. 0 turns the pause off."
-          >
-            <Field
-              numeric
+          <div className="flex flex-col gap-1.5">
+            <Setting
               label="Approval pause (ms)"
-              value={draft.throttle}
-              onChange={(throttle) => setDraft({ ...draft, throttle })}
-            />
-          </Setting>
+              hint="Blocks confirmation hotkeys briefly when an approval prompt appears mid-typing so stray keystrokes never approve a call. 0 disables the pause."
+            >
+              <Field
+                numeric
+                label="Approval pause (ms)"
+                disabled={!ready}
+                value={draft.throttle}
+                onChange={(throttle) => setDraft({ ...draft, throttle })}
+                onCommit={() => {
+                  const throttle = Number(draft.throttle);
+                  if (draft.throttle.trim() === "" || !Number.isFinite(throttle) || throttle < 0) {
+                    setNotice("Approval pause requires a number of 0 or more milliseconds.");
+                    return;
+                  }
+                  patch({ approvalAskThrottleMs: throttle });
+                }}
+              />
+            </Setting>
+            <div className="settings-actions">
+              {(
+                [
+                  ["0", "Off (0 ms)"],
+                  ["500", "500 ms"],
+                  ["1000", "1000 ms"],
+                ] as const
+              ).map(([ms, label]) => (
+                <Button
+                  key={ms}
+                  variant={draft.throttle === ms ? "secondary" : "ghost"}
+                  className="permission-chip"
+                  disabled={!ready}
+                  onClick={() => {
+                    setDraft({ ...draft, throttle: ms });
+                    patch({ approvalAskThrottleMs: Number(ms) });
+                  }}
+                >
+                  {label}
+                </Button>
+              ))}
+            </div>
+          </div>
           <Setting
-            label="Speculative tools"
-            hint="How many pending tool calls the policy check may judge ahead of time, at once. Higher values make approvals feel faster and spend more on the classifier. 0 judges nothing early."
+            label="Speculative judge lookahead"
+            hint="How many queued tool calls the Auto mode judge can evaluate in parallel ahead of execution. Higher values reduce latency at extra Decision model cost. 0 disables lookahead."
           >
             <Field
               numeric
-              label="Speculative tools"
+              label="Speculative judge lookahead"
+              disabled={!ready}
               value={draft.speculative}
               onChange={(speculative) => setDraft({ ...draft, speculative })}
+              onCommit={() => {
+                const speculative = Number(draft.speculative);
+                if (draft.speculative.trim() === "" || !Number.isSafeInteger(speculative) || speculative < 0) {
+                  setNotice("Speculative judge lookahead requires a whole number of 0 or more.");
+                  return;
+                }
+                patch({ speculativePolicyProcessingTools: speculative });
+              }}
             />
           </Setting>
         </SettingsGroup>
-        <SettingsGroup title="Output and display" intro="What you see of shell output and around the composer.">
+
+        <SettingsGroup
+          title="Agent loop & shell output"
+          intro="Limits on live command output, automatic retries, and multi-round continuation."
+        >
           <Setting
-            label="Shell peek (bytes)"
-            hint="How much of the end of a running or finished shell command is shown live and sent to the model. The rest is kept on disk. 0 shows no output; the highest allowed is 65536."
+            label="Shell output window"
+            hint="How much of the tail of each shell command is streamed live and passed to the model. Full logs always spill to disk."
           >
-            <Field
-              numeric
-              label="Shell peek (bytes)"
+            <DropdownSelect
+              label="Shell output window"
+              className="col-span-full"
               value={draft.tail}
-              onChange={(tail) => setDraft({ ...draft, tail })}
+              isDisabled={!ready}
+              options={shellPresets}
+              onChange={(value) => {
+                const next = value == null ? "16384" : String(value);
+                setDraft({ ...draft, tail: next });
+                patch({ shellTailBytes: Number(next) });
+              }}
             />
           </Setting>
-          <Disclosure>
-            <FieldButton slot="trigger">Terminal (TUI) settings</FieldButton>
-            <DisclosurePanel>
-              <div className="flex flex-col gap-3 pt-2">
-                <p className="text-xs text-muted">Applies to the terminal UI (TUI) only.</p>
-                <PercentSlider
-                  label="Context glow"
-                  min={5}
-                  value={glow ?? 75}
-                  caption={`The rail starts to warm when ${glow ?? 75}% of the runway to the soft trigger is left.`}
-                  hint={
-                    <>
-                      <span className="block">
-                        The composer rail blends toward its warning color once the runway left before the soft trigger
-                        drops to this share.
-                      </span>
-                      <span className="block mt-1">
-                        Higher values warn earlier. Lower values stay calm until compaction is close.
-                      </span>
-                    </>
-                  }
-                  onChange={(next) => {
-                    setSaved(false);
-                    setDraft({ ...draft, glow: `${next}%` });
-                  }}
-                />
-                <Setting
-                  label="Status line"
-                  hint="What the line under the composer shows: git for branch and changes, any shell command to show its output, or empty for just the working directory."
-                >
-                  <Field
-                    label="Status line"
-                    value={draft.statusline}
-                    onChange={(statusline) => setDraft({ ...draft, statusline })}
-                  />
-                </Setting>
-                <Setting
-                  label="Status refresh"
-                  hint="When the status line is recomputed: round (after each model round), turn (after each turn), or a duration such as 30s."
-                >
-                  <Field
-                    label="Status refresh"
-                    value={draft.refresh}
-                    onChange={(refresh) => setDraft({ ...draft, refresh })}
-                  />
-                </Setting>
-                <Setting
-                  label="Super key"
-                  hint="The modifier for persist and more actions. Ctrl is the default everywhere because terminals often do not pass Command through."
-                >
-                  <DropdownSelect
-                    label="Super key"
-                    value={draft.superKey}
-                    onChange={(value) => setDraft({ ...draft, superKey: value === "cmd" ? "cmd" : "ctrl" })}
-                    options={[
-                      { id: "ctrl", label: "Ctrl" },
-                      { id: "cmd", label: "Command" },
-                    ]}
-                  />
-                </Setting>
-                <Setting
-                  inline
-                  label="Hide floor-allow calls on the compact tape"
-                  hint="Calls the safety floor always allows are left off the compact tape. They stay visible while open and in the full view."
-                >
-                  <Check
-                    label="Hide floor-allow calls on the compact tape"
-                    checked={draft.hideFloor}
-                    onChange={(hideFloor) => {
-                      setSaved(false);
-                      setDraft({ ...draft, hideFloor });
-                    }}
-                  />
-                </Setting>
-              </div>
-            </DisclosurePanel>
-          </Disclosure>
-        </SettingsGroup>
-        <SettingsGroup title="Agent loop" intro="How a turn decides to keep going.">
           <Setting
-            label="Foreground attempts"
-            hint="Stop a model request after this many unsuccessful attempts while a client has the session open. Workers inherit their caller's foreground state. Default: 15. 0 means no limit."
+            label="Foreground retry limit"
+            hint="Stop retrying failed model requests after this many attempts while the session is open. 0 means no limit (default: 15)."
           >
             <Field
               numeric
-              label="Foreground attempts"
+              label="Foreground retry limit"
+              disabled={!ready}
               value={draft.retryForeground}
               onChange={(retryForeground) => setDraft({ ...draft, retryForeground })}
+              onCommit={() => {
+                const val = Number(draft.retryForeground);
+                if (draft.retryForeground.trim() === "" || !Number.isSafeInteger(val) || val < 0) {
+                  setNotice("Retry limits require whole numbers of 0 or more (0 = no limit).");
+                  return;
+                }
+                patch({ retryMaxAttempts: val });
+              }}
             />
           </Setting>
           <Setting
-            label="Background attempts"
-            hint="How many unsuccessful attempts to allow when no client has the session open. Background work continues after you leave the page. Default: 0, no limit. Counts are separate from foreground attempts."
+            label="Background retry limit"
+            hint="Maximum failed model request attempts when no client has the session open. 0 means no limit."
           >
             <Field
               numeric
-              label="Background attempts"
+              label="Background retry limit"
+              disabled={!ready}
               value={draft.retryBackground}
               onChange={(retryBackground) => setDraft({ ...draft, retryBackground })}
+              onCommit={() => {
+                const val = Number(draft.retryBackground);
+                if (draft.retryBackground.trim() === "" || !Number.isSafeInteger(val) || val < 0) {
+                  setNotice("Retry limits require whole numbers of 0 or more (0 = no limit).");
+                  return;
+                }
+                patch({ retryBackgroundMaxAttempts: val });
+              }}
             />
           </Setting>
           <Setting
             inline
             label="Text-only continuation"
-            hint="When a round ends with text and no tool call, a judge checks whether the model said it was about to keep working. If so, the turn continues instead of stopping."
+            hint="When a round finishes with prose and no tool call, the Auto mode judge checks whether the model announced further steps and continues the turn automatically."
           >
-            <Check
-              label="Text-only continuation"
-              checked={draft.textOnly}
+            <Switch
+              isSelected={draft.textOnly}
+              isDisabled={!ready}
               onChange={(textOnly) => {
-                setSaved(false);
                 setDraft({ ...draft, textOnly });
+                patch({ textOnlyContinue: textOnly });
               }}
-            />
+            >
+              <span className="text-sm">Continue automatically when the model announces more work</span>
+            </Switch>
           </Setting>
         </SettingsGroup>
+
+        <SettingsGroup title="Terminal UI" intro="Controls exclusive to the terminal client (TUI).">
+          <Disclosure>
+            <FieldButton slot="trigger">Terminal (TUI) settings</FieldButton>
+            <DisclosurePanel>
+              <div className="flex flex-col gap-3 pt-2">
+                <PercentSlider
+                  label="Context warning glow"
+                  min={5}
+                  value={effectiveGlow}
+                  caption={`Starts warming the TUI composer rail around ${glowStartsAtUsed}% context used (${effectiveGlow}% of runway remaining before the ${effectiveSoft}% Soft trigger).`}
+                  hint="Higher percentages start warming the rail earlier; lower percentages stay neutral until compaction is close."
+                  onChange={(next) => {
+                    setDraft({ ...draft, glow: `${next}%` });
+                  }}
+                  onCommit={(next) => {
+                    const g = `${next}%`;
+                    setDraft((prev) => ({ ...prev, glow: g }));
+                    patch({ contextGlowRemaining: g });
+                  }}
+                />
+                <DropdownSelect
+                  label="Status line"
+                  className="col-span-full"
+                  value={activeStatusMode}
+                  isDisabled={!ready || !isLocal}
+                  options={[
+                    { id: "dir", label: "Working directory only" },
+                    { id: "git", label: "Git branch and working tree status" },
+                    { id: "custom", label: "Custom shell command…" },
+                  ]}
+                  onChange={(value) => {
+                    const mode = String(value ?? "dir");
+                    if (mode === "custom") {
+                      setCustomStatusMode(true);
+                    } else {
+                      setCustomStatusMode(false);
+                      const statusline = mode === "git" ? "git" : "";
+                      setDraft({ ...draft, statusline });
+                      if (isLocal) patch({ statusline });
+                    }
+                  }}
+                />
+                {activeStatusMode === "custom" ? (
+                  <Field
+                    label="Custom status command"
+                    placeholder="git status -sb"
+                    disabled={!ready || !isLocal}
+                    value={draft.statusline}
+                    onChange={(statusline) => setDraft({ ...draft, statusline })}
+                    onCommit={() => {
+                      if (isLocal) patch({ statusline: draft.statusline.trim() });
+                    }}
+                  />
+                ) : null}
+                <DropdownSelect
+                  label="Status refresh"
+                  className="col-span-full"
+                  value={activeRefreshMode}
+                  isDisabled={!ready || !isLocal}
+                  options={[
+                    { id: "round", label: "After each model round" },
+                    { id: "turn", label: "After each turn" },
+                    { id: "10s", label: "Every 10 seconds" },
+                    { id: "30s", label: "Every 30 seconds" },
+                    { id: "custom", label: "Custom interval…" },
+                  ]}
+                  onChange={(value) => {
+                    const mode = String(value ?? "round");
+                    if (mode === "custom") {
+                      setCustomRefreshMode(true);
+                    } else {
+                      setCustomRefreshMode(false);
+                      setDraft({ ...draft, refresh: mode });
+                      if (isLocal) patch({ statuslineRefresh: mode });
+                    }
+                  }}
+                />
+                {activeRefreshMode === "custom" ? (
+                  <Field
+                    label="Custom refresh interval"
+                    placeholder="15s"
+                    disabled={!ready || !isLocal}
+                    value={draft.refresh}
+                    onChange={(refresh) => setDraft({ ...draft, refresh })}
+                    onCommit={() => {
+                      if (isLocal) patch({ statuslineRefresh: draft.refresh.trim() });
+                    }}
+                  />
+                ) : null}
+                {!isLocal ? (
+                  <p className="text-xs text-muted">
+                    Status line shell commands are only configurable on a local daemon.
+                  </p>
+                ) : null}
+                <Setting
+                  label="Super key"
+                  hint="Primary modifier for TUI shortcuts. Ctrl is default because most terminal emulators intercept Command."
+                >
+                  <DropdownSelect
+                    label="Super key"
+                    value={draft.superKey}
+                    isDisabled={!ready}
+                    onChange={(value) => {
+                      const superKey = value === "cmd" ? "cmd" : "ctrl";
+                      setDraft({ ...draft, superKey });
+                      patch({ superKey });
+                    }}
+                    options={[
+                      { id: "ctrl", label: "Ctrl" },
+                      { id: "cmd", label: "Command (⌘)" },
+                    ]}
+                  />
+                </Setting>
+                <Setting
+                  inline
+                  label="Hide routine read and search calls in compact view"
+                  hint="Leaves read-only safety-floor calls off the TUI compact tape while keeping them visible in expanded view."
+                >
+                  <Switch
+                    isSelected={draft.hideFloor}
+                    isDisabled={!ready}
+                    onChange={(hideFloor) => {
+                      setDraft({ ...draft, hideFloor });
+                      patch({ hideFloorTools: hideFloor });
+                    }}
+                  >
+                    <span className="text-sm">Hide routine read and search calls in compact view</span>
+                  </Switch>
+                </Setting>
+              </div>
+            </DisclosurePanel>
+          </Disclosure>
+        </SettingsGroup>
+
+        <RemoteAccess />
       </div>
-      <Button
-        variant="secondary"
-        disabled={!ready}
-        onClick={() => {
-          setSaved(false);
-          const keep = Number(draft.keep);
-          const throttle = Number(draft.throttle);
-          const speculative = Number(draft.speculative);
-          const tail = Number(draft.tail);
-          const retryForeground = Number(draft.retryForeground);
-          const retryBackground = Number(draft.retryBackground);
-          if (
-            draft.retryForeground.trim() === "" ||
-            draft.retryBackground.trim() === "" ||
-            ![retryForeground, retryBackground].every((value) => Number.isSafeInteger(value) && value >= 0)
-          ) {
-            setNotice("Attempt limits need whole numbers of 0 or more. Use 0 for no limit.");
-            return;
-          }
-          if (![keep, throttle, speculative, tail].every((value) => Number.isFinite(value))) {
-            setNotice("Turns, pause, speculative tools, and shell peek need numbers.");
-            return;
-          }
-          setNotice("");
-          void runControl(ready, () =>
-            dial.control.kernel.patchConfig({
-              compact: draft.compact,
-              compactTriggers: { hard: draft.hard, soft: draft.soft },
-              compactKeepTurns: keep,
-              contextGlowRemaining: draft.glow,
-              autoModeClassifier: draft.classifier,
-              approvalAskThrottleMs: throttle,
-              speculativePolicyProcessingTools: speculative,
-              shellTailBytes: tail,
-              ...(dial.contour === "local" ? { statusline: draft.statusline, statuslineRefresh: draft.refresh } : {}),
-              superKey: draft.superKey,
-              hideFloorTools: draft.hideFloor,
-              textOnlyContinue: draft.textOnly,
-              retryMaxAttempts: retryForeground,
-              retryBackgroundMaxAttempts: retryBackground,
-            }),
-          ).then((error) => {
-            setNotice(error);
-            setSaved(error === "");
-            return undefined;
-          });
-        }}
-      >
-        Save
-      </Button>
-      {saved ? (
-        <p className="text-sm text-ink" role="status">
-          Runtime settings saved.
-        </p>
-      ) : null}
     </>
   );
 });

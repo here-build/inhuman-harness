@@ -97,10 +97,6 @@
     position: relative;
   }
 
-  .settings-setting label {
-    padding-inline-end: 2rem;
-  }
-
   @media (pointer: coarse) {
     .settings-nav button,
     .settings-check,
@@ -4903,8 +4899,8 @@
   }
 
   .permissions-heading {
-    font-size: var(--text-xl);
-    line-height: 26px;
+    font-size: var(--text-sm);
+    font-weight: var(--font-weight-strong);
   }
 
   .permissions-subtle {
@@ -5216,10 +5212,41 @@
     font-size: var(--text-sm);
   }
 
+  .settings-notice {
+    display: flex;
+    align-items: flex-start;
+    gap: calc(var(--spacing, 0.25rem) * 2);
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--danger);
+    padding: calc(var(--spacing, 0.25rem) * 2) calc(var(--spacing, 0.25rem) * 3);
+    font-size: var(--text-sm);
+    color: var(--danger);
+  }
+
+  .settings-notice-glyph {
+    flex: none;
+    font-family: var(--font-mono);
+    font-weight: var(--font-weight-strong);
+  }
+
+  .settings-session-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: calc(var(--spacing, 0.25rem) * 3);
+    border: 1px solid var(--line);
+    border-inline-start: 3px solid var(--working);
+    border-radius: var(--radius-sm);
+    background: var(--wash);
+    padding: calc(var(--spacing, 0.25rem) * 2.5) calc(var(--spacing, 0.25rem) * 3);
+    font-size: var(--text-sm);
+  }
+
   .settings-hint {
     display: inline-grid;
-    inline-size: 1.5rem;
-    block-size: 1.5rem;
+    inline-size: 1.25rem;
+    block-size: 1.25rem;
     min-block-size: 0;
     flex-shrink: 0;
     cursor: help;
@@ -5248,22 +5275,25 @@
     gap: calc(var(--spacing, 0.25rem) * 2);
   }
 
-  .settings-setting-anchored {
-    position: relative;
+  .settings-pair {
+    display: grid;
+    grid-template-columns: minmax(12rem, 1fr) minmax(14rem, 1.35fr);
+    gap: calc(var(--spacing, 0.25rem) * 3);
+    align-items: start;
   }
 
-  .settings-setting-hint {
-    position: absolute;
-    inset-inline-end: 0;
-    inset-block-start: 0;
+  @media (width < 40rem) {
+    .settings-pair {
+      grid-template-columns: 1fr;
+    }
   }
 
   .settings-group {
     display: flex;
     flex-direction: column;
-    gap: calc(var(--spacing, 0.25rem) * 3);
+    gap: calc(var(--spacing, 0.25rem) * 4);
     border-block-start: 1px solid var(--line);
-    padding-block-start: calc(var(--spacing, 0.25rem) * 4);
+    padding-block-start: calc(var(--spacing, 0.25rem) * 5);
   }
 
   .settings-group:first-child {
@@ -5272,12 +5302,16 @@
   }
 
   .settings-group-title {
-    font-size: var(--text-sm);
+    font-size: var(--text-base);
+    line-height: var(--text-base--line-height);
     font-weight: var(--font-weight-strong);
   }
 
   .settings-group-intro {
+    margin-block-start: calc(var(--spacing, 0.25rem) * 0.5);
+    max-inline-size: 62ch;
     font-size: var(--text-xs);
+    line-height: var(--text-xs--line-height);
     color: var(--muted);
   }
 

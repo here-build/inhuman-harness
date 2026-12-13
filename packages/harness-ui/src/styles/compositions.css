@@ -189,7 +189,8 @@
     flex: none;
     flex-direction: column;
     justify-content: space-between;
-    inline-size: 11rem;
+    inline-size: 13rem;
+    overflow-y: auto;
     background: var(--wash);
     border-inline-end: 1px solid var(--line);
   }
@@ -200,6 +201,23 @@
     flex-direction: column;
     inline-size: 100%;
     background: var(--wash);
+  }
+
+  .settings-nav-grouped {
+    gap: calc(var(--spacing, 0.25rem) * 3);
+    padding-block: calc(var(--spacing, 0.25rem) * 2);
+  }
+
+  .settings-nav-group {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .settings-nav-heading {
+    margin: 0;
+    padding: calc(var(--spacing, 0.25rem) * 1) calc(var(--spacing, 0.25rem) * 3);
+    font-size: var(--text-xs);
+    color: var(--subtle);
   }
 
   .settings-nav-footer {
@@ -271,6 +289,19 @@
       overflow-x: auto;
     }
 
+    .settings-nav-grouped {
+      gap: 0;
+      padding-block: 0;
+    }
+
+    .settings-nav-group {
+      flex-direction: row;
+    }
+
+    .settings-nav-heading {
+      display: none;
+    }
+
     .settings-nav-footer {
       flex: none;
       border-block-start: 0;
@@ -317,7 +348,7 @@
     --lead: max(0px, calc(var(--side-width) - var(--rail-width, 0px) - var(--edge-air)));
     --lane-width: min(45rem, calc(var(--side-width) - var(--status-gap) - var(--edge-air)));
     /* Prose keeps a reading measure inside the wide track; code, diffs and terminals take the whole track. */
-    --prose-measure: 70ch;
+    --prose-measure: 120ch;
     /* A held model note rests level with the field's bottom edge (the composer's bottom air). */
     --model-rest: calc(var(--spacing, 0.25rem) * 3);
 

@@ -224,11 +224,18 @@ export interface VoiceCatalog {
   readonly settings: {
     readonly title: string;
     readonly navigationLabel: string;
+    readonly providersGroup: string;
+    readonly extensionsGroup: string;
+    readonly policyGroup: string;
     readonly connectionsSection: string;
+    readonly modelsSection: string;
+    readonly memorySection: string;
+    readonly webSection: string;
     readonly mcpSection: string;
     readonly pluginsSection: string;
     readonly skillsSection: string;
     readonly botsSection: string;
+    readonly permissionsSection: string;
     readonly runtimeSection: string;
     readonly emptySection: string;
     readonly addLabel: string;
@@ -469,12 +476,19 @@ export const enVoiceCatalog: VoiceCatalog = {
   settings: {
     title: "Settings",
     navigationLabel: "Settings sections",
+    providersGroup: "Providers",
+    extensionsGroup: "Extensions",
+    policyGroup: "Policy & Runtime",
     connectionsSection: "Connections",
-    mcpSection: "MCP servers",
+    modelsSection: "Models",
+    memorySection: "Memory & Auxiliary",
+    webSection: "Web",
+    mcpSection: "MCP",
     pluginsSection: "Plugins",
     skillsSection: "Skills",
     botsSection: "Bots",
-    runtimeSection: "Runtime",
+    permissionsSection: "Permissions",
+    runtimeSection: "Runtime & Interface",
     emptySection: "Nothing configured yet.",
     addLabel: "Add",
     deleteLabel: "Delete",

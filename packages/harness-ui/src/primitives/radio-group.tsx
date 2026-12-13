@@ -57,8 +57,8 @@ export const Radio = forwardRef<HTMLLabelElement, RadioProps>(function RadioCont
 ) {
   return (
     <AriaRadio {...props} ref={ref} className={cn(choiceClassName, className)}>
-      <span aria-hidden="true" className={choiceIndicatorClassName}>
-        <span className="gp-choice-dot" />
+      <span aria-hidden="true" className={cn(choiceIndicatorClassName, "gp-choice-indicator-round")}>
+        <span className="gp-choice-dot gp-choice-dot-round" />
       </span>
       <span>{children}</span>
     </AriaRadio>

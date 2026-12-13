@@ -1,8 +1,7 @@
 import { useEffect, useId, useState } from "react";
-import type { ConnectInitialFlow } from "@inhuman.tools/harness-ui";
+import { Switch, wireAccount, type ConnectInitialFlow } from "@inhuman.tools/harness-ui";
 import { DropdownSelect } from "@inhuman.tools/harness-ui/primitives/anchored";
 import { Button } from "@inhuman.tools/harness-ui/primitives/button";
-import { Checkbox } from "@inhuman.tools/harness-ui/primitives/checkbox";
 import { observer } from "mobx-react-lite";
 
 import {
@@ -32,15 +31,13 @@ const KEYLESS_FALLBACK = "web.keyless_fallback";
 const KEYLESS_ID = "web-keyless";
 const NOUS_ID = "web-nous";
 
-const AUTO_POLICY = "Auto prefers a provider with your own API key, then the Nous gateway, then the keyless ring.";
-
 type DriverFace = {
   readonly name?: string;
   readonly description?: string;
   readonly abilityClaim?: readonly string[];
 };
 
-/** Web search and page extract: who serves each ability, and the providers behind them. */
+/** Web search and page extract: routing preferences and connected web providers. */
 export const Web = observer(function WebView() {
   const noticeId = useId();
   const { dial, ready, flowPort, notice, setNotice, success, run, reconnect, flow } = useConnectionRun();
@@ -148,15 +145,17 @@ export const Web = observer(function WebView() {
     <>
       <Notice id={noticeId} message={notice} />
       <Success message={success} />
-      <Group title="Search">
+      <Group
+        title="Routing"
+        intro="Choose who handles web search and page extraction. Auto prefers a provider with your own API key, then Nous gateway, then public free tiers."
+      >
         <PinSelect label="Search provider" pin={search} ability="web-search" rows={webRows} disabled={!ready} />
-        <p className="text-sm text-muted">{AUTO_POLICY}</p>
-      </Group>
-      <Group title="Page extract">
         <PinSelect label="Extract provider" pin={extract} ability="web-extract" rows={webRows} disabled={!ready} />
-        <p className="text-sm text-muted">{AUTO_POLICY}</p>
       </Group>
-      <Group title="Providers">
+      <Group
+        title="Web providers"
+        intro="Connect dedicated search or scraping API keys, or rely on built-in fallbacks."
+      >
         <div className="settings-actions">
           <Button
             variant="secondary"
@@ -164,12 +163,12 @@ export const Web = observer(function WebView() {
             aria-expanded={adding}
             onClick={() => setAdding((open) => !open)}
           >
-            Add API key
+            Add web provider
           </Button>
         </div>
         {adding ? (
           <div className="settings-list">
-            {addable.length === 0 ? <Empty>Every keyed web provider is already connected.</Empty> : null}
+            {addable.length === 0 ? <Empty>Every supported web provider is already connected.</Empty> : null}
             {addable.map(({ key, driver, name }) => (
               <Button
                 key={key}
@@ -179,7 +178,7 @@ export const Web = observer(function WebView() {
                 onClick={() => adopt(name)}
               >
                 <span className="text-sm font-strong">{name}</span>
-                <span className="text-sm text-muted">{shownName(driver?.description, "API key")}</span>
+                <span className="text-sm text-muted">{shownName(driver?.description, "Connect with API key")}</span>
               </Button>
             ))}
           </div>
@@ -199,23 +198,31 @@ export const Web = observer(function WebView() {
               onReconnect={reconnect}
             />
           ))}
-          {nous != null ? <NousRow spec={nous[1]} /> : null}
+          {nous != null ? (
+            <NousRow
+              id={nous[0]}
+              spec={nous[1]}
+              disabled={!ready}
+              onPatchEnabled={(connectionId, enabled) =>
+                run(() => dial.control.connections.patch({ connectionId, enabled }))
+              }
+              onReconnect={reconnect}
+            />
+          ) : null}
           <div className="settings-row">
             <div className="settings-row-main">
               <div className="settings-grow">
-                <div className="text-sm font-strong">Keyless ring</div>
+                <div className="text-sm font-strong">Public free tiers</div>
                 <div className="text-sm text-muted">
-                  Free public tiers — Exa, Parallel, Firecrawl, Keenable, Tavily. No API key.
+                  Built-in free tiers across Exa, Parallel, Firecrawl, Keenable, and Tavily. No API key needed.
                 </div>
               </div>
-              <Checkbox isSelected={fallback.checked} isDisabled={!ready} onChange={fallback.toggle}>
+              <Switch isSelected={fallback.checked} isDisabled={!ready} onChange={() => fallback.toggle()}>
                 Use as fallback
-              </Checkbox>
+              </Switch>
             </div>
             {!fallback.checked && searchOthers.length === 0 ? (
-              <p className="text-sm text-danger" role="status">
-                No other web provider is connected. Search and page extract will fail.
-              </p>
+              <Notice message="No other web provider is connected. Web search and page extraction will fail until you connect a provider or enable fallback." />
             ) : null}
           </div>
         </div>
@@ -259,7 +266,10 @@ function PinSelect({
   const candidates = rows.filter(([, spec]) => spec.driver?.abilityClaim?.includes(ability));
   const options = [
     { id: "", label: "Auto" },
-    ...candidates.map(([id, spec]) => ({ id, label: shownName(spec.name, id) })),
+    ...candidates.map(([id, spec]) => ({
+      id,
+      label: id === KEYLESS_ID ? "Public free tiers" : shownName(spec.name, id),
+    })),
   ];
   if (pin.value !== "" && !candidates.some(([id]) => id === pin.value)) {
     options.push({ id: pin.value, label: `${pin.value} (not connected)` });
@@ -276,15 +286,45 @@ function PinSelect({
   );
 }
 
-function NousRow({ spec }: { readonly spec: Conn }) {
+const NousRow = observer(function NousRowView({
+  id,
+  spec,
+  disabled,
+  onPatchEnabled,
+  onReconnect,
+}: {
+  readonly id: string;
+  readonly spec: Conn;
+  readonly disabled: boolean;
+  readonly onPatchEnabled: (id: string, enabled: boolean) => Promise<string>;
+  readonly onReconnect: (id: string, name: string) => Promise<void>;
+}) {
+  const account = wireAccount(spec, spec.driver?.name ?? "nous");
+  const enabled = useLiveToggle(spec.configuration?.enabled !== false, (next) => onPatchEnabled(id, next));
+  const needsSignIn = account.needsAuth || account.failed || spec.readyState === "failed";
   return (
     <div className="settings-row">
       <div className="settings-row-main">
         <div className="settings-grow">
           <div className="text-sm font-strong">Nous gateway</div>
-          <div className="text-sm text-muted">Uses your Nous Portal sign-in · {statusLabel(spec.readyState)}</div>
+          <div className={`text-sm ${account.failed ? "text-danger" : "text-muted"}`}>
+            Uses your Nous Portal sign-in · {statusLabel(spec.readyState)}
+          </div>
         </div>
+        <Switch
+          isSelected={enabled.checked}
+          isDisabled={disabled}
+          aria-label="Nous gateway"
+          onChange={() => enabled.toggle()}
+        />
       </div>
+      {needsSignIn ? (
+        <div className="settings-actions">
+          <Button variant="secondary" disabled={disabled} onClick={() => void onReconnect(id, "Nous gateway")}>
+            {account.needsAuth ? "Sign in" : "Reconnect"}
+          </Button>
+        </div>
+      ) : null}
     </div>
   );
-}
+});

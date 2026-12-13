@@ -6,12 +6,29 @@ import {
   Setting,
   SettingsGroup,
 } from "@inhuman.tools/harness-ui";
+import { Autocomplete, DropdownSelect } from "@inhuman.tools/harness-ui/primitives/anchored";
 import { Button } from "@inhuman.tools/harness-ui/primitives/button";
 import { TextField } from "@inhuman.tools/harness-ui/primitives/text-field";
 import { observer } from "mobx-react-lite";
 
-import { asText, isDaemonReady, listedConnections, Notice, report, runControl, Success } from "./shared.js";
-import { useDial } from "../../client/context.js";
+import {
+  asText,
+  ConnectionRow,
+  decisionModelsOf,
+  formatDecisionProtocolLabel,
+  isAuxiliaryOnly,
+  isMcp,
+  isWebOnly,
+  listedConnections,
+  Notice,
+  parseDecisionLive,
+  report,
+  runControl,
+  shownName,
+  Success,
+  useConnectionRun,
+  type Conn,
+} from "./shared.js";
 
 type AuxiliaryDraft = {
   decisionConnectionId: string;
@@ -36,63 +53,190 @@ function readAuxiliaryDraft(kvs: Record<string, string | undefined> | undefined)
   };
 }
 
-/** Settings panel for explicit Decision model, optional Memory Vector Embeddings, and reserved Summary model. */
+function connectionModels(spec: Conn | undefined): string[] {
+  const raw = spec?.live?.models;
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((item): item is string => typeof item === "string" && item.trim() !== "");
+}
+
+function connectionDecisionModels(spec: Conn | undefined): string[] {
+  const dedicated = decisionModelsOf(spec);
+  const chat = connectionModels(spec);
+  if (dedicated.length === 0) return chat;
+  const seen = new Set(dedicated);
+  return [...dedicated, ...chat.filter((id) => !seen.has(id))];
+}
+
+function ModelSlotField({
+  label,
+  hint,
+  value,
+  models,
+  disabled,
+  placeholder,
+  onChange,
+  onCommit,
+}: {
+  readonly label: string;
+  readonly hint: string;
+  readonly value: string;
+  readonly models: readonly string[];
+  readonly disabled: boolean;
+  readonly placeholder: string;
+  readonly onChange: (next: string) => void;
+  readonly onCommit: (next: string) => void;
+}) {
+  if (models.length > 0 && !disabled) {
+    const options = models.map((id) => ({ id, label: id }));
+    return (
+      <Setting label={label} hint={hint}>
+        <Autocomplete
+          label={label}
+          allowsCustomValue
+          options={options}
+          inputValue={value}
+          placeholder={placeholder}
+          inputClassName="mono"
+          spellCheck={false}
+          onInputChange={onChange}
+          onSelectionChange={(key) => {
+            if (key == null) return;
+            const picked = String(key);
+            onChange(picked);
+            onCommit(picked);
+          }}
+          onBlur={() => onCommit(value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") onCommit(value);
+          }}
+        />
+      </Setting>
+    );
+  }
+  return (
+    <Setting label={label} hint={hint}>
+      <TextField
+        label={label}
+        value={value}
+        inputClassName="mono"
+        isDisabled={disabled}
+        placeholder={placeholder}
+        spellCheck={false}
+        onChange={onChange}
+        onBlur={() => onCommit(value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") {
+            event.preventDefault();
+            onCommit(value);
+          }
+        }}
+      />
+    </Setting>
+  );
+}
+
+/** Live-apply settings panel for Decision model, Memory embeddings, Summary model, and local/auxiliary weights. */
 export const MemorySettings = observer(function MemorySettingsView() {
-  const dial = useDial();
-  const ready = isDaemonReady(dial);
+  const { dial, ready, notice, setNotice, success, run, reconnect, flow } = useConnectionRun();
   const kvs = dial.kernel?.root.kvs as Record<string, string | undefined> | undefined;
   const drivers = dial.kernel?.root.drivers as Record<string, unknown> | undefined;
   const supportsLocalMl = Boolean(drivers && "local-ml" in drivers);
 
   const [draft, setDraft] = useState<AuxiliaryDraft>(() => readAuxiliaryDraft(kvs));
-  const [notice, setNotice] = useState("");
-  const [success, setSuccess] = useState("");
   const [quickRole, setQuickRole] = useState<"" | "decision-local" | "embedding-local" | "api">("");
   const [quickRepo, setQuickRepo] = useState("");
   const [quickUrl, setQuickUrl] = useState("");
   const [quickToken, setQuickToken] = useState("");
   const [installing, setInstalling] = useState(false);
 
+  const decisionConnKv = asText(kvs?.decisionConnection ?? kvs?.judgeConnection);
+  const decisionModelKv = asText(kvs?.decisionModel ?? kvs?.judgeModel);
+  const embeddingModeKv = asText(kvs?.embeddingMode);
+  const embeddingConnKv = asText(kvs?.embeddingConnection);
+  const embeddingModelKv = asText(kvs?.embeddingModel);
+  const summaryConnKv = asText(kvs?.summaryConnection);
+  const summaryModelKv = asText(kvs?.summaryModel);
+
   useEffect(() => {
     setDraft(readAuxiliaryDraft(kvs));
-  }, [kvs]);
+  }, [
+    kvs,
+    decisionConnKv,
+    decisionModelKv,
+    embeddingModeKv,
+    embeddingConnKv,
+    embeddingModelKv,
+    summaryConnKv,
+    summaryModelKv,
+  ]);
 
-  const connections = listedConnections(dial);
+  if (flow != null) return flow;
+
+  const allConnections = listedConnections(dial);
+  const eligibleConnections = allConnections.filter(([, spec]) => !isMcp(spec) && !isWebOnly(spec));
+  const auxiliaryConnections = allConnections.filter(([, spec]) => isAuxiliaryOnly(spec));
+  const connById = new Map(allConnections);
+
   const decisionRec = recommendBrowserDecisionModel();
   const embeddingRec = recommendBrowserEmbeddingModels();
 
-  const saveDraft = () => {
-    if (!ready) return;
+  const patchKernel = (patch: Parameters<typeof dial.control.kernel.patchConfig>[0]) => {
     setNotice("");
-    setSuccess("");
-    if (draft.decisionConnectionId.trim() === "" || draft.decisionModel.trim() === "") {
-      setNotice("Decision connection and model are required for auto-policy and scripts.");
-      return;
+    void runControl(ready, () => dial.control.kernel.patchConfig({ ...patch, auxiliaryOnboardingDone: true })).then(
+      (err) => {
+        if (err !== "") setNotice(err);
+        return undefined;
+      },
+    );
+  };
+
+  const buildConnectionOptions = (emptyLabel: string, currentId: string) => {
+    const options = [
+      { id: "", label: emptyLabel },
+      ...eligibleConnections.map(([id, spec]) => ({
+        id,
+        label: shownName(spec.name, id),
+      })),
+    ];
+    if (currentId !== "" && !options.some((opt) => opt.id === currentId)) {
+      options.push({ id: currentId, label: `${currentId} (disconnected)` });
     }
-    void runControl(ready, async () => {
-      await dial.control.kernel.patchConfig({
-        decisionConnectionId: draft.decisionConnectionId.trim(),
-        decisionModel: draft.decisionModel.trim(),
-        judgeConnectionId: draft.decisionConnectionId.trim(),
-        judgeModel: draft.decisionModel.trim(),
-        embeddingMode: draft.embeddingMode,
-        embeddingConnectionId: draft.embeddingMode === "off" ? null : draft.embeddingConnectionId.trim() || null,
-        embeddingModel: draft.embeddingMode === "off" ? null : draft.embeddingModel.trim() || null,
-        summaryConnectionId: draft.summaryConnectionId.trim() || null,
-        summaryModel: draft.summaryModel.trim() || null,
-        auxiliaryOnboardingDone: true,
-      });
-    }).then((err) => {
-      if (err === "") setSuccess("Auxiliary model settings saved.");
-      else setNotice(err);
-      return undefined;
+    return options;
+  };
+
+  const commitDecision = (nextConnId: string, nextModel: string) => {
+    const conn = nextConnId.trim();
+    const model = nextModel.trim();
+    patchKernel({
+      decisionConnectionId: conn === "" ? null : conn,
+      decisionModel: conn === "" || model === "" ? null : model,
+      judgeConnectionId: conn === "" ? null : conn,
+      judgeModel: conn === "" || model === "" ? null : model,
+    });
+  };
+
+  const commitEmbedding = (mode: AuxiliaryDraft["embeddingMode"], nextConnId: string, nextModel: string) => {
+    const conn = nextConnId.trim();
+    const model = nextModel.trim();
+    patchKernel({
+      embeddingMode: mode,
+      embeddingConnectionId: mode === "off" || conn === "" ? null : conn,
+      embeddingModel: mode === "off" || model === "" ? null : model,
+    });
+  };
+
+  const commitSummary = (nextConnId: string, nextModel: string) => {
+    const conn = nextConnId.trim();
+    const model = nextModel.trim();
+    patchKernel({
+      summaryConnectionId: conn === "" ? null : conn,
+      summaryModel: conn === "" || model === "" ? null : model,
     });
   };
 
   const handleQuickCreate = async () => {
     if (!ready || installing) return;
     setNotice("");
-    setSuccess("");
     setInstalling(true);
     try {
       if (quickRole === "decision-local" || quickRole === "embedding-local") {
@@ -109,33 +253,42 @@ export const MemorySettings = observer(function MemorySettingsView() {
           ...(quickToken.trim() === "" ? {} : { secrets: { hfToken: quickToken.trim() } }),
         });
         if (res.status === "done") {
+          const connectionId = res.result.connectionId;
           if (quickRole === "decision-local") {
-            setDraft((prev) => ({ ...prev, decisionConnectionId: res.result.connectionId, decisionModel: repo }));
+            setDraft((prev) => ({ ...prev, decisionConnectionId: connectionId, decisionModel: repo }));
+            commitDecision(connectionId, repo);
           } else {
             setDraft((prev) => ({
               ...prev,
               embeddingMode: "local",
-              embeddingConnectionId: res.result.connectionId,
+              embeddingConnectionId: connectionId,
               embeddingModel: repo,
             }));
+            commitEmbedding("local", connectionId, repo);
           }
           setQuickRole("");
-          setSuccess(`Installed local safetensors connection (${res.result.connectionId}). Click Save to apply.`);
+          setQuickRepo("");
+          setQuickToken("");
         }
       } else if (quickRole === "api") {
         if (quickUrl.trim() === "") {
-          setNotice("Endpoint URL is required.");
+          setNotice("Enter an OpenAI-compatible API endpoint URL.");
           return;
         }
         const res = await dial.control.connections.create({
           source: { kind: "driver", driver: "auxiliary-api" },
-          name: "auxiliary-api",
           settings: { baseUrl: quickUrl.trim() },
           ...(quickToken.trim() === "" ? {} : { secrets: { apiKey: quickToken.trim() } }),
         });
         if (res.status === "done") {
+          const connectionId = res.result.connectionId;
+          if (draft.decisionConnectionId === "") {
+            setDraft((prev) => ({ ...prev, decisionConnectionId: connectionId }));
+            commitDecision(connectionId, draft.decisionModel);
+          }
           setQuickRole("");
-          setSuccess(`Connected API (${res.result.connectionId}). Select it below and click Save.`);
+          setQuickUrl("");
+          setQuickToken("");
         }
       }
     } catch (error) {
@@ -145,187 +298,260 @@ export const MemorySettings = observer(function MemorySettingsView() {
     }
   };
 
+  const selectedDecisionConn = connById.get(draft.decisionConnectionId);
+  const decisionModels = connectionDecisionModels(selectedDecisionConn);
+  const selectedDecisionLive = parseDecisionLive(selectedDecisionConn?.live?.decision);
+  const dedicatedDecisionCount = decisionModelsOf(selectedDecisionConn).length;
+  const embeddingModels = connectionModels(connById.get(draft.embeddingConnectionId));
+  const summaryModels = connectionModels(connById.get(draft.summaryConnectionId));
+
+  const embeddingModeOptions = [
+    { id: "off", label: "Off — exact keywords and identifiers only" },
+    ...(supportsLocalMl ? [{ id: "local", label: "Local weights (Metal / CUDA)" }] : []),
+    { id: "api", label: "Remote API (OpenAI-compatible /v1/embeddings)" },
+  ];
+
   return (
     <>
       <Notice message={notice} />
       <Success message={success} />
-      <div className="flex flex-col gap-4">
+      <div className="flex flex-col gap-5">
         <SettingsGroup
-          title="Decision & Auto-Policy Model"
-          intro="Calibrated probability scorer or cheap structured model used for auto-mode approvals, reranking, and scripts."
+          title="Decision model"
+          intro="Fast structured model used for probability scoring, reranking, scripts, and the Auto mode judge."
         >
-          <Setting
-            label="Decision connection"
-            hint={`Local HF recommendation: ${decisionRec.selected.id} (requires ${AUX_MIN_FREE_DISK_GIB} GB free disk headroom).`}
-          >
-            <select
-              aria-label="Decision connection"
-              className="field-input"
-              value={draft.decisionConnectionId}
-              onChange={(e) => setDraft({ ...draft, decisionConnectionId: e.target.value })}
+          <div className="settings-pair">
+            <Setting
+              label="Decision provider"
+              hint={`Recommended local weights: ${decisionRec.selected.id} (needs ${AUX_MIN_FREE_DISK_GIB} GB free disk space).`}
             >
-              <option value="">Select connection…</option>
-              {connections.map(([id, spec]) => (
-                <option key={id} value={id}>
-                  {spec.name ?? id} ({id})
-                </option>
-              ))}
-            </select>
-          </Setting>
-          <Setting label="Decision model ID" hint="Exact model identifier on the chosen connection.">
-            <TextField
-              label="Decision model ID"
+              <DropdownSelect
+                label="Decision provider"
+                value={draft.decisionConnectionId}
+                isDisabled={!ready}
+                options={buildConnectionOptions("Not configured", draft.decisionConnectionId)}
+                onChange={(value) => {
+                  const nextConn = value == null ? "" : String(value);
+                  const candidateModels = connectionDecisionModels(connById.get(nextConn));
+                  const nextModel =
+                    nextConn === ""
+                      ? ""
+                      : draft.decisionModel !== ""
+                        ? draft.decisionModel
+                        : (candidateModels[0] ?? "");
+                  setDraft({ ...draft, decisionConnectionId: nextConn, decisionModel: nextModel });
+                  commitDecision(nextConn, nextModel);
+                }}
+              />
+            </Setting>
+            <ModelSlotField
+              label="Decision model"
+              hint="Pick a discovered model or enter a custom model ID."
               value={draft.decisionModel}
-              inputClassName="mono"
-              placeholder={decisionRec.selected.id}
-              spellCheck={false}
+              models={decisionModels}
+              disabled={!ready || draft.decisionConnectionId === ""}
+              placeholder={
+                draft.decisionConnectionId === ""
+                  ? "Select a provider first"
+                  : (decisionModels[0] ?? decisionRec.selected.id)
+              }
               onChange={(decisionModel) => setDraft({ ...draft, decisionModel })}
+              onCommit={(decisionModel) => commitDecision(draft.decisionConnectionId, decisionModel)}
             />
-          </Setting>
+          </div>
+          {selectedDecisionLive !== undefined ? (
+            <div className="flex flex-wrap items-center gap-2 text-xs text-muted" data-testid="decision-protocol-status">
+              <span className="model-badge">
+                {selectedDecisionLive.native
+                  ? `Native ${formatDecisionProtocolLabel(selectedDecisionLive.protocol)}`
+                  : "Simulated (chat/completions)"}
+              </span>
+              {selectedDecisionLive.features.length > 0 ? (
+                <span>Features: {selectedDecisionLive.features.join(", ")}</span>
+              ) : null}
+              {dedicatedDecisionCount > 0 ? (
+                <span>
+                  · {dedicatedDecisionCount} decision {dedicatedDecisionCount === 1 ? "model" : "models"}
+                </span>
+              ) : null}
+            </div>
+          ) : null}
         </SettingsGroup>
 
         <SettingsGroup
-          title="Memory Vector Embeddings"
-          intro="Optional dense semantic retrieval fused via Reciprocal Rank Fusion with exact-identifier and subword FTS."
+          title="Memory embeddings"
+          intro="Finds project memory notes by meaning in addition to exact keywords and code identifiers."
         >
           <Setting label="Embedding mode" hint={embeddingRec.caption}>
-            <select
-              aria-label="Embedding mode"
-              className="field-input"
+            <DropdownSelect
+              label="Embedding mode"
               value={draft.embeddingMode}
-              onChange={(e) =>
-                setDraft({
-                  ...draft,
-                  embeddingMode: (e.target.value as AuxiliaryDraft["embeddingMode"]) || "off",
-                })
-              }
-            >
-              <option value="off">Off (lexical FTS only)</option>
-              {supportsLocalMl ? <option value="local">Local safetensors (Metal / CUDA)</option> : null}
-              <option value="api">Remote API (vLLM / OpenAI-compatible)</option>
-            </select>
+              isDisabled={!ready}
+              options={embeddingModeOptions}
+              onChange={(value) => {
+                const nextMode: AuxiliaryDraft["embeddingMode"] = value === "local" || value === "api" ? value : "off";
+                setDraft({ ...draft, embeddingMode: nextMode });
+                commitEmbedding(nextMode, draft.embeddingConnectionId, draft.embeddingModel);
+              }}
+            />
           </Setting>
 
           {draft.embeddingMode !== "off" ? (
-            <>
-              <Setting label="Embedding connection" hint="Connection providing /v1/embeddings or local-ml worker.">
-                <select
-                  aria-label="Embedding connection"
-                  className="field-input"
+            <div className="settings-pair">
+              <Setting label="Embedding provider" hint="Provider exposing /v1/embeddings or local embedding weights.">
+                <DropdownSelect
+                  label="Embedding provider"
                   value={draft.embeddingConnectionId}
-                  onChange={(e) => setDraft({ ...draft, embeddingConnectionId: e.target.value })}
-                >
-                  <option value="">Select connection…</option>
-                  {connections.map(([id, spec]) => (
-                    <option key={id} value={id}>
-                      {spec.name ?? id} ({id})
-                    </option>
-                  ))}
-                </select>
-              </Setting>
-              <Setting label="Embedding model ID" hint="Model identifier used to index and query memory notes.">
-                <TextField
-                  label="Embedding model ID"
-                  value={draft.embeddingModel}
-                  inputClassName="mono"
-                  placeholder={embeddingRec.selected.id}
-                  spellCheck={false}
-                  onChange={(embeddingModel) => setDraft({ ...draft, embeddingModel })}
+                  isDisabled={!ready}
+                  options={buildConnectionOptions("Select provider…", draft.embeddingConnectionId)}
+                  onChange={(value) => {
+                    const nextConn = value == null ? "" : String(value);
+                    const candidateModels = connectionModels(connById.get(nextConn));
+                    const nextModel = draft.embeddingModel !== "" ? draft.embeddingModel : (candidateModels[0] ?? "");
+                    setDraft({ ...draft, embeddingConnectionId: nextConn, embeddingModel: nextModel });
+                    commitEmbedding(draft.embeddingMode, nextConn, nextModel);
+                  }}
                 />
               </Setting>
-            </>
+              <ModelSlotField
+                label="Embedding model"
+                hint="Pick a model or enter the exact embedding model identifier."
+                value={draft.embeddingModel}
+                models={embeddingModels}
+                disabled={!ready || draft.embeddingConnectionId === ""}
+                placeholder={
+                  draft.embeddingConnectionId === ""
+                    ? "Select a provider first"
+                    : (embeddingModels[0] ?? embeddingRec.selected.id)
+                }
+                onChange={(embeddingModel) => setDraft({ ...draft, embeddingModel })}
+                onCommit={(embeddingModel) =>
+                  commitEmbedding(draft.embeddingMode, draft.embeddingConnectionId, embeddingModel)
+                }
+              />
+            </div>
           ) : null}
         </SettingsGroup>
 
         <SettingsGroup
-          title="Summary Model (Reserved)"
-          intro="Optional compact model slot reserved for background conversation compaction and note summarization."
+          title="Summary model"
+          intro="Optional compact model for conversation compaction and note summaries. Inherits the active session model by default."
         >
-          <Setting label="Summary connection" hint="Leave empty to inherit the session model until configured.">
-            <select
-              aria-label="Summary connection"
-              className="field-input"
-              value={draft.summaryConnectionId}
-              onChange={(e) => setDraft({ ...draft, summaryConnectionId: e.target.value })}
-            >
-              <option value="">Default (inherit)</option>
-              {connections.map(([id, spec]) => (
-                <option key={id} value={id}>
-                  {spec.name ?? id} ({id})
-                </option>
-              ))}
-            </select>
-          </Setting>
-          <Setting label="Summary model ID" hint="Optional model ID for future summarization tasks.">
-            <TextField
-              label="Summary model ID"
+          <div className="settings-pair">
+            <Setting label="Summary provider" hint="Leave on Inherit to use the conversation's own model.">
+              <DropdownSelect
+                label="Summary provider"
+                value={draft.summaryConnectionId}
+                isDisabled={!ready}
+                options={buildConnectionOptions("Inherit session model", draft.summaryConnectionId)}
+                onChange={(value) => {
+                  const nextConn = value == null ? "" : String(value);
+                  const candidateModels = connectionModels(connById.get(nextConn));
+                  const nextModel =
+                    nextConn === "" ? "" : draft.summaryModel !== "" ? draft.summaryModel : (candidateModels[0] ?? "");
+                  setDraft({ ...draft, summaryConnectionId: nextConn, summaryModel: nextModel });
+                  commitSummary(nextConn, nextModel);
+                }}
+              />
+            </Setting>
+            <ModelSlotField
+              label="Summary model"
+              hint="Pick a compact model or enter a custom model ID."
               value={draft.summaryModel}
-              inputClassName="mono"
-              placeholder="Optional"
-              spellCheck={false}
+              models={summaryModels}
+              disabled={!ready || draft.summaryConnectionId === ""}
+              placeholder={
+                draft.summaryConnectionId === "" ? "Inherits session model" : (summaryModels[0] ?? "Model ID")
+              }
               onChange={(summaryModel) => setDraft({ ...draft, summaryModel })}
+              onCommit={(summaryModel) => commitSummary(draft.summaryConnectionId, summaryModel)}
             />
-          </Setting>
+          </div>
         </SettingsGroup>
 
-        <div className="flex flex-wrap gap-2">
-          <Button variant="default" disabled={!ready} onClick={saveDraft}>
-            Save auxiliary models
-          </Button>
-          {supportsLocalMl ? (
-            <>
-              <Button variant="secondary" disabled={!ready} onClick={() => setQuickRole("decision-local")}>
-                Download local Decision model
-              </Button>
-              <Button variant="secondary" disabled={!ready} onClick={() => setQuickRole("embedding-local")}>
-                Download local Embedding model
-              </Button>
-            </>
-          ) : null}
-          <Button variant="secondary" disabled={!ready} onClick={() => setQuickRole("api")}>
-            Connect Auxiliary API
-          </Button>
-        </div>
-
-        {quickRole !== "" ? (
-          <div className="flex flex-col gap-2 pt-2">
-            {quickRole === "api" ? (
-              <TextField
-                label="API Endpoint URL"
-                value={quickUrl}
-                inputClassName="mono"
-                placeholder="http://127.0.0.1:8000/v1"
-                spellCheck={false}
-                onChange={setQuickUrl}
-              />
-            ) : (
-              <TextField
-                label="HuggingFace repository"
-                value={
-                  quickRepo || (quickRole === "decision-local" ? decisionRec.selected.id : embeddingRec.selected.id)
-                }
-                inputClassName="mono"
-                spellCheck={false}
-                onChange={setQuickRepo}
-              />
-            )}
-            <TextField
-              label="Token (optional)"
-              type="password"
-              value={quickToken}
-              spellCheck={false}
-              onChange={setQuickToken}
-            />
-            <div className="flex gap-2">
-              <Button variant="secondary" disabled={installing} onClick={() => void handleQuickCreate()}>
-                {installing ? "Setting up…" : "Connect"}
-              </Button>
-              <Button variant="ghost" onClick={() => setQuickRole("")}>
-                Cancel
-              </Button>
-            </div>
+        <SettingsGroup
+          title="Auxiliary runtimes & local weights"
+          intro="Install local HuggingFace weights or connect a dedicated OpenAI-compatible inference server (vLLM, llama.cpp, Ollama)."
+        >
+          <div className="settings-actions">
+            {supportsLocalMl ? (
+              <>
+                <Button variant="secondary" disabled={!ready} onClick={() => setQuickRole("decision-local")}>
+                  Download local Decision model
+                </Button>
+                <Button variant="secondary" disabled={!ready} onClick={() => setQuickRole("embedding-local")}>
+                  Download local Embedding model
+                </Button>
+              </>
+            ) : null}
+            <Button variant="secondary" disabled={!ready} onClick={() => setQuickRole("api")}>
+              Connect Auxiliary API
+            </Button>
           </div>
-        ) : null}
+
+          {quickRole !== "" ? (
+            <div className="settings-row">
+              {quickRole === "api" ? (
+                <TextField
+                  label="API endpoint URL"
+                  value={quickUrl}
+                  inputClassName="mono"
+                  placeholder="http://127.0.0.1:8000/v1"
+                  spellCheck={false}
+                  onChange={setQuickUrl}
+                />
+              ) : (
+                <TextField
+                  label="HuggingFace repository"
+                  value={
+                    quickRepo || (quickRole === "decision-local" ? decisionRec.selected.id : embeddingRec.selected.id)
+                  }
+                  inputClassName="mono"
+                  spellCheck={false}
+                  onChange={setQuickRepo}
+                />
+              )}
+              <TextField
+                label={quickRole === "api" ? "API key (optional)" : "HuggingFace token (optional)"}
+                type="password"
+                value={quickToken}
+                spellCheck={false}
+                onChange={setQuickToken}
+              />
+              <div className="settings-actions">
+                <Button variant="default" disabled={installing} onClick={() => void handleQuickCreate()}>
+                  {installing ? "Connecting…" : "Connect and apply"}
+                </Button>
+                <Button variant="ghost" onClick={() => setQuickRole("")}>
+                  Cancel
+                </Button>
+              </div>
+            </div>
+          ) : null}
+
+          {auxiliaryConnections.length > 0 ? (
+            <div className="settings-list">
+              {auxiliaryConnections.map(([id, spec]) => (
+                <ConnectionRow
+                  key={id}
+                  id={id}
+                  spec={spec}
+                  showFacts
+                  disabled={!ready}
+                  onPatchEnabled={(connectionId, enabled) =>
+                    run(() => dial.control.connections.patch({ connectionId, enabled }))
+                  }
+                  onLogout={(connectionId) => run(() => dial.control.connections.logout({ connectionId }))}
+                  onDelete={(connectionId) => run(() => dial.control.connections.delete({ connectionId }))}
+                  onReconnect={reconnect}
+                  onRefreshModels={(connectionId) =>
+                    run(() => dial.control.connections.refreshModels({ connectionId }))
+                  }
+                />
+              ))}
+            </div>
+          ) : null}
+        </SettingsGroup>
       </div>
     </>
   );

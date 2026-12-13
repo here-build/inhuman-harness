@@ -34,7 +34,7 @@ export interface PermissionPresetView {
 
 const MODES: readonly (readonly [PermissionModeValue, string])[] = [
   ["manual", "ask before every action"],
-  ["auto", "a judge approves safe calls"],
+  ["auto", "auto mode judge approves safe calls"],
   ["yolo", "approve everything"],
 ];
 

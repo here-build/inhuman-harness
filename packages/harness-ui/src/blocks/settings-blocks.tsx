@@ -3,16 +3,25 @@ import type { McpRegistryHit } from "@inhuman.tools/rpc-core/schemas";
 
 import { connectError } from "./connect-step-block.js";
 import type { AccountSource } from "./providers.js";
-import { Button, Input, Slider, SliderThumb, SliderTrack, Tooltip } from "../primitives/index.js";
+import {
+  Button,
+  FieldLabelHintContext,
+  Input,
+  Slider,
+  SliderThumb,
+  SliderTrack,
+  Tooltip,
+} from "../primitives/index.js";
 import { useVoice } from "../voice/index.js";
 
 /** Navigation item rendered inside `SettingsNav`. */
 export interface SettingsNavItem {
   readonly id: string;
   readonly label: string;
+  readonly group?: string;
 }
 
-/** Vertical section navigation list for settings dialogs. */
+/** Vertical section navigation list for settings dialogs, supporting optional cluster headings. */
 export function SettingsNav({
   items,
   activeId,
@@ -25,18 +34,51 @@ export function SettingsNav({
   readonly onSelect: (id: string) => void;
 }) {
   const voice = useVoice();
+  const hasGroups = items.some((item) => item.group != null && item.group !== "");
+  if (!hasGroups) {
+    return (
+      <nav className="settings-nav" aria-label={ariaLabel ?? voice.settings.title}>
+        {items.map((item) => (
+          <Button
+            key={item.id}
+            variant="ghost"
+            className="settings-nav-item"
+            aria-current={activeId === item.id ? "true" : undefined}
+            onClick={() => onSelect(item.id)}
+          >
+            {item.label}
+          </Button>
+        ))}
+      </nav>
+    );
+  }
+  const clusters: { readonly group: string; readonly entries: SettingsNavItem[] }[] = [];
+  for (const item of items) {
+    const group = item.group ?? "";
+    const last = clusters[clusters.length - 1];
+    if (last != null && last.group === group) {
+      last.entries.push(item);
+    } else {
+      clusters.push({ group, entries: [item] });
+    }
+  }
   return (
-    <nav className="settings-nav" aria-label={ariaLabel ?? voice.settings.title}>
-      {items.map((item) => (
-        <Button
-          key={item.id}
-          variant="ghost"
-          className="settings-nav-item"
-          aria-current={activeId === item.id ? "true" : undefined}
-          onClick={() => onSelect(item.id)}
-        >
-          {item.label}
-        </Button>
+    <nav className="settings-nav settings-nav-grouped" aria-label={ariaLabel ?? voice.settings.title}>
+      {clusters.map((cluster, index) => (
+        <div key={`${cluster.group}:${index}`} className="settings-nav-group">
+          {cluster.group === "" ? null : <p className="label settings-nav-heading">{cluster.group}</p>}
+          {cluster.entries.map((item) => (
+            <Button
+              key={item.id}
+              variant="ghost"
+              className="settings-nav-item"
+              aria-current={activeId === item.id ? "true" : undefined}
+              onClick={() => onSelect(item.id)}
+            >
+              {item.label}
+            </Button>
+          ))}
+        </div>
       ))}
     </nav>
   );
@@ -122,8 +164,15 @@ export function ReconnectDoorBlock({
   readonly onReconnect: () => Promise<void>;
 }) {
   const [busy, setBusy] = useState(false);
+  const hasSpecificAuthReason =
+    account.needsAuth &&
+    account.description !== "" &&
+    account.description !== "needs auth — reconnect" &&
+    account.description !== "The key was refused. Reconnect.";
   const why = account.needsAuth
-    ? `${name} signed out or its key stopped working. Sign in again to keep using it; settings stay as they are.`
+    ? hasSpecificAuthReason
+      ? account.description
+      : `${name} signed out or its key stopped working. Sign in again to keep using it; settings stay as they are.`
     : `${name} can’t be reached${account.description === "" ? "" : ` (${account.description})`}. Try reconnecting; if it keeps failing, check the details or remove it.`;
   return (
     <div className="settings-attention" role="group" aria-label={`${name} needs attention`}>
@@ -156,8 +205,9 @@ export function Hint({ label, children }: { readonly label: string; readonly chi
 }
 
 /**
- * A control with its explainer pinned to the label row. The hint sits beside the
- * control, not inside its label, so the label stays the control's accessible name.
+ * A control with its explainer pinned right beside its label. The hint sits
+ * beside the label via context rather than inside `<Label>`, keeping the
+ * control's accessible name clean.
  */
 export function Setting({
   label,
@@ -179,11 +229,10 @@ export function Setting({
     );
   }
   return (
-    <div className="settings-setting settings-setting-anchored">
-      {children}
-      <span className="settings-setting-hint">
-        <Hint label={label}>{hint}</Hint>
-      </span>
+    <div className="settings-setting">
+      <FieldLabelHintContext.Provider value={<Hint label={label}>{hint}</Hint>}>
+        {children}
+      </FieldLabelHintContext.Provider>
     </div>
   );
 }
@@ -245,12 +294,14 @@ export function TriggerRangeBlock({
   hint,
   note,
   onChange,
+  onCommit,
 }: {
   readonly soft: number;
   readonly hard: number;
   readonly hint: ReactNode;
   readonly note?: string;
   readonly onChange: (soft: number, hard: number) => void;
+  readonly onCommit?: (soft: number, hard: number) => void;
 }) {
   const voice = useVoice();
   const id = useId();
@@ -271,6 +322,9 @@ export function TriggerRangeBlock({
         formatOptions={PERCENT}
         onChange={(next) => {
           if (Array.isArray(next) && next.length === 2) onChange(next[0], next[1]);
+        }}
+        onChangeEnd={(next) => {
+          if (Array.isArray(next) && next.length === 2) onCommit?.(next[0], next[1]);
         }}
       >
         <SliderTrack>
@@ -317,6 +371,7 @@ export function PercentSliderBlock({
   min = 0,
   max = 100,
   onChange,
+  onCommit,
 }: {
   readonly label: string;
   readonly hint: ReactNode;
@@ -325,6 +380,7 @@ export function PercentSliderBlock({
   readonly min?: number;
   readonly max?: number;
   readonly onChange: (value: number) => void;
+  readonly onCommit?: (value: number) => void;
 }) {
   const id = useId();
   return (
@@ -339,6 +395,9 @@ export function PercentSliderBlock({
         formatOptions={PERCENT}
         onChange={(next) => {
           if (typeof next === "number") onChange(next);
+        }}
+        onChangeEnd={(next) => {
+          if (typeof next === "number") onCommit?.(next);
         }}
       >
         <SliderTrack>

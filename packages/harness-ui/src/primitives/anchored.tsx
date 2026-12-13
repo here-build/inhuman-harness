@@ -5,6 +5,7 @@ import {
   useId,
   useRef,
   useState,
+  type ComponentProps,
   type CSSProperties,
   type DOMAttributes,
   type ReactElement,
@@ -42,6 +43,7 @@ import {
   type ValidationResult,
 } from "react-aria-components";
 
+import { useFieldLabelHint } from "./label-hint.js";
 import { ModalDialog } from "./modal-dialog.js";
 import { cn } from "../lib/cn.js";
 import type { FloatingPlacement } from "../positioning/floating.js";
@@ -182,13 +184,21 @@ export const DropdownSelect = forwardRef<HTMLButtonElement, DropdownSelectProps>
   { label, description, errorMessage, options, className, disabledKeys, ...props },
   ref,
 ) {
+  const hint = useFieldLabelHint();
   return (
     <Select
       {...props}
       className={className}
       disabledKeys={disabledKeys ?? options.filter((item) => item.isDisabled).map((item) => item.id)}
     >
-      <Label className="gp-anchored-label">{label}</Label>
+      {hint == null ? (
+        <Label className="gp-anchored-label">{label}</Label>
+      ) : (
+        <div className="gp-field-label-row">
+          <Label className="gp-anchored-label">{label}</Label>
+          {hint}
+        </div>
+      )}
       <Button ref={ref} className="gp-anchored-trigger">
         <SelectValue />
         <span aria-hidden="true">▾</span>
@@ -220,13 +230,31 @@ export const DropdownSelect = forwardRef<HTMLButtonElement, DropdownSelectProps>
 export interface AutocompleteProps
   extends Omit<ComboBoxProps<AnchoredOption>, "children" | "items" | "defaultItems" | "className">, FieldContent {
   placeholder?: string;
+  inputClassName?: string;
+  spellCheck?: boolean;
+  onBlur?: ComponentProps<typeof Input>["onBlur"];
+  onKeyDown?: ComponentProps<typeof Input>["onKeyDown"];
 }
 
 export const Autocomplete = forwardRef<HTMLInputElement, AutocompleteProps>(function AutocompleteControl(
-  { label, description, errorMessage, options, className, placeholder, disabledKeys, ...props },
+  {
+    label,
+    description,
+    errorMessage,
+    options,
+    className,
+    placeholder,
+    inputClassName,
+    spellCheck,
+    onBlur,
+    onKeyDown,
+    disabledKeys,
+    ...props
+  },
   ref,
 ) {
   const voice = useVoice();
+  const hint = useFieldLabelHint();
   return (
     <ComboBox
       {...props}
@@ -234,9 +262,23 @@ export const Autocomplete = forwardRef<HTMLInputElement, AutocompleteProps>(func
       className={className}
       disabledKeys={disabledKeys ?? options.filter((item) => item.isDisabled).map((item) => item.id)}
     >
-      <Label className="gp-anchored-label">{label}</Label>
+      {hint == null ? (
+        <Label className="gp-anchored-label">{label}</Label>
+      ) : (
+        <div className="gp-field-label-row">
+          <Label className="gp-anchored-label">{label}</Label>
+          {hint}
+        </div>
+      )}
       <Group className="gp-anchored-input-group">
-        <Input ref={ref} placeholder={placeholder} className="gp-anchored-input" />
+        <Input
+          ref={ref}
+          placeholder={placeholder}
+          spellCheck={spellCheck}
+          onBlur={onBlur}
+          onKeyDown={onKeyDown}
+          className={cn("gp-anchored-input", inputClassName)}
+        />
         <Button className="gp-anchored-trigger" aria-label={voice.select.showSuggestions}>
           ▾
         </Button>

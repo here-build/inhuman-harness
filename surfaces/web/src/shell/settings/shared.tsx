@@ -3,10 +3,13 @@ import {
   Button,
   ConfirmDeleteButton,
   ReconnectDoorBlock,
+  SettingsFactList,
   Switch,
+  accountWindowLines,
   mcpLoginLine,
   wireAccount,
   type ConnectInitialFlow,
+  type SettingsFactItem,
 } from "@inhuman.tools/harness-ui";
 import { Checkbox } from "@inhuman.tools/harness-ui/primitives/checkbox";
 import { TextField } from "@inhuman.tools/harness-ui/primitives/text-field";
@@ -17,16 +20,15 @@ import { useDial } from "../../client/context.js";
 import { ConnectStep, createConnectFlowPort } from "../connect-step.js";
 
 export const SECTIONS = [
-  ["connections", "Connections"],
-  ["models", "Models"],
-  ["memory", "Memory & Auxiliary"],
-  ["web", "Web"],
-  ["mcp", "MCP"],
-  ["plugins", "Plugins"],
-  ["skills", "Skills"],
-  ["bots", "Bots"],
-  ["permissions", "Permissions"],
-  ["runtime", "Runtime"],
+  ["models", "Models", "Providers"],
+  ["memory", "Memory & Auxiliary", "Providers"],
+  ["web", "Web", "Providers"],
+  ["mcp", "MCP", "Extensions"],
+  ["plugins", "Plugins", "Extensions"],
+  ["skills", "Skills", "Extensions"],
+  ["bots", "Bots", "Extensions"],
+  ["permissions", "Permissions", "Policy & Runtime"],
+  ["runtime", "Runtime & Interface", "Policy & Runtime"],
 ] as const;
 
 export type Section = (typeof SECTIONS)[number][0];
@@ -42,6 +44,10 @@ export type Conn = {
     readonly keyMask?: unknown;
     readonly account?: unknown;
     readonly tools?: unknown;
+    readonly models?: unknown;
+    readonly decisionModels?: unknown;
+    readonly capabilities?: unknown;
+    readonly decision?: unknown;
     readonly download?: unknown;
   };
   readonly driver?: {
@@ -58,6 +64,7 @@ export type PluginFace = {
   readonly sourceVersion?: string;
   readonly enabled?: boolean;
   readonly foreground?: boolean;
+  readonly hasForegroundBot?: boolean;
   readonly problem?: string | null;
 };
 
@@ -80,6 +87,54 @@ export type ActiveFlow = {
 };
 
 type Reconnecting = { readonly id: string; readonly name: string; readonly flow: ConnectInitialFlow };
+
+export type DecisionLiveInfo = {
+  readonly protocol: string;
+  readonly native: boolean;
+  readonly features: readonly string[];
+  readonly endpointUrl?: string;
+};
+
+const DECISION_PROTOCOL_LABELS: Readonly<Record<string, string>> = {
+  jev: "Jev / SystemOne",
+  "openai-decisions": "OpenAI Decisions",
+  "gemini-decisions": "Gemini Decisions",
+  "levanto-sage": "Levanto Sage",
+  "chat-completions": "Chat completions",
+};
+
+export function formatDecisionProtocolLabel(protocol: string): string {
+  return DECISION_PROTOCOL_LABELS[protocol] ?? protocol;
+}
+
+export function parseDecisionLive(raw: unknown): DecisionLiveInfo | undefined {
+  if (!isRecord(raw)) return undefined;
+  const protocol = asText(raw.protocol);
+  if (protocol === "") return undefined;
+  const native = raw.native === true;
+  const features = Array.isArray(raw.features)
+    ? raw.features.filter((item): item is string => typeof item === "string" && item.trim() !== "")
+    : [];
+  const endpointUrl = asText(raw.endpointUrl);
+  return {
+    protocol,
+    native,
+    features,
+    ...(endpointUrl === "" ? {} : { endpointUrl }),
+  };
+}
+
+export function decisionModelsOf(spec: Conn | undefined): string[] {
+  const raw = spec?.live?.decisionModels;
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((item): item is string => typeof item === "string" && item.trim() !== "");
+}
+
+export function capabilitiesOf(spec: Conn | undefined): string[] {
+  const raw = spec?.live?.capabilities;
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((item): item is string => typeof item === "string" && item.trim() !== "");
+}
 
 export function isRecord(value: unknown): value is { readonly [key: string]: unknown } {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -125,6 +180,20 @@ export function isWeb(spec: Conn): boolean {
 export function isWebOnly(spec: Conn): boolean {
   const can = spec.driver?.abilityClaim ?? [];
   return isWeb(spec) && !can.includes("completion") && !can.includes("mcp");
+}
+
+/** Auxiliary-only connections (local-ml weights, dedicated embedding/decision endpoints) live in Memory & Auxiliary. */
+export function isAuxiliaryOnly(spec: Conn): boolean {
+  const can = spec.driver?.abilityClaim ?? [];
+  if (spec.driver?.name === "local-ml" || spec.driver?.name === "auxiliary-api") {
+    return !can.includes("completion");
+  }
+  return can.length > 0 && !can.includes("completion") && !can.includes("mcp") && !isWeb(spec);
+}
+
+/** Completion model connections shown in Models. */
+export function isModelProvider(spec: Conn): boolean {
+  return !isMcp(spec) && !isWebOnly(spec) && !isAuxiliaryOnly(spec);
 }
 
 export function connectionDetail(
@@ -216,10 +285,21 @@ export function report(setNotice: (message: string) => void, error: unknown): un
   return undefined;
 }
 
-export function Group({ title, children }: { readonly title: string; readonly children: ReactNode }) {
+export function Group({
+  title,
+  intro,
+  children,
+}: {
+  readonly title: string;
+  readonly intro?: string;
+  readonly children: ReactNode;
+}) {
   return (
-    <section className="flex flex-col gap-2">
-      <h3 className="text-xl leading-[26px]">{title}</h3>
+    <section className="settings-group">
+      <div>
+        <h3 className="settings-group-title">{title}</h3>
+        {intro == null || intro === "" ? null : <p className="settings-group-intro">{intro}</p>}
+      </div>
       {children}
     </section>
   );
@@ -228,22 +308,41 @@ export function Group({ title, children }: { readonly title: string; readonly ch
 export function Field({
   label,
   value,
+  placeholder,
   numeric = false,
+  disabled = false,
   onChange,
+  onCommit,
 }: {
   readonly label: string;
   readonly value: string;
+  readonly placeholder?: string;
   readonly numeric?: boolean;
+  readonly disabled?: boolean;
   readonly onChange: (value: string) => void;
+  readonly onCommit?: () => void;
 }) {
   return (
     <TextField
       className="col-span-full"
       label={label}
       value={value}
+      placeholder={placeholder}
+      isDisabled={disabled}
       spellCheck={false}
       inputMode={numeric ? "numeric" : undefined}
       onChange={onChange}
+      onBlur={onCommit}
+      onKeyDown={
+        onCommit == null
+          ? undefined
+          : (event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                onCommit();
+              }
+            }
+      }
     />
   );
 }
@@ -267,9 +366,12 @@ export function Check({
 export function Notice({ id, message }: { readonly id?: string; readonly message: string }) {
   if (message === "") return null;
   return (
-    <p id={id} className="text-sm text-danger" role="status">
-      {message}
-    </p>
+    <div id={id} className="settings-notice" role="status">
+      <span aria-hidden="true" className="settings-notice-glyph">
+        !
+      </span>
+      <span>{message}</span>
+    </div>
   );
 }
 
@@ -383,24 +485,105 @@ export function useConnectionRun() {
   return { dial, ready, flowPort, notice, setNotice, success, run, reconnect, flow };
 }
 
+export function buildConnectionFacts(id: string, spec: Conn, enabled: boolean): SettingsFactItem[] {
+  const driver = shownName(spec.driver?.name, "unknown");
+  const account = wireAccount(spec, driver);
+  const configuration = spec.configuration ?? {};
+  const download = downloadFace(spec.live);
+  const downloadActive = download != null && download.phase !== "ready";
+  const status = !enabled
+    ? "Disabled"
+    : downloadActive
+      ? download.phase === "error"
+        ? "Download failed"
+        : "Downloading…"
+      : account.needsAuth
+        ? "Needs sign-in"
+        : statusLabel(spec.readyState);
+  const live = spec.live ?? {};
+  const identity = isRecord(live.identity) ? live.identity : {};
+  const tools = Array.isArray(live.tools) ? live.tools.length : null;
+  const models = Array.isArray(live.models)
+    ? live.models.filter((item): item is string => typeof item === "string" && item.trim() !== "")
+    : [];
+  const decisionModels = decisionModelsOf(spec);
+  const capabilities = capabilitiesOf(spec);
+  const decision = parseDecisionLive(live.decision);
+  const decisionSummary =
+    decision === undefined
+      ? ""
+      : `${decision.native ? "Native" : "Simulated"} ${formatDecisionProtocolLabel(decision.protocol)}${
+          decision.features.length > 0 ? ` (${decision.features.join(", ")})` : ""
+        }`;
+  const settings = Object.entries(configuration).filter(([key]) => key !== "secrets" && key !== "enabled");
+  const facts: (readonly [string, string])[] = [
+    ["Connection ID", id],
+    ["Driver", driver],
+    ["Status", status],
+    ["Capabilities", capabilities.join(", ")],
+    ["Decision protocol", decisionSummary],
+    ["Signed in as", account.name],
+    ["Email", asText(identity.email)],
+    ["Plan", asText(identity.plan)],
+    ["API key", asText(live.keyMask)],
+    ["Balance", account.balance],
+    [
+      "Quota",
+      accountWindowLines(account, Date.now())
+        .map((line) => line.text)
+        .join("; "),
+    ],
+    [
+      "Models",
+      models.length === 0 ? "" : `${models.length} (${models.slice(0, 5).join(", ")}${models.length > 5 ? ", …" : ""})`,
+    ],
+    [
+      "Decision models",
+      decisionModels.length === 0
+        ? ""
+        : `${decisionModels.length} (${decisionModels.slice(0, 5).join(", ")}${decisionModels.length > 5 ? ", …" : ""})`,
+    ],
+    ["Tools", tools == null ? "" : String(tools)],
+    ["Download", downloadActive ? downloadLine(download) : ""],
+    ["Error", shownName(account.detail, asText(spec.error))],
+  ];
+  return [
+    ...facts.filter(([, value]) => value !== "").map(([label, value]) => ({ label, value })),
+    ...settings.map(([key, value]) => ({
+      key: `setting:${key}`,
+      label: key,
+      value: typeof value === "string" ? value : JSON.stringify(value),
+      mono: true,
+    })),
+  ];
+}
+
 export const ConnectionRow = observer(function ConnectionRowView({
   id,
   spec,
   mcp = false,
+  showFacts = false,
   disabled,
+  extraActions,
+  extraBody,
   onPatchEnabled,
   onLogout,
   onDelete,
   onReconnect,
+  onRefreshModels,
 }: {
   readonly id: string;
   readonly spec: Conn;
   readonly mcp?: boolean;
+  readonly showFacts?: boolean;
   readonly disabled: boolean;
+  readonly extraActions?: ReactNode;
+  readonly extraBody?: ReactNode;
   readonly onPatchEnabled: (id: string, enabled: boolean) => Promise<string>;
   readonly onLogout: (id: string) => Promise<string>;
   readonly onDelete: (id: string) => Promise<string>;
   readonly onReconnect: (id: string, name: string) => Promise<void>;
+  readonly onRefreshModels?: (id: string) => Promise<string>;
 }) {
   const account = wireAccount(spec, spec.driver?.name ?? "");
   const name = shownName(spec.name, id);
@@ -421,6 +604,7 @@ export const ConnectionRow = observer(function ConnectionRowView({
       return error;
     });
   };
+  const facts = showFacts ? buildConnectionFacts(id, spec, enabled.checked) : [];
   const row = (
     <article className="settings-row">
       <div className="settings-row-main">
@@ -435,7 +619,35 @@ export const ConnectionRow = observer(function ConnectionRowView({
           onChange={() => enabled.toggle()}
         />
       </div>
+      {download?.phase === "downloading" ? (
+        <div className="flex flex-col gap-1" role="status" aria-label={`${name} model download progress`}>
+          <div className="text-xs text-muted">{downloadLine(download)}</div>
+          <div className="h-1 w-full overflow-hidden rounded bg-black/10">
+            <div
+              className="h-full rounded bg-current transition-[width]"
+              style={{ width: `${downloadPercent(download)}%` }}
+            />
+          </div>
+        </div>
+      ) : null}
+      {extraBody}
+      {facts.length > 0 ? <SettingsFactList facts={facts} /> : null}
       <div className="settings-actions">
+        {download?.phase === "error" && onRefreshModels != null ? (
+          <Button variant="secondary" disabled={disabled || busy} onClick={() => void act(() => onRefreshModels(id))}>
+            Retry download
+          </Button>
+        ) : null}
+        {onRefreshModels != null && download == null && !mcp ? (
+          <Button
+            variant="ghost"
+            disabled={disabled || busy || !enabled.checked}
+            aria-label={`Refresh models for ${name}`}
+            onClick={() => void act(() => onRefreshModels(id))}
+          >
+            Refresh models
+          </Button>
+        ) : null}
         {mcp ? (
           <Button
             variant={account.failed ? "secondary" : "ghost"}
@@ -446,6 +658,7 @@ export const ConnectionRow = observer(function ConnectionRowView({
             {account.failed ? "Log in" : "Log out"}
           </Button>
         ) : null}
+        {extraActions}
         <ConfirmDeleteButton
           ariaLabel={`Delete ${name}`}
           confirmAriaLabel={`Confirm deleting ${name}`}

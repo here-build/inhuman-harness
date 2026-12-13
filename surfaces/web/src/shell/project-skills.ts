@@ -5,6 +5,7 @@ import { useDial } from "../client/context.js";
 export type SkillEntry = {
   readonly name: string;
   readonly description: string;
+  readonly body: string;
   readonly location: string;
   readonly invoke: string;
   readonly scope: "project" | "home";
@@ -63,6 +64,7 @@ export function skillsFromScm(dial: ScmSkillDial, projectPath: string | null): S
         projectSkills.push({
           name: parsed.name,
           description: parsed.description,
+          body: parsed.body,
           location: `scm://project/${row.scopeId}/${parsed.name}`,
           scope: "project",
         });
@@ -71,6 +73,7 @@ export function skillsFromScm(dial: ScmSkillDial, projectPath: string | null): S
       homeSkills.push({
         name: parsed.name,
         description: parsed.description,
+        body: parsed.body,
         location: `scm://home/${parsed.name}`,
         scope: "home",
       });
@@ -114,9 +117,9 @@ export function useProjectSkills(path: string, enabled: boolean): readonly Skill
 function parseSkillFrontmatter(
   source: string,
   fallbackName: string,
-): { readonly name: string; readonly description: string } {
+): { readonly name: string; readonly description: string; readonly body: string } {
   const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(source);
-  if (match == null) return { name: fallbackName, description: "" };
+  if (match == null) return { name: fallbackName, description: "", body: source.replace(/\s+$/, "") };
   let name = fallbackName;
   let description = "";
   for (const line of match[1]!.split(/\r?\n/)) {
@@ -125,9 +128,15 @@ function parseSkillFrontmatter(
     const key = line.slice(0, colon).trim().toLowerCase();
     const raw = line.slice(colon + 1).trim();
     const unquoted =
-      (raw.startsWith('"') && raw.endsWith('"')) || (raw.startsWith("'") && raw.endsWith("'")) ? raw.slice(1, -1) : raw;
+      (raw.startsWith('"') && raw.startsWith('"') && raw.endsWith('"')) || (raw.startsWith("'") && raw.endsWith("'"))
+        ? raw.slice(1, -1)
+        : raw;
     if (key === "name" && unquoted !== "") name = unquoted;
     else if (key === "description") description = unquoted;
   }
-  return { name, description };
+  const body = source
+    .slice(match[0].length)
+    .replace(/^[\r\n]+/, "")
+    .replace(/\s+$/, "");
+  return { name, description, body };
 }

@@ -123,6 +123,7 @@ export type StoredRow = {
   readonly source: GrantRow["source"];
   /** Settings-file rows are edited in the file; only prompt-made rows revoke here. */
   readonly revocable: boolean;
+  readonly sourceLabel: string;
 };
 
 export function storedRows(rows: readonly GrantRow[], kind: "grant" | "ack", nowMs: number): StoredRow[] {
@@ -135,6 +136,7 @@ export function storedRows(rows: readonly GrantRow[], kind: "grant" | "ack", now
     expires: expiryText(row, nowMs),
     source: row.source,
     revocable: row.source === "prompt",
+    sourceLabel: row.scope === "project" ? "Project policy" : "Global config",
   }));
 }
 

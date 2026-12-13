@@ -1,181 +1,36 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useState } from "react";
+import { REASONING_EFFORTS, formatReasoningEffortLabel, isReasoningEffort } from "@inhuman.tools/harness-model";
 import {
-  ConfirmDeleteButton,
-  ReconnectDoorBlock,
-  SettingsFactList,
-  type SettingsFactItem,
+  naturalName,
   providerRows,
   type ConnectFlowPort,
   type ConnectInitialFlow,
   type ConnectStepStart,
-  accountWindowLines,
-  wireAccount,
 } from "@inhuman.tools/harness-ui";
+import { DropdownSelect } from "@inhuman.tools/harness-ui/primitives/anchored";
 import { Button } from "@inhuman.tools/harness-ui/primitives/button";
-import { Checkbox } from "@inhuman.tools/harness-ui/primitives/checkbox";
-import { TextField } from "@inhuman.tools/harness-ui/primitives/text-field";
+import { ToggleButton, ToggleButtonGroup } from "@inhuman.tools/harness-ui/primitives/form-controls";
 import { observer } from "mobx-react-lite";
 
 import { useDial } from "../../client/context.js";
 import { ConnectStep, createConnectFlowPort } from "../connect-step.js";
+import { completionWires, type ModelCatalogSource } from "../model-choice.js";
+import { resolveProjectId } from "../project-skills.js";
 import {
-  asText,
   ConnectionRow,
-  downloadFace,
-  downloadLine,
-  downloadPercent,
   Empty,
   Group,
   isDaemonReady,
-  isMcp,
-  isRecord,
-  isWebOnly,
+  isModelProvider,
   listedConnections,
   Notice,
+  openProject,
   report,
   runControl,
   shownName,
-  statusLabel,
   Success,
   useConnectionRun,
-  useLiveToggle,
-  type Conn,
 } from "./shared.js";
-
-/** Combined view of all configured model providers and MCP servers. */
-export const AllConnections = observer(function AllConnectionsView() {
-  const noticeId = useId();
-  const { dial, ready, flowPort, notice, setNotice, success, run, reconnect, flow } = useConnectionRun();
-  const [adding, setAdding] = useState<"" | "pick" | "model" | "mcp">("");
-  const [endpoint, setEndpoint] = useState("");
-  const [adopting, setAdopting] = useState(false);
-  const [activeFlow, setActiveFlow] = useState<{
-    readonly input: string;
-    readonly flow: ConnectInitialFlow;
-  } | null>(null);
-  const rows = listedConnections(dial).filter(([, spec]) => !isWebOnly(spec));
-  const closeAdd = () => {
-    setAdding("");
-    setEndpoint("");
-  };
-  if (flow != null) return flow;
-  if (adding === "model") return <AddModel onDone={closeAdd} />;
-  if (activeFlow != null && flowPort != null) {
-    return (
-      <ConnectStep
-        key={activeFlow.flow.flowId}
-        start={{ driver: "mcp-http", name: "", mcpInput: activeFlow.input }}
-        port={flowPort}
-        initialFlow={activeFlow.flow}
-        submitLabel="Continue"
-        onDone={() => {
-          setActiveFlow(null);
-          closeAdd();
-        }}
-        onCancel={() => setActiveFlow(null)}
-      />
-    );
-  }
-  const adoptMcp = () => {
-    if (!ready || adopting || endpoint.trim() === "") return;
-    const input = endpoint.trim();
-    setNotice("");
-    setAdopting(true);
-    void dial.control.connections.create({ source: { kind: "mcp", input } }).then(
-      (result) => {
-        setAdopting(false);
-        if (result.status === "needs_input") {
-          setActiveFlow({
-            input,
-            flow: {
-              flowId: result.flowId,
-              step: result.step,
-              ...(result.expiresAtMs === undefined ? {} : { expiresAtMs: result.expiresAtMs }),
-            },
-          });
-          return undefined;
-        }
-        if (result.status === "cancelled") {
-          setNotice("Cancelled.");
-          return undefined;
-        }
-        closeAdd();
-        return undefined;
-      },
-      (error: unknown) => {
-        setAdopting(false);
-        return report(setNotice, error);
-      },
-    );
-  };
-  return (
-    <>
-      <Notice id={noticeId} message={notice} />
-      <Success message={success} />
-      <div className="settings-actions">
-        <Button
-          variant="secondary"
-          disabled={!ready}
-          aria-expanded={adding !== ""}
-          onClick={() => setAdding((open) => (open === "" ? "pick" : ""))}
-        >
-          Add connection
-        </Button>
-        {adding !== "" ? (
-          <>
-            <Button variant="ghost" onClick={() => setAdding("model")}>
-              Model provider
-            </Button>
-            <Button
-              variant="ghost"
-              aria-current={adding === "mcp" ? "true" : undefined}
-              onClick={() => setAdding("mcp")}
-            >
-              MCP server
-            </Button>
-          </>
-        ) : null}
-      </div>
-      {adding === "mcp" ? (
-        <div className="text-sm">
-          <TextField
-            label="URL or command"
-            value={endpoint}
-            inputClassName="mono"
-            aria-describedby={notice === "" ? undefined : noticeId}
-            placeholder="https://… or npx @scope/server"
-            spellCheck={false}
-            onChange={setEndpoint}
-          />
-          <Button className="mt-2" variant="secondary" disabled={adopting || endpoint.trim() === ""} onClick={adoptMcp}>
-            Connect
-          </Button>
-        </div>
-      ) : null}
-      <p className="text-sm text-muted">
-        {rows.length === 0 ? "No connection yet." : `${rows.length} connection${rows.length === 1 ? "" : "s"}.`}
-      </p>
-      <div className="settings-list">
-        {rows.map(([id, spec]) => (
-          <ConnectionCard
-            key={id}
-            id={id}
-            spec={spec}
-            disabled={!ready}
-            onPatchEnabled={(connectionId, enabled) =>
-              run(() => dial.control.connections.patch({ connectionId, enabled }))
-            }
-            onLogout={(connectionId) => run(() => dial.control.connections.logout({ connectionId }))}
-            onDelete={(connectionId) => run(() => dial.control.connections.delete({ connectionId }))}
-            onReconnect={reconnect}
-            onRetryDownload={(connectionId) => run(() => dial.control.connections.refreshModels({ connectionId }))}
-          />
-        ))}
-      </div>
-      <RemoteAccess />
-    </>
-  );
-});
 
 type ParsedRemoteStatus = {
   readonly loggedIn?: boolean;
@@ -185,7 +40,8 @@ type ParsedRemoteStatus = {
   readonly lastError?: string;
 };
 
-const RemoteAccess = observer(function RemoteAccessView() {
+/** Remote relay access panel rendered inside Runtime & Interface. */
+export const RemoteAccess = observer(function RemoteAccessView() {
   const dial = useDial();
   const ready = isDaemonReady(dial);
   const localPlane = dial.local;
@@ -217,7 +73,10 @@ const RemoteAccess = observer(function RemoteAccessView() {
 
   if (loginFlow != null) {
     return (
-      <Group title="Remote access">
+      <Group
+        title="Remote access"
+        intro="Connect this local daemon to the remote relay so you can open and control your sessions from other devices."
+      >
         <ConnectStep
           key={loginFlow.flowId}
           start={{ driver: "remote", name: "Remote access" }}
@@ -235,7 +94,10 @@ const RemoteAccess = observer(function RemoteAccessView() {
   }
 
   return (
-    <Group title="Remote access">
+    <Group
+      title="Remote access"
+      intro="Connect this local daemon to the remote relay so you can open and control your sessions from other devices."
+    >
       <Notice message={notice} />
       <div className="settings-row">
         <div className="settings-row-main">
@@ -298,174 +160,211 @@ const RemoteAccess = observer(function RemoteAccessView() {
   );
 });
 
-const ConnectionCard = observer(function ConnectionCardView({
-  id,
-  spec,
-  disabled,
-  onPatchEnabled,
-  onLogout,
-  onDelete,
-  onReconnect,
-  onRetryDownload,
-}: {
-  readonly id: string;
-  readonly spec: Conn;
-  readonly disabled: boolean;
-  readonly onPatchEnabled: (id: string, enabled: boolean) => Promise<string>;
-  readonly onLogout: (id: string) => Promise<string>;
-  readonly onDelete: (id: string) => Promise<string>;
-  readonly onReconnect: (id: string, name: string) => Promise<void>;
-  readonly onRetryDownload: (id: string) => Promise<string>;
-}) {
-  const driver = shownName(spec.driver?.name, "unknown");
-  const account = wireAccount(spec, driver);
-  const name = shownName(spec.name, id);
-  const configuration = spec.configuration ?? {};
-  const enabled = useLiveToggle(configuration.enabled !== false, (next) => onPatchEnabled(id, next));
-  const [busy, setBusy] = useState(false);
-  const act = (fn: () => Promise<string>) => {
-    setBusy(true);
-    void fn().then(() => setBusy(false));
-  };
-  const download = downloadFace(spec.live);
-  const downloadActive = download != null && download.phase !== "ready";
-  const status = !enabled.checked
-    ? "Disabled"
-    : downloadActive
-      ? download.phase === "error"
-        ? "Download failed"
-        : "Downloading…"
-      : account.needsAuth
-        ? "Needs auth"
-        : statusLabel(spec.readyState);
-  const live = spec.live ?? {};
-  const identity = isRecord(live.identity) ? live.identity : {};
-  const tools = Array.isArray(live.tools) ? live.tools.length : null;
-  const httpMcp = spec.driver?.name === "mcp-http" || spec.driver?.importPath === "mcp-http";
-  const settings = Object.entries(configuration).filter(([key]) => key !== "secrets" && key !== "enabled");
-  const facts: (readonly [string, string])[] = [
-    ["Id", id],
-    ["Driver", driver],
-    ["Abilities", (spec.driver?.abilityClaim ?? []).join(", ")],
-    ["Status", status],
-    ["Signed in as", account.name],
-    ["Email", asText(identity.email)],
-    ["Plan", asText(identity.plan)],
-    ["Key", asText(live.keyMask)],
-    ["Balance", account.balance],
-    [
-      "Quota",
-      accountWindowLines(account, Date.now())
-        .map((line) => line.text)
-        .join("; "),
-    ],
-    ["Tools", tools == null ? "" : String(tools)],
-    ["Download", downloadActive ? downloadLine(download) : ""],
-    ["Error", shownName(account.detail, asText(spec.error))],
+function encodeModelKey(connection: string, model: string): string {
+  return model === "" ? "" : `${connection}\0${model}`;
+}
+
+function decodeModelKey(key: string): { readonly connection: string; readonly model: string } {
+  if (key === "") return { connection: "", model: "" };
+  const sep = key.indexOf("\0");
+  if (sep === -1) return { connection: "", model: key };
+  return { connection: key.slice(0, sep), model: key.slice(sep + 1) };
+}
+
+/** Completion model defaults and connected model providers management view. */
+export const Connections = observer(function ConnectionsView() {
+  const { dial, ready, notice, setNotice, success, run, reconnect, flow } = useConnectionRun();
+  const [adding, setAdding] = useState(false);
+  const projectPath = openProject(dial);
+  const [defaultScope, setDefaultScope] = useState<"global" | "project">("global");
+  useEffect(() => {
+    if (projectPath == null && defaultScope === "project") setDefaultScope("global");
+  }, [projectPath, defaultScope]);
+
+  const models = listedConnections(dial).filter(([, spec]) => isModelProvider(spec));
+  const catalogMap = (dial.kernel?.root.connections ?? {}) as Record<string, ModelCatalogSource | undefined>;
+  const wires = completionWires(catalogMap);
+
+  const kernelKvs = dial.kernel?.root.kvs ?? {};
+  const heldProject =
+    projectPath == null
+      ? null
+      : dial.project?.root.path === projectPath
+        ? dial.project.root
+        : (dial.projects.get(projectPath)?.root ?? null);
+  const projectKvs = heldProject?.kvs ?? {};
+
+  const activeScope = projectPath != null && defaultScope === "project" ? "project" : "global";
+  const currentConnection = ((activeScope === "project" ? projectKvs.connection : kernelKvs.connection) ?? "").trim();
+  const currentModel = ((activeScope === "project" ? projectKvs.model : kernelKvs.model) ?? "").trim();
+  const currentModelKey = encodeModelKey(currentConnection, currentModel);
+  const currentEffort = (
+    (activeScope === "project" ? projectKvs.reasoningEffort : kernelKvs.reasoningEffort) ?? ""
+  ).trim();
+
+  const modelOptions: { id: string; label: string }[] = [
+    {
+      id: "",
+      label: activeScope === "project" ? "Inherit global default" : "Auto (last used model)",
+    },
   ];
-  const factItems: SettingsFactItem[] = [
-    ...facts.filter(([, value]) => value !== "").map(([label, value]) => ({ label, value })),
-    ...settings.map(([key, value]) => ({
-      key: `setting:${key}`,
-      label: key,
-      value: typeof value === "string" ? value : JSON.stringify(value),
-      mono: true,
+  for (const wire of wires) {
+    for (const choice of wire.choices) {
+      const id = encodeModelKey(choice.connection, choice.model);
+      const display = wire.modelNames?.[choice.model] ?? naturalName(choice.model);
+      modelOptions.push({
+        id,
+        label: `${wire.name} · ${display === choice.model ? choice.model : `${display} (${choice.model})`}`,
+      });
+    }
+  }
+  if (currentModelKey !== "" && !modelOptions.some((opt) => opt.id === currentModelKey)) {
+    modelOptions.push({
+      id: currentModelKey,
+      label: currentConnection === "" ? currentModel : `${currentConnection} · ${currentModel}`,
+    });
+  }
+
+  const effortOptions: { id: string; label: string }[] = [
+    {
+      id: "",
+      label: activeScope === "project" ? "Inherit global default" : "Model default",
+    },
+    ...REASONING_EFFORTS.map((effort) => ({
+      id: effort,
+      label: formatReasoningEffortLabel(effort),
     })),
   ];
-  return (
-    <div className="settings-row">
-      <div className="settings-row-main">
-        <div className="settings-grow">
-          <div className="text-sm font-strong">{name}</div>
-          <div className={account.failed || download?.phase === "error" ? "text-sm text-danger" : "text-sm text-muted"}>
-            {[driver, status, account.description].filter((part) => part !== "" && part !== "…").join(" · ")}
-          </div>
-        </div>
-        <Checkbox isSelected={enabled.checked} isDisabled={disabled || busy} onChange={enabled.toggle}>
-          Enabled
-        </Checkbox>
-      </div>
-      {download?.phase === "downloading" ? (
-        <div className="flex flex-col gap-1" role="status" aria-label={`${name} model download progress`}>
-          <div className="text-sm text-muted">{downloadLine(download)}</div>
-          <div className="h-1 w-full overflow-hidden rounded bg-black/10">
-            <div
-              className="h-full rounded bg-current transition-[width]"
-              style={{ width: `${downloadPercent(download)}%` }}
-            />
-          </div>
-        </div>
-      ) : null}
-      {download?.phase === "error" ? (
-        <div className="settings-actions">
-          <Button variant="secondary" disabled={disabled || busy} onClick={() => act(() => onRetryDownload(id))}>
-            Retry download
-          </Button>
-        </div>
-      ) : null}
-      {account.failed ? (
-        <ReconnectDoorBlock
-          name={name}
-          account={account}
-          disabled={disabled || busy}
-          onReconnect={() => onReconnect(id, name)}
-        />
-      ) : null}
-      <SettingsFactList facts={factItems} />
-      <div className="settings-actions">
-        {httpMcp && !account.failed ? (
-          <Button variant="ghost" disabled={disabled || busy} onClick={() => act(() => onLogout(id))}>
-            Log out
-          </Button>
-        ) : null}
-        <ConfirmDeleteButton
-          label="Remove"
-          ariaLabel={`Remove ${name}`}
-          confirmLabel={`Remove ${name} and its secrets`}
-          confirmAriaLabel={`Confirm removing ${name}`}
-          disabled={disabled || busy}
-          onConfirm={() => act(() => onDelete(id))}
-        />
-      </div>
-    </div>
-  );
-});
 
-/** Completion model provider connections management view. */
-export const Connections = observer(function ConnectionsView() {
-  const { dial, ready, notice, success, run, reconnect, flow } = useConnectionRun();
-  const [adding, setAdding] = useState(false);
-  const models = listedConnections(dial).filter(([, spec]) => !isMcp(spec) && !isWebOnly(spec));
+  const applyDefaultModel = (key: string) => {
+    const { connection, model } = decodeModelKey(key);
+    const nextConn = model === "" ? null : connection || null;
+    const nextModel = model === "" ? null : model;
+    if (activeScope === "project" && projectPath != null) {
+      const projectId = resolveProjectId(dial, projectPath) ?? projectPath;
+      void run(() =>
+        dial.control.projects.patch({
+          projectId,
+          defaultConnectionId: nextConn,
+          defaultModel: nextModel,
+        }),
+      );
+      return;
+    }
+    void run(() =>
+      dial.control.kernel.patchConfig({
+        defaultConnectionId: nextConn,
+        defaultModel: nextModel,
+      }),
+    );
+  };
+
+  const applyDefaultEffort = (raw: string) => {
+    const next = isReasoningEffort(raw) ? raw : null;
+    if (activeScope === "project" && projectPath != null) {
+      const projectId = resolveProjectId(dial, projectPath) ?? projectPath;
+      void run(() => dial.control.projects.patch({ projectId, defaultReasoningEffort: next }));
+      return;
+    }
+    void run(() => dial.control.kernel.patchConfig({ defaultReasoningEffort: next }));
+  };
+
   if (flow != null) return flow;
   if (adding) return <AddModel onDone={() => setAdding(false)} />;
+
   return (
     <>
       <Notice message={notice} />
       <Success message={success} />
-      <div className="settings-actions">
-        <Button variant="secondary" disabled={!ready} onClick={() => setAdding(true)}>
-          Add a model
-        </Button>
-      </div>
-      <p className="text-sm text-muted">
-        {models.length === 0 ? "No model is connected." : "Off keeps a model out of new sessions."}
-      </p>
-      <div className="settings-list">
-        {models.map(([id, spec]) => (
-          <ConnectionRow
-            key={id}
-            id={id}
-            spec={spec}
-            disabled={!ready}
-            onPatchEnabled={(connectionId, enabled) =>
-              run(() => dial.control.connections.patch({ connectionId, enabled }))
-            }
-            onLogout={(connectionId) => run(() => dial.control.connections.logout({ connectionId }))}
-            onDelete={(connectionId) => run(() => dial.control.connections.delete({ connectionId }))}
-            onReconnect={reconnect}
+      <Group
+        title="Defaults for new sessions"
+        intro="Choose which model and reasoning depth new sessions start with when none is specified explicitly."
+      >
+        {projectPath != null ? (
+          <div className="permission-scope">
+            <span className="permission-scope-label">Editing defaults for</span>
+            <ToggleButtonGroup
+              aria-label="Defaults scope"
+              selectionMode="single"
+              disallowEmptySelection
+              selectedKeys={new Set([activeScope])}
+              onSelectionChange={(keys) => {
+                const [key] = [...keys];
+                if (key === "global" || key === "project") setDefaultScope(key);
+              }}
+            >
+              <ToggleButton id="global" className="permission-chip">
+                Global
+              </ToggleButton>
+              <ToggleButton id="project" className="permission-chip">
+                This project
+              </ToggleButton>
+            </ToggleButtonGroup>
+          </div>
+        ) : null}
+        <div className="settings-pair">
+          <DropdownSelect
+            label="Default model"
+            value={currentModelKey}
+            isDisabled={!ready}
+            options={modelOptions}
+            onChange={(value) => applyDefaultModel(value == null ? "" : String(value))}
           />
-        ))}
-      </div>
+          <DropdownSelect
+            label="Default reasoning effort"
+            value={currentEffort}
+            isDisabled={!ready}
+            options={effortOptions}
+            onChange={(value) => applyDefaultEffort(value == null ? "" : String(value))}
+          />
+        </div>
+      </Group>
+
+      <Group
+        title="Model providers"
+        intro={
+          models.length === 0
+            ? "Connect an account or API key to supply chat and coding models."
+            : "Off keeps a provider and its models out of new sessions."
+        }
+      >
+        <div className="settings-actions">
+          <Button variant="secondary" disabled={!ready} onClick={() => setAdding(true)}>
+            Add provider
+          </Button>
+          {models.length > 0 ? (
+            <Button
+              variant="ghost"
+              disabled={!ready}
+              onClick={() => {
+                setNotice("");
+                void run(() => dial.control.connections.refreshAllModels({}));
+              }}
+            >
+              Refresh all models
+            </Button>
+          ) : null}
+        </div>
+        {models.length === 0 ? <Empty>No model provider is connected.</Empty> : null}
+        <div className="settings-list">
+          {models.map(([id, spec]) => (
+            <ConnectionRow
+              key={id}
+              id={id}
+              spec={spec}
+              showFacts
+              disabled={!ready}
+              onPatchEnabled={(connectionId, enabled) =>
+                run(() => dial.control.connections.patch({ connectionId, enabled }))
+              }
+              onLogout={(connectionId) => run(() => dial.control.connections.logout({ connectionId }))}
+              onDelete={(connectionId) => run(() => dial.control.connections.delete({ connectionId }))}
+              onReconnect={reconnect}
+              onRefreshModels={(connectionId) => run(() => dial.control.connections.refreshModels({ connectionId }))}
+            />
+          ))}
+        </div>
+      </Group>
     </>
   );
 });
@@ -488,7 +387,7 @@ const AddModel = observer(function AddModelView({ onDone }: { readonly onDone: (
       <Button variant="ghost" onClick={onDone}>
         Back
       </Button>
-      {rows.length === 0 ? <Empty>Every offered model is already connected.</Empty> : null}
+      {rows.length === 0 ? <Empty>Every offered model provider is already connected.</Empty> : null}
       {rows.map((row) => (
         <Button
           key={row.key}

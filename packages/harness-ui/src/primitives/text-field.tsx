@@ -11,6 +11,7 @@ import {
 } from "react-aria-components";
 
 import { fieldControlClassName } from "./input.js";
+import { useFieldLabelHint } from "./label-hint.js";
 import { cn } from "../lib/cn.js";
 
 export interface TextFieldProps extends Omit<AriaTextFieldProps, "children" | "className" | "spellCheck"> {
@@ -42,9 +43,17 @@ export const TextField = forwardRef<HTMLInputElement | HTMLTextAreaElement, Text
   },
   ref,
 ) {
+  const hint = useFieldLabelHint();
   return (
     <AriaTextField {...props} className={cn("gp-field", className)}>
-      <Label className="gp-field-caption">{label}</Label>
+      {hint == null ? (
+        <Label className="gp-field-caption">{label}</Label>
+      ) : (
+        <div className="gp-field-label-row">
+          <Label className="gp-field-caption">{label}</Label>
+          {hint}
+        </div>
+      )}
       {multiline ? (
         <AriaTextArea
           ref={ref as ComponentProps<typeof AriaTextArea>["ref"]}

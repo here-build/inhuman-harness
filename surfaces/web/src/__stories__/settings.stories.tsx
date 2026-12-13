@@ -34,34 +34,39 @@ function stage(): Staged {
   });
   made.root.plugins.tasks = new InstalledPlugin({
     pluginName: "tasks",
-    description: "Session notebook pages with a frozen exam, and project promotion of an accepted task.",
+    description: "Structured task checklist for the session with verification criteria and promotion to project tasks.",
     sourceNpm: "@inhuman.tools/plugin-tasks",
     sourceVersion: "0.4.2",
     enabled: true,
+    hasForegroundBot: true,
   });
   made.root.plugins.fusion = new InstalledPlugin({
     pluginName: "fusion",
-    description: "Session planner. One round-end note fuses the plan with a granted memory read.",
+    description:
+      "Maintains a live session plan and pulls relevant project memory at the end of each round. Adds /plan.",
     sourceNpm: "@inhuman.tools/plugin-fusion",
     sourceVersion: "0.1.0",
     enabled: true,
+    hasForegroundBot: true,
   });
   const goal = new InstalledPlugin({
     pluginName: "goal",
-    description: "Single-session goal. The foreground hook continues it. /goal is a command file.",
+    description: "Keeps the agent working toward a session goal across turns until finished or blocked. Adds /goal.",
     sourceNpm: "@inhuman.tools/plugin-goal",
     sourceVersion: "0.2.0",
     enabled: false,
+    hasForegroundBot: true,
   });
   Object.assign(goal, { foreground: false });
   goal.problem = "Could not load ./plugin.scm";
   made.root.plugins.goal = goal;
   made.root.plugins["offload-tingle"] = new InstalledPlugin({
     pluginName: "offload-tingle",
-    description: "Cited project memory. Writer commits; scout searches. SQLite is an optional adapter.",
+    description: "Persistent project memory backed by source citations for saving and searching codebase facts.",
     sourceNpm: "@inhuman.tools/plugin-offload-tingle",
     sourceVersion: "0.1.0",
     enabled: true,
+    hasForegroundBot: false,
   });
   made.root.bots.scribe = new BotSpec({
     name: "scribe",
@@ -86,24 +91,24 @@ async function open(canvasElement: HTMLElement, section: string) {
   const canvas = within(canvasElement);
   await userEvent.click(canvas.getByRole("button", { name: "Settings" }));
   const dialog = within(await canvas.findByRole("dialog"));
-  if (section !== "Connections") await userEvent.click(dialog.getByRole("button", { name: section }));
+  if (section !== "Models") await userEvent.click(dialog.getByRole("button", { name: section }));
   await expect(canvas.getByRole("dialog", { name: section })).toBeVisible();
   return within(canvas.getByRole("dialog", { name: section }));
 }
 
-/** All connections: models and MCP servers on one card list. */
-export const Connections: Story = {
+/** Models: session defaults (Global / Project) and completion providers. */
+export const Models: Story = {
   args: { stage },
   play: async ({ canvasElement }) => {
-    const dialog = await open(canvasElement, "Connections");
+    const dialog = await open(canvasElement, "Models");
+    await expect(dialog.queryByRole("button", { name: "Connections" })).toBeNull();
     await expect(dialog.getByText("ChatGPT")).toBeVisible();
-    await expect(dialog.getByText("Sentry")).toBeVisible();
-    await expect(dialog.getByText("5 connections.")).toBeVisible();
-    await expect(dialog.queryByText("Always allowed")).toBeNull();
-    const enabled = dialog.getAllByRole("checkbox", { name: "Enabled" })[0]!;
-    await expect(enabled).toBeChecked();
-    await userEvent.click(enabled);
-    await expect(enabled).not.toBeChecked();
+    await expect(dialog.queryByText("Sentry")).toBeNull();
+    await expect(dialog.getByText(/Off keeps a provider and its models out of new sessions/)).toBeVisible();
+    const chat = dialog.getByRole("switch", { name: /ChatGPT/ });
+    await expect(chat).toBeChecked();
+    await userEvent.click(chat);
+    await expect(chat).not.toBeChecked();
   },
 };
 
@@ -144,19 +149,16 @@ function downloadStage(phase: "downloading" | "error"): Staged {
   };
 }
 
-/** A local model whose weights are still downloading: progress bar, percent, and the fallback note. */
+/** A local auxiliary model whose weights are still downloading: progress bar and percent in Memory & Auxiliary. */
 export const LocalModelDownloading: Story = {
   args: { stage: () => downloadStage("downloading") },
   play: async ({ canvasElement }) => {
-    const dialog = await open(canvasElement, "Connections");
+    const dialog = await open(canvasElement, "Memory & Auxiliary");
     await expect(dialog.getByRole("status", { name: "Qwen3-Embedding-8B model download progress" })).toBeVisible();
     const line = "Downloading weights · 25% · 4.0 GB / 16.0 GB · model-00001-of-00004.safetensors";
     await expect(dialog.getAllByText(line).length).toBeGreaterThan(0);
-    await expect(dialog.getByText(/local-ml · Downloading…/)).toBeVisible();
     await expect(dialog.queryByRole("button", { name: "Retry download" })).toBeNull();
 
-    // The card must re-render as the background download reports new progress,
-    // not freeze at the value it first mounted with.
     downloadSpec!.stampProcess({
       readyState: "ready",
       error: "",
@@ -176,48 +178,29 @@ export const LocalModelDownloading: Story = {
   },
 };
 
-/** A failed weights download surfaces the error and a retry door. */
+/** A failed weights download surfaces the error and a retry door in Memory & Auxiliary. */
 export const LocalModelDownloadFailed: Story = {
   args: { stage: () => downloadStage("error") },
   play: async ({ canvasElement }) => {
-    const dialog = await open(canvasElement, "Connections");
-    await expect(dialog.getByText(/local-ml · Download failed/)).toBeVisible();
+    const dialog = await open(canvasElement, "Memory & Auxiliary");
     await expect(dialog.getByRole("button", { name: "Retry download" })).toBeVisible();
     await expect(dialog.getAllByText(/Download failed: connection reset/).length).toBeGreaterThan(0);
   },
 };
 
-/** Models only. Each row is a switch; MCP servers live on their own page. */
-export const Models: Story = {
-  args: { stage },
-  play: async ({ canvasElement }) => {
-    const dialog = await open(canvasElement, "Models");
-    await expect(dialog.getByText("ChatGPT")).toBeVisible();
-    await expect(dialog.queryByText("Sentry")).toBeNull();
-    await expect(dialog.queryByText("Always allowed")).toBeNull();
-    await expect(dialog.getByText("Off keeps a model out of new sessions.")).toBeVisible();
-    const chat = dialog.getByRole("switch", { name: /ChatGPT/ });
-    await expect(chat).toBeChecked();
-    await userEvent.click(chat);
-    await expect(chat).not.toBeChecked();
-  },
-};
-
-/** Web search and page extract: routing pins, the provider inventory, and the keyless fallback. */
+/** Web search and page extract: routing pins, provider inventory, and public free-tier fallback. */
 export const Web: Story = {
   args: { stage },
   play: async ({ canvasElement }) => {
     const dialog = await open(canvasElement, "Web");
     await expect(dialog.getByText("Search provider")).toBeVisible();
     await expect(dialog.getByText("Extract provider")).toBeVisible();
-    await expect(dialog.getByText("Keyless ring")).toBeVisible();
-    await expect(dialog.getAllByText("Web search").length).toBeGreaterThan(0);
-    await expect(dialog.queryByText("Open a session to change routing and fallback.")).toBeNull();
-    await expect(dialog.getByRole("checkbox", { name: "Use as fallback" })).toBeEnabled();
+    await expect(dialog.getByText("Public free tiers")).toBeVisible();
+    await expect(dialog.getByRole("switch", { name: "Use as fallback" })).toBeEnabled();
   },
 };
 
-/** MCP servers. Search adds another copy; each copy shows its own login. */
+/** MCP servers: registry search, project pinning, tool filter, and per-copy login. */
 export const Mcp: Story = {
   args: { stage },
   play: async ({ canvasElement }) => {
@@ -225,7 +208,6 @@ export const Mcp: Story = {
     await expect(dialog.getByRole("switch", { name: "Sentry, Signed in" })).toBeVisible();
     await expect(dialog.queryByText("ChatGPT")).toBeNull();
     await expect(dialog.queryByText("list_issues")).toBeNull();
-    await expect(dialog.getByText("Off keeps a server out of new sessions.")).toBeVisible();
     const search = dialog.getByRole("textbox", { name: "Search servers" });
     await userEvent.type(search, "sentry");
     await expect(await dialog.findByRole("button", { name: "Add another Sentry" })).toBeVisible();
@@ -249,7 +231,7 @@ export const Mcp: Story = {
   },
 };
 
-/** Installed packs: default plugins, toggle enabled/foreground, remove and re-install. */
+/** Installed packs: foreground-bot toggle shown only on plugins declaring bots (`tasks`, `fusion`, `goal`), omitted on `offload-tingle`. */
 export const Plugins: Story = {
   args: { stage },
   play: async ({ canvasElement }) => {
@@ -259,6 +241,8 @@ export const Plugins: Story = {
     await expect(dialog.getByText("goal", { exact: true })).toBeVisible();
     await expect(dialog.getByText("offload-tingle")).toBeVisible();
     await expect(dialog.getByText("Could not load ./plugin.scm")).toBeVisible();
+    await expect(dialog.getByRole("switch", { name: "tasks foreground bot" })).toBeVisible();
+    await expect(dialog.queryByRole("switch", { name: "offload-tingle foreground bot" })).toBeNull();
     await userEvent.click(dialog.getByRole("button", { name: "Remove fusion" }));
     await userEvent.click(dialog.getByRole("button", { name: "Confirm removing fusion" }));
     await expect(dialog.getByRole("button", { name: "Install fusion" })).toBeVisible();
@@ -267,17 +251,18 @@ export const Plugins: Story = {
   },
 };
 
-/** Project and home skills. The list is derived reactively from Electric `scm_resources`. */
+/** Project and home skills with inline editing. */
 export const Skills: Story = {
   args: { stage },
   play: async ({ canvasElement }) => {
     const dialog = await open(canvasElement, "Skills");
     await expect(dialog.getByText("review")).toBeVisible();
     await expect(dialog.getByText("ponytail")).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Edit review" })).toBeVisible();
   },
 };
 
-/** Home recipes and this project's override. A session bot names the project's servers. */
+/** Home recipes and this project's override. Saving closes the editor cleanly. */
 export const Bots: Story = {
   args: { stage: botsStage },
   play: async ({ canvasElement }) => {
@@ -292,21 +277,20 @@ export const Bots: Story = {
     await expect(canvas.getByRole("option", { name: "notes" })).toBeVisible();
     await expect(canvas.queryByRole("option", { name: "Sentry" })).toBeNull();
     await userEvent.keyboard("{Escape}");
-    await userEvent.click(dialog.getByLabelText("Scope", { selector: "button" }));
-    await userEvent.click(canvas.getByRole("option", { name: "Global" }));
+    await userEvent.click(dialog.getByLabelText("Instance scope", { selector: "button" }));
+    await userEvent.click(canvas.getByRole("option", { name: /^Global/ }));
     await expect(dialog.getByText("Global MCP servers")).toBeVisible();
     await userEvent.click(dialog.getByLabelText("Server", { selector: "button" }));
     await userEvent.click(canvas.getByRole("option", { name: "Sentry" }));
     await userEvent.type(dialog.getByLabelText("Server tools"), "list_issues");
-    await userEvent.type(dialog.getByLabelText("Account"), "desk");
+    await userEvent.type(dialog.getByLabelText("Account binding (optional)"), "desk");
     await userEvent.click(dialog.getByRole("button", { name: "Save bot" }));
-    await userEvent.click(dialog.getByRole("button", { name: "Cancel" }));
-    await expect(dialog.getByText("Sentry")).toBeVisible();
+    await expect(dialog.getByText("MCP: Sentry")).toBeVisible();
     await userEvent.click(dialog.getByRole("button", { name: "Edit scribe" }));
-    await expect(dialog.getByLabelText("Scope", { selector: "button" })).toHaveTextContent("Global");
+    await expect(dialog.getByLabelText("Instance scope", { selector: "button" })).toHaveTextContent(/Global/);
     await expect(dialog.getByLabelText("Server", { selector: "button" })).toHaveTextContent("Sentry");
     await expect(dialog.getByLabelText("Server tools")).toHaveValue("list_issues");
-    await expect(dialog.getByLabelText("Account")).toHaveValue("desk");
+    await expect(dialog.getByLabelText("Account binding (optional)")).toHaveValue("desk");
   },
 };
 
@@ -327,12 +311,23 @@ function botsStage(): Staged {
   return staged;
 }
 
-/** The rest of `config.json`. */
+/** Master Permissions control room for Global & Project policies. */
+export const Permissions: Story = {
+  args: { stage },
+  play: async ({ canvasElement }) => {
+    const dialog = await open(canvasElement, "Permissions");
+    await expect(dialog.getByText("Standing permission mode")).toBeVisible();
+    await expect(dialog.getByText("Writes in the workspace")).toBeVisible();
+  },
+};
+
+/** Live-apply Runtime & Interface settings. */
 export const Runtime: Story = {
   args: { stage },
   play: async ({ canvasElement }) => {
-    const dialog = await open(canvasElement, "Runtime");
+    const dialog = await open(canvasElement, "Runtime & Interface");
     await expect(dialog.getByRole("textbox", { name: "Compact strategy" })).toBeVisible();
     await expect(dialog.getByRole("textbox", { name: "Approval pause (ms)" })).toHaveValue("1000");
+    await expect(dialog.queryByRole("button", { name: "Save" })).toBeNull();
   },
 };
