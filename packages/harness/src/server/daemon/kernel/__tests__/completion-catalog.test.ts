@@ -78,7 +78,7 @@ test("connect/models intern-probes live ids and rejects non-completion", async (
         { id: "beta", models: ["beta-1", "shared"] },
       ],
       mcp: { contractError: true, code: "BAD_REQUEST", message: expect.stringMatching(/not a completion/) },
-      unknown: { contractError: true, code: "BAD_REQUEST", message: expect.stringMatching(/unknown connection nope/) },
+      unknown: { contractError: true, code: "NOT_FOUND", message: expect.stringMatching(/unknown connection nope/) },
     });
   } finally {
     await alpha.close();
