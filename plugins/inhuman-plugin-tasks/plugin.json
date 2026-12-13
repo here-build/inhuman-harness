@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "tasks",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "Structured task checklist for the session with verification criteria and promotion to project tasks.",
   "extensions": {
     "tools.inhuman": {

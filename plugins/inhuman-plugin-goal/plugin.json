@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "goal",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "Keeps the agent working toward a session goal across turns until finished or blocked. Adds /goal.",
   "extensions": {
     "tools.inhuman": {

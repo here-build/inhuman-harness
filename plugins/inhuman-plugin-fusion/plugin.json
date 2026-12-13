@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "fusion",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "Maintains a live session plan and pulls relevant project memory at the end of each round. Adds /plan.",
   "extensions": {
     "tools.inhuman": {
