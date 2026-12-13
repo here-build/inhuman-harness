@@ -896,4 +896,279 @@ describe("harness/scheme-repl", () => {
       reservedHasDescribe: true,
     });
   });
+
+  it("glob and fff_search accept both kwargs and trailing dicts, and bound-tools renders positional signatures for machine-runtime", async () => {
+    const catalog = localToolCatalog();
+    const invokes: { name: string; args: unknown }[] = [];
+    const runExpr = async (expr: string) => {
+      const job = new ProgrammaticJob({ toolCallId: "search-opts", argsJson: "{}" });
+      const host: SchemeReplHost = {
+        catalog,
+        root: "/tmp/search-opts",
+        extraCapabilities: [machineRuntimeSchemeCapability],
+        doors: new DoorSession(() => {}),
+        admit(call) {
+          const args = JSON.parse(call.function.arguments);
+          invokes.push({ name: call.function.name, args });
+          const inner = new SystemToolJob({
+            name: call.function.name,
+            toolCallId: call.id,
+            humanApprove: true,
+            outcomeJson: JSON.stringify({ ok: true, value: ["a.ts"] }),
+          });
+          queueMicrotask(() => inner.markComplete());
+          return inner;
+        },
+      };
+      const runtime = replRuntimeOf(job, host);
+      runtime.arm({ watching: false, moduleRoot: undefined });
+      const signal = new AbortController().signal;
+      runtime.beginTick({ signal, origin: 0, maxInternalCalls: undefined });
+      return exec(expr, { capabilities: runtime.capabilities, config: runtime.config, signal });
+    };
+
+    await runExpr('(glob "*.ts" :cwd "src" :limit 5)');
+    await runExpr('(glob "*.ts" {cwd: "lib" limit: 3})');
+    await runExpr('(fff_search "env" :cwd "packages" :limit 7)');
+    await runExpr('(fff_search "env" {limit: 4})');
+    const badGlob = await door(() => runExpr('(glob "*.ts" :bogus 1)'));
+
+    const bound = boundToolsOf(catalog);
+    expect({
+      invokes,
+      badGlob,
+      globSig: bound.get("glob")?.signature().signatureText,
+      fffSig: bound.get("fff_search")?.signature().signatureText,
+      readSig: bound.get("read_file")?.signature().signatureText,
+    }).toEqual({
+      invokes: [
+        { name: "glob", args: { pattern: "*.ts", cwd: "src", limit: 5 } },
+        { name: "glob", args: { pattern: "*.ts", cwd: "lib", limit: 3 } },
+        { name: "fff_search", args: { query: "env", cwd: "packages", limit: 7 } },
+        { name: "fff_search", args: { query: "env", limit: 4 } },
+      ],
+      badGlob: expect.stringMatching(/glob:.*bogus/i),
+      globSig: "(glob pattern :cwd :path :limit)",
+      fffSig: "(fff_search query :cwd :path :limit)",
+      readSig: "(read_file path :offset :limit :lineNumbers)",
+    });
+  });
+
+  it("tool/describe resolves Scheme verb aliases, identifies top-level JSON tools, and gives clean unknown-tool errors", async () => {
+    const catalog = localToolCatalog();
+    const runExpr = async (expr: string) => {
+      const job = new ProgrammaticJob({ toolCallId: "describe-ux", argsJson: "{}" });
+      const host: SchemeReplHost = {
+        catalog,
+        root: "/tmp/describe-ux",
+        doors: new DoorSession(() => {}),
+        admit(call) {
+          const inner = new SystemToolJob({
+            name: call.function.name,
+            toolCallId: call.id,
+            humanApprove: true,
+            outcomeJson: JSON.stringify({ ok: true, value: "ok" }),
+          });
+          queueMicrotask(() => inner.markComplete());
+          return inner;
+        },
+      };
+      const runtime = replRuntimeOf(job, host);
+      runtime.arm({ watching: false, moduleRoot: undefined });
+      const signal = new AbortController().signal;
+      runtime.beginTick({ signal, origin: 0, maxInternalCalls: undefined });
+      return (await exec(expr, { capabilities: runtime.capabilities, config: runtime.config, signal })).at(-1);
+    };
+
+    const ask = JSON.parse(String(await runExpr("(tool/describe 'agent/ask)"))) as Record<string, unknown>;
+    const botAsk = JSON.parse(String(await runExpr("(tool/describe 'bot/ask)"))) as Record<string, unknown>;
+    const call = JSON.parse(String(await runExpr("(tool/describe 'agent/call)"))) as Record<string, unknown>;
+    const jsonOnly = await door(() => runExpr("(tool/describe 'scheme_repl)"));
+    const unknown = await door(() => runExpr("(tool/describe 'totally_nonexistent_xyz)"));
+
+    expect({
+      askName: ask.name,
+      botAskName: botAsk.name,
+      callName: call.name,
+      jsonOnly,
+      unknown,
+    }).toEqual({
+      askName: AGENT_ASK,
+      botAskName: AGENT_ASK,
+      callName: AGENT_SEND,
+      jsonOnly: expect.stringMatching(/top-level JSON tool/i),
+      unknown: expect.stringMatching(/tool\/describe: unknown tool 'totally_nonexistent_xyz'/),
+    });
+    expect(unknown).not.toMatch(/inside the scheme_repl tool's expr/i);
+    expect(unknown).not.toMatch(/\bagain\b/i);
+  });
+
+  it("isolates mutating failures per effect lane while allowing reads and independent lanes to proceed", async () => {
+    const catalog = localToolCatalog();
+    catalog.connectionHost = {
+      connectionEntries: [
+        {
+          wireName: "mcp__github__create_issue",
+          description: "create github issue",
+          parameters: { type: "object", properties: {} },
+          class: "write",
+          source: { kind: "connection", connectionKey: "github", serverToolName: "create_issue" },
+        },
+        {
+          wireName: "mcp__github__add_comment",
+          description: "comment on github issue",
+          parameters: { type: "object", properties: {} },
+          class: "write",
+          source: { kind: "connection", connectionKey: "github", serverToolName: "add_comment" },
+        },
+        {
+          wireName: "mcp__github__list_issues",
+          description: "list github issues",
+          parameters: { type: "object", properties: {} },
+          class: "read",
+          source: { kind: "connection", connectionKey: "github", serverToolName: "list_issues" },
+        },
+        {
+          wireName: "mcp__linear__create_issue",
+          description: "create linear issue",
+          parameters: { type: "object", properties: {} },
+          class: "write",
+          source: { kind: "connection", connectionKey: "linear", serverToolName: "create_issue" },
+        },
+      ],
+    };
+
+    const admitted: string[] = [];
+    const failNames = new Set(["edit_file", "mcp__github__create_issue"]);
+    const job = new ProgrammaticJob({
+      toolCallId: "lane-isolation",
+      argsJson: JSON.stringify({
+        description: "test lane isolation",
+        expr: [
+          '(edit_file "a.ts" "old" "new")',
+          '(write_file "b.ts" "x")',
+          '(shell "pnpm test")',
+          '(shell "git status")',
+          '(read_file "a.ts")',
+          "(mcp/call 'github 'create_issue)",
+          "(mcp/call 'github 'add_comment)",
+          "(mcp/call 'github 'list_issues)",
+          "(mcp/call 'linear 'create_issue)",
+        ].join("\n"),
+      }),
+    });
+    const host: SchemeReplHost = {
+      catalog,
+      root: "/tmp/lane-isolation",
+      extraCapabilities: [machineRuntimeSchemeCapability],
+      doors: new DoorSession(() => {}),
+      admit(call) {
+        admitted.push(call.function.name);
+        const fail = failNames.has(call.function.name);
+        const inner = new SystemToolJob({
+          name: call.function.name,
+          toolCallId: call.id,
+          humanApprove: true,
+          outcomeJson: JSON.stringify(
+            fail
+              ? { ok: false, text: `${call.function.name} exploded` }
+              : { ok: true, value: `${call.function.name}:ok` },
+          ),
+        });
+        queueMicrotask(() => inner.markComplete());
+        return inner;
+      },
+    };
+    await interpretSchemeRepl(job, host);
+    const receipt = JSON.parse(job.receiptJson ?? "null") as { ok: boolean; text?: string };
+
+    expect({
+      ok: receipt.ok,
+      admitted,
+      writeSkipped: receipt.text?.includes("write_file was not executed"),
+      shellMutSkipped: receipt.text?.includes("shell was not executed"),
+      githubCommentSkipped: receipt.text?.includes("mcp__github__add_comment was not executed"),
+      readRan: receipt.text?.includes("read_file:ok"),
+      gitStatusRan: receipt.text?.includes("shell:ok"),
+      githubListRan: receipt.text?.includes("mcp__github__list_issues:ok"),
+      linearRan: receipt.text?.includes("mcp__linear__create_issue:ok"),
+    }).toEqual({
+      ok: false,
+      admitted: [
+        "edit_file",
+        "shell", // read-only git status
+        "read_file",
+        "mcp__github__create_issue",
+        "mcp__github__list_issues",
+        "mcp__linear__create_issue",
+      ],
+      writeSkipped: true,
+      shellMutSkipped: true,
+      githubCommentSkipped: true,
+      readRan: true,
+      gitStatusRan: true,
+      githubListRan: true,
+      linearRan: true,
+    });
+  });
+
+  it("read-only shell failure does not taint the local workspace lane", async () => {
+    const catalog = localToolCatalog();
+    const admitted: string[] = [];
+    const job = new ProgrammaticJob({
+      toolCallId: "readonly-shell-no-taint",
+      argsJson: JSON.stringify({
+        description: "test readonly shell failure",
+        expr: '(shell "ls missing_file_xyz")\n(write_file "ok.txt" "hello")',
+      }),
+    });
+    const host: SchemeReplHost = {
+      catalog,
+      root: "/tmp/readonly-shell-no-taint",
+      extraCapabilities: [machineRuntimeSchemeCapability],
+      doors: new DoorSession(() => {}),
+      admit(call) {
+        admitted.push(call.function.name);
+        const fail = call.function.name === "shell";
+        const inner = new SystemToolJob({
+          name: call.function.name,
+          toolCallId: call.id,
+          humanApprove: true,
+          outcomeJson: JSON.stringify(
+            fail ? { ok: false, text: "ls: No such file" } : { ok: true, value: "write_file:ok" },
+          ),
+        });
+        queueMicrotask(() => inner.markComplete());
+        return inner;
+      },
+    };
+    await interpretSchemeRepl(job, host);
+    const receipt = JSON.parse(job.receiptJson ?? "null") as { ok: boolean; text?: string };
+    expect(admitted).toEqual(["shell", "write_file"]);
+    expect(receipt.text).toContain("write_file:ok");
+  });
+
+  it("provides json/parse and json/stringify that compose directly with tool/describe", async () => {
+    const catalog = localToolCatalog();
+    const job = new ProgrammaticJob({
+      toolCallId: "json-helpers",
+      argsJson: JSON.stringify({
+        expr: [
+          "(define info (json/parse (tool/describe 'grep)))",
+          "{:name (:name info) :roundtrip (:items (json/parse (json/stringify {:items [10 20]})))}",
+        ].join("\n"),
+      }),
+    });
+    const host: SchemeReplHost = {
+      catalog,
+      root: "/tmp/json-helpers",
+      extraCapabilities: [machineRuntimeSchemeCapability],
+      doors: new DoorSession(() => {}),
+      admit() {
+        throw new Error("unexpected tool call");
+      },
+    };
+    await interpretSchemeRepl(job, host);
+    expect(job.resultText()).toContain('{:name "grep" :roundtrip [10 20]}');
+  });
 });

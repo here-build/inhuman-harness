@@ -164,9 +164,11 @@ const POSITIONAL_SIGNATURES: readonly (readonly [string, string])[] = [
 ];
 
 const POSITIONAL_KWARG_EXAMPLES: readonly (readonly [string, string])[] = [
-  ["read_file", "(read_file path :offset 2 :limit 10)"],
+  ["read_file", "(read_file path :offset 2 :limit 10 :lineNumbers #t)"],
   ["list_dir", "(list_dir path :depth 2)"],
   ["grep", '(grep pattern :path "src" :glob "*.ts")'],
+  ["glob", '(glob "*.ts" :cwd "src" :limit 50)'],
+  ["fff_search", '(fff_search "notes" :cwd "src" :limit 20)'],
   ["write_file", "(write_file path contents :overwriteExisting #t)"],
   ["edit_file", "(edit_file path old new :replace_all #t)"],
   ["shell", '(shell command :cwd "bin" :timeoutMs 5000)'],
@@ -214,7 +216,6 @@ export function schemeReplDescription(catalog: KernelToolCatalog, faces?: Scheme
   const recipeNames = new Set(recipes.map((recipe) => recipe.spec.name));
   const positionalSigs = POSITIONAL_SIGNATURES.filter(([name]) => tools.has(name)).map(([, sig]) => sig);
   const kwargExamples = POSITIONAL_KWARG_EXAMPLES.filter(([name]) => tools.has(name)).map(([, ex]) => ex);
-  const dictTools = ["glob", "fff_search"].filter((name) => tools.has(name));
   const readonlySubjects = ["write_file", "edit_file", "shell"].filter((name) => tools.has(name));
 
   let models = "";
@@ -282,7 +283,8 @@ export function schemeReplDescription(catalog: KernelToolCatalog, faces?: Scheme
   }
 
   return dedent`
-  Evaluate a sandboxed Scheme program once in \`${SCHEME_REPL_NAMING.argName}\`.
+  Evaluate a sandboxed Arrival-Scheme program once in \`${SCHEME_REPL_NAMING.argName}\`.
+  Dialect: pure R7RS-small + Clojure/CL polyglot — no set!/mutators; dicts {:k v} and (dict :k v), lookup (:k d) and (get-in d (list :a :b)) (missing → nil = '(), which is truthy: test with null?, never (if (:k d) …) or (or (:k d) …)), non-mutating update (assoc-in d (list :k) v), keys (@keys d) (list of key strings; R7RS assoc is for pair alists only), JSON (json/parse str) and (json/stringify val), [v …] vectors (tools return lists; both print as […] and work with map/filter/take), (str …), (join sep xs), (frequencies xs), ->>.
   Multiple top-level forms run in one fresh scope (defines do not persist across calls).
   Do not wrap them in (begin …), (list …), or [] — those wrappers are spliced and each statement is returned as its own result.
   Scheme evaluation is synchronous except when waiting for tool calls.
@@ -298,12 +300,7 @@ export function schemeReplDescription(catalog: KernelToolCatalog, faces?: Scheme
         `
   }
   ${positionalSigs.length > 0 ? `Toolkit functions take positional arguments: ${positionalSigs.join(", ")}.` : undefined}
-  ${kwargExamples.length > 0 ? `Closed toolkit optionals are Arrival kwargs after the positionals: ${kwargExamples.join(", ")}.` : undefined}
-  ${
-    dictTools.length > 0
-      ? `${dictTools.join(" / ")} take an optional trailing dict instead: (${dictTools[0]} ${dictTools[0] === "fff_search" ? '"notes"' : "pattern"} {cwd: "src"}).`
-      : undefined
-  }
+  ${kwargExamples.length > 0 ? `Toolkit optionals accept Arrival kwargs (:k v …) or a trailing dict: ${kwargExamples.join(", ")}.` : undefined}
   MCP: (mcp/call 'connection 'tool :k v …) or a final dict — unknown keys must survive.
   (tool/describe 'name) or (tool/describe 'connection 'tool) returns a tool's description and JSON parameter schema without calling it.
   ${tools.has("write_file") ? "Replacing an existing file needs (write_file path contents :overwriteExisting #t)." : undefined}
@@ -325,7 +322,7 @@ export function schemeReplDescription(catalog: KernelToolCatalog, faces?: Scheme
   Bots: (bot/send spec message) waits until the standing bot responds or finishes without a response; the latter returns no value.
   (bot/ask spec message :readonly) waits for a standing bot's response. (bot/ask message [schema] :readonly) omits spec for an anonymous worker this session reuses. A schema is legal on (agent/ask spec message schema …) and on omitted-spec (bot/ask message schema), not on a standing named bot/ask.
   :readonly removes ${readonlySubjects.length > 0 ? `${readonlySubjects.join(", ")}, and ` : ""}write-class MCP tools; it is not a guarantee against all mutations.
-  (agent/call spec message :model :description) and (agent/ask spec message [schema] :readonly :model :description) create a new disposable worker for each call. Spec is required; keywords follow the message, not a trailing dict. Schema is positional after the message. Supply :description as one concise sentence describing the delegated task: this is the parent's retained record. The full brief and spawn source are immediately omitted from future parent model context, while remaining stored for worker execution and human inspection. Without :description, a bounded first sentence is used.
+  (agent/call spec message :model :description) and (agent/ask spec message [schema] :readonly :model :description) create a new disposable worker for each call. Spec is required; keywords follow the message, not a trailing dict. Schema is positional after the message. Supply :description as one concise sentence describing the delegated task: this is the parent's retained record. The full brief and the entire enclosing scheme_repl source are immediately omitted from future parent model context (while remaining stored for worker execution, human inspection, and context_recall #args) — isolate agent/call and agent/ask in their own scheme_repl when you want unrelated local expressions kept in history. Without :description, a bounded first sentence is used.
   (agent/log target :offset :length) reads an owned worker's status and execution log, paged (target may be workerSessionId, agent:<id>, job:<id>#log, toolCallId, or unique spec).
   (agent/continue target [message] [schema] :readonly :model :description) awaits an already-running owned worker or continues that worker's session with preserved history. Omit message to wait on or resume an interrupted worker; pass message to send a follow-up turn.
   When scheme_repl hits timeoutMs, started workers stay running in the background while completed inner call results remain readable through context_recall.
@@ -337,12 +334,12 @@ export function schemeReplDescription(catalog: KernelToolCatalog, faces?: Scheme
   Finish a worker request with the agent__respond JSON tool, not (agent/respond); (agent/void id) still voids a send.
   Ask requires a response and rejects void.
   (agent/notify id message) sends an update without completing the request.
-  Response schemas are Arrival s/* tags: (s/enum …), (s/string), (s/object (s/field …)), and the rest of that vocabulary.
+  Response schemas use Arrival s/* tags — e.g. (s/object (s/field "answer" (s/enum "yes" "no"))) or shorthand field dicts like (dict :answer (s/enum "yes" "no")) — and require valid JSON matching the schema.
   (self/notify message) sends an update without completing execution.
   Updates from a background program arrive as notifications in the conversation; when running inside a worker request, updates are attached to that request.
   Results are values — nest and compose in one program instead of round-tripping.
   Errors explain the expected form.
-  In a single execution, later top-level forms still run after an error.
+  In a single execution, read-only calls and independent lanes still run after an error; further mutations on a failed lane (workspace writes/mutating shell, a specific MCP server, or a plugin) and forms depending on a failed define are skipped with an explicit notice.
   Independent inner calls inside \`map\` run together; send/ask calls that reuse the same worker run sequentially on that worker.
   ${namedAgentInventory(recipes)}
   ${models}

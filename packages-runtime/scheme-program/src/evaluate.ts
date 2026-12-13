@@ -5,7 +5,7 @@
 import { execState, type LexicalScope, type SchemeValue } from "@here.build/arrival";
 import { createDisplaySink } from "@here.build/arrival/host-internals";
 import { EvalTrace } from "@here.build/arrival/provenance";
-import { AString, AVoid } from "@here.build/arrival/reflect-internals";
+import { APair, AString, ASymbol, AVoid } from "@here.build/arrival/reflect-internals";
 import { toSExprString } from "@here.build/arrival-serializer";
 import {
   AgentCallJob,
@@ -385,10 +385,12 @@ export async function evaluateForms(
     const started = Date.now();
     const values: PrintedValue[] = [];
     const displaySink = createDisplaySink();
+    const failedDefines = new Set<string>();
     let lastRaw: SchemeValue | undefined;
     let failures = 0;
     let failureCode: string | undefined;
-    for (const item of evaluated) {
+    for (let idx = 0; idx < evaluated.length; idx += 1) {
+      const item = evaluated[idx]!;
       runtime.clearFailure();
       const remainingMs = timeoutMs == null ? undefined : timeoutMs - (Date.now() - started);
       try {
@@ -417,10 +419,26 @@ export async function evaluateForms(
       } catch (error) {
         const stopped = signal == null ? undefined : handleEvaluationStop(chunk, host, signal, timeoutMs, error);
         if (stopped != null) return stopped;
+        const defined = definedNameOf(item.raw);
+        if (defined !== undefined) failedDefines.add(defined);
         const raw = errorText(error).replace(/^Error:\s*/, "");
-        // A failed form leaves its defines unbound. Later "Unbound variable" is the cascade, not a second fault.
+        // A failed define leaves its binding missing. Later references to THAT binding are a cascade,
+        // not an independent fault — report the skip explicitly rather than silently dropping the form,
+        // and never suppress unrelated unbound-variable bugs.
         const attempted = UNBOUND_VARIABLE.exec(raw)?.[1];
-        if (attempted != null && failures > 0) continue;
+        if (attempted != null && failedDefines.has(attempted)) {
+          values.push(`Skipped: '${attempted}' was not bound because an earlier (define ${attempted} …) failed.`);
+          if (stopOnFormError) {
+            const remaining = evaluated.length - idx - 1;
+            if (remaining > 0) {
+              values.push(
+                `Stopped after error in form ${idx + 1}/${evaluated.length}; ${remaining} remaining form(s) were not evaluated.`,
+              );
+            }
+            break;
+          }
+          continue;
+        }
         let text = raw.startsWith("Error:") ? raw : `Error: ${raw}`;
         if (attempted != null) {
           const door =
@@ -436,7 +454,15 @@ export async function evaluateForms(
         values.push(text);
         failures += 1;
         failureCode ??= failureCodeOf(error) ?? runtime.failureCode();
-        if (stopOnFormError) break;
+        if (stopOnFormError) {
+          const remaining = evaluated.length - idx - 1;
+          if (remaining > 0) {
+            values.push(
+              `Stopped after error in form ${idx + 1}/${evaluated.length}; ${remaining} remaining form(s) were not evaluated.`,
+            );
+          }
+          break;
+        }
       }
     }
     if (failures > 0) return { kind: "fail", values, code: failureCode };
@@ -454,6 +480,16 @@ export async function evaluateForms(
       /* mid-eval abort — next tick remints */
     }
   }
+}
+
+function definedNameOf(form: SchemeValue): string | undefined {
+  if (!(form instanceof APair)) return undefined;
+  if (!(form.car instanceof ASymbol) || String(form.car.valueOf()) !== "define") return undefined;
+  if (!(form.cdr instanceof APair)) return undefined;
+  const target = form.cdr.car;
+  if (target instanceof ASymbol) return String(target.valueOf());
+  if (target instanceof APair && target.car instanceof ASymbol) return String(target.car.valueOf());
+  return undefined;
 }
 
 function withDisplayNote(value: PrintedValue): PrintedValue {

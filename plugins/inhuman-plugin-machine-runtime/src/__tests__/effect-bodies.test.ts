@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -221,6 +221,48 @@ describe("machine-runtime effect bodies", () => {
       fileHits: ["note.txt:alpha", "note.txt:alpha"],
       slashOk: true,
       slashHits: 0,
+    });
+  });
+
+  it("read_file supports optional lineNumbers with offset and limit", async () => {
+    const plain = await run("read_file", { path: "note.txt", offset: 2, limit: 2 }, root);
+    const numbered = await run("read_file", { path: "note.txt", offset: 2, limit: 2, lineNumbers: true }, root);
+    expect({ plain: plain.text, numbered: numbered.text }).toEqual({
+      plain: "beta\nalpha",
+      numbered: "2: beta\n3: alpha",
+    });
+  });
+
+  it("grep enforces the requested limit strictly", async () => {
+    writeFileSync(path.join(root, "many.txt"), "hit 1\nhit 2\nhit 3\nhit 4\nhit 5\nhit 6\nhit 7\n");
+    const res = await run("grep", { pattern: "hit", path: "many.txt", limit: 3 }, root);
+    expect(res.ok).toBe(true);
+    expect(Array.isArray(res.value)).toBe(true);
+    expect((res.value as string[]).length).toBeLessThanOrEqual(3);
+  });
+
+  it("grep :path scopes strictly to root-relative file or directory instead of matching nested suffixes", async () => {
+    mkdirSync(path.join(root, "packages", "sub", "src"), { recursive: true });
+    mkdirSync(path.join(root, "src"), { recursive: true });
+    writeFileSync(path.join(root, "packages", "sub", "note.txt"), "nested-only-token\nalpha\n");
+    writeFileSync(path.join(root, "src", "top.ts"), "shared-src-token\n");
+    writeFileSync(path.join(root, "packages", "sub", "src", "inner.ts"), "shared-src-token\nnested-src-only\n");
+
+    const rootNoteNestedToken = await run("grep", { pattern: "nested-only-token", path: "note.txt" }, root);
+    const rootNoteAlpha = await run("grep", { pattern: "alpha", path: "note.txt" }, root);
+    const rootSrcShared = await run("grep", { pattern: "shared-src-token", path: "src" }, root);
+    const rootSrcNestedOnly = await run("grep", { pattern: "nested-src-only", path: "src" }, root);
+
+    expect({
+      rootNoteNestedToken: rootNoteNestedToken.value,
+      rootNoteAlpha: rootNoteAlpha.value,
+      rootSrcShared: rootSrcShared.value,
+      rootSrcNestedOnly: rootSrcNestedOnly.value,
+    }).toEqual({
+      rootNoteNestedToken: [],
+      rootNoteAlpha: ["note.txt:1: alpha", "note.txt:3: alpha"],
+      rootSrcShared: ["src/top.ts:1: shared-src-token"],
+      rootSrcNestedOnly: [],
     });
   });
 });

@@ -72,6 +72,7 @@ const readFileInput = z.object({
   path: z.string().describe("File path, relative to the project root."),
   offset: optionalInt("First line to return, 1-based.", 1),
   limit: optionalInt("How many lines to return from offset.", 1),
+  lineNumbers: optionalBool("Prefix each returned line with its 1-based line number ('42: ...'). Defaults to false."),
 });
 const listDirInput = z.object({
   path: z.string().describe("Directory path, relative to the project root. Use '.' for the root."),
@@ -87,7 +88,11 @@ const grepInput = z.object({
   after: optionalInt("Context lines after each match.", 0),
 });
 const globInput = z.object({
-  pattern: z.string().describe("Glob, e.g. '**/*.ts' or 'src/**/*.json'."),
+  pattern: z
+    .string()
+    .describe(
+      "Glob, e.g. '**/*.ts' or 'src/**/*.json'. Patterns without '/' (like '*.json') match recursively across subdirectories.",
+    ),
   cwd: optionalString("Directory to search, relative to the project root. Defaults to the project root."),
   path: optionalString("Alias of cwd."),
   limit: optionalInt("Maximum paths to return. Defaults to 500.", 1),
@@ -279,11 +284,13 @@ async function readFileTool(args: ReadFileInput, context: DistContext): Promise<
 
   const offset = args.offset;
   const limit = args.limit;
+  const lineNumbers = args.lineNumbers === true;
   let body = raw;
-  if (offset !== undefined || limit !== undefined) {
+  if (offset !== undefined || limit !== undefined || lineNumbers) {
     const lines = raw.split("\n");
     const from = (offset ?? 1) - 1;
-    body = lines.slice(from, limit === undefined ? undefined : from + limit).join("\n");
+    const slice = lines.slice(from, limit === undefined ? undefined : from + limit);
+    body = lineNumbers ? slice.map((line, i) => `${from + i + 1}: ${line}`).join("\n") : slice.join("\n");
   }
   if (clipped) body += `\n…[file is ${info.size} bytes; read the first ${MAX_FILE_READ_BYTES}]`;
   return { ok: true, text: body };
@@ -431,28 +438,58 @@ async function grepTool(args: GrepInput, context: DistContext): Promise<ToolResu
     info.isDirectory() || pathRel === ".",
   );
   const pageSize = args.limit ?? GREP_MAX_MATCHES;
-  const result = finder.grep(query, {
-    mode,
-    pageSize,
-    timeBudgetMs: GREP_MAX_MS,
-    beforeContext: args.before,
-    afterContext: args.after,
-  });
-  if (!result.ok) return { ok: false, text: `grep: ${result.error}` };
-  if (mode === "regex" && result.value.regexFallbackError !== undefined) {
-    return {
-      ok: false,
-      text: `grep: "pattern" is not a valid regular expression — ${result.value.regexFallbackError}`,
-    };
+  const isDir = info.isDirectory() || pathRel === ".";
+  const dirPrefix = pathRel.endsWith("/") ? pathRel : `${pathRel}/`;
+  const matchesPath = (rel: string): boolean => {
+    if (pathRel === ".") return true;
+    return isDir ? rel.startsWith(dirPrefix) : rel === pathRel;
+  };
+  const batchSize = pathRel === "." ? pageSize : Math.max(pageSize, 100);
+  const deadline = Date.now() + GREP_MAX_MS;
+  const matchedItems: Array<{ relativePath: string; lineNumber: number; lineContent: string }> = [];
+  let cursor: NonNullable<Parameters<typeof finder.grep>[1]>["cursor"] | null = null;
+  let moreAvailable = false;
+
+  while (true) {
+    const remainingMs = Math.max(1, deadline - Date.now());
+    const result = finder.grep(query, {
+      mode,
+      pageSize: batchSize,
+      cursor: cursor ?? undefined,
+      timeBudgetMs: remainingMs,
+      beforeContext: args.before,
+      afterContext: args.after,
+    });
+    if (!result.ok) return { ok: false, text: `grep: ${result.error}` };
+    if (mode === "regex" && result.value.regexFallbackError !== undefined) {
+      return {
+        ok: false,
+        text: `grep: "pattern" is not a valid regular expression — ${result.value.regexFallbackError}`,
+      };
+    }
+    for (const match of result.value.items) {
+      const rel = match.relativePath.split(path.sep).join("/");
+      if (!matchesPath(rel)) continue;
+      matchedItems.push({ relativePath: rel, lineNumber: match.lineNumber, lineContent: match.lineContent });
+      if (matchedItems.length > pageSize) break;
+    }
+    cursor = result.value.nextCursor;
+    if (matchedItems.length > pageSize) {
+      moreAvailable = true;
+      break;
+    }
+    if (cursor === null || Date.now() >= deadline) {
+      moreAvailable = cursor !== null && pathRel === ".";
+      break;
+    }
   }
-  if (result.value.items.length === 0) {
+
+  if (matchedItems.length === 0) {
     return { ok: true, value: [], text: `(no matches for /${pattern}/)` };
   }
-  const lines = result.value.items.map((match) => {
-    const rel = match.relativePath.split(path.sep).join("/");
-    return `${rel}:${match.lineNumber}: ${match.lineContent.trim()}`;
-  });
-  const truncated = result.value.nextCursor !== null;
+  const cappedItems = matchedItems.slice(0, pageSize);
+  const lines = cappedItems.map((match) => `${match.relativePath}:${match.lineNumber}: ${match.lineContent.trim()}`);
+  const truncated = matchedItems.length > pageSize || moreAvailable;
   const extra = truncated ? `…[more matches; raise limit (now ${pageSize}) or narrow glob/path]` : "";
   return {
     ok: true,

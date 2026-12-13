@@ -99,6 +99,7 @@ import { runInAction, when } from "mobx";
 import { z } from "zod";
 
 import { boundToolsOf } from "./bound-tools.js";
+import { effectLaneOf, laneTaintedError, type TaintedLane } from "./effect-lanes.js";
 import { stampFilePath } from "./file-path.js";
 import {
   decodedKeywordsOf,
@@ -162,6 +163,7 @@ type ReplRig = {
   formAt: number;
   maxInternalCalls: number | undefined;
   failureCode: string | undefined;
+  taintedLanes?: Map<string, TaintedLane>;
 };
 
 function isSchemeReplHost(value: unknown): value is SchemeReplHost {
@@ -266,6 +268,22 @@ function restKwargs(rest: readonly unknown[], verb: string): Record<string, unkn
     out[key] = toJsValue(rest[i + 1]);
   }
   return out;
+}
+
+const SEARCH_OPTS_SCHEMA = z
+  .object({
+    cwd: z.string().optional(),
+    path: z.string().optional(),
+    limit: z.number().int().optional(),
+  })
+  .strict();
+
+function parseSearchOpts(verb: string, rest: readonly unknown[]): z.output<typeof SEARCH_OPTS_SCHEMA> {
+  const raw = restKwargs(rest, verb);
+  const parsed = SEARCH_OPTS_SCHEMA.safeParse(raw);
+  if (parsed.success) return parsed.data;
+  const detail = parsed.error.issues.map((issue) => issue.message).join("; ");
+  throw new Error(`${verb}: ${detail}`);
 }
 
 function stringOf(value: unknown): string {
@@ -529,6 +547,58 @@ function resolveToolName(
   );
 }
 
+const SCHEME_DESCRIBE_ALIASES: Readonly<Record<string, string>> = {
+  "agent/ask": AGENT_ASK,
+  "bot/ask": AGENT_ASK,
+  "agent/continue": AGENT_ASK,
+  "agent/call": AGENT_SEND,
+  "bot/send": AGENT_SEND,
+  "agent/log": CONTEXT_RECALL_TOOL_NAME,
+  "agent/void": AGENT_VOID,
+  "agent/notify": AGENT_NOTIFY,
+  "agent/message": AGENT_MESSAGE,
+};
+
+const WIRE_TO_SCHEME_LABEL: Readonly<Record<string, string>> = {
+  [AGENT_ASK]: "agent/ask",
+  [AGENT_SEND]: "agent/call",
+  [AGENT_VOID]: "agent/void",
+  [AGENT_NOTIFY]: "agent/notify",
+  [AGENT_MESSAGE]: "agent/message",
+};
+
+function visibleDescribeName(wireName: string, host: SchemeReplHost): string {
+  const aliased = WIRE_TO_SCHEME_LABEL[wireName];
+  if (aliased !== undefined) return aliased;
+  const entry = host.catalog?.catalogEntry(wireName);
+  if (entry?.source.kind === "connection") {
+    return `${entry.source.connectionKey}/${entry.source.serverToolName}`;
+  }
+  return wireName;
+}
+
+function unknownDescribeError(host: SchemeReplHost, tools: ReadonlyMap<string, BoundTool>, attempted: string): Error {
+  const catalogEntry = host.catalog?.catalogEntry(attempted);
+  if (catalogEntry !== undefined && !tools.has(attempted)) {
+    const desc = catalogEntry.description ? ` — ${catalogEntry.description}` : "";
+    return new Error(`tool/describe: '${attempted}' is a top-level JSON tool, not a scheme_repl symbol${desc}`);
+  }
+  const needle = attempted.toLowerCase();
+  const visible = [...tools.keys()].map((wire) => visibleDescribeName(wire, host));
+  const near = visible
+    .filter((candidate) => {
+      const lower = candidate.toLowerCase();
+      return (
+        lower.includes(needle) ||
+        needle.includes(lower) ||
+        lower.split(/[/_-]/).some((p) => p !== "" && needle.includes(p))
+      );
+    })
+    .slice(0, 5);
+  const hint = near.length > 0 ? ` Nearest bound tools: ${near.join(", ")}.` : "";
+  return new Error(`tool/describe: unknown tool '${attempted}'.${hint}`);
+}
+
 function resolveDescribeTarget(
   host: SchemeReplHost,
   tools: ReadonlyMap<string, BoundTool>,
@@ -547,14 +617,36 @@ function resolveDescribeTarget(
     if (toolName.trim() === "") {
       throw new Error("tool/describe: tool name must be a symbol or string");
     }
-    return resolveToolName(host, tools, first, toolName);
+    const catalog = host.catalog;
+    invariant(catalog != null, "scheme-repl: catalog is not configured");
+    for (const entry of catalog.catalogEntries()) {
+      if (entry.source.kind !== "connection") continue;
+      if (!tools.has(entry.wireName)) continue;
+      if (entry.source.connectionKey === first && entry.source.serverToolName === toolName) {
+        return entry.wireName;
+      }
+    }
+    throw unknownDescribeError(host, tools, `${first}/${toolName}`);
   }
   if (tools.has(first)) return first;
+  const aliased = SCHEME_DESCRIBE_ALIASES[first];
+  if (aliased !== undefined && tools.has(aliased)) return aliased;
   const slash = first.indexOf("/");
   if (slash > 0 && slash < first.length - 1) {
-    return resolveToolName(host, tools, first.slice(0, slash), first.slice(slash + 1));
+    const connection = first.slice(0, slash);
+    const tool = first.slice(slash + 1);
+    const catalog = host.catalog;
+    invariant(catalog != null, "scheme-repl: catalog is not configured");
+    for (const entry of catalog.catalogEntries()) {
+      if (entry.source.kind !== "connection") continue;
+      if (!tools.has(entry.wireName)) continue;
+      if (entry.source.connectionKey === connection && entry.source.serverToolName === tool) {
+        return entry.wireName;
+      }
+    }
+    throw unknownDescribeError(host, tools, first);
   }
-  throw new Error(host.doors.render(unknownToolDoor(first, [...tools.keys()], tools, SCHEME_REPL_NAMING), first));
+  throw unknownDescribeError(host, tools, first);
 }
 
 function describeToolJson(
@@ -595,25 +687,38 @@ async function callTool(
     `${name} cannot be invoked inside scheme_repl`,
   );
   // Replay matches the recorded child by track. The wire name was resolved when it was minted.
+  const entry = host.catalog?.catalogEntry(name);
   if (!host.replayOnly) {
     const catalog = host.catalog;
     invariant(catalog != null, "scheme-repl: catalog is not configured");
-    const entry = catalog.catalogEntry(name);
     if (entry != null && entry.packMeta?.kind === "bot-call") throw new AutonomousToolError(name);
     invariant(entry !== undefined && tools.has(name), () =>
       host.doors.render(unknownToolDoor(name, [...tools.keys()], tools, SCHEME_REPL_NAMING), name),
     );
   }
-  return joinMinted(job, host, rig, name, cross, ctx, () => {
-    const minted = host.admit({
-      id: innerToolCallId(job),
-      type: "function",
-      function: { name, arguments: JSON.stringify(toolArgs) },
+  const lane = effectLaneOf(name, entry, toolArgs);
+  const tainted = rig.taintedLanes;
+  if (lane !== null && tainted !== undefined) {
+    const prior = tainted.get(lane.id);
+    if (prior !== undefined) throw laneTaintedError(name, prior);
+  }
+  try {
+    return await joinMinted(job, host, rig, name, cross, ctx, () => {
+      const minted = host.admit({
+        id: innerToolCallId(job),
+        type: "function",
+        function: { name, arguments: JSON.stringify(toolArgs) },
+      });
+      invariant(minted instanceof ToolCallJob, `${name} cannot be invoked inside scheme_repl`);
+      job.registerJob(minted);
+      return minted;
     });
-    invariant(minted instanceof ToolCallJob, `${name} cannot be invoked inside scheme_repl`);
-    job.registerJob(minted);
-    return minted;
-  });
+  } catch (error) {
+    if (lane !== null && tainted !== undefined && !tainted.has(lane.id) && !signal.aborted && !job.cancelled) {
+      tainted.set(lane.id, { tool: name, label: lane.label });
+    }
+    throw error;
+  }
 }
 
 function innerToolCallId(job: ProgrammaticJob): string {
@@ -1124,6 +1229,36 @@ export const schemeReplCapability = EnvCapability.define("harness/scheme-repl", 
             return undefined;
           },
         ),
+
+      "json/parse": symbol.rosetta`json/parse: parse a JSON string into Arrival dicts, lists, and primitives`(
+        {
+          input: [sz.string],
+          output: [sz.dynamic],
+          provenance: "pipe",
+          cacheClass: "pure",
+        },
+        function (raw) {
+          try {
+            return JSON.parse(raw) as unknown;
+          } catch (error) {
+            const detail = error instanceof Error ? error.message : String(error);
+            throw new Error(`json/parse: invalid JSON — ${detail}`);
+          }
+        },
+      ),
+
+      "json/stringify": symbol.rosetta`json/stringify: serialize an Arrival value to a JSON string`(
+        {
+          input: [sz.dynamic],
+          output: [sz.string],
+          provenance: "pipe",
+          cacheClass: "pure",
+        },
+        function (value) {
+          const serialized = JSON.stringify(toJS(value));
+          return serialized ?? "null";
+        },
+      ),
     };
   },
 });
@@ -1134,7 +1269,7 @@ export const machineRuntimeSchemeCapability = EnvCapability.define("harness/mach
     read_file: symbol.native`read_file: read a UTF-8 text file under the project root`(
       {
         input: [sz.string],
-        inputRest: { offset: sz.integer.optional(), limit: sz.integer.optional() },
+        inputRest: { offset: sz.integer.optional(), limit: sz.integer.optional(), lineNumbers: sz.boolean.optional() },
         output: [sz.string],
         provenance: "source",
         requiresConfig: ["host"],
@@ -1184,30 +1319,28 @@ export const machineRuntimeSchemeCapability = EnvCapability.define("harness/mach
 
     glob: symbol.rosetta`glob: find paths under the project root matching a glob`(
       {
-        input: [
-          sz.string,
-          sz.dict({ cwd: sz.string.optional(), path: sz.string.optional(), limit: sz.integer.optional() }).optional(),
-        ],
+        input: [sz.string],
+        inputRest: sz.dynamic,
         output: [sz.list(sz.string)],
         provenance: "source",
         requiresConfig: ["host"],
       },
-      function (pattern, opts) {
+      function (pattern, ...rest: unknown[]) {
+        const opts = parseSearchOpts("glob", rest);
         return call(this, "glob", argsOf({ pattern, ...opts })) as Promise<string[]>;
       },
     ),
 
     fff_search: symbol.rosetta`fff_search: find files under the project root by name or intent`(
       {
-        input: [
-          sz.string,
-          sz.dict({ cwd: sz.string.optional(), path: sz.string.optional(), limit: sz.integer.optional() }).optional(),
-        ],
+        input: [sz.string],
+        inputRest: sz.dynamic,
         output: [sz.list(sz.string)],
         provenance: "source",
         requiresConfig: ["host"],
       },
-      function (query, opts) {
+      function (query, ...rest: unknown[]) {
+        const opts = parseSearchOpts("fff_search", rest);
         return call(this, "fff_search", argsOf({ query, ...opts })) as Promise<string[]>;
       },
     ),

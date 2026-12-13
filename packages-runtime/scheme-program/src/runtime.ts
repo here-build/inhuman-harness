@@ -13,6 +13,8 @@ type ReplRig = {
   formAt: number;
   maxInternalCalls: number | undefined;
   failureCode: string | undefined;
+  /** Mutating effect lanes that failed earlier in this tick (keyed by lane id). */
+  taintedLanes: Map<string, { readonly tool: string; readonly label: string }>;
 };
 
 /** `(display …)` is a host verb. Arrival has no IO; the runner rewrites the call onto this symbol. */
@@ -40,6 +42,7 @@ function runtimeFor(job: ProgrammaticJob, host: ProgramHost): ProgramRuntime {
     formAt: 0,
     maxInternalCalls: undefined,
     failureCode: undefined,
+    taintedLanes: new Map(),
   };
   let armed: PreparedProgram | undefined;
   const view = (): PreparedProgram => {
@@ -61,6 +64,7 @@ function runtimeFor(job: ProgrammaticJob, host: ProgramHost): ProgramRuntime {
       rig.replayAt = tick.origin;
       rig.maxInternalCalls = tick.maxInternalCalls;
       rig.failureCode = undefined;
+      rig.taintedLanes.clear();
     },
     clearFailure() {
       rig.formAt = job.toolCalls.length;

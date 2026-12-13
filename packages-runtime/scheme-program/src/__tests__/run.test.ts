@@ -212,7 +212,40 @@ describe("runProgram", () => {
       ok: false,
       text: expect.stringMatching(/boom: nope/),
     });
+    expect(outcome.text).toMatch(/Skipped: 'bad' was not bound/);
     expect(outcome.text).not.toMatch(/Unbound variable/);
+  });
+
+  it("does not swallow an unrelated unbound variable after an earlier non-define error", async () => {
+    const chunk = job({ expr: "(boom) (defined? 'x) (+ 1 2)" });
+    await runProgram(
+      chunk,
+      host({
+        prepare: () => ({ capabilities: [boomCapability], config: {} }),
+      }),
+    );
+    const outcome = outcomeOf(chunk);
+    expect(outcome.ok).toBe(false);
+    expect(outcome.text).toMatch(/boom: nope/);
+    expect(outcome.text).toMatch(/Unbound variable.*defined\?/);
+    expect(outcome.text).toContain("3");
+  });
+
+  it("reports transitive skips across chained defines without swallowing later independent forms", async () => {
+    const chunk = job({ expr: "(define a (boom)) (define b (* a 2)) (+ b 1) (+ 2 3)" });
+    await runProgram(
+      chunk,
+      host({
+        prepare: () => ({ capabilities: [boomCapability], config: {} }),
+      }),
+    );
+    const outcome = outcomeOf(chunk);
+    expect(outcome.ok).toBe(false);
+    expect(outcome.text).toMatch(/boom: nope/);
+    expect(outcome.text).toMatch(/Skipped: 'a' was not bound/);
+    expect(outcome.text).toMatch(/Skipped: 'b' was not bound/);
+    expect(outcome.text).not.toMatch(/Unbound variable/);
+    expect(outcome.text).toContain("5");
   });
 
   it("display: top-level passes through, nested echoes beside the result", async () => {

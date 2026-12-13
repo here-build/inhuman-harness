@@ -312,8 +312,8 @@ describe("assembleCalibration", () => {
       megaSkipped: 1,
     });
     expect(payload.argNames.path).toBeGreaterThan(0);
-    expect(payload.argNames.q).toBe(1);
-    expect(argHistogram(payload.servers).count).toBe(1);
+    expect(payload.argNames.count).toBe(1);
+    expect(argHistogram(payload.servers, 100).q).toBe(1);
   });
 });
 

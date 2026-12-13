@@ -345,7 +345,7 @@ export const HARNESS_TOOLKIT_CATALOG: CatalogFile = {
         "properties": {
           "pattern": {
             "type": "string",
-            "description": "Glob, e.g. '**/*.ts' or 'src/**/*.json'."
+            "description": "Glob, e.g. '**/*.ts' or 'src/**/*.json'. Patterns without '/' (like '*.json') match recursively across subdirectories."
           },
           "cwd": {
             "description": "Directory to search, relative to the project root. Defaults to the project root.",
@@ -535,6 +535,10 @@ export const HARNESS_TOOLKIT_CATALOG: CatalogFile = {
             "type": "integer",
             "minimum": 1,
             "maximum": 9007199254740991
+          },
+          "lineNumbers": {
+            "description": "Prefix each returned line with its 1-based line number ('42: ...'). Defaults to false.",
+            "type": "boolean"
           }
         },
         "required": [

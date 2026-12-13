@@ -18,4 +18,6 @@ export * from "./file-path.js";
 
 export * from "./agent-communication.js";
 
+export * from "./effect-lanes.js";
+
 export { workspaceModuleLoader } from "@inhuman.tools/scheme-program";

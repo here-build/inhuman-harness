@@ -37,7 +37,13 @@ function typeTokenOf(prop: JsonSchemaProperty): string {
   return "any";
 }
 
-const POSITIONAL_HOST_SLUGS = new Set(["toolkit", "shell", "machine-runtime", "web-search"]);
+const POSITIONAL_HOST_SLUGS = new Set([
+  "toolkit",
+  "shell",
+  "machine-runtime",
+  "@inhuman.tools/plugin-machine-runtime",
+  "web-search",
+]);
 const BUILTIN_POSITIONAL_TOOLS = new Set([
   "read_file",
   "list_dir",
@@ -139,10 +145,7 @@ export function boundToolsOf(
               if (BUILTIN_POSITIONAL_TOOLS.has(entry.wireName) && POSITIONAL_HOST_SLUGS.has(entry.source.pluginName)) {
                 const required = fields.filter((field) => !field.optional).map((field) => field.name);
                 const optional = fields.filter((field) => field.optional).map((field) => field.name);
-                // glob / fff_search take a trailing dict (optional positional).
-                // Closed toolkit verbs take `:name` kwargs after the positionals.
-                const dictOpts = entry.wireName === "glob" || entry.wireName === "fff_search";
-                const kw = dictOpts ? (optional.length > 0 ? ["…opts"] : []) : optional.map((name) => `:${name}`);
+                const kw = optional.map((name) => `:${name}`);
                 const tail = [...required, ...kw].join(" ");
                 signatureText = tail === "" ? `(${entry.wireName})` : `(${entry.wireName} ${tail})`;
               } else {
