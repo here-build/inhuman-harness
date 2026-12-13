@@ -133,4 +133,47 @@ describe("createStreamSession", () => {
     };
     expect(JSON.parse(end.arguments)).toEqual({ path: "x" });
   });
+
+  it("routes <thought> tags to reasoning_delta and preserves extra_content.google.thought_signature", () => {
+    const events = collectEvents(
+      [
+        { choices: [{ delta: { content: "<thou" } }] },
+        { choices: [{ delta: { content: "ght>Checking tools</thought>Done." } }] },
+        {
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: "call_g1",
+                    function: { name: "read_file", arguments: '{"path":"a"}' },
+                    extra_content: { google: { thought_signature: "sig_abc123" } },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+        { choices: [{ delta: {}, finish_reason: "tool_calls" }] },
+      ],
+      { dialect: "openai" },
+    );
+    const reasoning = events
+      .filter((e): e is Extract<(typeof events)[number], { type: "reasoning_delta" }> => e.type === "reasoning_delta")
+      .map((e) => e.text)
+      .join("");
+    const text = events
+      .filter((e): e is Extract<(typeof events)[number], { type: "text_delta" }> => e.type === "text_delta")
+      .map((e) => e.text)
+      .join("");
+    expect(reasoning).toBe("Checking tools");
+    expect(text).toBe("Done.");
+    const end = events.find((e) => e.type === "tool_call_end") as {
+      id: string;
+      thoughtSignature?: string;
+    };
+    expect(end.id).toBe("call_g1");
+    expect(end.thoughtSignature).toBe("sig_abc123");
+  });
 });

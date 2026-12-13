@@ -6,6 +6,7 @@ import { streamFinishReason } from "./ir.js";
 import { normalizeMessageImpl } from "./normalize-message.js";
 import { createMarkerScanner } from "./scan.js";
 import { createChannelState, feedChannels, flushChannelHold, peekFenceClose } from "./stream-channels.js";
+import { DEFAULT_THINK_TAGS } from "./think.js";
 import {
   type Dialect,
   type NormalizeEvent,
@@ -244,7 +245,7 @@ export function createStreamSession(opts: NormalizeOptions = {}): {
   let reasoning = "";
   const channels = createChannelState(opts.thinkTags);
   const toolsInThinking = opts.toolsInThinking ?? "ignore";
-  const thinkTagAlts = (opts.thinkTags?.length ? opts.thinkTags : ["think", "thinking", "reason", "reasoning"])
+  const thinkTagAlts = (opts.thinkTags?.length ? opts.thinkTags : DEFAULT_THINK_TAGS)
     .map((t) => t.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`))
     .join("|");
   const closeThinkRe = new RegExp(String.raw`</(?:${thinkTagAlts})\s*>`, "i");
@@ -396,6 +397,7 @@ export function createStreamSession(opts: NormalizeOptions = {}): {
       arguments: tc.function.arguments,
       partial: partial ? true : undefined,
       span,
+      ...(tc.thoughtSignature !== undefined ? { thoughtSignature: tc.thoughtSignature } : {}),
     };
   };
 
@@ -1031,6 +1033,10 @@ export function createStreamSession(opts: NormalizeOptions = {}): {
 
         if (typeof tc.function?.arguments === "string") {
           cur.function.arguments += tc.function.arguments;
+        }
+        const sig = tc.extra_content?.google?.thought_signature;
+        if (typeof sig === "string" && sig !== "") {
+          cur.thoughtSignature = sig;
         }
       }
     }

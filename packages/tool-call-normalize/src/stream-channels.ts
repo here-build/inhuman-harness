@@ -7,10 +7,8 @@
  * audit-011 C3/C4. Keep state machine small and line-oriented for fences.
  * OD-1: open fence paints body as text; unbalanced fail-open is EOS assemble.
  */
-import { TOOL_OPEN_HOLD_PREFIXES, toolOpenRe } from "./think.js";
+import { DEFAULT_THINK_TAGS, TOOL_OPEN_HOLD_PREFIXES, toolOpenRe } from "./think.js";
 import type { NormalizeEvent } from "./types.js";
-
-const DEFAULT_THINK = ["think", "thinking", "reason", "reasoning"];
 
 function tagAlts(tags: string[]): string {
   return tags.map((t) => t.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`)).join("|");
@@ -42,7 +40,7 @@ export function createChannelState(thinkTags?: string[]): ChannelState {
     channel: "prose",
     hold: "",
     fence: null,
-    thinkTags: thinkTags?.length ? thinkTags : [...DEFAULT_THINK],
+    thinkTags: thinkTags?.length ? thinkTags : [...DEFAULT_THINK_TAGS],
     atLineStart: true,
   };
 }

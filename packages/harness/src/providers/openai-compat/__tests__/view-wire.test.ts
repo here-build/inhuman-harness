@@ -15,6 +15,7 @@ import {
   emitSystemPrompt,
   ProgrammaticJob,
   PromptMessage,
+  ResponseCall,
   responseCall,
   SessionDocument,
   SessionSystemPrompt,
@@ -34,7 +35,7 @@ import { BACKGROUND_TOOL, IN_FLIGHT_TOOL, NO_TOOLS_SYSTEM } from "#harness/conte
 import { FsVisualStore } from "#harness/server/daemon/session/visual-store.js";
 
 import { viewWire, type ChatMessage } from "../actor.js";
-import type { ReasoningDialect } from "../reasoning-flavor.js";
+import type { ReasoningDialect, ReasoningFlavor } from "../reasoning-flavor.js";
 
 function nativeCalls(...rows: Array<[id: string, name: string, args?: string]>) {
   return rows.map(([id, name, args]) => responseCall(id, name, args ?? "{}"));
@@ -104,7 +105,7 @@ function wire(
     readonly emitNote?: string;
     readonly constitution?: string;
     readonly path?: string;
-    readonly dialect?: Pick<ReasoningDialect, "echo" | "chatField">;
+    readonly dialect?: Pick<ReasoningDialect, "echo" | "chatField"> & { readonly flavor?: ReasoningFlavor };
   },
 ): { chat: ChatMessage[]; turn: SessionTurn; tip: CompletionExpectation } {
   const doc = session(id, extra?.path ?? "");
@@ -631,4 +632,65 @@ it("isolated assistant examples honor the dialect empty-thought echo without amb
     ]);
     expect([...viewWire(round, { dialect: { echo: "omit-empty", chatField } })]).toEqual(messages);
   }
+});
+
+it("echoes Gemini thought_signature and falls back to skip_thought_signature_validator when missing", () => {
+  const signedFirst = new ResponseCall({
+    toolCallId: "call_1",
+    name: "read_file",
+    argsJson: "{}",
+    thoughtSignature: "sig_real_1",
+  });
+  const parallelSecond = new ResponseCall({
+    toolCallId: "call_2",
+    name: "grep",
+    argsJson: "{}",
+  });
+  const priorSigned = completion("q", { calls: [signedFirst, parallelSecond] });
+  const job1 = toolCall("call_1", "read_file", { outcomeJson: '{"ok":true}', humanApprove: false, regenerateable: true });
+  const job2 = toolCall("call_2", "grep", { outcomeJson: '{"ok":true}', humanApprove: false, regenerateable: true });
+  job1.completed = true;
+  job2.completed = true;
+
+  const signedWire = wire("gemini-signed", [priorSigned, job1, job2, completion("next")], {
+    dialect: { echo: "omit-empty", chatField: "reasoning_content", flavor: "gemini" },
+  }).chat.find((row) => row.role === "assistant");
+
+  expect(signedWire?.tool_calls).toEqual([
+    {
+      id: "call_1",
+      type: "function",
+      function: { name: "read_file", arguments: "{}" },
+      extra_content: { google: { thought_signature: "sig_real_1" } },
+    },
+    {
+      id: "call_2",
+      type: "function",
+      function: { name: "grep", arguments: "{}" },
+    },
+  ]);
+
+  const unsignedPrior = completion("q", { calls: nativeCalls(["call_u1", "read_file"], ["call_u2", "grep"]) });
+  const jobU1 = toolCall("call_u1", "read_file", { outcomeJson: '{"ok":true}', humanApprove: false, regenerateable: true });
+  const jobU2 = toolCall("call_u2", "grep", { outcomeJson: '{"ok":true}', humanApprove: false, regenerateable: true });
+  jobU1.completed = true;
+  jobU2.completed = true;
+
+  const fallbackWire = wire("gemini-fallback", [unsignedPrior, jobU1, jobU2, completion("next")], {
+    dialect: { echo: "omit-empty", chatField: "reasoning_content", flavor: "gemini" },
+  }).chat.find((row) => row.role === "assistant");
+
+  expect(fallbackWire?.tool_calls).toEqual([
+    {
+      id: "call_u1",
+      type: "function",
+      function: { name: "read_file", arguments: "{}" },
+      extra_content: { google: { thought_signature: "skip_thought_signature_validator" } },
+    },
+    {
+      id: "call_u2",
+      type: "function",
+      function: { name: "grep", arguments: "{}" },
+    },
+  ]);
 });

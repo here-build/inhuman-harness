@@ -87,6 +87,7 @@ export function assembleEvents(events: NormalizeEvent[], opts?: { dropPartials?:
           id: ev.id,
           type: "function",
           function: { name: ev.name, arguments: ev.arguments },
+          ...(ev.thoughtSignature !== undefined ? { thoughtSignature: ev.thoughtSignature } : {}),
         });
         meta.estimated = true;
         break;

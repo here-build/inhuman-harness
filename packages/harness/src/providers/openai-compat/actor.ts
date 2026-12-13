@@ -71,6 +71,7 @@ import {
   type ReasoningDialect,
   reasoningDialectFor,
   type ReasoningEcho,
+  type ReasoningFlavor,
 } from "./reasoning-flavor.js";
 import { parseStoredToolCall, responseCallsFromToolCalls } from "./tool-call-json.js";
 
@@ -165,11 +166,19 @@ export type ChatImagePart = {
   readonly image_url: { readonly url: string };
 };
 
+export type WireToolCall = ToolCall & {
+  readonly extra_content?: {
+    readonly google?: {
+      readonly thought_signature: string;
+    };
+  };
+};
+
 export type ChatMessage = {
   readonly role: "system" | "user" | "assistant" | "tool";
   readonly content: string | null | readonly (ToolTextPart | ChatImagePart)[];
   readonly tool_call_id?: string;
-  readonly tool_calls?: readonly ToolCall[];
+  readonly tool_calls?: readonly WireToolCall[];
   /** Prior-turn reasoning. xAI: omitting it is the top cache miss on reasoning models. */
   readonly reasoning_content?: string;
   /** OpenRouter / Groq / Together alias. Same bytes as `reasoning_content`. */
@@ -339,11 +348,12 @@ function readBlobReportedFrom(reader: (sha256: string) => Uint8Array | null, sha
 export function* viewWire(
   tip: CompletionExpectation,
   options: {
-    readonly dialect?: Pick<ReasoningDialect, "echo" | "chatField">;
+    readonly dialect?: Pick<ReasoningDialect, "echo" | "chatField"> & { readonly flavor?: ReasoningFlavor };
   } = {},
 ): Generator<ChatMessage> {
   const echo = options.dialect?.echo ?? "omit-empty";
   const field = options.dialect?.chatField ?? "reasoning_content";
+  const flavor = options.dialect?.flavor ?? "none";
   const catalog = completionCatalogOf(tip.document?.root);
   const root = tip.document?.root;
   const sessionId = root instanceof SessionRoot ? root.sessionId : "";
@@ -359,19 +369,35 @@ export function* viewWire(
     ...(visualReader === undefined ? {} : { readVisual: visualReader }),
     ...(attachmentReader === undefined ? {} : { readAttachment: attachmentReader }),
   })) {
-    yield encodeChat(message, field, echo);
+    yield encodeChat(message, field, echo, flavor);
   }
 }
 
-function encodeChat(message: HistoryMessage, field: ReasoningChatField, echo: ReasoningEcho): ChatMessage {
-  const toolCalls =
+function encodeChat(
+  message: HistoryMessage,
+  field: ReasoningChatField,
+  echo: ReasoningEcho,
+  flavor: ReasoningFlavor,
+): ChatMessage {
+  const hasAnySignature =
+    message.toolCalls?.some((call) => call.thoughtSignature != null && call.thoughtSignature !== "") ?? false;
+  const toolCalls: WireToolCall[] | undefined =
     message.toolCalls == null || message.toolCalls.length === 0
       ? undefined
-      : message.toolCalls.map((call) => ({
-          id: call.id,
-          type: "function" as const,
-          function: { name: call.name, arguments: call.argsJson },
-        }));
+      : message.toolCalls.map((call, index) => {
+          const sig =
+            call.thoughtSignature != null && call.thoughtSignature !== ""
+              ? call.thoughtSignature
+              : flavor === "gemini" && !hasAnySignature && index === 0
+                ? "skip_thought_signature_validator"
+                : undefined;
+          return {
+            id: call.id,
+            type: "function" as const,
+            function: { name: call.name, arguments: call.argsJson },
+            ...(sig === undefined ? {} : { extra_content: { google: { thought_signature: sig } } }),
+          };
+        });
   const content = wireContent(message);
   return {
     role: message.role,
@@ -1349,6 +1375,7 @@ export class OpenAiCompatChatActor extends OpenAiCompatActor {
       id?: string;
       arguments?: string;
       partial?: boolean;
+      thoughtSignature?: string;
       finish_reason?: string;
     }): void => {
       switch (ev.type) {
@@ -1378,6 +1405,7 @@ export class OpenAiCompatChatActor extends OpenAiCompatActor {
             id: ev.id,
             type: "function",
             function: { name: ev.name, arguments: ev.arguments },
+            ...(ev.thoughtSignature === undefined ? {} : { thoughtSignature: ev.thoughtSignature }),
           });
           break;
         }

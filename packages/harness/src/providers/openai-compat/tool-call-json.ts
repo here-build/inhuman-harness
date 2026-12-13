@@ -15,10 +15,14 @@ export function parseStoredToolCall(item: unknown): ToolCall | undefined {
   const args = readField(fn, "arguments");
   if (typeof name !== "string" || name === "") return undefined;
   if (typeof args !== "string") return undefined;
+  const extraContent = readField(item, "extra_content");
+  const google = typeof extraContent === "object" && extraContent !== null ? readField(extraContent, "google") : undefined;
+  const sig = typeof google === "object" && google !== null ? readField(google, "thought_signature") : undefined;
   return {
     id,
     type: "function",
     function: { name, arguments: args },
+    ...(typeof sig === "string" && sig !== "" ? { thoughtSignature: sig } : {}),
   };
 }
 
@@ -29,6 +33,7 @@ export function responseCallsFromToolCalls(calls: readonly ToolCall[]): Response
         toolCallId: call.id,
         name: call.function.name,
         argsJson: call.function.arguments,
+        ...(call.thoughtSignature === undefined ? {} : { thoughtSignature: call.thoughtSignature }),
       }),
   );
 }

@@ -5,7 +5,7 @@ export type ThinkSplit = {
   reasoningToolHits: number;
 };
 
-const DEFAULT_TAGS = ["think", "thinking", "reason", "reasoning"];
+export const DEFAULT_THINK_TAGS = ["think", "thinking", "thought", "reason", "reasoning"] as const;
 
 /**
  * High-precision tool open markers (§8 / §9.4): unterminated think closes here.
@@ -33,7 +33,7 @@ export const TOOL_OPEN_HOLD_PREFIXES: string[] = [
   "[tool_calls]",
 ];
 
-function tagAlts(tags: string[]): string {
+function tagAlts(tags: readonly string[]): string {
   return tags.map((t) => t.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`)).join("|");
 }
 
@@ -46,11 +46,11 @@ export function countToolMarkers(text: string): number {
  * Split think channel from content. Always strips tags from content.
  * Unterminated: close reasoning at first tool open marker.
  */
-export function splitThink(content: string, thinkTags: string[] = DEFAULT_TAGS): ThinkSplit {
+export function splitThink(content: string, thinkTags: readonly string[] = DEFAULT_THINK_TAGS): ThinkSplit {
   if (!content) {
     return { content: "", reasoning: "", reasoningToolHits: 0 };
   }
-  const alts = tagAlts(thinkTags.length > 0 ? thinkTags : DEFAULT_TAGS);
+  const alts = tagAlts(thinkTags.length > 0 ? thinkTags : DEFAULT_THINK_TAGS);
   const openRe = new RegExp(String.raw`<(${alts})\b[^>]*>`, "i");
   const closeRe = new RegExp(String.raw`</(${alts})\s*>`, "i");
 

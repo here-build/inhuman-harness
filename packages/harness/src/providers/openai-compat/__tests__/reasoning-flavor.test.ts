@@ -103,6 +103,11 @@ describe("reasoning flavor", () => {
       model: "gemini-3.8-flash",
       hasTools: false,
     });
+    const gemini4None = reasoningDialectFor("gemini", "none", {
+      api: "chat",
+      model: "models/gemini-4-neon",
+      hasTools: true,
+    });
     const responsesDefault = reasoningDialectFor("openai", "", {
       api: "responses",
       model: "gpt-5.6",
@@ -120,6 +125,7 @@ describe("reasoning flavor", () => {
       openrouterDefault: openrouterDefault.body,
       groqDefault: groqDefault.body,
       geminiDefault: geminiDefault.body,
+      gemini4None: gemini4None.body,
       responsesDefault: responsesDefault.body,
     }).toEqual({
       grokHigh: { body: { reasoning_effort: "high" }, echo: "omit-empty" },
@@ -140,6 +146,9 @@ describe("reasoning flavor", () => {
       groqDefault: { include_reasoning: true },
       geminiDefault: {
         extra_body: { google: { thinking_config: { include_thoughts: true } } },
+      },
+      gemini4None: {
+        extra_body: { google: { thinking_config: { include_thoughts: true, thinking_level: "low" } } },
       },
       responsesDefault: { reasoning: { summary: "auto" } },
     });

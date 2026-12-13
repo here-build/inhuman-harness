@@ -524,6 +524,7 @@ export function normalizeMessageImpl(input: MessageInput, opts: NormalizeOptions
             name: t.function.name,
             arguments: t.function.arguments && t.function.arguments.length > 0 ? t.function.arguments : "{}",
           },
+          ...(t.thoughtSignature !== undefined ? { thoughtSignature: t.thoughtSignature } : {}),
         }));
   const reasoningIn = typeof input === "string" ? null : (input.reasoning_content ?? null);
 

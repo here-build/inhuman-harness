@@ -131,8 +131,8 @@ function cannotDisable(flavor: ReasoningFlavor, model: string): boolean {
   if (id.includes("glm-5")) return true;
   if (id.includes("deepseek-r1") || id.includes("deepseek-reasoner")) return true;
   if (/(?:^|\/)(?:qwq|qvq)/.test(id)) return true;
-  if (flavor === "gemini") return id.includes("pro") || /gemini-3/.test(id);
-  if (id.includes("gemini-2.5-pro") || id.includes("gemini-3")) return true;
+  if (flavor === "gemini") return id.includes("pro") || /gemini-[34]/.test(id);
+  if (id.includes("gemini-2.5-pro") || /gemini-[34]/.test(id)) return true;
   return false;
 }
 

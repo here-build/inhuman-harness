@@ -19,6 +19,7 @@ export class ResponseCall extends Model {
    * is never run; its receipt tells the model to issue it again.
    */
   @state accessor dropReason: string = "";
+  @state accessor thoughtSignature: string = "";
 
   constructor(
     props?:
@@ -27,6 +28,7 @@ export class ResponseCall extends Model {
           readonly name?: string;
           readonly argsJson?: string | null;
           readonly dropReason?: string;
+          readonly thoughtSignature?: string;
         }
       | symbol,
   ) {

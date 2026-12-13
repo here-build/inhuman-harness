@@ -5,6 +5,7 @@ export type ToolCall = {
   id: string;
   type: "function";
   function: { name: string; arguments: string };
+  thoughtSignature?: string;
 };
 
 export type KnownDialectId = "openai" | "hermes" | "qwen_xml" | "longcat";
@@ -211,6 +212,7 @@ export type NormalizeEvent =
       arguments: string;
       partial?: boolean;
       span?: RawSpan;
+      thoughtSignature?: string;
     }
   | {
       type: "tool_call_drop";
@@ -235,6 +237,7 @@ export type OpenAiChatChunk = {
         id?: string;
         type?: string;
         function?: { name?: string; arguments?: string };
+        extra_content?: { google?: { thought_signature?: string } };
       }>;
       reasoning_content?: string | null;
     };
