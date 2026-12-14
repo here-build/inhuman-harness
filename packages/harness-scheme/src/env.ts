@@ -923,7 +923,6 @@ export const schemeReplCapability = EnvCapability.define("harness/scheme-repl", 
             input: [],
             inputRest: sz.dynamic,
             output: [sz.dynamic],
-            provenance: "source",
             requiresConfig: ["host"],
           },
           function (...slots: unknown[]) {
@@ -937,7 +936,6 @@ export const schemeReplCapability = EnvCapability.define("harness/scheme-repl", 
             input: [],
             inputRest: sz.dynamic,
             output: [sz.dynamic],
-            provenance: "source",
             requiresConfig: ["host"],
           },
           function (...slots: unknown[]) {
@@ -950,7 +948,6 @@ export const schemeReplCapability = EnvCapability.define("harness/scheme-repl", 
           input: [sz.foldName, sz.foldName],
           inputRest: sz.dynamic,
           output: [sz.dynamic],
-          provenance: "source",
           requiresConfig: ["host"],
         },
         function (connection: string, tool: string, ...rest: unknown[]) {
@@ -967,7 +964,6 @@ export const schemeReplCapability = EnvCapability.define("harness/scheme-repl", 
             input: [sz.foldName],
             inputRest: sz.dynamic,
             output: [sz.string],
-            provenance: "source",
             requiresConfig: ["host"],
           },
           function (name: string, ...rest: unknown[]) {
@@ -995,7 +991,6 @@ export const schemeReplCapability = EnvCapability.define("harness/scheme-repl", 
         {
           input: [sz.foldName, sz.string],
           output: [sz.string],
-          provenance: "source",
           queries: (spec: string) => [["agent", spec]],
           requiresConfig: ["host"],
         },
@@ -1009,7 +1004,6 @@ export const schemeReplCapability = EnvCapability.define("harness/scheme-repl", 
           input: [sz.dynamic],
           inputRest: sz.dynamic,
           output: [sz.dynamic],
-          provenance: "source",
           requiresConfig: ["host"],
         },
         function (...slots) {
@@ -1036,7 +1030,6 @@ export const schemeReplCapability = EnvCapability.define("harness/scheme-repl", 
             input: [sz.dynamic, sz.string],
             inputRest: sz.dynamic,
             output: [sz.string],
-            provenance: "source",
             requiresConfig: ["host"],
           },
           function (slot, message, ...rest) {
@@ -1058,7 +1051,6 @@ export const schemeReplCapability = EnvCapability.define("harness/scheme-repl", 
           input: [sz.dynamic, sz.string],
           inputRest: sz.dynamic,
           output: [sz.dynamic],
-          provenance: "source",
           requiresConfig: ["host"],
         },
         function (slot, message, ...rest) {
@@ -1087,7 +1079,6 @@ export const schemeReplCapability = EnvCapability.define("harness/scheme-repl", 
             input: [sz.dynamic],
             inputRest: sz.dynamic,
             output: [sz.dynamic],
-            provenance: "source",
             requiresConfig: ["host"],
           },
           function (slot, ...rest) {
@@ -1127,7 +1118,6 @@ export const schemeReplCapability = EnvCapability.define("harness/scheme-repl", 
           input: [sz.dynamic],
           inputRest: sz.dynamic,
           output: [sz.dynamic],
-          provenance: "source",
           requiresConfig: ["host"],
         },
         function (slot, ...rest) {
@@ -1146,7 +1136,6 @@ export const schemeReplCapability = EnvCapability.define("harness/scheme-repl", 
         {
           input: [sz.foldName],
           output: [sz.list(sz.string)],
-          provenance: "source",
           requiresConfig: ["host"],
         },
         function (connection: string) {
@@ -1175,7 +1164,6 @@ export const schemeReplCapability = EnvCapability.define("harness/scheme-repl", 
         {
           input: [sz.foldName, sz.string],
           output: [sz.dynamic],
-          provenance: "source",
           requiresConfig: ["host"],
         },
         function (target, message) {
@@ -1194,7 +1182,6 @@ export const schemeReplCapability = EnvCapability.define("harness/scheme-repl", 
         {
           input: [sz.string],
           output: [sz.dynamic],
-          provenance: "source",
           requiresConfig: ["host"],
         },
         function (requestId) {
@@ -1206,7 +1193,6 @@ export const schemeReplCapability = EnvCapability.define("harness/scheme-repl", 
         {
           input: [sz.string, sz.string],
           output: [sz.dynamic],
-          provenance: "source",
           requiresConfig: ["host"],
         },
         function (requestId, message) {
@@ -1218,23 +1204,21 @@ export const schemeReplCapability = EnvCapability.define("harness/scheme-repl", 
         symbol.rosetta`self/notify: send an update from this program or worker request without completing it`(
           {
             input: [sz.string],
-            output: [sz.undefinedResult],
-            provenance: "source",
+            output: [],
             requiresConfig: ["host"],
           },
           function (message) {
             const { job, host } = replBag(this);
-            if (host.replayOnly === true) return undefined;
+            if (host.replayOnly === true) return;
             appendNotify(job, host, stringOf(message));
-            return undefined;
           },
         ),
 
       "json/parse": symbol.rosetta`json/parse: parse a JSON string into Arrival dicts, lists, and primitives`(
         {
           input: [sz.string],
-          output: [sz.dynamic],
-          provenance: "pipe",
+          output: [sz.pipe(sz.dynamic)],
+          effectful: false,
           cacheClass: "pure",
         },
         function (raw) {
@@ -1250,8 +1234,8 @@ export const schemeReplCapability = EnvCapability.define("harness/scheme-repl", 
       "json/stringify": symbol.rosetta`json/stringify: serialize an Arrival value to a JSON string`(
         {
           input: [sz.dynamic],
-          output: [sz.string],
-          provenance: "pipe",
+          output: [sz.pipe(sz.string)],
+          effectful: false,
           cacheClass: "pure",
         },
         function (value) {
@@ -1271,7 +1255,6 @@ export const machineRuntimeSchemeCapability = EnvCapability.define("harness/mach
         input: [sz.string],
         inputRest: { offset: sz.integer.optional(), limit: sz.integer.optional(), lineNumbers: sz.boolean.optional() },
         output: [sz.string],
-        provenance: "source",
         requiresConfig: ["host"],
       },
       async function (path, ...rest: unknown[]) {
@@ -1287,7 +1270,6 @@ export const machineRuntimeSchemeCapability = EnvCapability.define("harness/mach
         input: [sz.string],
         inputRest: sz.dynamic,
         output: [sz.list(sz.string)],
-        provenance: "source",
         requiresConfig: ["host"],
       },
       function (path, ...rest: unknown[]) {
@@ -1301,7 +1283,6 @@ export const machineRuntimeSchemeCapability = EnvCapability.define("harness/mach
         input: [sz.string],
         inputRest: sz.dynamic,
         output: [sz.list(sz.string)],
-        provenance: "source",
         requiresConfig: ["host"],
       },
       function (pattern, ...rest: unknown[]) {
@@ -1322,7 +1303,6 @@ export const machineRuntimeSchemeCapability = EnvCapability.define("harness/mach
         input: [sz.string],
         inputRest: sz.dynamic,
         output: [sz.list(sz.string)],
-        provenance: "source",
         requiresConfig: ["host"],
       },
       function (pattern, ...rest: unknown[]) {
@@ -1336,7 +1316,6 @@ export const machineRuntimeSchemeCapability = EnvCapability.define("harness/mach
         input: [sz.string],
         inputRest: sz.dynamic,
         output: [sz.list(sz.string)],
-        provenance: "source",
         requiresConfig: ["host"],
       },
       function (query, ...rest: unknown[]) {
@@ -1350,7 +1329,6 @@ export const machineRuntimeSchemeCapability = EnvCapability.define("harness/mach
         input: [sz.string, sz.string],
         inputRest: sz.union([keywordTokenCodec, sz.boolean, sz.dict({ overwriteExisting: sz.boolean.optional() })]),
         output: [sz.string],
-        provenance: "source",
         queries: (path: string) => fsPath(path),
         effects: (path: string) => fsPath(path),
         requiresConfig: ["host", "writable"],
@@ -1368,7 +1346,6 @@ export const machineRuntimeSchemeCapability = EnvCapability.define("harness/mach
         input: [sz.string, sz.string, sz.string],
         inputRest: sz.union([keywordTokenCodec, sz.boolean, sz.dict({ replace_all: sz.boolean.optional() })]),
         output: [sz.string],
-        provenance: "source",
         queries: (path: string) => fsPath(path),
         effects: (path: string) => fsPath(path),
         requiresConfig: ["host", "writable"],
@@ -1389,7 +1366,6 @@ export const machineRuntimeSchemeCapability = EnvCapability.define("harness/mach
           sz.dict({ cwd: sz.string.optional(), timeoutMs: sz.integer.optional() }),
         ]),
         output: [sz.box],
-        provenance: "source",
         queries: (_command: string, ...rest: unknown[]) => [["shell", shellCwd(rest)]],
         effects: (_command: string, ...rest: unknown[]) => [["shell", shellCwd(rest)]],
         requiresConfig: ["host"],
@@ -1413,7 +1389,6 @@ export const webToolsSchemeCapability = EnvCapability.define("harness/web-tools"
         input: [sz.string],
         inputRest: sz.dynamic,
         output: [sz.dynamic],
-        provenance: "source",
         requiresConfig: ["host"],
       },
       function (query, ...rest: unknown[]) {
@@ -1427,7 +1402,6 @@ export const webToolsSchemeCapability = EnvCapability.define("harness/web-tools"
         input: [sz.string],
         inputRest: sz.dynamic,
         output: [sz.dynamic],
-        provenance: "source",
         requiresConfig: ["host"],
       },
       function (url, ...rest: unknown[]) {
@@ -1517,7 +1491,6 @@ function packToolCapability(
             input: [],
             inputRest: sz.dynamic,
             output: [sz.dynamic],
-            provenance: "source",
             requiresConfig: ["host"],
           },
           function (...rest: unknown[]) {

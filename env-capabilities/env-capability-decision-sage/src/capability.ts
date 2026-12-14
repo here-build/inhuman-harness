@@ -267,20 +267,20 @@ export const sageDecideCapability = EnvCapability.define("decision/sage", {
     const applies = sz.union([sz.boolean, sz.nil]);
     return {
       "decide/yesno": symbol.rosetta`decide/yesno: yes, no, or #f`(
-        { input: [sz.string], output: [yesOrNo], provenance: "source" },
+        { input: [sz.string], output: [yesOrNo] },
         async function (instructions) {
           return yesNo(await vote(this as Self, { kind: "yesno", instructions }));
         },
       ),
       "decide/choose": symbol.rosetta`decide/choose: one of the options, or #f`(
-        { input: [sz.string, sz.list(named)], output: [textOrFalse], provenance: "source" },
+        { input: [sz.string, sz.list(named)], output: [textOrFalse] },
         async function (instructions, rows: readonly unknown[]) {
           const options = pairRows(rows, "string").map(([option, description]) => optionRow(option, description));
           return choice(await vote(this as Self, { kind: "choose", instructions, options }), options);
         },
       ),
       "decide/scale": symbol.rosetta`decide/scale: expectation on named levels`(
-        { input: [sz.string, sz.list(levels)], output: [sz.number], provenance: "source" },
+        { input: [sz.string, sz.list(levels)], output: [sz.number] },
         async function (instructions, rows: readonly unknown[]) {
           const scaleLevels = pairRows(rows, "number").map(([level, description]) => levelRow(level, description));
           return expectation(await vote(this as Self, { kind: "scale", instructions, levels: scaleLevels }));
@@ -290,7 +290,6 @@ export const sageDecideCapability = EnvCapability.define("decision/sage", {
         {
           input: [sz.string, sz.integer, sz.integer, sz.integer.optional()],
           output: [sz.number],
-          provenance: "source",
         },
         async function (instructions, start, end, step) {
           return expectation(
@@ -299,7 +298,7 @@ export const sageDecideCapability = EnvCapability.define("decision/sage", {
         },
       ),
       "decide/tag": symbol.rosetta`decide/tag: alist of tag and whether it applies`(
-        { input: [sz.string, sz.list(named)], output: [sz.list(sz.cons(sz.string, applies))], provenance: "source" },
+        { input: [sz.string, sz.list(named)], output: [sz.list(sz.cons(sz.string, applies))] },
         async function (instructions, rows: readonly unknown[]) {
           const tags = pairRows(rows, "string").map(([tag, description]) => tagRow(tag, description));
           return tagVotes(await vote(this as Self, { kind: "tag", instructions, tags }), tags);
@@ -309,7 +308,6 @@ export const sageDecideCapability = EnvCapability.define("decision/sage", {
         {
           input: [sz.string, sz.list(sz.list([sz.foldName, sz.string]))],
           output: [sz.list(sz.string)],
-          provenance: "source",
         },
         async function (instructions, rows: readonly unknown[]) {
           const items = itemRows(rows).map(([id, content]) => ({ id, content }));

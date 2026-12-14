@@ -19,10 +19,11 @@
  * Eat cells are a union of host classes, so they cross as `z.box` (non-opaque)
  * — `z.instance` unions throw on the first arm instead of falling through.
  *
- * Provenance: config-readers (`chunks`, `reason`, `kv/get`, …) are `source` —
- * external data crossing in. Meters and slicers over a transcript ARGUMENT
- * are `pipe` — pure transforms that mint nothing. `transcript/warm?` is the
- * one argument-reader that stays `source`: `isWarm` reads the live clock.
+ * Provenance: config-readers (`chunks`, `reason`, `kv/get`, …) are effectful
+ * sources (default) — external data crossing in. Meters and slicers over a
+ * transcript ARGUMENT declare `effectful: false` + `sz.pipe(...)` — pure
+ * transforms that mint nothing. `transcript/warm?` stays an effectful source:
+ * `isWarm` reads the live clock.
  */
 import {
   EnvCapability,
@@ -146,7 +147,7 @@ export const compactReducerCapability = EnvCapability.define("harness/compact", 
     const stringOrFalse = sz.union([sz.string, sz.booleanFalse]);
     return {
       chunks: symbol.rosetta`chunks: current eat; completions and tool calls`(
-        { input: [], output: [cells], provenance: "source" },
+        { input: [], output: [cells] },
         function () {
           return this.configuration.chunks;
         },
@@ -155,32 +156,32 @@ export const compactReducerCapability = EnvCapability.define("harness/compact", 
       "tokens/used": symbol.rosetta`tokens/used: occupancy of a transcript`(
         // Gauge diff at the slice boundary — never a per-cell sum of the
         // window gauge (transcript.ts preamble).
-        { input: [transcript], output: [sz.number], provenance: "pipe" },
+        { input: [transcript], output: [sz.pipe(sz.number)], effectful: false },
         (t: Transcript) => t.tokensUsed(),
       ),
       "tokens/total": symbol.rosetta`tokens/total: cap attached to a transcript`(
-        { input: [transcript], output: [sz.number], provenance: "pipe" },
+        { input: [transcript], output: [sz.pipe(sz.number)], effectful: false },
         (t: Transcript) => t.cap,
       ),
       "tokens/count": symbol.rosetta`tokens/count: raw content meter of a cell or list`(
-        { input: [transcript], output: [sz.number], provenance: "pipe" },
+        { input: [transcript], output: [sz.pipe(sz.number)], effectful: false },
         (t: Transcript) => contentTokensOf(t.cells),
       ),
       "chars/count": symbol.rosetta`chars/count: JSON-char meter (Gemini)`(
-        { input: [transcript], output: [sz.number], provenance: "pipe" },
+        { input: [transcript], output: [sz.pipe(sz.number)], effectful: false },
         (t: Transcript) => charsOf(t.cells),
       ),
       "rounds/count": symbol.rosetta`rounds/count: ReACT rounds in a transcript`(
-        { input: [transcript], output: [sz.number], provenance: "pipe" },
+        { input: [transcript], output: [sz.pipe(sz.number)], effectful: false },
         (t: Transcript) => t.rounds().length,
       ),
       "user-rounds/count": symbol.rosetta`user-rounds/count: rounds whose prompt is nonempty`(
-        { input: [transcript], output: [sz.number], provenance: "pipe" },
+        { input: [transcript], output: [sz.pipe(sz.number)], effectful: false },
         (t: Transcript) => t.rounds().filter((round) => round.prompt !== "").length,
       ),
 
       "transcript/warm?": symbol.rosetta`transcript/warm?: any completion still in the prompt cache`(
-        { input: [transcript], output: [sz.boolean], provenance: "source" },
+        { input: [transcript], output: [sz.boolean] },
         (t: Transcript) =>
           t.cells.some((cell) => {
             const completion = tapeCompletion(cell) ?? (cell instanceof CompletionExpectation ? cell : null);
@@ -191,101 +192,101 @@ export const compactReducerCapability = EnvCapability.define("harness/compact", 
       // oldest → frontier. The frontier is preserve's OLDEST round and
       // compact's NEWEST — newer drops the oldest, older drops the newest.
       "transcript/round": symbol.rosetta`transcript/round: frontier as a one-round transcript`(
-        { input: [transcript], output: [transcript], provenance: "pipe" },
+        { input: [transcript], output: [sz.pipe(transcript)], effectful: false },
         (t: Transcript) => t.frontierRound(),
       ),
       "transcript/newer": symbol.rosetta`transcript/newer: preserve without the frontier`(
-        { input: [transcript], output: [transcript], provenance: "pipe" },
+        { input: [transcript], output: [sz.pipe(transcript)], effectful: false },
         (t: Transcript) => t.withoutFrontier(),
       ),
       "transcript/older": symbol.rosetta`transcript/older: compact without the frontier`(
-        { input: [transcript], output: [transcript], provenance: "pipe" },
+        { input: [transcript], output: [sz.pipe(transcript)], effectful: false },
         (t: Transcript) => t.withoutNewest(),
       ),
       "transcript/tools": symbol.rosetta`transcript/tools: flattened tool cells`(
-        { input: [transcript], output: [cells], provenance: "pipe" },
+        { input: [transcript], output: [sz.pipe(cells)], effectful: false },
         (t: Transcript) => t.cells.filter((cell) => cell instanceof ToolCallJob || cell instanceof ProgrammaticJob),
       ),
       "transcript/cells": symbol.rosetta`transcript/cells: flattened eat cells`(
-        { input: [transcript], output: [cells], provenance: "pipe" },
+        { input: [transcript], output: [sz.pipe(cells)], effectful: false },
         (t: Transcript) => [...t.cells],
       ),
       "transcript/compaction-results":
         symbol.rosetta`transcript/compaction-results: prior compact check-ins, oldest to newest`(
-          { input: [transcript], output: [cells], provenance: "pipe" },
+          { input: [transcript], output: [sz.pipe(cells)], effectful: false },
           (t: Transcript) => t.checkInCells(),
         ),
       "transcript/payload": symbol.rosetta`transcript/payload: t without its prior compact cards`(
-        { input: [transcript], output: [transcript], provenance: "pipe" },
+        { input: [transcript], output: [sz.pipe(transcript)], effectful: false },
         (t: Transcript) => t.withoutCheckIns(),
       ),
       "transcript/complete-rounds": symbol.rosetta`transcript/complete-rounds: rounds in t that ended`(
-        { input: [transcript], output: [transcript], provenance: "pipe" },
+        { input: [transcript], output: [sz.pipe(transcript)], effectful: false },
         (t: Transcript) => t.completeRounds(),
       ),
       "transcript/partial-round": symbol.rosetta`transcript/partial-round: unfinished last round, or #f`(
         {
           input: [transcript],
-          output: [sz.union([transcript, sz.nil])],
-          provenance: "pipe",
+          output: [sz.pipe(sz.union([transcript, sz.nil]))],
+          effectful: false,
         },
         (t: Transcript) => t.partialRound(),
       ),
       "transcript/concat": symbol.rosetta`transcript/concat: join two transcripts`(
         {
           input: [transcript, transcript],
-          output: [transcript],
-          provenance: "pipe",
+          output: [sz.pipe(transcript)],
+          effectful: false,
         },
         (a: Transcript, b: Transcript) => a.concat(b),
       ),
       "transcript/empty": symbol.rosetta`transcript/empty: empty transcript`(
-        { input: [], output: [transcript], provenance: "pipe" },
+        { input: [], output: [sz.pipe(transcript)], effectful: false },
         () => Transcript.empty(),
       ),
 
       "payload/suffix": symbol.rosetta`payload/suffix: pair-safe last n cells that are not compact check-ins`(
         {
           input: [transcript, sz.number],
-          output: [cells],
-          provenance: "pipe",
+          output: [sz.pipe(cells)],
+          effectful: false,
         },
         (t: Transcript, n: number) => payloadSuffix(t, n),
       ),
 
       "message/user": symbol.rosetta`message/user: user cell or user-shaped check-in`(
-        { input: [sz.string], output: [chunk], provenance: "pipe" },
+        { input: [sz.string], output: [sz.pipe(chunk)], effectful: false },
         (text: string) => new MessageChunk("user", text),
       ),
       "message/assistant": symbol.rosetta`message/assistant: assistant cell or assistant-shaped check-in`(
-        { input: [sz.string], output: [chunk], provenance: "pipe" },
+        { input: [sz.string], output: [sz.pipe(chunk)], effectful: false },
         (text: string) => new MessageChunk("assistant", text),
       ),
       "message/ack": symbol.rosetta`message/ack: synthetic turn-taking cell`(
         {
           input: [sz.foldName.pipe(sz.enum(["user", "assistant"])), sz.string],
-          output: [chunk],
-          provenance: "pipe",
+          output: [sz.pipe(chunk)],
+          effectful: false,
         },
         (role, text: string) => new MessageChunk(role, text, { ack: true }),
       ),
       "message/user?": symbol.rosetta`message/user?: eat cell is user-shaped`(
-        { input: [chunk], output: [sz.boolean], provenance: "pipe" },
+        { input: [chunk], output: [sz.pipe(sz.boolean)], effectful: false },
         (cell: unknown) => typeof cell === "string" || (cell instanceof MessageChunk && cell.role === "user"),
       ),
       "message/assistant?": symbol.rosetta`message/assistant?: eat cell is assistant-shaped`(
-        { input: [chunk], output: [sz.boolean], provenance: "pipe" },
+        { input: [chunk], output: [sz.pipe(sz.boolean)], effectful: false },
         (cell: unknown) => {
           const completion = tapeCompletion(cell) ?? (cell instanceof CompletionExpectation ? cell : null);
           return completion != null || (cell instanceof MessageChunk && cell.role === "assistant");
         },
       ),
       "message/tool?": symbol.rosetta`message/tool?: eat cell is a tool call`(
-        { input: [chunk], output: [sz.boolean], provenance: "pipe" },
+        { input: [chunk], output: [sz.pipe(sz.boolean)], effectful: false },
         (cell: unknown) => cell instanceof ToolCallJob || cell instanceof ProgrammaticJob,
       ),
       "pair-id": symbol.rosetta`pair-id: toolCallId, or #f`(
-        { input: [chunk], output: [stringOrFalse], provenance: "pipe" },
+        { input: [chunk], output: [sz.pipe(stringOrFalse)], effectful: false },
         (cell: unknown) => {
           if (cell instanceof ToolCallJob && cell.toolCallId !== "") return cell.toolCallId;
           if (cell instanceof ProgrammaticJob && cell.toolCallId !== "") return cell.toolCallId;
@@ -293,17 +294,17 @@ export const compactReducerCapability = EnvCapability.define("harness/compact", 
         },
       ),
       "tool-name": symbol.rosetta`tool-name: Read / Bash / Shell / …`(
-        { input: [chunk], output: [sz.string], provenance: "pipe" },
+        { input: [chunk], output: [sz.pipe(sz.string)], effectful: false },
         (cell: unknown) =>
           cell instanceof ToolCallJob ? cell.name : cell instanceof ProgrammaticJob ? cell.toolName : "",
       ),
       "chunk-text": symbol.rosetta`chunk-text: cell text, or #f`(
-        { input: [chunk], output: [stringOrFalse], provenance: "pipe" },
+        { input: [chunk], output: [sz.pipe(stringOrFalse)], effectful: false },
         (cell: unknown) => textOfCell(cell) || false,
       ),
       "message/transcript-as-single-prompt":
         symbol.rosetta`message/transcript-as-single-prompt: paint a transcript as one summarizer blob`(
-          { input: [transcript], output: [sz.string], provenance: "pipe" },
+          { input: [transcript], output: [sz.pipe(sz.string)], effectful: false },
           (t: Transcript) =>
             t.cells
               .map(function (cell: EatCell): string {
@@ -340,13 +341,13 @@ export const compactReducerCapability = EnvCapability.define("harness/compact", 
         ),
 
       reason: symbol.rosetta`reason: why classify was invoked; overflow, reactive, context-exceeded`(
-        { input: [], output: [sz.foldName], provenance: "source" },
+        { input: [], output: [sz.foldName] },
         function () {
           return this.configuration.reason;
         },
       ),
       focus: symbol.rosetta`focus: /compact instructions; empty on auto`(
-        { input: [], output: [sz.string], provenance: "source" },
+        { input: [], output: [sz.string] },
         function () {
           return this.configuration.focus;
         },
@@ -355,14 +356,13 @@ export const compactReducerCapability = EnvCapability.define("harness/compact", 
         {
           input: [sz.foldName],
           output: [sz.union([sz.string, sz.number, sz.booleanFalse])],
-          provenance: "source",
         },
         function (key: string) {
           return kvGet(this.configuration.kv, key);
         },
       ),
       "plan/get": symbol.rosetta`plan/get: working plan text, or #f`(
-        { input: [], output: [stringOrFalse], provenance: "source" },
+        { input: [], output: [stringOrFalse] },
         function () {
           return this.configuration.plan ?? false;
         },

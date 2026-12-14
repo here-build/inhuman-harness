@@ -42,7 +42,6 @@ export const promptProgramCapability = EnvCapability.define("ext/prompt/program"
       {
         input: [sz.box.pipe(z.instanceof(ParsedPrompt)), sz.list(sz.dynamic)],
         output: [sz.dynamic],
-        provenance: "source",
         requiresConfig: ["job"],
       },
       async function (spec, args) {

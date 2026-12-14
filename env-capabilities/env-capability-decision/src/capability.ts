@@ -310,13 +310,13 @@ export const decisionCapability = EnvCapability.define("decision/universal", {
     const yesOrNo = sz.union([sz.literal("yes"), sz.literal("no"), sz.booleanFalse]);
     return {
       "decide/yesno": symbol.rosetta`decide/yesno: yes, no, or #f`(
-        { input: [sz.string], output: [yesOrNo], provenance: "source" },
+        { input: [sz.string], output: [yesOrNo] },
         async function (instructions) {
           return yesNo(await vote(this as Self, { kind: "yesno", instructions }));
         },
       ),
       "decide/choose": symbol.rosetta`decide/choose: one of the options, or #f`(
-        { input: [sz.string, sz.list(named)], output: [textOrFalse], provenance: "source" },
+        { input: [sz.string, sz.list(named)], output: [textOrFalse] },
         async function (instructions, rows: readonly unknown[]) {
           const options = pairRows(rows).map(([option, description]) => {
             const text = nonEmpty(description);

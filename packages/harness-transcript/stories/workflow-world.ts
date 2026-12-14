@@ -162,7 +162,7 @@ export function fakeWorkflowCapability(script: WorkflowScript, clock: WorkflowCl
       const jsonDict = sz.dictRecord(sz.foldName, sz.dynamic).optional();
       const pack = (name: string) =>
         symbol.rosetta`${name}: pack tool`(
-          { input: [jsonDict], output: [sz.dynamic], provenance: "source" },
+          { input: [jsonDict], output: [sz.dynamic] },
           function (args?: Record<string, unknown>) {
             const input = record(args);
             return cross(this, { kind: "tool", verb: name, name, args: input }, input);
@@ -170,23 +170,23 @@ export function fakeWorkflowCapability(script: WorkflowScript, clock: WorkflowCl
         );
       return {
         "agent/call": symbol.rosetta`agent/call: a disposable worker, waited on`(
-          { input: [sz.dynamic, sz.string], inputRest: sz.dynamic, output: [sz.string], provenance: "source" },
+          { input: [sz.dynamic, sz.string], inputRest: sz.dynamic, output: [sz.string] },
           agent("agent/call", "agent"),
         ),
         "agent/ask": symbol.rosetta`agent/ask: a disposable worker, its response required`(
-          { input: [sz.dynamic, sz.string], inputRest: sz.dynamic, output: [sz.dynamic], provenance: "source" },
+          { input: [sz.dynamic, sz.string], inputRest: sz.dynamic, output: [sz.dynamic] },
           agent("agent/ask", "agent"),
         ),
         "bot/send": symbol.rosetta`bot/send: a standing bot, waited on`(
-          { input: [sz.foldName, sz.string], output: [sz.string], provenance: "source" },
+          { input: [sz.foldName, sz.string], output: [sz.string] },
           agent("bot/send", "bot"),
         ),
         "bot/ask": symbol.rosetta`bot/ask: a standing bot, its response required`(
-          { input: [sz.dynamic, sz.string], inputRest: sz.dynamic, output: [sz.dynamic], provenance: "source" },
+          { input: [sz.dynamic, sz.string], inputRest: sz.dynamic, output: [sz.dynamic] },
           agent("bot/ask", "bot"),
         ),
         "mcp/call": symbol.rosetta`mcp/call: a live MCP tool; connection and tool are data`(
-          { input: [sz.foldName, sz.foldName], inputRest: sz.dynamic, output: [sz.dynamic], provenance: "source" },
+          { input: [sz.foldName, sz.foldName], inputRest: sz.dynamic, output: [sz.dynamic] },
           function (connection: string, tool: string, ...rest: unknown[]) {
             const args: Record<string, unknown> = {};
             for (let at = 0; at + 1 < rest.length; at += 2) args[String(rest[at]).replace(/^:/, "")] = rest[at + 1];
@@ -198,7 +198,6 @@ export function fakeWorkflowCapability(script: WorkflowScript, clock: WorkflowCl
             input: [sz.string],
             inputRest: sz.dynamic,
             output: [sz.string],
-            provenance: "source",
           },
           function (path, ...rest: unknown[]) {
             const kwargs = keywordsOf("read_file", rest, {
@@ -214,7 +213,6 @@ export function fakeWorkflowCapability(script: WorkflowScript, clock: WorkflowCl
             input: [sz.string],
             inputRest: sz.dynamic,
             output: [sz.list(sz.string)],
-            provenance: "source",
           },
           function (pattern, ...rest: unknown[]) {
             const kwargs = keywordsOf("grep", rest, {
@@ -231,7 +229,6 @@ export function fakeWorkflowCapability(script: WorkflowScript, clock: WorkflowCl
             input: [sz.string],
             inputRest: sz.dynamic,
             output: [sz.box],
-            provenance: "source",
           },
           function (command, ...rest: unknown[]) {
             const kwargs = keywordsOf("shell", rest, {

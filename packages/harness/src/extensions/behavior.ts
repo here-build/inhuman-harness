@@ -149,7 +149,7 @@ export const behaviorCapability = EnvCapability.define("behavior", {
       },
     ),
     "behavior/exam-require-stamp": symbol.native`behavior/exam-require-stamp`(
-      { input: [sz.schemeValue], output: [sz.schemeValue] },
+      { input: [sz.schemeValue], output: [sz.pipe(sz.schemeValue)], effectful: false },
       function (program: unknown) {
         const source = asString(jsToVal(plain(program)), "exam lambda");
         requireExamStamp(source);
@@ -181,7 +181,7 @@ export const behaviorCapability = EnvCapability.define("behavior", {
       },
     ),
     "behavior/exam-require-verdict": symbol.native`behavior/exam-require-verdict`(
-      { input: [sz.schemeValue], output: [sz.schemeValue] },
+      { input: [sz.schemeValue], output: [sz.pipe(sz.schemeValue)], effectful: false },
       function (value: unknown) {
         return dataOf(requireExamVerdict(jsToVal(plain(value))));
       },
@@ -196,7 +196,7 @@ export const behaviorCapability = EnvCapability.define("behavior", {
       },
     ),
     "behavior/refuse": symbol.native`behavior/refuse`(
-      { input: [sz.schemeValue], output: [sz.schemeValue] },
+      { input: [sz.schemeValue], output: [sz.pipe(sz.schemeValue)], effectful: false },
       function (message: unknown) {
         return dataOf(new Refusal(asString(jsToVal(plain(message)), "refuse")));
       },
@@ -233,7 +233,8 @@ export const behaviorCapability = EnvCapability.define("behavior", {
     "behavior/dict-put": symbol.native`behavior/dict-put`(
       {
         input: [sz.schemeValue, sz.schemeValue, sz.schemeValue],
-        output: [sz.schemeValue],
+        output: [sz.pipe(sz.schemeValue)],
+        effectful: false,
       },
       function (base: unknown, key: unknown, value: unknown) {
         const record = jsToVal(plain(base));
@@ -503,7 +504,7 @@ type WireBuilder = typeof import("@here.build/arrival/provenance").buildWirefram
 
 function closedForm(buildWireframe: WireBuilder, form: SchemeValue): string {
   const wire = buildWireframe([form], {
-    classifier: { roleOf: () => undefined },
+    classifier: { metaOf: () => undefined },
     isBaseName: (name: string) => !EXAM_PORTS.has(name),
   });
   const out = wire.main.egress;
@@ -682,8 +683,8 @@ const examJsonCapability = EnvCapability.define("harness/exam-json", {
     "json/parse": symbol.rosetta`json/parse: parse a JSON string into Arrival data (dicts, lists, primitives)`(
       {
         input: [sz.string],
-        output: [sz.dynamic],
-        provenance: "pipe",
+        output: [sz.pipe(sz.dynamic)],
+        effectful: false,
         cacheClass: "pure",
       },
       function (raw: string): unknown {
@@ -698,8 +699,8 @@ const examJsonCapability = EnvCapability.define("harness/exam-json", {
     "json/stringify": symbol.rosetta`json/stringify: serialize an Arrival value to a JSON string`(
       {
         input: [sz.dynamic],
-        output: [sz.string],
-        provenance: "pipe",
+        output: [sz.pipe(sz.string)],
+        effectful: false,
         cacheClass: "pure",
       },
       function (value): string {

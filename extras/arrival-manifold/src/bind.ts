@@ -336,7 +336,7 @@ function validatorDef(name: ValidatorName): SymbolDeclaration {
     NAME_DOC_TEMPLATE,
     `s/${name}`,
     `Type assertion: returns its argument unchanged if it is ${article} ${name}, else a recoverable Error.`,
-  )({ input: [z.dynamic], output: [z.dynamic] }, impl);
+  )({ input: [z.dynamic], output: [z.dynamic], effectful: false }, impl);
 }
 
 const VALIDATOR_NAMES = Object.keys(VALIDATORS) as readonly ValidatorName[];
@@ -380,7 +380,7 @@ function normalizerDef(entry: NormalizerPreludeSymbol): SymbolDeclaration {
     NAME_DOC_TEMPLATE,
     entry.name,
     entry.description,
-  )({ input: [z.dynamic], output: [z.dynamic] }, impl);
+  )({ input: [z.dynamic], output: [z.pipe(z.dynamic)], effectful: false }, impl);
 }
 
 /** Build the normalizer-parser family (present in EVERY attestation mode — parsing is

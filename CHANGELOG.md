@@ -2,6 +2,14 @@
 
 All notable changes to the public `@inhuman.tools/*` packages and `inhuman` CLI are documented here.
 
+## 0.5.4 (plus `@inhuman.tools/substrate@0.10.2`, `@inhuman.tools/arrival-manifold@0.9.3`, `@inhuman.tools/harness-sdk@0.5.3`, `@inhuman.tools/scheme-program@0.5.3`, `@inhuman.tools/policy@0.5.2`, `@inhuman.tools/plugin-sdk@0.5.2`, `@inhuman.tools/scheme-watch@0.5.2`, `@inhuman.tools/env-capability-{dotprompt,meta-reactivity,module-prompt}@0.5.2`)
+
+- Upgraded `@here.build/arrival*` dependencies across all workspaces to `^0.12.0` (schema-first provenance, R14).
+- Migrated all `EnvCapability` definitions off `ProvenanceRole` (`provenance: "source" | "pipe" | "sink"`) to orthogonal `effectful: false` + `z.pipe(...)` and void `output: []` contracts.
+- Updated `policy/classifier` sink callbacks in `@inhuman.tools/policy` (`classifier/*`, `soft-deny/*`, `bypass/judge`) to `sz.lambda({ outOfTime: true })` with `output: []` and added dedicated `outOfTime` lifecycle tests.
+- Migrated `buildWireframe` consumers (`@inhuman.tools/scheme-program` and `@inhuman.tools/harness`) from `Classifier.roleOf` to `Classifier.metaOf`.
+- Marked pure hidden verbs (`__mcp-display`, `dotprompt/parse`, `arrival-manifold` normalizers, pure `behavior/*`) as `effectful: false` + `z.pipe(...)`, while keeping `s/*` validators as pure attestation genesis (`effectful: false`, unpiped).
+
 ## 0.5.1 (plus `@inhuman.tools/substrate@0.10.1`)
 
 - Upgraded `@here.build/arrival*` dependencies across all workspaces to `^0.11.0` and removed the upstreamed `@here.build/arrival-provenance@0.10.0` patch.

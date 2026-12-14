@@ -2,7 +2,7 @@
  * Closure windows for one evaluation. The store is discarded: the track is
  * stamped on the child, and that is the record a replay matches.
  */
-import type { ExecOptions, SchemeValue } from "@here.build/arrival";
+import type { ExecOptions, SchemeValue, SymbolProvenanceMeta } from "@here.build/arrival";
 import { buildWireframe } from "@here.build/arrival/provenance";
 
 export type ProgramEmission = NonNullable<ExecOptions["emission"]>;
@@ -47,10 +47,28 @@ const FANS = new Set([
   "pair-for-each",
 ]);
 
+const FAN_META: SymbolProvenanceMeta = {
+  effectful: false,
+  outputOrigin: "all-pipe",
+  sink: false,
+  callables: [{ kind: "positional", position: 0, parallelizing: true, outOfTime: false, effectful: undefined }],
+  parallelizing: true,
+  outOfTime: false,
+};
+
+const SOURCE_META: SymbolProvenanceMeta = {
+  effectful: true,
+  outputOrigin: "all-source",
+  sink: false,
+  callables: [],
+  parallelizing: false,
+  outOfTime: false,
+};
+
 const wireframeOptions = {
   classifier: {
-    roleOf(op: string): "fan" | "source" {
-      return FANS.has(op) ? "fan" : "source";
+    metaOf(op: string): SymbolProvenanceMeta {
+      return FANS.has(op) ? FAN_META : SOURCE_META;
     },
   },
   isBaseName: (): boolean => false,

@@ -34,7 +34,7 @@
   },
   "pnpm": {
     "overrides": {
-      "@here.build/arrival-syntax": "^0.11.0",
+      "@here.build/arrival-syntax": "^0.12.0",
       "mobx": "6.16.1",
       "nanoid@5": "5.1.16",
       "node-gyp": "^13.1.0",

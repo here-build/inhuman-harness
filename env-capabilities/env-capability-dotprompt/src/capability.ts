@@ -63,7 +63,7 @@ const promptSections = z
 export const dotpromptCapability = EnvCapability.define("dotprompt", {
   symbols: (symbol, sz) => ({
     "dotprompt/parse": symbol.rosetta`dotprompt/parse: parses a .prompt file into a ParsedPrompt`(
-      { input: [sz.string, sz.string], output: [sz.box.pipe(z.instanceof(ParsedPrompt))] },
+      { input: [sz.string, sz.string], output: [sz.pipe(sz.box.pipe(z.instanceof(ParsedPrompt)))], effectful: false },
       async function (contents, path) {
         // Every call re-parses. A source cache is the first place to look if prompt require shows up in a profile.
         const stem = (path.replaceAll("\\", "/").split("/").pop() ?? path).replace(/\.prompt$/i, "");

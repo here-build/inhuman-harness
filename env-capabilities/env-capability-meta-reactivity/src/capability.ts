@@ -133,8 +133,8 @@ export const metaReactivityCapability = Object.assign(
         {
           input: [],
           inputRest: sz.schemeValue,
-          output: [sz.schemeValue],
-          provenance: "pipe",
+          output: [sz.pipe(sz.schemeValue)],
+          effectful: false,
         },
         async function (...args: SchemeValue[]) {
           const diff = await observeDiff(this, args);
@@ -145,8 +145,8 @@ export const metaReactivityCapability = Object.assign(
         {
           input: [],
           inputRest: sz.schemeValue,
-          output: [sz.schemeValue],
-          provenance: "pipe",
+          output: [sz.pipe(sz.schemeValue)],
+          effectful: false,
         },
         async function (...args: SchemeValue[]) {
           const diff = await observeDiff(this, args);
@@ -158,8 +158,8 @@ export const metaReactivityCapability = Object.assign(
           {
             input: [],
             inputRest: sz.schemeValue,
-            output: [sz.schemeValue],
-            provenance: "pipe",
+            output: [sz.pipe(sz.schemeValue)],
+            effectful: false,
           },
           async function (...args: SchemeValue[]) {
             const diff = await observeDiff(this, args);
@@ -171,8 +171,8 @@ export const metaReactivityCapability = Object.assign(
         symbol.native`meta-reactivity/done-condition: stop the clock; optional result is the bag outcome`(
           {
             input: [sz.schemeValue, sz.schemeValue.optional()],
-            output: [sz.schemeValue],
-            provenance: "pipe",
+            output: [sz.pipe(sz.schemeValue)],
+            effectful: false,
           },
           function (pred: SchemeValue, result?: SchemeValue) {
             const baseline = this.resources;

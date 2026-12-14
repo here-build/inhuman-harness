@@ -45,7 +45,6 @@ export const promptIsolatedCapability = EnvCapability.define("ext/prompt/isolate
       {
         input: [sz.box.pipe(z.instanceof(ParsedPrompt)), sz.list(sz.dynamic)],
         output: [sz.dynamic],
-        provenance: "source",
         requiresConfig: ["job"],
       },
       async function (spec, args) {

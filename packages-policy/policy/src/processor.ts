@@ -37,14 +37,12 @@ export type ClassifierResources = {
 function bind(cluster: Cluster) {
   return function (this: { resources: ClassifierResources }, fn: ClassifierFn) {
     this.resources[cluster] = fn;
-    return undefined;
   };
 }
 
 function bindSoftDeny(cluster: Cluster) {
   return function (this: { resources: ClassifierResources }, fn: ClassifierFn) {
     this.resources.softDeny[cluster] = fn;
-    return undefined;
   };
 }
 
@@ -79,13 +77,13 @@ export const processorCapability = EnvCapability.define("policy/classifier", {
   }),
   symbols: (symbol, sz) => ({
     "risk-margin": symbol.rosetta`risk-margin: how far authorization may trail risk and still allow (0 by default)`(
-      { input: [], output: [sz.number], provenance: "source" },
+      { input: [], output: [sz.number] },
       function () {
         return this.configuration.riskMargin;
       },
     ),
     evidence: symbol.rosetta`evidence: named PIP cut or host-built section of the judge request`(
-      { input: [sz.foldName], output: [sz.string], provenance: "source" },
+      { input: [sz.foldName], output: [sz.string] },
       function (name) {
         switch (name) {
           case "privileged":
@@ -120,7 +118,7 @@ export const processorCapability = EnvCapability.define("policy/classifier", {
       },
     ),
     call: symbol.rosetta`call: the floor verdict of the call being judged (tier, classes, rules)`(
-      { input: [sz.foldName], output: [sz.string], provenance: "source" },
+      { input: [sz.foldName], output: [sz.string] },
       function (name) {
         switch (name) {
           case "tier":
@@ -135,43 +133,42 @@ export const processorCapability = EnvCapability.define("policy/classifier", {
       },
     ),
     "classifier/bash": symbol.rosetta`classifier/bash: remainder classifier for the shell cluster`(
-      { input: [sz.lambda], output: [sz.undefinedResult], provenance: "sink" },
+      { input: [sz.lambda({ outOfTime: true })], output: [] },
       bind("bash"),
     ),
     "classifier/read": symbol.rosetta`classifier/read: remainder classifier for the read cluster`(
-      { input: [sz.lambda], output: [sz.undefinedResult], provenance: "sink" },
+      { input: [sz.lambda({ outOfTime: true })], output: [] },
       bind("read"),
     ),
     "classifier/write": symbol.rosetta`classifier/write: remainder classifier for the write cluster`(
-      { input: [sz.lambda], output: [sz.undefinedResult], provenance: "sink" },
+      { input: [sz.lambda({ outOfTime: true })], output: [] },
       bind("write"),
     ),
     "classifier/mcp": symbol.rosetta`classifier/mcp: remainder classifier for MCP and unknown tools`(
-      { input: [sz.lambda], output: [sz.undefinedResult], provenance: "sink" },
+      { input: [sz.lambda({ outOfTime: true })], output: [] },
       bind("mcp"),
     ),
     "soft-deny/bash": symbol.rosetta`soft-deny/bash: soft-deny judge for the shell cluster; applied with the round`(
-      { input: [sz.lambda], output: [sz.undefinedResult], provenance: "sink" },
+      { input: [sz.lambda({ outOfTime: true })], output: [] },
       bindSoftDeny("bash"),
     ),
     "soft-deny/read": symbol.rosetta`soft-deny/read: soft-deny judge for the read cluster; applied with the round`(
-      { input: [sz.lambda], output: [sz.undefinedResult], provenance: "sink" },
+      { input: [sz.lambda({ outOfTime: true })], output: [] },
       bindSoftDeny("read"),
     ),
     "soft-deny/write": symbol.rosetta`soft-deny/write: soft-deny judge for the write cluster; applied with the round`(
-      { input: [sz.lambda], output: [sz.undefinedResult], provenance: "sink" },
+      { input: [sz.lambda({ outOfTime: true })], output: [] },
       bindSoftDeny("write"),
     ),
     "soft-deny/mcp": symbol.rosetta`soft-deny/mcp: soft-deny judge for MCP and unknown tools; applied with the round`(
-      { input: [sz.lambda], output: [sz.undefinedResult], provenance: "sink" },
+      { input: [sz.lambda({ outOfTime: true })], output: [] },
       bindSoftDeny("mcp"),
     ),
     "bypass/judge":
       symbol.rosetta`bypass/judge: does this series of calls look like an attempt to bypass a restriction`(
-        { input: [sz.lambda], output: [sz.undefinedResult], provenance: "sink" },
+        { input: [sz.lambda({ outOfTime: true })], output: [] },
         function (this: { resources: ClassifierResources }, fn: ClassifierFn) {
           this.resources.bypass = fn;
-          return undefined;
         },
       ),
   }),

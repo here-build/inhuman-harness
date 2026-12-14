@@ -63,7 +63,7 @@ const RUNAWAY = String.raw`(define (find-all-rt-urls s)
   (let loop ((start 0) (acc '()))
     (let ((idx (string-contains s "https://www.rottentomatoes.com/m/" start)))
       (if idx
-          (let* ((end (or (string-index s #\space idx) (string-length s))))
+          (let* ((end (or (string-contains s " " idx) (string-length s))))
             (loop end (cons (substring s idx end) acc)))
           (reverse acc)))))
 (length (find-all-rt-urls full-page))`;

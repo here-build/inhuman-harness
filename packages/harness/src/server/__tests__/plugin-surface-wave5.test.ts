@@ -103,7 +103,7 @@ describe("Wave 5A plugin surface integration (#51)", () => {
     const staticCap = EnvCapability.define("wave5/static-cap", {
       symbols: (symbol, sz) => ({
         "wave5/static": symbol.rosetta`wave5/static: prefix text with STATIC:`(
-          { input: [sz.string], output: [sz.string], provenance: "source" },
+          { input: [sz.string], output: [sz.string] },
           (text: string) => `STATIC:${text}`,
         ),
       }),
@@ -111,7 +111,7 @@ describe("Wave 5A plugin surface integration (#51)", () => {
     const dynamicCap = EnvCapability.define("wave5/dynamic-cap", {
       symbols: (symbol, sz) => ({
         "wave5/dynamic": symbol.rosetta`wave5/dynamic: prefix text with DYNAMIC:`(
-          { input: [sz.string], output: [sz.string], provenance: "source" },
+          { input: [sz.string], output: [sz.string] },
           (text: string) => `DYNAMIC:${text}`,
         ),
       }),

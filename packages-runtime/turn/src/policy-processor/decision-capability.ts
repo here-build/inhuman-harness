@@ -93,7 +93,6 @@ export const policyDecisionCapability = EnvCapability.define("ext/policy/decisio
       {
         input: [sz.string, sz.dynamic, sz.string, sz.string],
         output: [sz.string],
-        provenance: "source",
         requiresConfig: ["job"],
       },
       async function (instructions, rawCriteria, state, purposeRaw) {
@@ -169,7 +168,6 @@ export const policyDecisionCapability = EnvCapability.define("ext/policy/decisio
       {
         input: [sz.string, sz.string, sz.string],
         output: [sz.boolean],
-        provenance: "source",
         requiresConfig: ["job"],
       },
       async function (instructions, state, purposeRaw) {
