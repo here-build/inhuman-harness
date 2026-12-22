@@ -2,7 +2,7 @@
  * Gentlemen's drawers first, then courtesy vendor dirs. Project walks
  * cwd to git root. One level. Farm symlink is not the Claude drawer.
  */
-import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 
@@ -275,16 +275,37 @@ function pointsAtClaude(path: string, projectPath: string): boolean {
   }
 }
 
+type CachedSkillFile = {
+  readonly mtimeMs: number;
+  readonly size: number;
+  readonly dirName: string;
+  readonly parsed: { name: string; description: string; text: string } | null;
+};
+const skillFileCache = new Map<string, CachedSkillFile>();
+
 function parseSkillFile(location: string, dirName: string): { name: string; description: string; text: string } | null {
+  let st: { readonly mtimeMs: number; readonly size: number };
+  try {
+    st = statSync(location);
+  } catch {
+    skillFileCache.delete(location);
+    return null;
+  }
+  const cached = skillFileCache.get(location);
+  if (cached !== undefined && cached.mtimeMs === st.mtimeMs && cached.size === st.size && cached.dirName === dirName) {
+    return cached.parsed;
+  }
   let source;
   try {
     source = readFileSync(location, "utf8");
   } catch {
+    skillFileCache.delete(location);
     return null;
   }
   const parsed = parseSkillMarkdown(source, dirName);
-  if (parsed == null) return null;
-  return { name: parsed.name, description: parsed.description, text: parsed.text };
+  const result = parsed == null ? null : { name: parsed.name, description: parsed.description, text: parsed.text };
+  skillFileCache.set(location, { mtimeMs: st.mtimeMs, size: st.size, dirName, parsed: result });
+  return result;
 }
 
 export function parseSkillMarkdown(

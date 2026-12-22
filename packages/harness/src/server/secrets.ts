@@ -2,7 +2,7 @@
  * Process-local connection secrets. Never a model field, never config.json.
  * Owner-only file next to the kernel root.
  */
-import { chmodSync, existsSync } from "node:fs";
+import { chmodSync, existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 import { DisposableClass } from "@inhuman.tools/harness-commons";
@@ -193,9 +193,27 @@ export function deleteConnectionSecrets(root: string, id: string): void {
   persistSecretsFile(root, file);
 }
 
+type CachedSecrets = {
+  readonly mtimeMs: number;
+  readonly size: number;
+  readonly ino: number;
+  readonly file: SecretsFile;
+};
+const secretsFileCache = new Map<string, CachedSecrets>();
+
 function readSecretsFile(root: string): SecretsFile {
   const path = secretsPath(root);
-  if (!existsSync(path)) return { connections: {} };
+  let st: { readonly mtimeMs: number; readonly size: number; readonly ino: number };
+  try {
+    st = statSync(path);
+  } catch {
+    secretsFileCache.delete(path);
+    return { connections: {} };
+  }
+  const cached = secretsFileCache.get(path);
+  if (cached !== undefined && cached.mtimeMs === st.mtimeMs && cached.size === st.size && cached.ino === st.ino) {
+    return cached.file;
+  }
   try {
     const raw: unknown = fs.readJsonSync(path);
     if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return { connections: {} };
@@ -213,14 +231,18 @@ function readSecretsFile(root: string): SecretsFile {
       }
       if (Object.keys(bag).length > 0) connections[id] = bag;
     }
-    return { connections };
+    const file: SecretsFile = { connections };
+    secretsFileCache.set(path, { mtimeMs: st.mtimeMs, size: st.size, ino: st.ino, file });
+    return file;
   } catch {
+    secretsFileCache.delete(path);
     return { connections: {} };
   }
 }
 
 function persistSecretsFile(root: string, file: SecretsFile): void {
   const path = secretsPath(root);
+  secretsFileCache.delete(path);
   if (Object.keys(file.connections).length === 0) {
     if (existsSync(path)) fs.removeSync(path);
     return;

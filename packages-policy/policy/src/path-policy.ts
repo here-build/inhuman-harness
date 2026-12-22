@@ -59,8 +59,9 @@ export function explainPath(term: PathTerm, path: string): FloorVerdict {
     if (path === "~" || path.startsWith("~/")) {
       const stripped = normalizePath(path.slice(2) || ".");
       if (stripped !== undefined) {
+        const foldedStripped = fold(stripped);
         const blockHits = term.rules.filter(
-          (rule) => rule.polarity === "block" && rule.unanchored && matchesRule(rule, stripped),
+          (rule) => rule.polarity === "block" && rule.unanchored && matchesRule(rule, stripped, foldedStripped),
         );
         if (blockHits.length > 0) {
           const where = { path: { cluster: term.cluster, path } } as const;
@@ -70,7 +71,8 @@ export function explainPath(term: PathTerm, path: string): FloorVerdict {
     }
     return cast("ask", "unmodelled", `${term.cluster}:unresolvable`, { path: { cluster: term.cluster, path } });
   }
-  const hits = term.rules.filter((rule) => matchesRule(rule, resolved));
+  const foldedResolved = fold(resolved);
+  const hits = term.rules.filter((rule) => matchesRule(rule, resolved, foldedResolved));
   const where = { path: { cluster: term.cluster, path: resolved } } as const;
   if (hits.length === 0) return cast("deny", term.missClass, `${term.cluster}:miss`, where);
   return join(hits.map((rule) => cast(rule.polarity, rule.class, rule.id, where)));
@@ -131,6 +133,18 @@ function wildcardBraces(word: string): string {
   return out;
 }
 
+const foldedRuleCache = new WeakMap<PathRule, { readonly stem: string; readonly segments: readonly string[] }>();
+
+function foldedRuleOf(rule: PathRule): { readonly stem: string; readonly segments: readonly string[] } {
+  const cached = foldedRuleCache.get(rule);
+  if (cached !== undefined) return cached;
+  const stem = fold(rule.stem);
+  const segments = stem.split("/").filter((seg) => seg !== "");
+  const entry = { stem, segments };
+  foldedRuleCache.set(rule, entry);
+  return entry;
+}
+
 /**
  * Could a path matching glob `pattern` be blocked? Segment by segment: `*` and `?` do not cross `/`
  * and (like bash without `dotglob`) do not match a leading dot. Case and Unicode form are folded the
@@ -142,9 +156,8 @@ function globBlockHit(term: PathTerm, pattern: string, dotglob: boolean): PathRu
   const segments = slash.split("/").filter((seg) => seg !== "" && seg !== ".");
   for (const rule of term.rules) {
     if (rule.polarity !== "block") continue;
-    const stem = rule.stem.normalize("NFC").toLowerCase();
+    const { stem, segments: stemSegments } = foldedRuleOf(rule);
     if (stem === ".") continue;
-    const stemSegments = stem.split("/").filter((seg) => seg !== "");
     if (rule.unanchored) {
       const name = stemSegments[0];
       const at = name === undefined ? -1 : segments.findIndex((seg) => segmentMatches(seg, name, dotglob));
@@ -215,10 +228,10 @@ function fold(path: string): string {
   return path.normalize("NFC").toLowerCase();
 }
 
-function matchesRule(rule: PathRule, exact: string): boolean {
+function matchesRule(rule: PathRule, exact: string, foldedExact?: string): boolean {
   const folded = rule.polarity === "block" || rule.polarity === "deny";
-  const resolved = folded ? fold(exact) : exact;
-  const stem = folded ? fold(rule.stem) : rule.stem;
+  const resolved = folded ? (foldedExact ?? fold(exact)) : exact;
+  const stem = folded ? foldedRuleOf(rule).stem : rule.stem;
   switch (true) {
     case rule.stem === ".":
       return isRelative(resolved);

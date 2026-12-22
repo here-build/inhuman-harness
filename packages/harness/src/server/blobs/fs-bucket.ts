@@ -22,6 +22,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { SHA256_HEX, type BlobRef } from "@inhuman.tools/harness-model";
@@ -55,6 +56,7 @@ function sizeOf(path: string): number | null {
 
 export class FsBlobBucket implements BlobBucket, BlobBucketSync {
   readonly #base: string;
+  readonly #ensuredDirs = new Set<string>();
 
   /** @param root the kernel root; the bucket lives in `<root>/blobs`, created on the first put. */
   constructor(root: string) {
@@ -117,19 +119,46 @@ export class FsBlobBucket implements BlobBucket, BlobBucketSync {
   // The async face of a directory: the work is synchronous file I/O, and a throw becomes a rejection.
 
   async put(bytes: Uint8Array, mime: string): Promise<BlobRef> {
-    return this.putSync(bytes, mime);
+    const sha256 = sha256Hex(bytes);
+    const target = this.#pathOf(sha256);
+    let existingSize: number | null = null;
+    try {
+      const info = await stat(target);
+      if (info.isFile()) existingSize = info.size;
+    } catch {
+      existingSize = null;
+    }
+    if (existingSize !== bytes.byteLength) await this.#writeAsync(target, bytes);
+    return { sha256, bytes: bytes.byteLength, mime };
   }
 
   async get(key: string): Promise<Uint8Array | null> {
-    return this.getSync(key);
+    const sha256 = sha256OfBlobKey(key);
+    if (sha256 === null) return null;
+    let bytes: Buffer;
+    try {
+      bytes = await readFile(this.#pathOf(sha256));
+    } catch {
+      return null;
+    }
+    return sha256Hex(bytes) === sha256 ? bytes : null;
   }
 
   async head(key: string): Promise<BlobStat | null> {
-    return this.headSync(key);
+    const sha256 = sha256OfBlobKey(key);
+    if (sha256 === null) return null;
+    try {
+      const info = await stat(this.#pathOf(sha256));
+      return info.isFile() ? { bytes: info.size, mime: null } : null;
+    } catch {
+      return null;
+    }
   }
 
   async delete(key: string): Promise<void> {
-    this.deleteSync(key);
+    const sha256 = sha256OfBlobKey(key);
+    if (sha256 === null) throw new RangeError(`not a blob key: ${key}`);
+    await rm(this.#pathOf(sha256), { force: true });
   }
 
   async list(options?: BlobListOptions): Promise<BlobListPage> {
@@ -151,10 +180,42 @@ export class FsBlobBucket implements BlobBucket, BlobBucketSync {
     }
   }
 
+  #ensureDirSync(dir: string): void {
+    if (this.#ensuredDirs.has(dir)) return;
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    this.#ensuredDirs.add(dir);
+  }
+
+  async #ensureDirAsync(dir: string): Promise<void> {
+    if (this.#ensuredDirs.has(dir)) return;
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    this.#ensuredDirs.add(dir);
+  }
+
+  async #writeAsync(target: string, bytes: Uint8Array): Promise<void> {
+    const tmpDir = join(this.#base, "tmp");
+    await this.#ensureDirAsync(tmpDir);
+    await this.#ensureDirAsync(dirname(target));
+    const tmp = join(tmpDir, randomUUID());
+    try {
+      const handle = await open(tmp, "wx", 0o600);
+      try {
+        await handle.writeFile(bytes);
+        await handle.datasync();
+      } finally {
+        await handle.close();
+      }
+      await rename(tmp, target);
+    } catch (error) {
+      await rm(tmp, { force: true }).catch(() => undefined);
+      throw error;
+    }
+  }
+
   #write(target: string, bytes: Uint8Array): void {
     const tmpDir = join(this.#base, "tmp");
-    mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
-    mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+    this.#ensureDirSync(tmpDir);
+    this.#ensureDirSync(dirname(target));
     const tmp = join(tmpDir, randomUUID());
     try {
       const fd = openSync(tmp, "wx", 0o600);

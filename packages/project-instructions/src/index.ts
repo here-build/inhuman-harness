@@ -68,7 +68,7 @@ function firstExisting(dir: string, names: readonly string[]): string {
 }
 
 function readInstruction(path: string): string | null {
-  if (path === "" || !existsAsFile(path)) return null;
+  if (path === "") return null;
   try {
     return readFileSync(path, "utf8")
       .replace(/^\uFEFF/, "")

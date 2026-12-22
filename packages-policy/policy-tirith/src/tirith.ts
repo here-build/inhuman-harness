@@ -364,7 +364,27 @@ async function acquireSharedHome(): Promise<string> {
   return sharedHomePending;
 }
 
+const TIRITH_UNIT_CACHE_MAX = 512;
+const tirithUnitCache = new Map<string, TirithReport>();
+
+function getCachedTirithUnit(unit: string): TirithReport | undefined {
+  const hit = tirithUnitCache.get(unit);
+  if (hit === undefined) return undefined;
+  tirithUnitCache.delete(unit);
+  tirithUnitCache.set(unit, hit);
+  return hit;
+}
+
+function setCachedTirithUnit(unit: string, report: TirithReport): void {
+  if (tirithUnitCache.size >= TIRITH_UNIT_CACHE_MAX) {
+    const oldest = tirithUnitCache.keys().next().value;
+    if (oldest !== undefined) tirithUnitCache.delete(oldest);
+  }
+  tirithUnitCache.set(unit, report);
+}
+
 export async function disposeTirithHome(): Promise<void> {
+  tirithUnitCache.clear();
   if (sharedHomePending !== undefined) {
     try {
       await sharedHomePending;
@@ -423,19 +443,23 @@ export const checkTirith: ShellChecker = async (command, { cwd, signal }) => {
     const env = scannerEnv(home);
     const uniqueUnits = [...new Set(tirithUnits(command))];
     const reports = await Promise.all(
-      uniqueUnits.map((unit) =>
-        runWithSlot(signal, async () => {
+      uniqueUnits.map((unit) => {
+        const cached = getCachedTirithUnit(unit);
+        if (cached !== undefined) return Promise.resolve(cached);
+        return runWithSlot(signal, async () => {
           try {
             const output = await inspectCommand(binary, unit, cwd, env, signal);
             if (!output.policy_path_used) {
               throw new Error("Tirith did not use the package-owned policy");
             }
-            return { action: output.action, findings: output.findings } satisfies TirithReport;
+            const report: TirithReport = { action: output.action, findings: output.findings };
+            setCachedTirithUnit(unit, report);
+            return report;
           } catch (error) {
             return tirithFailure(error);
           }
-        }),
-      ),
+        });
+      }),
     );
     return joinTirithReports(reports);
   } catch (error) {
