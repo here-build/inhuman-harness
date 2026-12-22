@@ -222,10 +222,10 @@ function signal(child: ChildProcess, name: NodeJS.Signals): void {
 }
 
 function writeFrame(stream: Writable, payload: Buffer): void {
-  const head = Buffer.alloc(4);
-  head.writeUInt32LE(payload.length, 0);
-  stream.write(head);
-  stream.write(payload);
+  const frame = Buffer.allocUnsafe(4 + payload.length);
+  frame.writeUInt32LE(payload.length, 0);
+  payload.copy(frame, 4);
+  stream.write(frame);
 }
 
 function holdWrites(stream: Writable): { release(): void } {

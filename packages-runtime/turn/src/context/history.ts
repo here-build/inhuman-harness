@@ -21,6 +21,7 @@ import {
   PromptMessage,
   ReACTChunk,
   SessionRoot,
+  type SessionTurn,
   type StoredText,
   systemPartsOf,
   tapeCompletion,
@@ -106,6 +107,49 @@ export type ProjectHistoryOptions = {
   readonly dialect?: string;
 } & Pick<ViewOptions, "clockAt">;
 
+type ProjectionCaches = {
+  readonly tapes: Map<SessionTurn, readonly unknown[]>;
+  readonly completionIndexes: Map<CompletionExpectation, number>;
+  readonly rounds: Map<CompletionExpectation, Round>;
+  readonly lifted: Map<ToolCallJob, ReturnType<typeof liftToolImages>>;
+};
+
+function createProjectionCaches(): ProjectionCaches {
+  return {
+    tapes: new Map(),
+    completionIndexes: new Map(),
+    rounds: new Map(),
+    lifted: new Map(),
+  };
+}
+
+function tapeOfTurn(turn: SessionTurn, caches?: ProjectionCaches): readonly unknown[] {
+  const cached = caches?.tapes.get(turn);
+  if (cached !== undefined) return cached;
+  const tape = [...turn.doneWork, ...turn.queue];
+  caches?.tapes.set(turn, tape);
+  if (caches !== undefined) {
+    for (let i = 0; i < tape.length; i += 1) {
+      const cell = tape[i];
+      if (cell instanceof CompletionExpectation) {
+        caches.completionIndexes.set(cell, i);
+      } else {
+        const comp = tapeCompletion(cell);
+        if (comp != null) caches.completionIndexes.set(comp, i);
+      }
+    }
+  }
+  return tape;
+}
+
+function liftedImagesOf(job: ToolCallJob, caches?: ProjectionCaches): ReturnType<typeof liftToolImages> {
+  const cached = caches?.lifted.get(job);
+  if (cached !== undefined) return cached;
+  const result = liftToolImages(job.observationPayload());
+  caches?.lifted.set(job, result);
+  return result;
+}
+
 /** Context shared by every completion emitted in one projection. */
 type Projection = {
   readonly catalog: KernelToolCatalog | undefined;
@@ -115,6 +159,7 @@ type Projection = {
   readonly readBlob: ProjectHistoryOptions["readBlob"];
   readonly view: RetentionView;
   readonly images: ImagePlan;
+  readonly caches: ProjectionCaches;
 };
 
 // --- stored bodies --------------------------------------------------------------------------
@@ -214,12 +259,21 @@ type Round = {
 };
 
 /** The tool jobs on the tape between `completion` and the next completion or cutoff. */
-function roundOf(completion: CompletionExpectation, catalog: KernelToolCatalog | undefined): Round {
+function roundOf(
+  completion: CompletionExpectation,
+  catalog: KernelToolCatalog | undefined,
+  caches?: ProjectionCaches,
+): Round {
+  const cached = caches?.rounds.get(completion);
+  if (cached !== undefined) return cached;
   const turn = owningTurn(completion);
-  const tape = turn == null ? [] : [...turn.doneWork, ...turn.queue];
-  const start = tapeIndexOf(tape, completion);
+  const tape = turn == null ? [] : tapeOfTurn(turn, caches);
+  const start = caches?.completionIndexes.get(completion) ?? tapeIndexOf(tape, completion);
   const round: Round = { tools: [], suppressed: new Set(), silent: new Set() };
-  if (start === -1) return round;
+  if (start === -1) {
+    caches?.rounds.set(completion, round);
+    return round;
+  }
   for (let index = start + 1; index < tape.length; index += 1) {
     const cell = tape[index];
     if (tapeCompletion(cell) != null || cell instanceof CompactJob) break;
@@ -233,11 +287,12 @@ function roundOf(completion: CompletionExpectation, catalog: KernelToolCatalog |
     }
     round.tools.push(cell);
   }
+  caches?.rounds.set(completion, round);
   return round;
 }
 
-function sealedText(job: ToolCallJob | ProgrammaticJob): string {
-  if (job instanceof ToolCallJob) return paintObservation(liftToolImages(job.observationPayload()).payload);
+function sealedText(job: ToolCallJob | ProgrammaticJob, caches?: ProjectionCaches): string {
+  if (job instanceof ToolCallJob) return paintObservation(liftedImagesOf(job, caches).payload);
   const text = job.resultText();
   return text !== "" ? text : (job.receiptJson ?? "");
 }
@@ -246,6 +301,7 @@ function stubFacts(
   job: ToolCallJob | ProgrammaticJob,
   kind: string,
   snap: { readonly ok: boolean; readonly value?: unknown; readonly code?: string } | undefined,
+  full: string,
 ): StubFacts {
   return {
     tool: job instanceof ToolCallJob ? job.name : job.toolName,
@@ -257,7 +313,7 @@ function stubFacts(
         : spawnProgramOperations(job) !== null
           ? omittedEnvelopeSummary(job)
           : job.args,
-    full: sealedText(job),
+    full,
     ok: snap?.ok !== false,
     value: job instanceof ToolCallJob ? job.observationPayload() : snap?.value,
     code: snap?.code,
@@ -278,9 +334,11 @@ function toolContent(
   const failed = snap?.ok === false;
   if (stamp !== null && consumer !== null) {
     const rule = effectiveRule(stamp.rule, failed);
-    const text = sealedText(job);
-    if (text.length >= rule.minChars && horizonExpired(rule.keep, ctx.view, { consumer, owner: producer })) {
-      return toolRemainder(rule.leave, stubFacts(job, stamp.kind, snap), failed);
+    if (horizonExpired(rule.keep, ctx.view, { consumer, owner: producer })) {
+      const text = sealedText(job, ctx.caches);
+      if (text.length >= rule.minChars) {
+        return toolRemainder(rule.leave, stubFacts(job, stamp.kind, snap, text), failed);
+      }
     }
   }
   if (job instanceof ToolCallJob) {
@@ -322,11 +380,11 @@ function elidedPictureLine(index: number, visual: UserVisualIdentity): string {
   return `[Image #${index} elided: ${visual.mime} ${visual.width}x${visual.height}${path} — recall ${visualRef(visual.id)}]`;
 }
 
-function picturedPrompt(expectation: CompletionExpectation): boolean {
+function picturedPrompt(expectation: CompletionExpectation, caches?: ProjectionCaches): boolean {
   const turn = owningTurn(expectation);
   if (turn == null || turn.visuals.length === 0) return false;
-  const tape = [...turn.doneWork, ...turn.queue];
-  const index = tapeIndexOf(tape, expectation);
+  const tape = tapeOfTurn(turn, caches);
+  const index = caches?.completionIndexes.get(expectation) ?? tapeIndexOf(tape, expectation);
   if (index < 0) return false;
   for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
     const cell = tape[cursor];
@@ -361,20 +419,22 @@ function planImages(
   view: RetentionView,
   catalog: KernelToolCatalog | undefined,
   readVisual: ProjectHistoryOptions["readVisual"],
+  caches: ProjectionCaches,
 ): ImagePlan {
   const items: ImageItem[] = [];
   for (const completion of view.order) {
-    if (completion === view.tip && !picturedPrompt(completion)) continue;
+    const hasPictured = picturedPrompt(completion, caches);
+    if (completion === view.tip && !hasPictured) continue;
     const turn = owningTurn(completion);
-    if (turn != null && picturedPrompt(completion)) {
+    if (turn != null && hasPictured) {
       for (let index = 0; index < turn.visuals.length; index += 1) {
         items.push({ kind: "image.user", completion, index });
       }
     }
     if (completion === view.tip) continue;
-    for (const job of roundOf(completion, catalog).tools) {
+    for (const job of roundOf(completion, catalog, caches).tools) {
       if (!(job instanceof ToolCallJob) || !job.completed) continue;
-      for (const image of liftToolImages(job.observationPayload()).images) {
+      for (const image of liftedImagesOf(job, caches).images) {
         if (image.bytes !== null) {
           items.push({ kind: "image.tool", completion, callId: job.toolCallId, index: image.index });
         }
@@ -594,7 +654,7 @@ function promptMessages(expectation: CompletionExpectation, ctx: Projection): Hi
   }
   const text = userPromptOf(expectation, ctx.readBlob);
   const turn = owningTurn(expectation);
-  const visuals = turn != null && picturedPrompt(expectation) ? turn.visuals : [];
+  const visuals = turn != null && picturedPrompt(expectation, ctx.caches) ? turn.visuals : [];
   const attachments = turnPromptAttachments(expectation);
   if (text === "" && visuals.length === 0 && attachments.length === 0) return messages;
   const attachText =
@@ -684,7 +744,7 @@ function thinkingExpired(completion: CompletionExpectation, ctx: Projection): bo
 }
 
 function* emitCompletionOnTape(completion: CompletionExpectation, ctx: Projection): Generator<HistoryMessage> {
-  const round = roundOf(completion, ctx.catalog);
+  const round = roundOf(completion, ctx.catalog, ctx.caches);
   const prior = promptMessages(completion, ctx);
   const byId = new Map(round.tools.filter((job) => job.toolCallId !== "").map((job) => [job.toolCallId, job]));
   const stored = completion.responseCalls.map((call) =>
@@ -774,7 +834,7 @@ function* emitCompletionOnTape(completion: CompletionExpectation, ctx: Projectio
     if (job instanceof ToolCallJob && job.completed) {
       const row = toolImageRow(
         job,
-        liftToolImages(job.observationPayload()).images,
+        liftedImagesOf(job, ctx.caches).images,
         imageVisible(ctx.images, completion, call.id),
       );
       if (row !== null) imageRows.push(row);
@@ -866,6 +926,7 @@ export function* projectModelHistory(
     ...(options.clockAt === undefined ? {} : { clockAt: options.clockAt }),
     dialect: dialectOf(tip, options.dialect),
   });
+  const caches = createProjectionCaches();
   const ctx: Projection = {
     catalog,
     echoEmptyThought,
@@ -873,7 +934,8 @@ export function* projectModelHistory(
     readAttachment: options.readAttachment,
     readBlob: options.readBlob,
     view,
-    images: planImages(view, catalog, options.readVisual),
+    images: planImages(view, catalog, options.readVisual, caches),
+    caches,
   };
   for (const row of leadRows) {
     if (row.kind === "user") {

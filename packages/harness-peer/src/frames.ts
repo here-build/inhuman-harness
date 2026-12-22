@@ -25,6 +25,22 @@ export function encodePlaneFrame(frame: PlaneWireFrame): string {
 /** Validate an already-parsed JSON object record as a plane wire frame without re-parsing JSON. */
 export function decodePlaneRecord(record: Record<string, unknown>): PlaneWireFrame | null {
   if (typeof record.kind !== "string") return null;
+  if (record.kind === "shape/delta") {
+    if (
+      typeof record.subscriptionId !== "string" ||
+      record.subscriptionId === "" ||
+      typeof record.offset !== "number" ||
+      !Number.isInteger(record.offset) ||
+      record.offset < 0 ||
+      !Array.isArray(record.upserts) ||
+      !Array.isArray(record.deletes) ||
+      (record.reset !== undefined && typeof record.reset !== "boolean") ||
+      (record.lane !== undefined && typeof record.lane !== "string")
+    ) {
+      return null;
+    }
+    return record as unknown as ShapeDeltaFrame;
+  }
   const parsed = planeWireFrameSchema.safeParse(record);
   return parsed.success ? parsed.data : null;
 }

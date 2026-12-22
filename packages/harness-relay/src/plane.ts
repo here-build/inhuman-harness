@@ -14,7 +14,6 @@
 import {
   pingFrameSchema,
   presenceFrameSchema,
-  shapeDeltaFrameSchema,
   shapeSubscribeFrameSchema,
   shapeUnsubscribeFrameSchema,
   UPDATE_LANE_NAMES,
@@ -208,21 +207,32 @@ export function routeDaemonPlaneRecord(raw: Record<string, unknown>, text: strin
       // Daemon-side keepalives stay local (DO Hibernation uses " ping"/" pong"; UDS uses RFC 6455 ping).
       return { kind: "drop" };
     case "shape/delta": {
-      const parsed = shapeDeltaFrameSchema.safeParse(raw);
-      if (!parsed.success) return { kind: "drop" };
+      if (
+        typeof raw.subscriptionId !== "string" ||
+        typeof raw.offset !== "number" ||
+        !Array.isArray(raw.upserts) ||
+        !Array.isArray(raw.deletes)
+      ) {
+        return { kind: "drop" };
+      }
       if (raw.lane !== undefined && (typeof raw.lane !== "string" || !isAllowedUpdateLane(raw.lane))) {
         return { kind: "drop" };
       }
-      const match = TAGGED.exec(parsed.data.subscriptionId);
+      const match = TAGGED.exec(raw.subscriptionId);
       const clientTag = match?.[1];
       const originalId = match?.[2];
       if (clientTag === undefined || originalId === undefined) {
         return { kind: "drop" };
       }
+      const taggedNeedle = `"subscriptionId":${JSON.stringify(raw.subscriptionId)}`;
+      const untaggedNeedle = `"subscriptionId":${JSON.stringify(originalId)}`;
+      const replaced = text.includes(taggedNeedle)
+        ? text.replace(taggedNeedle, untaggedNeedle)
+        : JSON.stringify({ ...raw, subscriptionId: originalId });
       return {
         kind: "to",
         clientTag,
-        text: JSON.stringify({ ...raw, subscriptionId: originalId }),
+        text: replaced,
       };
     }
     case "presence/update":

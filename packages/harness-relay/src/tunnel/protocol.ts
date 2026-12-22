@@ -87,7 +87,7 @@ export function encodeChunk(id: CallId, bytes: Uint8Array): ArrayBuffer {
 
 export function decodeChunk(buf: ArrayBuffer): { id: CallId; bytes: Uint8Array } {
   const view = new DataView(buf);
-  return { id: view.getUint32(0), bytes: new Uint8Array(buf.slice(4)) };
+  return { id: view.getUint32(0), bytes: new Uint8Array(buf, 4) };
 }
 
 /**

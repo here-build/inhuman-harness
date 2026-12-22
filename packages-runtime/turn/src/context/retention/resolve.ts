@@ -210,16 +210,23 @@ export function parsePolicy(json: string): ResolvedPolicy | null {
 
 // --- per-item rule --------------------------------------------------------------------------
 
+const globRegexCache = new Map<string, RegExp>();
+
 function globToRegExp(glob: string): RegExp {
-  return new RegExp(
+  const cached = globRegexCache.get(glob);
+  if (cached !== undefined) return cached;
+  const re = new RegExp(
     `^${glob
       .split("*")
       .map((part) => part.replaceAll(/[$()*+.?[\\\]^{|}]/g, String.raw`\$&`))
       .join(".*")}$`,
   );
+  globRegexCache.set(glob, re);
+  return re;
 }
 
 function lookup<T>(bag: Readonly<Record<string, T>>, names: readonly string[]): T | undefined {
+  if (names.length === 0) return undefined;
   for (const name of names) {
     if (name !== "" && Object.hasOwn(bag, name)) return bag[name];
   }
