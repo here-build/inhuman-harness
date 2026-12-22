@@ -4,15 +4,13 @@
  */
 import { resolve } from "node:path";
 
-import {
-  createGitFreshnessProbe,
-  memoryDbPath,
-  memoryWorkspaceId,
-  SqliteUniversalStore,
-} from "@inhuman.tools/harness/server";
 import { Command, Option } from "clipanion";
 
 import { KernelCommand } from "./context.js";
+
+async function loadMemoryRuntime() {
+  return await import("@inhuman.tools/harness/server");
+}
 
 abstract class WorkspaceMemoryCommand extends KernelCommand {
   workspace = Option.String("--workspace,-w", {
@@ -51,6 +49,7 @@ export class MemoryStatusCommand extends WorkspaceMemoryCommand {
   async execute(): Promise<number> {
     const wsPath = this.workspacePath();
     try {
+      const { memoryWorkspaceId, memoryDbPath, SqliteUniversalStore } = await loadMemoryRuntime();
       const wsId = memoryWorkspaceId(wsPath);
       const dbFile = memoryDbPath(wsPath);
       const store = new SqliteUniversalStore(wsPath);
@@ -106,6 +105,7 @@ export class MemoryListCommand extends WorkspaceMemoryCommand {
       return 2;
     }
     try {
+      const { SqliteUniversalStore } = await loadMemoryRuntime();
       const store = new SqliteUniversalStore(wsPath);
       try {
         await store.bootstrap();
@@ -152,6 +152,7 @@ export class MemoryShowCommand extends WorkspaceMemoryCommand {
       return 2;
     }
     try {
+      const { SqliteUniversalStore } = await loadMemoryRuntime();
       const store = new SqliteUniversalStore(wsPath);
       try {
         await store.bootstrap();
@@ -231,6 +232,7 @@ export class MemorySearchCommand extends WorkspaceMemoryCommand {
       return 2;
     }
     try {
+      const { createGitFreshnessProbe, SqliteUniversalStore } = await loadMemoryRuntime();
       const store = new SqliteUniversalStore(wsPath);
       try {
         await store.bootstrap();
@@ -286,6 +288,7 @@ export class MemoryForgetCommand extends WorkspaceMemoryCommand {
       return 2;
     }
     try {
+      const { SqliteUniversalStore } = await loadMemoryRuntime();
       const store = new SqliteUniversalStore(wsPath);
       try {
         await store.bootstrap();

@@ -212,6 +212,11 @@ export class SqliteKvStore extends AsyncDisposableClass implements HarnessKvStor
       const migratedLegacy = migrateLegacySqliteSchema(this.#driver);
       this.#driver.exec("DROP INDEX IF EXISTS idx_projects_workspace;");
       this.#driver.exec(bootstrapHarnessSqliteSql);
+      this.#driver.exec(`
+        CREATE INDEX IF NOT EXISTS idx_sessions_kernel_archived_recent ON sessions (kernel_id, archived_at_ms, last_active_at_ms);
+        CREATE INDEX IF NOT EXISTS idx_sessions_kernel_running_recent ON sessions (kernel_id, running, last_active_at_ms);
+        CREATE INDEX IF NOT EXISTS idx_session_effects_session_rev ON session_effects (session_id, revision);
+      `);
       if (migratedLegacy) {
         const hasNodes = this.#db
           .select({ id: sessionNodesTable.id })

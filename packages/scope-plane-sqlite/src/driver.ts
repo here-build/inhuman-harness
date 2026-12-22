@@ -77,6 +77,35 @@ function normalizeRowPrototype(row: Record<string, unknown>): Record<string, unk
   return out;
 }
 
+const STATEMENT_CACHE_MAX = 256;
+
+function createStatementCache(compile: (sql: string) => SqliteStatement): {
+  get(sql: string): SqliteStatement;
+  clear(): void;
+} {
+  const cache = new Map<string, SqliteStatement>();
+  return {
+    get(sql: string): SqliteStatement {
+      const hit = cache.get(sql);
+      if (hit !== undefined) {
+        cache.delete(sql);
+        cache.set(sql, hit);
+        return hit;
+      }
+      const stmt = compile(sql);
+      if (cache.size >= STATEMENT_CACHE_MAX) {
+        const oldest = cache.keys().next().value;
+        if (oldest !== undefined) cache.delete(oldest);
+      }
+      cache.set(sql, stmt);
+      return stmt;
+    },
+    clear(): void {
+      cache.clear();
+    },
+  };
+}
+
 function tryOpenBetterSqlite(path: string, options?: SqliteDriverOptions): SqliteSyncDriver | null {
   try {
     const BetterSqlite = require("better-sqlite3") as new (
@@ -87,52 +116,58 @@ function tryOpenBetterSqlite(path: string, options?: SqliteDriverOptions): Sqlit
       ...(options?.readonly !== undefined ? { readonly: options.readonly } : {}),
       ...(options?.fileMustExist !== undefined ? { fileMustExist: options.fileMustExist } : {}),
     });
+    const stmtCache = createStatementCache((sql) => {
+      const stmt = db.prepare(sql);
+      let isRaw = false;
+      return {
+        run: (...params) => stmt.run(...params),
+        get: (...params) => {
+          if (isRaw) {
+            stmt.raw(false);
+            isRaw = false;
+          }
+          return stmt.get(...params) as Record<string, unknown> | undefined;
+        },
+        all: (...params) => {
+          if (isRaw) {
+            stmt.raw(false);
+            isRaw = false;
+          }
+          return stmt.all(...params) as Record<string, unknown>[];
+        },
+        raw: () => {
+          if (!isRaw) {
+            stmt.raw(true);
+            isRaw = true;
+          }
+          return {
+            get: (...params) => stmt.get(...params) as unknown as unknown[] | undefined,
+            all: (...params) => stmt.all(...params) as unknown as unknown[][],
+          };
+        },
+      };
+    });
     return {
       kind: "better-sqlite3",
       exec(sql) {
+        stmtCache.clear();
         db.exec(sql);
       },
       pragma(statement) {
         return db.pragma(statement);
       },
       prepare(sql) {
-        const stmt = db.prepare(sql);
-        let isRaw = false;
-        return {
-          run: (...params) => stmt.run(...params),
-          get: (...params) => {
-            if (isRaw) {
-              stmt.raw(false);
-              isRaw = false;
-            }
-            return stmt.get(...params) as Record<string, unknown> | undefined;
-          },
-          all: (...params) => {
-            if (isRaw) {
-              stmt.raw(false);
-              isRaw = false;
-            }
-            return stmt.all(...params) as Record<string, unknown>[];
-          },
-          raw: () => {
-            if (!isRaw) {
-              stmt.raw(true);
-              isRaw = true;
-            }
-            return {
-              get: (...params) => stmt.get(...params) as unknown as unknown[] | undefined,
-              all: (...params) => stmt.all(...params) as unknown as unknown[][],
-            };
-          },
-        };
+        return stmtCache.get(sql);
       },
       transaction(fn) {
         return db.transaction(fn);
       },
       close() {
+        stmtCache.clear();
         db.close();
       },
       [Symbol.dispose]() {
+        stmtCache.clear();
         db.close();
       },
     };
@@ -166,9 +201,58 @@ function openNodeSqlite(path: string, options?: SqliteDriverOptions): SqliteSync
   let txDepth = 0;
   let savepointSeq = 0;
 
+  const stmtCache = createStatementCache((sql) => {
+    const stmt = db.prepare(sql);
+    let isRaw = false;
+    return {
+      run: (...params) => {
+        const res = stmt.run(...params);
+        return { changes: Number(res.changes) };
+      },
+      get: (...params) => {
+        if (isRaw && typeof stmt.setReturnArrays === "function") {
+          stmt.setReturnArrays(false);
+          isRaw = false;
+        }
+        const row = stmt.get(...params);
+        return row !== undefined ? normalizeRowPrototype(row) : undefined;
+      },
+      all: (...params) => {
+        if (isRaw && typeof stmt.setReturnArrays === "function") {
+          stmt.setReturnArrays(false);
+          isRaw = false;
+        }
+        return stmt.all(...params).map((row) => normalizeRowPrototype(row));
+      },
+      raw: () => {
+        if (typeof stmt.setReturnArrays === "function") {
+          if (!isRaw) {
+            stmt.setReturnArrays(true);
+            isRaw = true;
+          }
+          return {
+            get: (...params) => stmt.get(...params) as unknown as unknown[] | undefined,
+            all: (...params) => stmt.all(...params) as unknown as unknown[][],
+          };
+        }
+        const cols = typeof stmt.columns === "function" ? stmt.columns().map((c) => c.name) : undefined;
+        const toRowArray = (row: Record<string, unknown>): unknown[] =>
+          cols !== undefined ? cols.map((name) => row[name]) : Object.values(row);
+        return {
+          get: (...params) => {
+            const row = stmt.get(...params);
+            return row !== undefined ? toRowArray(row) : undefined;
+          },
+          all: (...params) => stmt.all(...params).map(toRowArray),
+        };
+      },
+    };
+  });
+
   return {
     kind: "node:sqlite",
     exec(sql) {
+      stmtCache.clear();
       db.exec(sql);
     },
     pragma(statement) {
@@ -183,51 +267,7 @@ function openNodeSqlite(path: string, options?: SqliteDriverOptions): SqliteSync
         .map((row) => normalizeRowPrototype(row));
     },
     prepare(sql) {
-      const stmt = db.prepare(sql);
-      let isRaw = false;
-      return {
-        run: (...params) => {
-          const res = stmt.run(...params);
-          return { changes: Number(res.changes) };
-        },
-        get: (...params) => {
-          if (isRaw && typeof stmt.setReturnArrays === "function") {
-            stmt.setReturnArrays(false);
-            isRaw = false;
-          }
-          const row = stmt.get(...params);
-          return row !== undefined ? normalizeRowPrototype(row) : undefined;
-        },
-        all: (...params) => {
-          if (isRaw && typeof stmt.setReturnArrays === "function") {
-            stmt.setReturnArrays(false);
-            isRaw = false;
-          }
-          return stmt.all(...params).map((row) => normalizeRowPrototype(row));
-        },
-        raw: () => {
-          if (typeof stmt.setReturnArrays === "function") {
-            if (!isRaw) {
-              stmt.setReturnArrays(true);
-              isRaw = true;
-            }
-            return {
-              get: (...params) => stmt.get(...params) as unknown as unknown[] | undefined,
-              all: (...params) => stmt.all(...params) as unknown as unknown[][],
-            };
-          }
-          const cols = typeof stmt.columns === "function" ? stmt.columns().map((c) => c.name) : undefined;
-          const toRowArray = (row: Record<string, unknown>): unknown[] =>
-            cols !== undefined ? cols.map((name) => row[name]) : Object.values(row);
-          return {
-            get: (...params) => {
-              const row = stmt.get(...params);
-              return row !== undefined ? toRowArray(row) : undefined;
-            },
-            all: (...params) => stmt.all(...params).map(toRowArray),
-          };
-        },
-      };
+      return stmtCache.get(sql);
     },
     transaction<T, A extends unknown[] = []>(fn: (...args: A) => T): SqliteTransactionFn<T, A> {
       const runWithBehavior =

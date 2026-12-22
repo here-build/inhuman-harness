@@ -127,7 +127,7 @@ function rewriteLegacyExpectationsTag(tag: string): string {
  * retired `@inhuman.tools/plexus-expectations:*` node tags to `@inhuman.tools/expectations:*`.
  * Returns `true` when a pre-normalized table rebuild was applied.
  */
-export const CURRENT_SQLITE_SCHEMA_VERSION = 1;
+export const CURRENT_SQLITE_SCHEMA_VERSION = 2;
 
 export function readSqliteSchemaVersion(driver: SqliteSyncDriver): number {
   const row = driver.prepare("PRAGMA user_version").get();
