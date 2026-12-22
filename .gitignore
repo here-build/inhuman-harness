@@ -1,6 +1,10 @@
 node_modules/
 # qd release binaries. Built by scripts/qd-prebuild.mjs, not committed.
 packages/qd-*/qd
+# doc-engine release binaries & Rust build artifacts. Built by scripts/doc-engine-prebuild.mjs, not committed.
+plugins/inhuman-plugin-documents/bin/
+plugins/inhuman-plugin-documents/rust/*/target/
+packages/doc-engine-*/doc-engine
 .pnpm-store/
 dist/
 .turbo/

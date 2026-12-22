@@ -5,6 +5,7 @@ import type { DocumentDigest, FileParsed } from "../types.js";
 import { z } from "zod";
 
 import { parseCfbBuffer } from "./cfb.js";
+import { tryParseSpreadsheetNative } from "./doc-engine-client.js";
 import { parseDocxBuffer, toDocxDocumentDigest } from "./docx.js";
 import { FileFormatError, OleFormatError, ZipFormatError } from "./errors.js";
 import { parseOdsBuffer, parseOdtBuffer, toOdsDocumentDigest, toOdtDocumentDigest } from "./odf.js";
@@ -644,6 +645,163 @@ export async function runWorkerWithLimits<TOutput>(options: WorkerRunOptions<TOu
 const DOC_WORKER_JS = new URL("./document-worker.js", import.meta.url);
 const DOC_WORKER_TS = new URL("./document-worker.ts", import.meta.url);
 
+const WORKER_MAX_JOBS = 64;
+const WORKER_IDLE_TTL_MS = 60_000;
+
+type PooledDocWorker = {
+  readonly worker: Worker;
+  readonly key: string;
+  jobsRun: number;
+  idleTimer: ReturnType<typeof setTimeout> | undefined;
+};
+
+const idleDocWorkers: PooledDocWorker[] = [];
+let nextPoolJobId = 1;
+
+function destroyPooledWorker(entry: PooledDocWorker): void {
+  if (entry.idleTimer !== undefined) {
+    clearTimeout(entry.idleTimer);
+    entry.idleTimer = undefined;
+  }
+  const idx = idleDocWorkers.indexOf(entry);
+  if (idx !== -1) idleDocWorkers.splice(idx, 1);
+  void entry.worker.terminate();
+}
+
+export async function disposeDocumentWorkerPool(): Promise<void> {
+  const workers = idleDocWorkers.splice(0, idleDocWorkers.length);
+  await Promise.all(
+    workers.map((entry) => {
+      if (entry.idleTimer !== undefined) {
+        clearTimeout(entry.idleTimer);
+        entry.idleTimer = undefined;
+      }
+      return entry.worker.terminate();
+    }),
+  );
+}
+
+function borrowPooledWorker(workerScript: URL, memoryMb: number): PooledDocWorker {
+  const key = `${workerScript.href}\0${memoryMb}`;
+  const idx = idleDocWorkers.findIndex((entry) => entry.key === key);
+  if (idx !== -1) {
+    const entry = idleDocWorkers.splice(idx, 1)[0]!;
+    if (entry.idleTimer !== undefined) {
+      clearTimeout(entry.idleTimer);
+      entry.idleTimer = undefined;
+    }
+    entry.worker.ref();
+    return entry;
+  }
+  const worker = new Worker(workerScript, {
+    workerData: { pooled: true },
+    resourceLimits: {
+      maxOldGenerationSizeMb: memoryMb,
+      maxYoungGenerationSizeMb: 64,
+      stackSizeMb: 4,
+    },
+    stdout: true,
+    stderr: true,
+  });
+  return { worker, key, jobsRun: 0, idleTimer: undefined };
+}
+
+function returnPooledWorker(entry: PooledDocWorker): void {
+  if (entry.jobsRun >= WORKER_MAX_JOBS || idleDocWorkers.length >= MAX_PARALLEL_WORKERS) {
+    void entry.worker.terminate();
+    return;
+  }
+  entry.worker.unref();
+  entry.idleTimer = setTimeout(() => destroyPooledWorker(entry), WORKER_IDLE_TTL_MS);
+  entry.idleTimer.unref();
+  idleDocWorkers.push(entry);
+}
+
+async function runPooledDocumentWorker(options: {
+  readonly workerScript: URL;
+  readonly job: DocumentParseJob;
+  readonly timeoutMs: number;
+  readonly memoryMb: number;
+  readonly onTimeout: () => DocumentParseResult;
+  readonly onOom: () => DocumentParseResult;
+  readonly onError: (message: string) => DocumentParseResult;
+  readonly onInvalidOutput: () => DocumentParseResult;
+  readonly onExitWithoutMessage: () => DocumentParseResult;
+}): Promise<DocumentParseResult> {
+  await acquireWorkerSlot();
+  try {
+    return await new Promise<DocumentParseResult>((resolve) => {
+      let entry: PooledDocWorker | undefined;
+      let settled = false;
+      const jobId = nextPoolJobId++;
+
+      const cleanupListeners = (): void => {
+        if (entry === undefined) return;
+        entry.worker.off("message", onMessage);
+        entry.worker.off("error", onError);
+        entry.worker.off("exit", onExit);
+      };
+
+      const finish = (result: DocumentParseResult, reusable: boolean): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        cleanupListeners();
+        if (entry !== undefined) {
+          if (reusable) {
+            entry.jobsRun += 1;
+            returnPooledWorker(entry);
+          } else {
+            destroyPooledWorker(entry);
+          }
+        }
+        resolve(result);
+      };
+
+      const onMessage = (envelope: unknown): void => {
+        if (
+          typeof envelope !== "object" ||
+          envelope === null ||
+          !("id" in envelope) ||
+          (envelope as { id: unknown }).id !== jobId ||
+          !("output" in envelope)
+        ) {
+          return;
+        }
+        const parsed = WorkerDocumentOutputSchema.safeParse((envelope as { output: unknown }).output);
+        if (parsed.success) finish(parsed.data, true);
+        else finish(options.onInvalidOutput(), false);
+      };
+
+      const onError = (error: Error): void => {
+        if ("code" in error && error.code === "ERR_WORKER_OUT_OF_MEMORY") {
+          finish(options.onOom(), false);
+        } else {
+          finish(options.onError(error.message), false);
+        }
+      };
+
+      const onExit = (): void => finish(options.onExitWithoutMessage(), false);
+
+      const timer = setTimeout(() => finish(options.onTimeout(), false), options.timeoutMs);
+
+      try {
+        entry = borrowPooledWorker(options.workerScript, options.memoryMb);
+      } catch (error) {
+        finish(options.onError(error instanceof Error ? error.message : String(error)), false);
+        return;
+      }
+
+      entry.worker.on("message", onMessage);
+      entry.worker.on("error", onError);
+      entry.worker.on("exit", onExit);
+      entry.worker.postMessage({ id: jobId, job: options.job });
+    });
+  } finally {
+    releaseWorkerSlot();
+  }
+}
+
 /**
  * Parses a file inside an isolated `worker_thread` with memory/time limits and returns a `DocumentDigest` + extracted text.
  */
@@ -681,16 +839,61 @@ export async function parseDocumentInWorker(
     digest: makeErrorDigest(digestKind, "broken", reason, file.fileId),
   });
 
-  return runWorkerWithLimits({
-    workerScript,
-    workerData: {
+  const job: DocumentParseJob = {
+    kind: detected.kind,
+    bytes: file.bytes,
+    ...(file.fileId ? { fileId: file.fileId } : {}),
+    maxUnpackedBytes: effective.maxUnpackedBytes,
+    maxTextBytes: effective.maxTextBytes,
+    ...(effective.includeHiddenSheets !== undefined ? { includeHiddenSheets: effective.includeHiddenSheets } : {}),
+  };
+
+  if (
+    effective.workerScript === undefined &&
+    (detected.kind === "xlsx" || detected.kind === "xls" || detected.kind === "xlsb" || detected.kind === "ods")
+  ) {
+    const native = await tryParseSpreadsheetNative({
       kind: detected.kind,
       bytes: file.bytes,
       ...(file.fileId ? { fileId: file.fileId } : {}),
       maxUnpackedBytes: effective.maxUnpackedBytes,
-      maxTextBytes: effective.maxTextBytes,
-      ...(effective.includeHiddenSheets !== undefined ? { includeHiddenSheets: effective.includeHiddenSheets } : {}),
-    } satisfies DocumentParseJob,
+      includeHidden: effective.includeHiddenSheets ?? true,
+      timeoutMs: effective.timeoutMs,
+    });
+    if (native.status === "ok") {
+      const capped = normalizeAndCapExtractedText(native.digest.fullText, effective.maxTextBytes);
+      return { parsed: "ok", text: capped, reason: null, digest: native.digest };
+    }
+    if (native.status === "error") {
+      if (native.code === "ZIP_ENCRYPTED" || native.code === "ENCRYPTED") {
+        return {
+          parsed: "encrypted",
+          text: null,
+          reason: native.error,
+          digest: makeErrorDigest(digestKind, "encrypted", native.error, file.fileId),
+        };
+      }
+      return broken(native.error);
+    }
+  }
+
+  if (effective.workerScript === undefined && workerScript instanceof URL) {
+    return runPooledDocumentWorker({
+      workerScript,
+      job,
+      timeoutMs: effective.timeoutMs,
+      memoryMb: effective.memoryMb,
+      onTimeout: () => broken(`разбор не уложился в ${Math.round(effective.timeoutMs / 1000)} с и прерван`),
+      onOom: () => broken("разбору не хватило памяти"),
+      onError: (msg) => broken(`разбор упал: ${msg}`),
+      onInvalidOutput: () => broken("разбор вернул непонятный ответ"),
+      onExitWithoutMessage: () => broken("разбор завершился без ответа"),
+    });
+  }
+
+  return runWorkerWithLimits({
+    workerScript,
+    workerData: job,
     outputSchema: WorkerDocumentOutputSchema,
     timeoutMs: effective.timeoutMs,
     memoryMb: effective.memoryMb,

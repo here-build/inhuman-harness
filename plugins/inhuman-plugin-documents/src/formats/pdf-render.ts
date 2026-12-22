@@ -4,6 +4,7 @@ import type { DocumentDigest, FilePdfRegion } from "../types.js";
 import sharp, { type OverlayOptions, type Sharp } from "sharp";
 import { getDocumentProxy as getUnpdfDocumentProxy, registerImageDecoders } from "unpdf";
 
+import { tryRenderPdfPageNative } from "./doc-engine-client.js";
 import { detectDocumentKind } from "./document.js";
 import { PdfFormatError } from "./errors.js";
 import type { BinaryInput } from "./xlsx.js";
@@ -1169,6 +1170,37 @@ export async function renderPdfPageImage(
   }
   const dpi = clampDpi(options.dpi);
   const format = options.format ?? "png";
+
+  if (Number.isInteger(pageNumber) && pageNumber >= 1) {
+    const native = await tryRenderPdfPageNative({
+      bytes: toOwnedPdfBytes(input),
+      page: pageNumber,
+      dpi,
+      maxWidth: options.maxDim !== undefined ? Math.round(options.maxDim) : 4096,
+    });
+    if (native.status === "ok") {
+      let pipeline = sharp(native.rgba, {
+        raw: { width: native.width, height: native.height, channels: native.channels },
+      });
+      if (options.maxDim !== undefined && (native.width > options.maxDim || native.height > options.maxDim)) {
+        const limit = Math.round(options.maxDim);
+        pipeline = pipeline.resize({ width: limit, height: limit, fit: "inside", withoutEnlargement: true });
+      }
+      const encoded = await encodeSharpOutput(pipeline, format, options.quality);
+      return {
+        ...encoded,
+        dpi,
+        pageCount: native.pageCount,
+      };
+    }
+    if (native.status === "error") {
+      throw new PdfFormatError(
+        native.code === "PDF_ENCRYPTED" ? "PDF_ENCRYPTED" : "PDF_PARSE_ERROR",
+        native.error,
+      );
+    }
+  }
+
   const { proxy, canvasFactory } = await openRenderPdfProxy(input);
 
   try {

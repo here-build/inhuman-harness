@@ -36,7 +36,19 @@ export async function runDocumentWorker(job: unknown): Promise<DocumentParseResu
   return parseDocumentInProcess(parsed.data);
 }
 
+function isPooledInit(data: unknown): boolean {
+  return typeof data === "object" && data !== null && "pooled" in data && (data as { pooled: unknown }).pooled === true;
+}
+
 if (parentPort !== null) {
   const port = parentPort;
-  void runDocumentWorker(workerData).then((output) => port.postMessage(output));
+  if (isPooledInit(workerData)) {
+    port.on("message", (envelope: unknown) => {
+      if (typeof envelope !== "object" || envelope === null || !("id" in envelope) || !("job" in envelope)) return;
+      const { id, job } = envelope as { id: number; job: unknown };
+      void runDocumentWorker(job).then((output) => port.postMessage({ id, output }));
+    });
+  } else {
+    void runDocumentWorker(workerData).then((output) => port.postMessage(output));
+  }
 }
