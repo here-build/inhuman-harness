@@ -4,15 +4,22 @@
  * (offline package lookup) is not a vote, nested-incomplete-only is
  * remainder ask, concrete rules and scanner error keep today's map.
  */
-import { execFile } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { rmSync } from "node:fs";
-import { access, chmod, mkdtemp, realpath, rm } from "node:fs/promises";
+import { access, chmod, mkdtemp, realpath, rm, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { findingSchema, outputSchema, type TirithFinding, type TirithOutput } from "./schemas/tirith.js";
+import {
+  findingSchema,
+  mcpOutputSchema,
+  outputSchema,
+  type TirithFinding,
+  type TirithMcpOutput,
+  type TirithOutput,
+} from "./schemas/tirith.js";
 import { tirithUnits } from "./tirith-units.js";
 
 export type TirithReport = {
@@ -277,57 +284,254 @@ function joinTirithReports(reports: readonly TirithReport[]): TirithReport {
   return { action: "allow", findings };
 }
 
-function inspectCommand(
-  binary: string,
-  command: string,
-  cwd: string,
-  env: NodeJS.ProcessEnv,
-  signal: AbortSignal | undefined,
-): Promise<TirithOutput> {
-  return new Promise((resolve, reject) => {
-    const child = execFile(
-      binary,
-      ["check", "--format", "json", "--non-interactive", "--no-daemon", "--offline", "--shell", "posix", "--", command],
-      {
-        cwd,
-        env,
-        signal,
-        timeout: 5000,
-        killSignal: "SIGKILL",
-        maxBuffer: 1024 * 1024,
-        encoding: "utf8",
-        windowsHide: true,
-      },
-      (error, stdout) => {
-        try {
-          if (error == null) {
-            resolve(parseTirithOutput(stdout, 0));
-            return;
-          }
-          const code = error.code;
-          if (error.killed || error.signal || typeof code !== "number") throw error;
-          resolve(parseTirithOutput(stdout, code));
-        } catch (error_) {
-          reject(error_ instanceof Error ? error_ : new Error(String(error_)));
-        }
-      },
-    );
-    child.stdin?.end();
-  });
-}
-
+const CHECK_TIMEOUT_MS = 5000;
+const MAX_LINE_BYTES = 1024 * 1024;
 const MAX_CONCURRENCY = 4;
+
+type Refable = { ref?: () => void; unref?: () => void };
+
+type PendingRequest = {
+  readonly resolve: (result: unknown) => void;
+  readonly reject: (error: Error) => void;
+  readonly timer: ReturnType<typeof setTimeout>;
+  readonly cleanupAbort: () => void;
+};
+
+class TirithWorker {
+  readonly #child: ChildProcess;
+  readonly #pending = new Map<number, PendingRequest>();
+  readonly #onFatal: () => void;
+  #nextId = 1;
+  #buffer = "";
+  #closed = false;
+  readonly #ready: Promise<void>;
+
+  constructor(binary: string, home: string, env: NodeJS.ProcessEnv, onFatal: () => void) {
+    this.#onFatal = onFatal;
+    this.#child = spawn(binary, ["mcp-server", "--quiet", "--unsafe-unsanitized-tool-output"], {
+      cwd: home,
+      env,
+      stdio: ["pipe", "pipe", "ignore"],
+      windowsHide: true,
+    });
+
+    const stdout = this.#child.stdout;
+    const stdin = this.#child.stdin;
+    if (stdout == null || stdin == null) {
+      this.#failAll(new Error("Tirith worker stdio unavailable"));
+      this.#ready = Promise.reject(new Error("Tirith worker stdio unavailable"));
+      this.#ready.catch(() => {});
+      return;
+    }
+
+    stdout.setEncoding("utf8");
+    stdout.on("data", (chunk: string) => {
+      this.#onData(chunk);
+    });
+    this.#child.on("error", (error) => {
+      this.#failAll(error instanceof Error ? error : new Error(String(error)));
+    });
+    this.#child.on("exit", (code, signal) => {
+      this.#failAll(new Error(`Tirith worker exited (${signal ?? code ?? "unknown"})`));
+    });
+
+    this.#ready = this.#request(
+      "initialize",
+      {
+        protocolVersion: "2024-11-05",
+        capabilities: {},
+        clientInfo: { name: "inhuman-harness", version: "1.0" },
+      },
+      undefined,
+    ).then(() => undefined);
+    this.#ready.catch(() => {});
+  }
+
+  get closed(): boolean {
+    return this.#closed;
+  }
+
+  async checkCommand(command: string, signal: AbortSignal | undefined): Promise<TirithMcpOutput> {
+    await this.#ready;
+    signal?.throwIfAborted();
+    const result = await this.#request(
+      "tools/call",
+      {
+        name: "tirith_check_command",
+        arguments: { command, shell: "posix" },
+      },
+      signal,
+    );
+    if (typeof result !== "object" || result === null || !("structuredContent" in result)) {
+      throw new Error("Tirith worker returned no structuredContent");
+    }
+    return mcpOutputSchema.parse((result as { structuredContent: unknown }).structuredContent);
+  }
+
+  dispose(): void {
+    if (this.#closed) return;
+    this.#failAll(new Error("Tirith worker disposed"));
+  }
+
+  #setKeepAlive(active: boolean): void {
+    const method = active ? "ref" : "unref";
+    this.#child[method]();
+    (this.#child.stdin as unknown as Refable | null)?.[method]?.();
+    (this.#child.stdout as unknown as Refable | null)?.[method]?.();
+  }
+
+  #request(method: string, params: Record<string, unknown>, signal: AbortSignal | undefined): Promise<unknown> {
+    if (this.#closed) {
+      return Promise.reject(new Error("Tirith worker is closed"));
+    }
+    if (signal?.aborted) {
+      const reason: unknown = signal.reason;
+      return Promise.reject(reason instanceof Error ? reason : new Error(String(reason ?? "Aborted")));
+    }
+
+    const id = this.#nextId++;
+    const stdin = this.#child.stdin;
+    if (stdin == null || stdin.destroyed) {
+      return Promise.reject(new Error("Tirith worker stdin closed"));
+    }
+
+    this.#setKeepAlive(true);
+
+    return new Promise<unknown>((resolve, reject) => {
+      const onAbort = (): void => {
+        const entry = this.#pending.get(id);
+        if (entry === undefined) return;
+        this.#pending.delete(id);
+        clearTimeout(entry.timer);
+        if (this.#pending.size === 0 && !this.#closed) {
+          this.#setKeepAlive(false);
+        }
+        const reason: unknown = signal?.reason;
+        reject(reason instanceof Error ? reason : new Error(String(reason ?? "Aborted")));
+      };
+
+      const timer = setTimeout(() => {
+        const entry = this.#pending.get(id);
+        if (entry === undefined) return;
+        this.#pending.delete(id);
+        entry.cleanupAbort();
+        const timeoutErr = new Error(`Tirith check timed out after ${CHECK_TIMEOUT_MS}ms`);
+        reject(timeoutErr);
+        this.#failAll(timeoutErr);
+      }, CHECK_TIMEOUT_MS);
+      timer.unref();
+
+      const cleanupAbort = (): void => {
+        signal?.removeEventListener("abort", onAbort);
+      };
+
+      signal?.addEventListener("abort", onAbort, { once: true });
+      this.#pending.set(id, { resolve, reject, timer, cleanupAbort });
+
+      try {
+        stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+      } catch (error) {
+        this.#pending.delete(id);
+        clearTimeout(timer);
+        cleanupAbort();
+        const err = error instanceof Error ? error : new Error(String(error));
+        reject(err);
+        this.#failAll(err);
+      }
+    });
+  }
+
+  #onData(chunk: string): void {
+    this.#buffer += chunk;
+    if (Buffer.byteLength(this.#buffer, "utf8") > MAX_LINE_BYTES) {
+      this.#failAll(new Error("Tirith worker output exceeded max buffer"));
+      return;
+    }
+    let newlineIndex = this.#buffer.indexOf("\n");
+    while (newlineIndex !== -1) {
+      const line = this.#buffer.slice(0, newlineIndex).trim();
+      this.#buffer = this.#buffer.slice(newlineIndex + 1);
+      if (line.length > 0) {
+        this.#handleLine(line);
+      }
+      if (this.#closed) return;
+      newlineIndex = this.#buffer.indexOf("\n");
+    }
+  }
+
+  #handleLine(line: string): void {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      this.#failAll(new Error("Tirith worker emitted invalid JSON"));
+      return;
+    }
+    if (typeof parsed !== "object" || parsed === null || !("id" in parsed)) return;
+    const msg = parsed as { id?: unknown; result?: unknown; error?: { message?: string } };
+    if (typeof msg.id !== "number") return;
+    const entry = this.#pending.get(msg.id);
+    if (entry === undefined) return;
+    this.#pending.delete(msg.id);
+    clearTimeout(entry.timer);
+    entry.cleanupAbort();
+    if (this.#pending.size === 0 && !this.#closed) {
+      this.#setKeepAlive(false);
+    }
+    if (msg.error !== undefined) {
+      entry.reject(new Error(msg.error.message ?? "Tirith worker JSON-RPC error"));
+      return;
+    }
+    entry.resolve(msg.result);
+  }
+
+  #failAll(error: Error): void {
+    if (this.#closed) return;
+    this.#closed = true;
+    this.#onFatal();
+    for (const entry of this.#pending.values()) {
+      clearTimeout(entry.timer);
+      entry.cleanupAbort();
+      entry.reject(error);
+    }
+    this.#pending.clear();
+    try {
+      this.#child.kill("SIGKILL");
+    } catch {
+      // already exited
+    }
+  }
+}
 
 let cachedBinary: string | undefined;
 let policyChecked = false;
 let sharedHome: string | undefined;
 let sharedHomePending: Promise<string> | undefined;
+let activeWorker: TirithWorker | undefined;
 let exitHookRegistered = false;
 
 let inFlight = 0;
 const waiters: Array<() => void> = [];
 
+function killActiveWorker(): void {
+  const worker = activeWorker;
+  activeWorker = undefined;
+  worker?.dispose();
+}
+
+function acquireWorker(binary: string, home: string, env: NodeJS.ProcessEnv): TirithWorker {
+  if (activeWorker !== undefined && !activeWorker.closed) {
+    return activeWorker;
+  }
+  const worker = new TirithWorker(binary, home, env, () => {
+    if (activeWorker === worker) activeWorker = undefined;
+  });
+  activeWorker = worker;
+  return worker;
+}
+
 function cleanupSharedHomeSync(): void {
+  killActiveWorker();
   const dir = sharedHome;
   sharedHome = undefined;
   sharedHomePending = undefined;
@@ -384,6 +588,7 @@ function setCachedTirithUnit(unit: string, report: TirithReport): void {
 }
 
 export async function disposeTirithHome(): Promise<void> {
+  killActiveWorker();
   tirithUnitCache.clear();
   if (sharedHomePending !== undefined) {
     try {
@@ -432,6 +637,11 @@ export const checkTirith: ShellChecker = async (command, { cwd, signal }) => {
   try {
     signal?.throwIfAborted();
     if (command.trim() === "") return { action: "allow", findings: [] };
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- caller-supplied working directory check
+    const cwdInfo = await stat(cwd);
+    if (!cwdInfo.isDirectory()) {
+      throw new Error(`Working directory is not a directory: ${cwd}`);
+    }
     const binary = (cachedBinary ??= binaryPath());
     if (!policyChecked) {
       // eslint-disable-next-line security/detect-non-literal-fs-filename -- fixed package asset, never caller input
@@ -448,7 +658,8 @@ export const checkTirith: ShellChecker = async (command, { cwd, signal }) => {
         if (cached !== undefined) return Promise.resolve(cached);
         return runWithSlot(signal, async () => {
           try {
-            const output = await inspectCommand(binary, unit, cwd, env, signal);
+            const worker = acquireWorker(binary, home, env);
+            const output = await worker.checkCommand(unit, signal);
             if (!output.policy_path_used) {
               throw new Error("Tirith did not use the package-owned policy");
             }

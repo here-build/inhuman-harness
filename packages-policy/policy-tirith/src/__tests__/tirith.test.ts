@@ -1,8 +1,10 @@
 import * as childProcess from "node:child_process";
+import { EventEmitter } from "node:events";
 import { statSync } from "node:fs";
 import { mkdtemp, mkdir, writeFile, rm, access } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -20,7 +22,8 @@ import {
 
 vi.mock("node:child_process", async (importOriginal) => ({ ...(await importOriginal<typeof childProcess>()) }));
 
-afterEach(() => {
+afterEach(async () => {
+  await disposeTirithHome();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
@@ -34,79 +37,131 @@ const output = (extra = {}) =>
     ...extra,
   });
 
-function failScanner(failure: { code?: string | number; killed?: boolean; signal?: NodeJS.Signals }): void {
-  const exec = vi.spyOn(childProcess, "execFile");
-  // @ts-expect-error execFile mock is callback-only; checkTirith does not use the ChildProcess
-  exec.mockImplementation((_file, _args, _opts, callback) => {
-    if (callback == null) throw new Error("execFile mock requires a callback");
-    callback(Object.assign(new Error("process failed"), failure), output(), "");
-    return {};
+type FakeWorker = EventEmitter & {
+  stdin: PassThrough;
+  stdout: PassThrough;
+  kill: ReturnType<typeof vi.fn>;
+  ref: ReturnType<typeof vi.fn>;
+  unref: ReturnType<typeof vi.fn>;
+};
+
+function createFakeWorker(
+  onMessage?: (msg: { id: number; method: string; params?: Record<string, unknown> }, worker: FakeWorker) => void,
+): FakeWorker {
+  // eslint-disable-next-line unicorn/prefer-event-target -- ChildProcess is an EventEmitter
+  const worker = Object.assign(new EventEmitter(), {
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+    kill: vi.fn(),
+    ref: vi.fn(),
+    unref: vi.fn(),
   });
+  let buf = "";
+  worker.stdin.setEncoding("utf8");
+  worker.stdin.on("data", (chunk: string) => {
+    buf += chunk;
+    let nl = buf.indexOf("\n");
+    while (nl !== -1) {
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (line.length > 0) {
+        const msg = JSON.parse(line) as { id: number; method: string; params?: Record<string, unknown> };
+        if (msg.method === "initialize") {
+          worker.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} })}\n`);
+        } else {
+          onMessage?.(msg, worker);
+        }
+      }
+      nl = buf.indexOf("\n");
+    }
+  });
+  return worker;
 }
 
 describe("Tirith subprocess contract", () => {
-  it.each([
-    { killed: true, signal: "SIGKILL", code: 1 },
-    { code: "ENOENT" },
-    { code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" },
-    { code: "ABORT_ERR" },
-  ] as const)("does not trust stdout after a subprocess failure: %s", async (failure) => {
-    failScanner(failure);
-    const result = await checkTirith('echo "$(touch never)" | cat', { cwd: process.cwd() });
-    expect(result.action).toBe("error");
+  it("fails closed when the persistent worker emits an error, exits, or emits malformed JSON", async () => {
+    const spawnSpy = vi.spyOn(childProcess, "spawn");
+
+    spawnSpy.mockImplementationOnce(() => {
+      const worker = createFakeWorker();
+      queueMicrotask(() => worker.emit("error", Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" })));
+      return worker as unknown as childProcess.ChildProcess;
+    });
+    const enoentResult = await checkTirith('echo "$(touch never)" | cat', { cwd: process.cwd() });
+    expect(enoentResult.action).toBe("error");
+
+    spawnSpy.mockImplementationOnce(() => {
+      const worker = createFakeWorker((_msg, w) => {
+        w.emit("exit", 1, "SIGKILL");
+      });
+      return worker as unknown as childProcess.ChildProcess;
+    });
+    const crashResult = await checkTirith("echo crash", { cwd: process.cwd() });
+    expect(crashResult.action).toBe("error");
+
+    spawnSpy.mockImplementationOnce(() => {
+      const worker = createFakeWorker((_msg, w) => {
+        w.stdout.write("{not-valid-json\n");
+      });
+      return worker as unknown as childProcess.ChildProcess;
+    });
+    const garbageResult = await checkTirith("echo garbage", { cwd: process.cwd() });
+    expect(garbageResult.action).toBe("error");
   });
 
-  it("isolates the scanner spawn and reuses a lazy 0o700 HOME until disposed", async () => {
+  it("isolates the scanner spawn and reuses a lazy 0o700 HOME and worker until disposed", async () => {
     await disposeTirithHome();
-    failScanner({ code: "ENOENT" });
-    const command = 'echo "$(touch never)" | cat';
-    const result = await checkTirith(command, { cwd: process.cwd() });
-    await checkTirith("git status", { cwd: process.cwd() });
-    const exec = vi.mocked(childProcess.execFile);
-    const options = exec.mock.calls[0]?.[2];
-    const secondOptions = exec.mock.calls[1]?.[2];
+    const spawnSpy = vi.spyOn(childProcess, "spawn").mockImplementation(() => {
+      const worker = createFakeWorker((msg, w) => {
+        w.stdout.write(
+          `${JSON.stringify({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: {
+              structuredContent: {
+                action: "allow",
+                findings: [],
+                bypass_honored: false,
+                policy_path_used: "/tirith-policy/.tirith/policy.yaml",
+              },
+            },
+          })}\n`,
+        );
+      });
+      return worker as unknown as childProcess.ChildProcess;
+    });
+
+    const first = await checkTirith('echo "$(touch never)" | cat', { cwd: process.cwd() });
+    const second = await checkTirith("git status", { cwd: process.cwd() });
+    expect(first.action).toBe("allow");
+    expect(second.action).toBe("allow");
+    expect(spawnSpy).toHaveBeenCalledTimes(1);
+
+    const options = spawnSpy.mock.calls[0]?.[2];
     if (options == null || typeof options !== "object" || !("env" in options)) {
-      throw new Error("expected execFile options");
+      throw new Error("expected spawn options");
     }
     const home = options.env?.HOME;
-    const secondHome =
-      secondOptions != null && typeof secondOptions === "object" && "env" in secondOptions
-        ? secondOptions.env?.HOME
-        : undefined;
     expect(typeof home).toBe("string");
-    expect(secondHome).toBe(home);
     expect(statSync(home!).mode & 0o777).toBe(0o700);
     expect({
-      action: result.action,
-      argv: exec.mock.calls[0]?.[1],
+      argv: spawnSpy.mock.calls[0]?.[1],
       shell: options.shell,
-      timeout: options.timeout,
-      maxBuffer: options.maxBuffer,
+      cwd: options.cwd,
       tirith: options.env?.TIRITH,
     }).toEqual({
-      action: "error",
-      argv: [
-        "check",
-        "--format",
-        "json",
-        "--non-interactive",
-        "--no-daemon",
-        "--offline",
-        "--shell",
-        "posix",
-        "--",
-        'echo "$(touch never)"',
-      ],
+      argv: ["mcp-server", "--quiet", "--unsafe-unsanitized-tool-output"],
       shell: undefined,
-      timeout: 5000,
-      maxBuffer: 1024 * 1024,
+      cwd: home,
       tirith: undefined,
     });
+
     await disposeTirithHome();
     await expect(access(home!)).rejects.toThrow();
 
     await checkTirith("git status", { cwd: process.cwd() });
-    const recreatedOptions = exec.mock.calls[2]?.[2];
+    expect(spawnSpy).toHaveBeenCalledTimes(2);
+    const recreatedOptions = spawnSpy.mock.calls[1]?.[2];
     const recreatedHome =
       recreatedOptions != null && typeof recreatedOptions === "object" && "env" in recreatedOptions
         ? recreatedOptions.env?.HOME
@@ -118,40 +173,70 @@ describe("Tirith subprocess contract", () => {
   });
 
   it("deduplicates identical units and bounds concurrency to 4", async () => {
-    const exec = vi.spyOn(childProcess, "execFile");
     let active = 0;
     let peak = 0;
-    // @ts-expect-error execFile mock is callback-only; checkTirith does not use the ChildProcess
-    exec.mockImplementation((_file, _args, _opts, callback) => {
-      active += 1;
-      peak = Math.max(peak, active);
-      setTimeout(() => {
-        active -= 1;
-        callback?.(null, output({ policy_path_used: "/tirith-policy/.tirith/policy.yaml" }), "");
-      }, 10);
-      return {};
+    let calls = 0;
+    vi.spyOn(childProcess, "spawn").mockImplementation(() => {
+      const worker = createFakeWorker((msg, w) => {
+        calls += 1;
+        active += 1;
+        peak = Math.max(peak, active);
+        setTimeout(() => {
+          active -= 1;
+          w.stdout.write(
+            `${JSON.stringify({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                structuredContent: {
+                  action: "allow",
+                  findings: [],
+                  bypass_honored: false,
+                  policy_path_used: "/tirith-policy/.tirith/policy.yaml",
+                },
+              },
+            })}\n`,
+          );
+        }, 10);
+      });
+      return worker as unknown as childProcess.ChildProcess;
     });
 
     const dupResult = await checkTirith("echo ok | head; echo ok | head", { cwd: process.cwd() });
     expect(dupResult.action).toBe("allow");
-    expect(exec).toHaveBeenCalledTimes(1);
+    expect(calls).toBe(1);
 
-    exec.mockClear();
+    calls = 0;
     const ten = Array.from({ length: 10 }, (_, idx) => `echo unit-${idx} | head`).join("; ");
     const batchResult = await checkTirith(ten, { cwd: process.cwd() });
     expect(batchResult.action).toBe("allow");
-    expect(exec).toHaveBeenCalledTimes(10);
+    expect(calls).toBe(10);
     expect(peak).toBeLessThanOrEqual(4);
     await disposeTirithHome();
   });
 
   it("unblocks a queued semaphore waiter cleanly when AbortSignal fires", async () => {
-    const exec = vi.spyOn(childProcess, "execFile");
     const releases: Array<() => void> = [];
-    // @ts-expect-error execFile mock is callback-only; checkTirith does not use the ChildProcess
-    exec.mockImplementation((_file, _args, _opts, callback) => {
-      releases.push(() => callback?.(null, output({ policy_path_used: "/tirith-policy/.tirith/policy.yaml" }), ""));
-      return {};
+    vi.spyOn(childProcess, "spawn").mockImplementation(() => {
+      const worker = createFakeWorker((msg, w) => {
+        releases.push(() =>
+          w.stdout.write(
+            `${JSON.stringify({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                structuredContent: {
+                  action: "allow",
+                  findings: [],
+                  bypass_honored: false,
+                  policy_path_used: "/tirith-policy/.tirith/policy.yaml",
+                },
+              },
+            })}\n`,
+          ),
+        );
+      });
+      return worker as unknown as childProcess.ChildProcess;
     });
 
     const controller = new AbortController();
@@ -165,7 +250,6 @@ describe("Tirith subprocess contract", () => {
     const aborted = await pending;
     expect(aborted.action).toBe("error");
 
-    exec.mockClear();
     releases.length = 0;
     const afterAbort = checkTirith(
       "echo fresh-1 | head; echo fresh-2 | head; echo fresh-3 | head; echo fresh-4 | head",
