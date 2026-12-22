@@ -1274,7 +1274,10 @@ export async function cropPdfRegions(
   );
 
   const { proxy, canvasFactory } = await openRenderPdfProxy(bytes);
-  const pageBufferCache = new Map<number, { readonly buffer: Buffer; readonly width: number; readonly height: number }>();
+  const pageBufferCache = new Map<
+    number,
+    { readonly buffer: Buffer; readonly width: number; readonly height: number; readonly channels: 1 | 2 | 3 | 4 }
+  >();
   let pageCount = 0;
 
   try {
@@ -1296,8 +1299,15 @@ export async function cropPdfRegions(
         viewport,
       }).promise;
       const svgBuffer = Buffer.from(main.canvas.toSvgString(), "utf8");
-      const { data, info } = await sharp(svgBuffer, { limitInputPixels: MAX_INPUT_PIXELS }).png().toBuffer({ resolveWithObject: true });
-      pageBufferCache.set(region.page, { buffer: data, width: info.width, height: info.height });
+      const { data, info } = await sharp(svgBuffer, { limitInputPixels: MAX_INPUT_PIXELS })
+        .raw()
+        .toBuffer({ resolveWithObject: true });
+      pageBufferCache.set(region.page, {
+        buffer: data,
+        width: info.width,
+        height: info.height,
+        channels: info.channels,
+      });
       canvasFactory.destroy(main);
       page.cleanup();
     }
@@ -1305,7 +1315,12 @@ export async function cropPdfRegions(
     await (proxy as { destroy?: () => Promise<void> }).destroy?.();
   }
 
-  const crops: Array<{ readonly buffer: Buffer; readonly width: number; readonly height: number }> = [];
+  const crops: Array<{
+    readonly buffer: Buffer;
+    readonly width: number;
+    readonly height: number;
+    readonly channels: 1 | 2 | 3 | 4;
+  }> = [];
   for (const region of normalizedRegions) {
     const pageImg = pageBufferCache.get(region.page)!;
     const padX = Math.max(Math.round(dpi * 0.08), Math.round(pageImg.width * paddingRatio));
@@ -1319,22 +1334,22 @@ export async function cropPdfRegions(
     const extractW = right - left;
     const extractH = bottom - top;
 
-    let pipeline = sharp(pageImg.buffer).extract({ left, top, width: extractW, height: extractH });
+    let pipeline = sharp(pageImg.buffer, {
+      raw: { width: pageImg.width, height: pageImg.height, channels: pageImg.channels },
+    }).extract({ left, top, width: extractW, height: extractH });
     if (extractW > maxWidth) {
       pipeline = pipeline.resize({ width: maxWidth, withoutEnlargement: true });
     }
-    const { data, info } = await pipeline.png().toBuffer({ resolveWithObject: true });
-    crops.push({ buffer: data, width: info.width, height: info.height });
-  }
-
-  if (crops.length === 1) {
-    const single = crops[0]!;
-    const encoded = await encodeSharpOutput(sharp(single.buffer), format, options.quality);
-    return {
-      ...encoded,
-      cropHash,
-      pageCount,
-    };
+    if (normalizedRegions.length === 1) {
+      const encoded = await encodeSharpOutput(pipeline, format, options.quality);
+      return {
+        ...encoded,
+        cropHash,
+        pageCount,
+      };
+    }
+    const { data, info } = await pipeline.raw().toBuffer({ resolveWithObject: true });
+    crops.push({ buffer: data, width: info.width, height: info.height, channels: info.channels });
   }
 
   const dividerHeight = 14;
@@ -1353,7 +1368,12 @@ export async function cropPdfRegions(
       offsetY += dividerHeight;
     }
     const crop = crops[i]!;
-    composites.push({ input: crop.buffer, left: 0, top: offsetY });
+    composites.push({
+      input: crop.buffer,
+      raw: { width: crop.width, height: crop.height, channels: crop.channels },
+      left: 0,
+      top: offsetY,
+    });
     offsetY += crop.height;
   }
 

@@ -60,12 +60,21 @@ const promptSections = z
       .transform(({ marks }) => marks.map(({ role, source }) => ({ role, source }))),
   );
 
+const DOTPROMPT_PARSE_CACHE_MAX = 256;
+const dotpromptParseCache = new Map<string, ParsedPrompt>();
+
 export const dotpromptCapability = EnvCapability.define("dotprompt", {
   symbols: (symbol, sz) => ({
     "dotprompt/parse": symbol.rosetta`dotprompt/parse: parses a .prompt file into a ParsedPrompt`(
       { input: [sz.string, sz.string], output: [sz.pipe(sz.box.pipe(z.instanceof(ParsedPrompt)))], effectful: false },
       async function (contents, path) {
-        // Every call re-parses. A source cache is the first place to look if prompt require shows up in a profile.
+        const cacheKey = `${path}\0${contents}`;
+        const cached = dotpromptParseCache.get(cacheKey);
+        if (cached !== undefined) {
+          dotpromptParseCache.delete(cacheKey);
+          dotpromptParseCache.set(cacheKey, cached);
+          return cached;
+        }
         const stem = (path.replaceAll("\\", "/").split("/").pop() ?? path).replace(/\.prompt$/i, "");
         const faceDefault = stem === "" || stem === "anonymous" ? "prompt" : stem;
         const frontmatter = z.object(
@@ -136,7 +145,7 @@ export const dotpromptCapability = EnvCapability.define("dotprompt", {
           },
           { error: ".prompt: frontmatter must be a YAML map" },
         );
-        return z
+        const parsed = await z
           .string()
           .transform(splitPromptFrontmatter)
           .pipe(z.object({ fm: frontmatter, body: promptSections }))
@@ -154,6 +163,12 @@ export const dotpromptCapability = EnvCapability.define("dotprompt", {
               ),
           )
           .parseAsync(contents);
+        if (dotpromptParseCache.size >= DOTPROMPT_PARSE_CACHE_MAX) {
+          const oldest = dotpromptParseCache.keys().next().value;
+          if (oldest !== undefined) dotpromptParseCache.delete(oldest);
+        }
+        dotpromptParseCache.set(cacheKey, parsed);
+        return parsed;
       },
     ),
   }),

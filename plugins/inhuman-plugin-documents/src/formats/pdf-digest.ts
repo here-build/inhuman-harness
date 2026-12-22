@@ -188,21 +188,33 @@ function identifyHeaderFooterLines(pageLinesList: readonly (readonly RawLine[])[
 
   if (digitalPageCount < 2) return toStrip;
 
+  const MAX_BAND_CLUSTERS = 64;
   const threshold = Math.min(3, digitalPageCount);
   for (const band of ["top", "bottom"] as const) {
     const bandCandidates = candidates.filter((c) => c.band === band);
-    const clusters: Array<{ rep: string; pages: Set<number>; items: Candidate[] }> = [];
+    type Cluster = { rep: string; pages: Set<number>; items: Candidate[] };
+    const clusters: Cluster[] = [];
+    const exactMap = new Map<string, Cluster>();
 
     for (const cand of bandCandidates) {
-      let matched = clusters.find((cl) => cl.rep === cand.norm);
+      let matched = exactMap.get(cand.norm);
       if (!matched && cand.norm.length <= 100) {
-        matched = clusters.find((cl) => cl.rep.length <= 100 && normalizedSimilarity(cl.rep, cand.norm) >= 0.8);
+        const candLen = cand.norm.length;
+        matched = clusters.find((cl) => {
+          const repLen = cl.rep.length;
+          if (repLen > 100) return false;
+          const maxLen = Math.max(repLen, candLen);
+          if (maxLen > 0 && Math.abs(repLen - candLen) / maxLen > 0.2) return false;
+          return normalizedSimilarity(cl.rep, cand.norm) >= 0.8;
+        });
       }
       if (matched) {
         matched.pages.add(cand.page);
         matched.items.push(cand);
-      } else {
-        clusters.push({ rep: cand.norm, pages: new Set([cand.page]), items: [cand] });
+      } else if (clusters.length < MAX_BAND_CLUSTERS) {
+        const created: Cluster = { rep: cand.norm, pages: new Set([cand.page]), items: [cand] };
+        clusters.push(created);
+        exactMap.set(cand.norm, created);
       }
     }
 

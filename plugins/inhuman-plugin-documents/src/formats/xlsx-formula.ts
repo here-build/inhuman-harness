@@ -74,6 +74,10 @@ type Token =
   | { readonly type: "op"; readonly value: string }
   | { readonly type: "punct"; readonly value: "(" | ")" | "," | ";" | ":" | "%" };
 
+const ERROR_LIT_RE = /#(?:DIV\/0!|N\/A|VALUE!|REF!|NUM!|NAME\?|NULL!)/iy;
+const NUMBER_LIT_RE = /(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?/y;
+const IDENT_RE = /[$A-Za-z_\p{L}][$A-Za-z0-9_.\p{L}]*/uy;
+
 function tokenizeFormula(formula: string): Token[] {
   const src = formula.trim().startsWith("=") ? formula.trim().slice(1) : formula.trim();
   const tokens: Token[] = [];
@@ -138,7 +142,8 @@ function tokenizeFormula(formula: string): Token[] {
 
     // Error literal #DIV/0!, #VALUE!, #NAME?, #N/A, #REF!, #NUM!, #NULL!
     if (ch === "#") {
-      const m = /^#(?:DIV\/0!|N\/A|VALUE!|REF!|NUM!|NAME\?|NULL!)/i.exec(src.slice(i));
+      ERROR_LIT_RE.lastIndex = i;
+      const m = ERROR_LIT_RE.exec(src);
       if (m) {
         tokens.push({ type: "error", value: m[0].toUpperCase() });
         i += m[0].length;
@@ -168,7 +173,8 @@ function tokenizeFormula(formula: string): Token[] {
 
     // Number literal
     if (/[0-9]/.test(ch) || (ch === "." && i + 1 < n && /[0-9]/.test(src[i + 1]!))) {
-      const m = /^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?/.exec(src.slice(i));
+      NUMBER_LIT_RE.lastIndex = i;
+      const m = NUMBER_LIT_RE.exec(src);
       if (m) {
         tokens.push({ type: "number", value: Number(m[0]) });
         i += m[0].length;
@@ -177,7 +183,8 @@ function tokenizeFormula(formula: string): Token[] {
     }
 
     // Identifier / cell ref / unquoted sheet prefix (Sheet!...)
-    const identMatch = /^[$A-Za-z_\p{L}][$A-Za-z0-9_.\p{L}]*/u.exec(src.slice(i));
+    IDENT_RE.lastIndex = i;
+    const identMatch = IDENT_RE.exec(src);
     if (identMatch) {
       const word = identMatch[0];
       i += word.length;

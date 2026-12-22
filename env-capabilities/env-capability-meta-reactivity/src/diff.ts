@@ -66,14 +66,49 @@ export function sameIdentity(a: Identified, b: Identified): boolean {
   return false;
 }
 
-export function assertUniqueIdentities(items: readonly Identified[]): void {
-  for (let i = 0; i < items.length; i++) {
-    for (let j = i + 1; j < items.length; j++) {
-      if (sameIdentity(items[i]!, items[j]!)) {
+function fastIdentityKey(item: Identified): string | null {
+  if (item.kind === "position") return `p:${item.index}`;
+  const id = item.id;
+  if (!(id instanceof AValue)) return null;
+  const raw = id.valueOf();
+  if (typeof raw === "string") return `s:${id.kind}:${raw}`;
+  if (typeof raw === "number") return Number.isNaN(raw) ? "n:NaN" : `n:${raw}`;
+  if (typeof raw === "boolean") return raw ? "b:1" : "b:0";
+  if (raw === null) return "z:null";
+  return null;
+}
+
+type IdentityIndex = {
+  readonly fast: Map<string, Identified>;
+  readonly slow: Identified[];
+};
+
+function buildIdentityIndex(items: readonly Identified[]): IdentityIndex {
+  const fast = new Map<string, Identified>();
+  const slow: Identified[] = [];
+  for (const item of items) {
+    const key = fastIdentityKey(item);
+    if (key !== null) {
+      if (fast.has(key)) throw new Error("meta-reactivity: duplicate identity");
+      fast.set(key, item);
+    } else {
+      if (slow.some((prior) => sameIdentity(prior, item))) {
         throw new Error("meta-reactivity: duplicate identity");
       }
+      slow.push(item);
     }
   }
+  return { fast, slow };
+}
+
+function lookupIdentity(index: IdentityIndex, item: Identified): Identified | undefined {
+  const key = fastIdentityKey(item);
+  if (key !== null) return index.fast.get(key);
+  return index.slow.find((prior) => sameIdentity(prior, item));
+}
+
+export function assertUniqueIdentities(items: readonly Identified[]): void {
+  buildIdentityIndex(items);
 }
 
 function isBorrowedJsArray(value: unknown): boolean {
@@ -123,15 +158,24 @@ export async function identifyItems(
 }
 
 export function diffLists(prev: readonly Identified[] | undefined, next: readonly Identified[]): ListDiff {
-  assertUniqueIdentities(next);
+  const nextIndex = buildIdentityIndex(next);
   if (prev === undefined) return EMPTY_DIFF;
-  assertUniqueIdentities(prev);
-  const added = next.filter((n) => !prev.some((p) => sameIdentity(p, n))).map((n) => n.item);
-  const removed = prev.filter((p) => !next.some((n) => sameIdentity(p, n))).map((p) => p.item);
+  const prevIndex = buildIdentityIndex(prev);
+  const added: SchemeValue[] = [];
   const changed: Array<readonly [SchemeValue, SchemeValue]> = [];
   for (const n of next) {
-    const p = prev.find((x) => sameIdentity(x, n));
-    if (p !== undefined && !schemeEqual(n.item, p.item)) changed.push([n.item, p.item]);
+    const p = lookupIdentity(prevIndex, n);
+    if (p === undefined) {
+      added.push(n.item);
+    } else if (!schemeEqual(n.item, p.item)) {
+      changed.push([n.item, p.item]);
+    }
+  }
+  const removed: SchemeValue[] = [];
+  for (const p of prev) {
+    if (lookupIdentity(nextIndex, p) === undefined) {
+      removed.push(p.item);
+    }
   }
   return { added, removed, changed };
 }
