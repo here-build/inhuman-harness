@@ -271,10 +271,17 @@ export type NativePdfPageRenderOutcome =
   | {
       readonly status: "ok";
       readonly pageCount: number;
+      readonly format: "rgba";
       readonly width: number;
       readonly height: number;
       readonly channels: 4;
       readonly rgba: Buffer;
+    }
+  | {
+      readonly status: "ok";
+      readonly pageCount: number;
+      readonly format: "png";
+      readonly png: Buffer;
     }
   | { readonly status: "error"; readonly code: string; readonly error: string }
   | { readonly status: "fallback" };
@@ -304,21 +311,87 @@ export async function tryRenderPdfPageNative(params: {
     );
     if (typeof raw !== "object" || raw === null) return { status: "fallback" };
     const obj = raw as Record<string, unknown>;
-    if (
-      obj.ok === true &&
-      typeof obj.pageCount === "number" &&
-      typeof obj.width === "number" &&
-      typeof obj.height === "number" &&
-      typeof obj.rgbaBase64 === "string"
-    ) {
-      return {
-        status: "ok",
-        pageCount: obj.pageCount,
-        width: obj.width,
-        height: obj.height,
-        channels: 4,
-        rgba: Buffer.from(obj.rgbaBase64, "base64"),
-      };
+    if (obj.ok === true && typeof obj.pageCount === "number") {
+      if (typeof obj.pngBase64 === "string") {
+        return {
+          status: "ok",
+          pageCount: obj.pageCount,
+          format: "png",
+          png: Buffer.from(obj.pngBase64, "base64"),
+        };
+      }
+      if (typeof obj.width === "number" && typeof obj.height === "number" && typeof obj.rgbaBase64 === "string") {
+        return {
+          status: "ok",
+          pageCount: obj.pageCount,
+          format: "rgba",
+          width: obj.width,
+          height: obj.height,
+          channels: 4,
+          rgba: Buffer.from(obj.rgbaBase64, "base64"),
+        };
+      }
+    }
+    if (typeof obj.errorCode === "string" && typeof obj.error === "string") {
+      return { status: "error", code: obj.errorCode, error: obj.error };
+    }
+    return { status: "fallback" };
+  } catch {
+    return { status: "fallback" };
+  }
+}
+
+export type NativePdfCropRegionsOutcome =
+  | {
+      readonly status: "ok";
+      readonly pageCount: number;
+      readonly items: ReadonlyArray<{ readonly page: number; readonly png: Buffer }>;
+    }
+  | { readonly status: "error"; readonly code: string; readonly error: string }
+  | { readonly status: "fallback" };
+
+export async function tryCropPdfRegionsNative(params: {
+  readonly bytes: Uint8Array;
+  readonly dpi: number;
+  readonly paddingRatio: number;
+  readonly regions: ReadonlyArray<{ readonly page: number; readonly bbox: readonly [number, number, number, number] }>;
+  readonly timeoutMs?: number;
+}): Promise<NativePdfCropRegionsOutcome> {
+  const sidecar = getSidecar();
+  if (sidecar === null) return { status: "fallback" };
+
+  try {
+    const raw = await sidecar.call(
+      "crop_pdf_regions",
+      {
+        bytesBase64: Buffer.from(params.bytes.buffer, params.bytes.byteOffset, params.bytes.byteLength).toString(
+          "base64",
+        ),
+        dpi: params.dpi,
+        paddingRatio: params.paddingRatio,
+        regions: params.regions,
+      },
+      params.timeoutMs ?? REQUEST_TIMEOUT_MS,
+    );
+    if (typeof raw !== "object" || raw === null) return { status: "fallback" };
+    const obj = raw as Record<string, unknown>;
+    if (obj.ok === true && typeof obj.pageCount === "number" && Array.isArray(obj.items)) {
+      const items: Array<{ readonly page: number; readonly png: Buffer }> = [];
+      for (const item of obj.items) {
+        if (
+          typeof item !== "object" ||
+          item === null ||
+          typeof (item as { page?: unknown }).page !== "number" ||
+          typeof (item as { pngBase64?: unknown }).pngBase64 !== "string"
+        ) {
+          return { status: "fallback" };
+        }
+        items.push({
+          page: (item as { page: number }).page,
+          png: Buffer.from((item as { pngBase64: string }).pngBase64, "base64"),
+        });
+      }
+      return { status: "ok", pageCount: obj.pageCount, items };
     }
     if (typeof obj.errorCode === "string" && typeof obj.error === "string") {
       return { status: "error", code: obj.errorCode, error: obj.error };

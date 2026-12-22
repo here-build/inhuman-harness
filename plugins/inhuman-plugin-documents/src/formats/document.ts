@@ -909,13 +909,14 @@ export type SliceDocumentDigestOptions = {
   readonly pageStart?: number;
   readonly pageEnd?: number;
   readonly sheet?: string;
+  readonly charOffset?: number;
   readonly maxChars: number;
 };
 
 /**
- * Slices a `DocumentDigest` by page range or spreadsheet sheet name and caps `fullText` to `maxChars`.
+ * Slices a `DocumentDigest` by page range, spreadsheet sheet name, or character offset and caps `fullText` to `maxChars`.
  * Always preserves `scanNeededPages` computed from the full unsliced `digest.pages` and strips `continuousText`
- * whenever any page or sheet slice is active.
+ * whenever any page, sheet, or offset slice is active.
  */
 export function sliceDocumentDigest(digest: DocumentDigest, options: SliceDocumentDigestOptions): DocumentDigest {
   let pages = digest.pages;
@@ -938,17 +939,28 @@ export function sliceDocumentDigest(digest: DocumentDigest, options: SliceDocume
     fullText = sheets.map((s) => (s.text ? `=== ${s.name} ===\n${s.text}` : s.name)).join("\n\n");
   }
 
-  const trimmed = fullText.slice(0, options.maxChars);
+  const totalChars = fullText.length;
+  const charOffset = Math.max(0, Math.min(totalChars, Math.trunc(options.charOffset ?? 0)));
+  const trimmed = fullText.slice(charOffset, charOffset + options.maxChars);
+  const truncated = charOffset + trimmed.length < totalChars;
   const { continuousText, ...rest } = digest;
   return {
     ...rest,
     ...(pages !== undefined ? { pages } : {}),
     ...(scanNeededPages.length > 0 ? { scanNeededPages } : {}),
     ...(sheets !== undefined ? { sheets } : {}),
-    ...(continuousText !== undefined && !hasPageSlice && options.sheet === undefined
+    ...(continuousText !== undefined && !hasPageSlice && options.sheet === undefined && charOffset === 0
       ? { continuousText: continuousText.slice(0, options.maxChars) }
       : {}),
     fullText: trimmed,
+    ...(truncated || charOffset > 0
+      ? {
+          totalChars,
+          charOffset,
+          truncated,
+          ...(truncated ? { nextCharOffset: charOffset + trimmed.length } : {}),
+        }
+      : {}),
   };
 }
 
@@ -960,6 +972,7 @@ export type ReadDocumentDigestInput = {
   readonly pageStart?: number;
   readonly pageEnd?: number;
   readonly sheet?: string;
+  readonly charOffset?: number;
   readonly maxChars?: number;
   readonly includeHiddenSheets?: boolean;
   readonly allowPlainTextFallback?: boolean;
@@ -978,6 +991,7 @@ export async function readDocumentDigest(input: ReadDocumentDigestInput): Promis
   const ext = extensionOfName(input.name);
   const mime = (input.mime ?? "").toLowerCase().split(";")[0]?.trim() ?? "";
   const maxChars = Math.max(200, Math.min(200_000, input.maxChars ?? 60_000));
+  const charOffset = input.charOffset !== undefined ? Math.max(0, Math.trunc(input.charOffset)) : 0;
   const detected = detectDocumentKind({ name: input.name, mime, bytes: input.bytes });
 
   if ("kind" in detected) {
@@ -990,7 +1004,7 @@ export async function readDocumentDigest(input: ReadDocumentDigestInput): Promis
       },
       {
         maxUnpackedBytes: DEFAULT_DOCUMENT_LIMITS.maxUnpackedBytes,
-        maxTextBytes: maxChars,
+        maxTextBytes: DEFAULT_DOCUMENT_LIMITS.maxTextBytes,
         includeHiddenSheets: input.includeHiddenSheets ?? true,
       },
     );
@@ -998,6 +1012,7 @@ export async function readDocumentDigest(input: ReadDocumentDigestInput): Promis
       ...(input.pageStart !== undefined ? { pageStart: input.pageStart } : {}),
       ...(input.pageEnd !== undefined ? { pageEnd: input.pageEnd } : {}),
       ...(input.sheet !== undefined ? { sheet: input.sheet } : {}),
+      ...(charOffset > 0 ? { charOffset } : {}),
       maxChars,
     });
   }
@@ -1012,15 +1027,21 @@ export async function readDocumentDigest(input: ReadDocumentDigestInput): Promis
       ext === ".txt" ||
       ext === ".md")
   ) {
-    const text = new TextDecoder("utf-8", { fatal: false }).decode(input.bytes).slice(0, maxChars);
-    return {
-      version: 1,
-      ...(input.fileId ? { fileId: input.fileId } : {}),
-      kind: "text",
-      status: "ok",
-      parsed: "ok",
-      fullText: text,
-    };
+    const fullText = new TextDecoder("utf-8", { fatal: false }).decode(input.bytes);
+    return sliceDocumentDigest(
+      {
+        version: 1,
+        ...(input.fileId ? { fileId: input.fileId } : {}),
+        kind: "text",
+        status: "ok",
+        parsed: "ok",
+        fullText,
+      },
+      {
+        ...(charOffset > 0 ? { charOffset } : {}),
+        maxChars,
+      },
+    );
   }
 
   return makeErrorDigest("other", detected.parsed, detected.reason, input.fileId);

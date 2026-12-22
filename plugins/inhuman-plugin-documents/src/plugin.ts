@@ -172,7 +172,7 @@ export function createDocumentsPlugin(options: CreateDocumentsPluginOptions): In
   const readChatFile = defineTool({
     name: "read_chat_file",
     description:
-      "Read structured text, PDF page ranges (pageStart/pageEnd), character offsets (offset/maxChars), spreadsheet sheets (sheet), or archive entries (archiveEntry) from a file attached to the current chat session.",
+      "Read structured text, PDF page ranges (pageStart/pageEnd), character offsets (offset/charOffset/maxChars), spreadsheet sheets (sheet), or archive entries (archiveEntry) from a file attached to the current chat session. Defaults to maxChars=8000; when hasMore is true, call again with offset=nextOffset.",
     class: "read",
     representation: "both",
     input: z.object({
@@ -180,6 +180,7 @@ export function createDocumentsPlugin(options: CreateDocumentsPluginOptions): In
       pageStart: z.number().int().min(1).max(500).optional(),
       pageEnd: z.number().int().min(1).max(500).optional(),
       offset: z.number().int().min(0).optional(),
+      charOffset: z.number().int().min(0).optional(),
       maxChars: z.number().int().min(200).max(200_000).optional(),
       sheet: z.string().min(1).optional(),
       archiveEntry: z.string().min(1).optional(),
@@ -189,8 +190,8 @@ export function createDocumentsPlugin(options: CreateDocumentsPluginOptions): In
     run: async (input, callCtx) => {
       const sessionId = resolveSessionId(callCtx, input.sessionId);
       const { file, bytes } = await requireFile(sessionId, input.fileId);
-      const maxChars = Math.max(200, Math.min(200_000, input.maxChars ?? 60_000));
-      const offset = input.offset ?? 0;
+      const maxChars = Math.max(200, Math.min(200_000, input.maxChars ?? 8_000));
+      const offset = input.offset ?? input.charOffset ?? 0;
 
       if (input.archiveEntry !== undefined) {
         const unpacked = await unpackZipBuffer(bytes);

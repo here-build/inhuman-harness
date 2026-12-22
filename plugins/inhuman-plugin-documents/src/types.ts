@@ -95,6 +95,10 @@ export type DocumentDigest = {
   readonly sections?: readonly DocumentDigestSection[];
   readonly archiveEntries?: readonly DocumentDigestArchiveEntry[];
   readonly fullText: string;
+  readonly totalChars?: number;
+  readonly charOffset?: number;
+  readonly truncated?: boolean;
+  readonly nextCharOffset?: number;
 };
 
 /** Page region reference for PDF quote crops. */

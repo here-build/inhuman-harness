@@ -16,7 +16,11 @@ struct RpcRequest {
 
 fn dispatch(req: RpcRequest) -> Value {
     match req.method.as_str() {
-        "ping" => json!({ "ok": true, "pdfium": pdf::pdfium_available() }),
+        "ping" => json!({
+            "ok": true,
+            "pdfium": pdf::pdfium_available(),
+            "poppler": pdf::poppler_available(),
+        }),
         "parse_spreadsheet" => {
             let params: spreadsheet::ParseSpreadsheetParams = match serde_json::from_value(req.params) {
                 Ok(p) => p,
@@ -38,6 +42,17 @@ fn dispatch(req: RpcRequest) -> Value {
                 Err(e) => return json!({ "errorCode": "INVALID_BASE64", "error": e.to_string() }),
             };
             pdf::handle_render_pdf_page(params, &bytes)
+        }
+        "crop_pdf_regions" => {
+            let params: pdf::CropPdfRegionsParams = match serde_json::from_value(req.params) {
+                Ok(p) => p,
+                Err(e) => return json!({ "errorCode": "INVALID_PARAMS", "error": e.to_string() }),
+            };
+            let bytes = match base64::engine::general_purpose::STANDARD.decode(&params.bytes_base64) {
+                Ok(b) => b,
+                Err(e) => return json!({ "errorCode": "INVALID_BASE64", "error": e.to_string() }),
+            };
+            pdf::handle_crop_pdf_regions(params, &bytes)
         }
         other => json!({ "fallback": true, "reason": format!("unknown_method:{other}") }),
     }

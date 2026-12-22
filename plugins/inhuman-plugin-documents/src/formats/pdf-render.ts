@@ -4,7 +4,7 @@ import type { DocumentDigest, FilePdfRegion } from "../types.js";
 import sharp, { type OverlayOptions, type Sharp } from "sharp";
 import { getDocumentProxy as getUnpdfDocumentProxy, registerImageDecoders } from "unpdf";
 
-import { tryRenderPdfPageNative } from "./doc-engine-client.js";
+import { tryCropPdfRegionsNative, tryRenderPdfPageNative } from "./doc-engine-client.js";
 import { detectDocumentKind } from "./document.js";
 import { PdfFormatError } from "./errors.js";
 import type { BinaryInput } from "./xlsx.js";
@@ -1179,10 +1179,13 @@ export async function renderPdfPageImage(
       maxWidth: options.maxDim !== undefined ? Math.round(options.maxDim) : 4096,
     });
     if (native.status === "ok") {
-      let pipeline = sharp(native.rgba, {
-        raw: { width: native.width, height: native.height, channels: native.channels },
-      });
-      if (options.maxDim !== undefined && (native.width > options.maxDim || native.height > options.maxDim)) {
+      let pipeline =
+        native.format === "png"
+          ? sharp(native.png, { limitInputPixels: MAX_INPUT_PIXELS })
+          : sharp(native.rgba, {
+              raw: { width: native.width, height: native.height, channels: native.channels },
+            });
+      if (options.maxDim !== undefined) {
         const limit = Math.round(options.maxDim);
         pipeline = pipeline.resize({ width: limit, height: limit, fit: "inside", withoutEnlargement: true });
       }
@@ -1304,6 +1307,86 @@ export async function cropPdfRegions(
   const cropHash = sha256Hex(
     JSON.stringify({ sourceSha, dpi, format, paddingRatio, maxWidth, regions: normalizedRegions }),
   );
+
+  const nativeCrop = await tryCropPdfRegionsNative({
+    bytes,
+    dpi,
+    paddingRatio,
+    regions: normalizedRegions,
+  });
+  if (nativeCrop.status === "error") {
+    throw new PdfFormatError(
+      nativeCrop.code === "PDF_ENCRYPTED"
+        ? "PDF_ENCRYPTED"
+        : nativeCrop.code === "PDF_INVALID_INPUT"
+          ? "PDF_INVALID_INPUT"
+          : "PDF_PARSE_ERROR",
+      nativeCrop.error,
+    );
+  }
+  if (nativeCrop.status === "ok") {
+    if (nativeCrop.items.length === 1) {
+      let pipeline = sharp(nativeCrop.items[0]!.png, { limitInputPixels: MAX_INPUT_PIXELS });
+      pipeline = pipeline.resize({ width: maxWidth, withoutEnlargement: true });
+      const encoded = await encodeSharpOutput(pipeline, format, options.quality);
+      return {
+        ...encoded,
+        cropHash,
+        pageCount: nativeCrop.pageCount,
+      };
+    }
+    const nativeCrops: Array<{
+      readonly buffer: Buffer;
+      readonly width: number;
+      readonly height: number;
+      readonly channels: 1 | 2 | 3 | 4;
+    }> = [];
+    for (const item of nativeCrop.items) {
+      const pipeline = sharp(item.png, { limitInputPixels: MAX_INPUT_PIXELS }).resize({
+        width: maxWidth,
+        withoutEnlargement: true,
+      });
+      const { data, info } = await pipeline.raw().toBuffer({ resolveWithObject: true });
+      nativeCrops.push({ buffer: data, width: info.width, height: info.height, channels: info.channels });
+    }
+    const dividerHeight = 14;
+    const totalWidth = Math.max(...nativeCrops.map((c) => c.width));
+    const totalHeight = nativeCrops.reduce((sum, c) => sum + c.height, 0) + dividerHeight * (nativeCrops.length - 1);
+    const dividerSvg = Buffer.from(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${totalWidth}" height="${dividerHeight}"><rect width="100%" height="100%" fill="#f1f5f9"/><line x1="8" y1="${dividerHeight / 2}" x2="${Math.max(16, totalWidth - 8)}" y2="${dividerHeight / 2}" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="6 4"/></svg>`,
+      "utf8",
+    );
+    const composites: OverlayOptions[] = [];
+    let offsetY = 0;
+    for (let i = 0; i < nativeCrops.length; i += 1) {
+      if (i > 0) {
+        composites.push({ input: dividerSvg, left: 0, top: offsetY });
+        offsetY += dividerHeight;
+      }
+      const crop = nativeCrops[i]!;
+      composites.push({
+        input: crop.buffer,
+        raw: { width: crop.width, height: crop.height, channels: crop.channels },
+        left: 0,
+        top: offsetY,
+      });
+      offsetY += crop.height;
+    }
+    const stitched = sharp({
+      create: {
+        width: totalWidth,
+        height: totalHeight,
+        channels: 4,
+        background: { r: 255, g: 255, b: 255, alpha: 1 },
+      },
+    }).composite(composites);
+    const encoded = await encodeSharpOutput(stitched, format, options.quality);
+    return {
+      ...encoded,
+      cropHash,
+      pageCount: nativeCrop.pageCount,
+    };
+  }
 
   const { proxy, canvasFactory } = await openRenderPdfProxy(bytes);
   const pageBufferCache = new Map<
