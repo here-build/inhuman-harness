@@ -63,6 +63,9 @@ export function createUnixSocketFetch(
             start(controller) {
               res.on("data", (chunk: Buffer) => {
                 controller.enqueue(new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength));
+                if ((controller.desiredSize ?? 0) <= 0) {
+                  res.pause();
+                }
               });
               res.once("end", () => {
                 controller.close();
@@ -70,6 +73,9 @@ export function createUnixSocketFetch(
               res.once("error", (err) => {
                 controller.error(err);
               });
+            },
+            pull() {
+              res.resume();
             },
             cancel() {
               res.destroy();

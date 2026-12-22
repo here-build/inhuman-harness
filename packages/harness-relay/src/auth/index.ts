@@ -46,6 +46,29 @@ export function isSameOriginMutation(req: Request, url: URL): boolean {
   return origin !== null && origin === url.origin;
 }
 
+const authInstanceCache = new WeakMap<Env, Map<string, ReturnType<typeof createRelayAuth>>>();
+const syncedProfileCache = new Map<string, string>();
+const SYNCED_PROFILE_CACHE_MAX = 2048;
+
+function hasCustomDeps(deps: AuthDeps): boolean {
+  return deps.fetch !== undefined || deps.jwks !== undefined;
+}
+
+function getRelayAuth(env: Env, origin: string, deps: AuthDeps): ReturnType<typeof createRelayAuth> {
+  if (hasCustomDeps(deps)) return createRelayAuth(env, origin, deps);
+  let byOrigin = authInstanceCache.get(env);
+  if (byOrigin === undefined) {
+    byOrigin = new Map();
+    authInstanceCache.set(env, byOrigin);
+  }
+  let cached = byOrigin.get(origin);
+  if (cached === undefined) {
+    cached = createRelayAuth(env, origin, deps);
+    byOrigin.set(origin, cached);
+  }
+  return cached;
+}
+
 /**
  * Live allowlist check with email verdict cached in the user's UserDO.
  * For unknown WorkOS JWT subjects without an email claim, fetches from WorkOS once.
@@ -54,8 +77,15 @@ export async function checkAllowed(env: Env, sub: string, email?: string, deps: 
   const stub = userStub(env, sub);
   if (email) {
     const allowed = isAllowedEmail(email, env.ALLOWED_EMAILS);
+    const sig = `${email}\0${allowed ? "1" : "0"}`;
+    if (syncedProfileCache.get(sub) === sig) return allowed;
     const known = await stub.getProfile();
     if (known?.email !== email || known.allowed !== allowed) await stub.setProfile(email, allowed);
+    if (syncedProfileCache.size >= SYNCED_PROFILE_CACHE_MAX) {
+      const oldest = syncedProfileCache.keys().next().value;
+      if (oldest !== undefined) syncedProfileCache.delete(oldest);
+    }
+    syncedProfileCache.set(sub, sig);
     return allowed;
   }
   const known = await stub.getProfile();
@@ -81,7 +111,7 @@ export async function authenticateDaemon(req: Request, env: Env, deps: AuthDeps 
   }
 
   if (hasAuthSecret(env)) {
-    const auth = createRelayAuth(env, new URL(req.url).origin, deps);
+    const auth = getRelayAuth(env, new URL(req.url).origin, deps);
     const session = await auth.api.getSession({ headers: req.headers }).catch(() => null);
     if (session?.user) {
       const sub = canonicalSub(session.user);
@@ -101,7 +131,7 @@ export async function authenticateDaemon(req: Request, env: Env, deps: AuthDeps 
 /** Authenticates a browser session cookie via Better Auth + live allowlist enforcement. */
 export async function authenticateBrowser(req: Request, env: Env, deps: AuthDeps = {}): Promise<AuthResult> {
   if (!hasAuthSecret(env)) return { ok: false, status: 401 };
-  const auth = createRelayAuth(env, new URL(req.url).origin, deps);
+  const auth = getRelayAuth(env, new URL(req.url).origin, deps);
   const session = await auth.api.getSession({ headers: req.headers }).catch(() => null);
   if (!session?.user) return { ok: false, status: 401 };
   const sub = canonicalSub(session.user);

@@ -41,7 +41,10 @@ export function webSocketTransport(socket: WebSocketLike): Transport {
     ended = true;
     receiveChunked?.dispose();
     if (isChunked) socket.dispose();
-    for (const listener of closes) listener(cause);
+    const pendingCloses = [...closes];
+    messages.clear();
+    closes.clear();
+    for (const listener of pendingCloses) listener(cause);
   };
 
   if (isChunked) {
@@ -108,9 +111,27 @@ export function whenOpen(socket: WebSocketLike): Promise<Transport> {
       resolve(webSocketTransport(socket));
       return;
     }
-    socket.addEventListener("open", () => resolve(webSocketTransport(socket)));
-    socket.addEventListener("error", () => reject(new HarnessClosedError("websocket failed to open")));
-    socket.addEventListener("close", () => reject(new HarnessClosedError("websocket closed before it opened")));
+    const removable = socket as { removeEventListener?: (type: string, listener: () => void) => void };
+    const cleanup = (): void => {
+      removable.removeEventListener?.("open", onOpen);
+      removable.removeEventListener?.("error", onError);
+      removable.removeEventListener?.("close", onClose);
+    };
+    const onOpen = (): void => {
+      cleanup();
+      resolve(webSocketTransport(socket));
+    };
+    const onError = (): void => {
+      cleanup();
+      reject(new HarnessClosedError("websocket failed to open"));
+    };
+    const onClose = (): void => {
+      cleanup();
+      reject(new HarnessClosedError("websocket closed before it opened"));
+    };
+    socket.addEventListener("open", onOpen);
+    socket.addEventListener("error", onError);
+    socket.addEventListener("close", onClose);
   });
 }
 
