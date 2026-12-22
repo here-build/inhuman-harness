@@ -356,11 +356,14 @@ export class Dial extends DisposableClass {
     }
     runInAction(() => {
       this.projects.clear();
+      this.childSessions.clear();
       this.kernel = null;
       this.project = null;
       this.session = null;
       this.hydratedFromCache = false;
     });
+    this.#lastPersistedKernelDoc = undefined;
+    this.#lastPersistedKernelRevision = -1;
   }
 
   protected override dispose(): void {
@@ -768,6 +771,9 @@ export class Dial extends DisposableClass {
     });
   }
 
+  #lastPersistedKernelDoc: DialCacheSnapshot["kernelDoc"] = undefined;
+  #lastPersistedKernelRevision = -1;
+
   #schedulePersistSnapshot(): void {
     if (this.#snapshotStore == null || !this.#rooms.has("kernel")) return;
     if (this.#persistTimer !== null) clearTimeout(this.#persistTimer);
@@ -776,7 +782,14 @@ export class Dial extends DisposableClass {
       const store = this.#snapshotStore;
       if (store == null || !this.#rooms.has("kernel")) return;
       const kernel = this.kernel;
-      const kernelDoc = kernel != null && typeof kernel.toSnapshot === "function" ? kernel.toSnapshot() : undefined;
+      let kernelDoc: DialCacheSnapshot["kernelDoc"] = undefined;
+      if (kernel != null && typeof kernel.toSnapshot === "function") {
+        if (kernel.revision !== this.#lastPersistedKernelRevision || this.#lastPersistedKernelDoc === undefined) {
+          this.#lastPersistedKernelDoc = kernel.toSnapshot();
+          this.#lastPersistedKernelRevision = kernel.revision;
+        }
+        kernelDoc = this.#lastPersistedKernelDoc;
+      }
       const snapshot: DialCacheSnapshot = {
         ...(kernelDoc === undefined ? {} : { kernelDoc }),
         kernelMeta: this.kernelMeta.list,

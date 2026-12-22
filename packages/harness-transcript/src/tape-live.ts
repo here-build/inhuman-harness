@@ -36,6 +36,8 @@ type TurnLive = {
   readonly path: string;
   readonly beats: IComputedValue<TapeBeat[]>;
   readonly outline: IComputedValue<BeatOutline[]>;
+  readonly byId: Map<string, IComputedValue<TapeBeat | undefined>>;
+  readonly thoughtsById: Map<string, IComputedValue<TapeBeat["thoughts"]>>;
 };
 
 // Keyed by the turn. The value closes over the path string, not the session, so leaving the session can collect the document.
@@ -62,7 +64,13 @@ function turnLive(turn: SessionTurn, projectPath: string): TurnLive {
       })),
     { equals: comparer.structural, name: "turnOutline" },
   );
-  const created = { path: projectPath, beats, outline };
+  const created: TurnLive = {
+    path: projectPath,
+    beats,
+    outline,
+    byId: new Map(),
+    thoughtsById: new Map(),
+  };
   lives.set(turn, created);
   return created;
 }
@@ -73,4 +81,34 @@ export function turnOutline(turn: SessionTurn, projectPath: string): readonly Be
 
 export function turnBeats(turn: SessionTurn, projectPath: string): readonly TapeBeat[] {
   return turnLive(turn, projectPath).beats.get();
+}
+
+const EMPTY_THOUGHTS: TapeBeat["thoughts"] = [];
+
+/** Per-beat structural selector so streaming tokens in round N do not re-render settled rounds 1..N-1. */
+export function turnBeat(turn: SessionTurn, projectPath: string, beatId: string): TapeBeat | undefined {
+  const live = turnLive(turn, projectPath);
+  let selector = live.byId.get(beatId);
+  if (selector === undefined) {
+    selector = computed(() => live.beats.get().find((item) => item.id === beatId), {
+      equals: comparer.structural,
+      name: `turnBeat:${beatId}`,
+    });
+    live.byId.set(beatId, selector);
+  }
+  return selector.get();
+}
+
+/** Per-beat thoughts selector so prose deltas do not re-render ThoughtNotes. */
+export function turnBeatThoughts(turn: SessionTurn, projectPath: string, beatId: string): TapeBeat["thoughts"] {
+  const live = turnLive(turn, projectPath);
+  let selector = live.thoughtsById.get(beatId);
+  if (selector === undefined) {
+    selector = computed(() => live.beats.get().find((item) => item.id === beatId)?.thoughts ?? EMPTY_THOUGHTS, {
+      equals: comparer.structural,
+      name: `turnBeatThoughts:${beatId}`,
+    });
+    live.thoughtsById.set(beatId, selector);
+  }
+  return selector.get();
 }

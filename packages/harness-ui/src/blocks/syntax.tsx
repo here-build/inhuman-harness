@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useSyncExternalStore, type ReactNode } from "react";
 
 import { resolveLang } from "./lang.js";
 
@@ -49,23 +49,47 @@ export function pageScheme(): ColorScheme {
   return globalThis.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
-/** Reactively tracks the OS color scheme and pinned `data-scheme` / `data-theme` attribute on `<html>`. */
-export function useScheme(): ColorScheme {
-  const [scheme, setScheme] = useState<ColorScheme>(pageScheme);
-  useEffect(() => {
-    const apply = (): void => setScheme(pageScheme());
-    apply();
+const schemeListeners = new Set<() => void>();
+let schemeSnapshot: ColorScheme | null = null;
+let stopSchemeWatch: (() => void) | null = null;
+
+function notifySchemeListeners(): void {
+  const next = pageScheme();
+  if (next === schemeSnapshot) return;
+  schemeSnapshot = next;
+  for (const listener of schemeListeners) listener();
+}
+
+function subscribeScheme(listener: () => void): () => void {
+  schemeListeners.add(listener);
+  if (stopSchemeWatch === null && typeof document !== "undefined") {
+    schemeSnapshot = pageScheme();
     const query =
       typeof globalThis.matchMedia === "function" ? globalThis.matchMedia("(prefers-color-scheme: dark)") : null;
-    query?.addEventListener("change", apply);
-    const pin = new MutationObserver(apply);
+    query?.addEventListener("change", notifySchemeListeners);
+    const pin = new MutationObserver(notifySchemeListeners);
     pin.observe(document.documentElement, { attributes: true, attributeFilter: ["data-scheme", "data-theme"] });
-    return () => {
-      query?.removeEventListener("change", apply);
+    stopSchemeWatch = () => {
+      query?.removeEventListener("change", notifySchemeListeners);
       pin.disconnect();
+      stopSchemeWatch = null;
     };
-  }, []);
-  return scheme;
+  }
+  return () => {
+    schemeListeners.delete(listener);
+    if (schemeListeners.size === 0 && stopSchemeWatch !== null) {
+      stopSchemeWatch();
+    }
+  };
+}
+
+function getSchemeSnapshot(): ColorScheme {
+  return schemeSnapshot ?? pageScheme();
+}
+
+/** Reactively tracks the OS color scheme and pinned `data-scheme` / `data-theme` attribute on `<html>`. */
+export function useScheme(): ColorScheme {
+  return useSyncExternalStore(subscribeScheme, getSchemeSnapshot, pageScheme);
 }
 
 const plainSyntaxHighlighter: SyntaxHighlighter = {

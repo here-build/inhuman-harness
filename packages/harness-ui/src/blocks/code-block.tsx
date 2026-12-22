@@ -1,8 +1,10 @@
-import { useEffect, useState, type CSSProperties } from "react";
+import { memo, useEffect, useRef, useState, type CSSProperties } from "react";
 
 import { resolveLang } from "./lang.js";
 import { MAX_HIGHLIGHT_CHARS, useScheme, useSyntaxHighlighter, type HighlightLine, type TokenRun } from "./syntax.js";
 import { cn } from "../lib/cn.js";
+
+const STREAM_HIGHLIGHT_THROTTLE_MS = 100;
 
 export interface CodeBlockProps {
   readonly text: string;
@@ -14,7 +16,13 @@ export interface CodeBlockProps {
 }
 
 /** Displays source code with optional async syntax highlighting from {@link SyntaxHighlightProvider}. */
-export function CodeBlock({ text, lang, guess = false, plain = false, className }: CodeBlockProps) {
+export const CodeBlock = memo(function CodeBlockView({
+  text,
+  lang,
+  guess = false,
+  plain = false,
+  className,
+}: CodeBlockProps) {
   const scheme = useScheme();
   const highlighter = useSyntaxHighlighter();
   const [paint, setPaint] = useState<{
@@ -24,6 +32,7 @@ export function CodeBlock({ text, lang, guess = false, plain = false, className 
     scheme: typeof scheme;
     lines: HighlightLine[];
   } | null>(null);
+  const lastRunAtRef = useRef(0);
 
   useEffect(() => {
     const resolved = resolveLang(lang);
@@ -32,17 +41,29 @@ export function CodeBlock({ text, lang, guess = false, plain = false, className 
       return;
     }
     let live = true;
-    void highlighter.highlightLines(text, resolved, scheme, guess).then(
-      (lines) => {
-        if (live && lines !== null) setPaint({ text, lang, guess, scheme, lines });
-        return undefined;
-      },
-      () => {
-        if (live) setPaint(null);
-      },
-    );
+    const run = (): void => {
+      lastRunAtRef.current = Date.now();
+      void highlighter.highlightLines(text, resolved, scheme, guess).then(
+        (lines) => {
+          if (live && lines !== null) setPaint({ text, lang, guess, scheme, lines });
+          return undefined;
+        },
+        () => {
+          if (live) setPaint(null);
+        },
+      );
+    };
+    const elapsed = Date.now() - lastRunAtRef.current;
+    if (lastRunAtRef.current === 0 || elapsed >= STREAM_HIGHLIGHT_THROTTLE_MS) {
+      run();
+      return () => {
+        live = false;
+      };
+    }
+    const timer = setTimeout(run, STREAM_HIGHLIGHT_THROTTLE_MS - elapsed);
     return () => {
       live = false;
+      clearTimeout(timer);
     };
   }, [guess, highlighter, lang, scheme, text]);
 
@@ -71,7 +92,7 @@ export function CodeBlock({ text, lang, guess = false, plain = false, className 
 
   if (plain) return code;
   return <div className={cn("code-scroll", className)}>{code}</div>;
-}
+});
 
 /** Alias kept for reference shell compatibility. */
 export const CodeView = CodeBlock;

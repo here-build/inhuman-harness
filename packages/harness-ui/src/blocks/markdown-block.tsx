@@ -39,18 +39,23 @@ export function computeTableColumnMinCh(
   return Math.min(Math.max(bodyCh, Math.min(headCh, headCap)), bodyCap);
 }
 
+const REMARK_PLUGINS = [remarkGfm];
+
+function InlineCode({ children }: { readonly children?: ReactNode }) {
+  return <code>{children}</code>;
+}
+
+const MARKDOWN_COMPONENTS = {
+  pre: FencedCodeBlock,
+  code: InlineCode,
+  table: MarkdownTable,
+};
+
 /** Memoized GFM Markdown renderer with incomplete-stream repair and highlighted code fences. */
 export const MarkdownBlock = memo(function MarkdownView({ text, className }: MarkdownBlockProps) {
   return (
     <div className={cn("prose prose-wrap", className)}>
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        components={{
-          pre: FencedCodeBlock,
-          code: ({ children }) => <code>{children}</code>,
-          table: MarkdownTable,
-        }}
-      >
+      <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={MARKDOWN_COMPONENTS}>
         {remend(text)}
       </ReactMarkdown>
     </div>

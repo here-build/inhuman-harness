@@ -16,11 +16,11 @@ import { ProgrammaticJob } from "./jobs/ProgrammaticJob.js";
 import { ToolCallJob } from "./jobs/ToolCallJob.js";
 import { mcpToolRefKey, type McpPersistScope } from "./mcp-name-floor.js";
 import { PluginAction, pluginLogHeads, pluginLogs } from "./plugin-log.js";
-import { projectionsOf } from "./projection-registry.js";
 import { SkillSpec } from "./prompt-parts.js";
 import { readRootOf } from "./read-roots.js";
 import { SessionAdmission } from "./SessionAdmission.js";
 import { HARNESS_CONSTITUTION, SessionSystemPrompt } from "./SessionSystemPrompt.js";
+import { projectionsOf } from "./projection-registry.js";
 import { EMPTY_STORAGE, storageAfterTurn, type PluginStorageMap } from "./trajectory-projection.js";
 import { type SessionUnfinished } from "./unfinished.js";
 import { ActionSpec } from "../shared/ActionSpec.js";
@@ -499,7 +499,7 @@ export class SessionRoot extends WorkContainer {
    * An interactive overlay must not drop a sitting unattended eval that
    * is still in the tail chain.
    */
-  @computed
+  @computed({ equals: comparer.shallow })
   get work(): WorkContainer[] {
     const work: WorkContainer[] = [...this.liveChain];
     for (const turn of this.liveTurns) {
@@ -629,7 +629,7 @@ export class SessionRoot extends WorkContainer {
   }
 
   /** Incomplete Calls and bags that still grow a notify list. */
-  @computed
+  @computed({ equals: comparer.shallow })
   get incompleteNotifyingJobs(): Array<CallJob | ProgrammaticJob> {
     const jobs: Array<CallJob | ProgrammaticJob> = [];
     const seen = new Set<CallJob | ProgrammaticJob>();
@@ -658,7 +658,7 @@ export class SessionRoot extends WorkContainer {
   }
 
   /** Origin atoms on incomplete jobs minus those already packed into a cell. */
-  @computed
+  @computed({ equals: comparer.shallow })
   get pendingNotifications(): AgentCallNotification[] {
     const claimed = this.claimedNotifications;
     const out: AgentCallNotification[] = [];
@@ -672,7 +672,7 @@ export class SessionRoot extends WorkContainer {
   }
 
   /** Terminal background jobs whose result cell is not on the tape yet. */
-  @computed
+  @computed({ equals: comparer.shallow })
   get pendingJobResults(): AgentCallNotification[] {
     return pendingResultNotes(this.motionWork(), this.claimedNotifications);
   }

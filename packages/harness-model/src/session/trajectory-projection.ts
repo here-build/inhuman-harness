@@ -2,6 +2,7 @@
  * Redux time-travel on the meta layer. Metadata on trajectory nodes is
  * the action log. Pack reducers are formulas. `storageAfter` is the projection.
  */
+import { comparer, computed, type IComputedValue } from "mobx";
 import { ProgrammaticJob } from "./jobs/ProgrammaticJob.js";
 import { ToolCallJob } from "./jobs/ToolCallJob.js";
 import { EMPTY_PROJECTION_REGISTRY, projectionsOf, type PluginProjectionRegistry } from "./projection-registry.js";
@@ -122,13 +123,87 @@ function spineOldestFirst(head: SessionTurn | null): SessionTurn[] {
   return turns.reverse();
 }
 
-/** Every tape from genesis through `turn`, folded oldest first. */
+type CachedTurnProjection = {
+  prior: PluginStorageMap;
+  chunksRef: readonly unknown[];
+  metaSig: string;
+  state: PluginStorageMap;
+};
+
+/**
+ * Depth-1 per-turn MobX computed collecting only the chunks that actually carry
+ * pluginMeta (so turns without plugin actions short-circuit in O(1) without
+ * recursive computed chains that overflow MobX on deep spines).
+ */
+const turnPluginNodes = new WeakMap<SessionTurn, IComputedValue<readonly unknown[]>>();
+const turnProjectionCache = new WeakMap<PluginProjectionRegistry, WeakMap<SessionTurn, CachedTurnProjection>>();
+
+function collectPluginNodes(chunks: readonly unknown[], out: unknown[]): void {
+  for (const chunk of chunks) {
+    if (chunk instanceof ToolCallJob || chunk instanceof ProgrammaticJob) {
+      if (Object.keys(chunk.pluginMeta).length > 0) out.push(chunk);
+    }
+    if (chunk instanceof ProgrammaticJob && chunk.children.length > 0) {
+      collectPluginNodes(chunk.children, out);
+    }
+  }
+}
+
+function pluginNodesOfTurn(turn: SessionTurn): readonly unknown[] {
+  let cell = turnPluginNodes.get(turn);
+  if (cell === undefined) {
+    cell = computed(
+      () => {
+        const out: unknown[] = [];
+        collectPluginNodes(reactChunks(turn), out);
+        return out;
+      },
+      { equals: comparer.shallow, name: `pluginNodes:${turn.uuid}` },
+    );
+    turnPluginNodes.set(turn, cell);
+  }
+  return cell.get();
+}
+
+function pluginMetaSignature(nodes: readonly unknown[]): string {
+  let sig = "";
+  for (const node of nodes) {
+    if (node instanceof ToolCallJob || node instanceof ProgrammaticJob) {
+      for (const [k, v] of Object.entries(node.pluginMeta)) {
+        sig += `${k}=${v}\0`;
+      }
+    }
+  }
+  return sig;
+}
+
+/** Every tape from genesis through `turn`, folded oldest first (depth-1 cached per turn/registry). */
 export function storageAfterTurn(
   turn: SessionTurn,
   registry: PluginProjectionRegistry = projectionsOf(turn),
 ): PluginStorageMap {
+  let byTurn = turnProjectionCache.get(registry);
+  if (byTurn === undefined) {
+    byTurn = new WeakMap();
+    turnProjectionCache.set(registry, byTurn);
+  }
   let state: PluginStorageMap = EMPTY_STORAGE;
-  for (const cell of spineOldestFirst(turn)) state = projectionOver(state, reactChunks(cell), null, registry);
+  for (const cell of spineOldestFirst(turn)) {
+    const nodes = pluginNodesOfTurn(cell);
+    if (nodes.length === 0) continue;
+    const metaSig = pluginMetaSignature(nodes);
+    const cached = byTurn.get(cell);
+    if (cached !== undefined && cached.prior === state && cached.chunksRef === nodes && cached.metaSig === metaSig) {
+      state = cached.state;
+      continue;
+    }
+    let next = state;
+    for (const node of nodes) {
+      next = applyNodeStorage(next, node, registry);
+    }
+    byTurn.set(cell, { prior: state, chunksRef: nodes, metaSig, state: next });
+    state = next;
+  }
   return state;
 }
 

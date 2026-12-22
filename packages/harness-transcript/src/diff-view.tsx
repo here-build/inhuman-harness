@@ -85,7 +85,9 @@ function pumpHighlights(): void {
     activeHighlights += 1;
     void job.run().finally(() => {
       activeHighlights -= 1;
-      pumpHighlights();
+      if (pendingHighlights.length > 0) {
+        setTimeout(pumpHighlights, 0);
+      }
     });
   }
 }

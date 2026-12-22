@@ -13,6 +13,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -67,7 +68,7 @@ import { naturalName, projectNames, projectSessionStatus, wireName } from "./nam
 import { Outcome } from "./outcome.js";
 import { glanceOf, lookVerbs, lookSentences, sessionBeats } from "./session-beats.js";
 import { type AgentSpan, agentSpans, type ModelSpan, modelSpans, stickyBeats, type TapeBeat } from "./tape-beats.js";
-import { type BeatBodyShape, beatBodyShape, turnBeats } from "./tape-live.js";
+import { type BeatBodyShape, beatBodyShape, turnBeat, turnBeatThoughts } from "./tape-live.js";
 import {
   type AgentCell,
   agentFace,
@@ -1490,6 +1491,54 @@ function TitleNote({ beat }: { readonly beat: Pick<TapeBeat, "id" | "mark"> }) {
 /** The tape's content width at which the right lane folds; the stylesheet's container query uses the same 69rem. */
 const LANE_FOLD_REM = 69;
 
+type TapeWidthStore = {
+  wide: boolean;
+  readonly listeners: Set<(wide: boolean) => void>;
+  readonly observer: ResizeObserver | null;
+};
+
+const tapeWidthStores = new WeakMap<HTMLElement, TapeWidthStore>();
+
+function measureTapeWide(container: HTMLElement, width?: number): boolean {
+  const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+  let contentWidth = width;
+  if (contentWidth === undefined) {
+    const style = getComputedStyle(container);
+    contentWidth = container.clientWidth - Number.parseFloat(style.paddingLeft) - Number.parseFloat(style.paddingRight);
+  }
+  return !(contentWidth > 0) || contentWidth >= LANE_FOLD_REM * rem;
+}
+
+function subscribeTapeWide(container: HTMLElement, onChange: (wide: boolean) => void): () => void {
+  let store = tapeWidthStores.get(container);
+  if (store === undefined) {
+    const initialWide = measureTapeWide(container);
+    const listeners = new Set<(wide: boolean) => void>();
+    const resizeObserver =
+      typeof ResizeObserver === "undefined"
+        ? null
+        : new ResizeObserver(([entry]) => {
+            if (entry == null || store === undefined) return;
+            const next = measureTapeWide(container, entry.contentRect.width);
+            if (next === store.wide) return;
+            store.wide = next;
+            for (const listener of store.listeners) listener(next);
+          });
+    store = { wide: initialWide, listeners, observer: resizeObserver };
+    tapeWidthStores.set(container, store);
+    resizeObserver?.observe(container);
+  }
+  store.listeners.add(onChange);
+  onChange(store.wide);
+  return () => {
+    store.listeners.delete(onChange);
+    if (store.listeners.size === 0) {
+      store.observer?.disconnect();
+      tapeWidthStores.delete(container);
+    }
+  };
+}
+
 function ThoughtNotes({ thoughts }: { readonly thoughts: readonly { readonly id: string; readonly text: string }[] }) {
   const voice = useVoice();
   const ref = useRef<HTMLDivElement>(null);
@@ -1497,23 +1546,7 @@ function ThoughtNotes({ thoughts }: { readonly thoughts: readonly { readonly id:
   useIsomorphicLayoutEffect(() => {
     const container = ref.current?.closest(".tape");
     if (!(container instanceof HTMLElement)) return;
-    const measure = (width: number): void => {
-      const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-      setWide(width >= LANE_FOLD_REM * rem);
-    };
-    // The container query sees the tape's content box; measure the same box,
-    // before the first paint, so a narrow page never flashes the lane layout.
-    const style = getComputedStyle(container);
-    const initialWidth =
-      container.clientWidth - Number.parseFloat(style.paddingLeft) - Number.parseFloat(style.paddingRight);
-    if (initialWidth > 0) measure(initialWidth);
-    if (typeof ResizeObserver === "undefined") return;
-    const resizeObserver = new ResizeObserver(([entry]) => {
-      if (entry == null) return;
-      measure(entry.contentRect.width);
-    });
-    resizeObserver.observe(container);
-    return () => resizeObserver.disconnect();
+    return subscribeTapeWide(container, setWide);
   }, []);
   const text = thoughts.map((thought) => thought.text).join("\n\n");
   if (!wide) return <ThoughtStrip ref={ref} text={text} />;
@@ -2178,10 +2211,13 @@ function TimelineLayout<T extends TimelineItem>({
   // Agents still out fly in one deck: it pins from the first spawn and holds
   // until the last answer lands. A settled agent leaves the deck for the record
   // under its call; when none are out, the deck and its flight unmount.
-  const decked = new Set<string>();
-  for (const beat of beats) {
-    for (const span of beat.agentSpans) if (span.lastRow == null) decked.add(span.id);
-  }
+  const deckedKey = beats
+    .flatMap((beat) => beat.agentSpans.filter((span) => span.lastRow == null).map((span) => span.id))
+    .join("\0");
+  const decked = useMemo(() => {
+    if (deckedKey === "") return EMPTY_DECKED_AGENTS;
+    return new Set(deckedKey.split("\0"));
+  }, [deckedKey]);
   const groups = beats
     .map((beat) => beat.agents.filter((agent) => decked.has(agent.id)))
     .filter((cells) => cells.length > 0);
@@ -2236,11 +2272,12 @@ function TimelineLayout<T extends TimelineItem>({
   // Agents still out belong to now: when this tape has a composer, the deck
   // lives in its now slot above the field. A tape without one (an agent's peek)
   // keeps the deck pinned in the flight instead.
+  const hasFlight = flightBeat != null;
   const [nowHost, setNowHost] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => {
     const tape = timelineRef.current?.closest(".tape");
     setNowHost(tape?.querySelector<HTMLElement>(".composer .composer-agents") ?? null);
-  });
+  }, [hasFlight]);
   const deck =
     flightBeat == null ? null : (
       <div className="agent-deck" role="region" aria-label={voice.transcript.agentsInFlightLabel}>
@@ -2281,7 +2318,8 @@ function TimelineLayout<T extends TimelineItem>({
 }
 
 /** Agents the flight deck holds pinned; their notes are not also drawn in the body. */
-const DeckedAgentsContext = createContext<ReadonlySet<string>>(new Set());
+const EMPTY_DECKED_AGENTS: ReadonlySet<string> = new Set();
+const DeckedAgentsContext = createContext<ReadonlySet<string>>(EMPTY_DECKED_AGENTS);
 
 /** Consecutive settled agents become one list under the call that sent them; everything else keeps its own slot. */
 function bodyRuns(cells: readonly TapeBodyCell[]): (TapeBodyCell | AgentCell[])[] {
@@ -2424,25 +2462,25 @@ const LiveBeat = observer(function LiveBeatView({
   /** The glued reasoning run this note speaks for; absent outside a thoughts part. */
   readonly thoughtRun?: readonly { readonly id: string; readonly turn: SessionTurn }[];
 }) {
+  if (part === "title") return <TitleNote beat={{ id: beatId, mark }} />;
+  if (part === "thoughts") {
+    // The outline carries only thought presence; the run's texts come from each round's beats.
+    const thoughts = (thoughtRun ?? [{ id: beatId, turn }]).flatMap((item) =>
+      turnBeatThoughts(item.turn, projectPath, item.id),
+    );
+    return thoughts.length === 0 ? null : <ThoughtNotes thoughts={thoughts} />;
+  }
   const host = useTranscriptHost();
-  const beat = turnBeats(turn, projectPath).find((item) => item.id === beatId);
+  const beat = turnBeat(turn, projectPath, beatId);
   const editable = host.canEditMessages?.() ?? false;
   const commit = host.commitMessageEdit;
   const inline = editable && commit != null && (host.canEditMessagesInline?.() ?? false);
-  if (part === "title") return <TitleNote beat={{ id: beatId, mark }} />;
   if (beat == null) {
     // A plugin can change before the first completion. Its status-only round
     // still needs a body anchor for the desktop annotation layout.
     return part === "body" && mark != null ? (
       <section className="beat" data-beat-row={row} style={{ "--beat-row": row } as CSSProperties} />
     ) : null;
-  }
-  if (part === "thoughts") {
-    // The outline carries only thought presence; the run's texts come from each round's beats.
-    const thoughts = (thoughtRun ?? [{ id: beatId, turn }]).flatMap(
-      (item) => turnBeats(item.turn, projectPath).find((item2) => item2.id === item.id)?.thoughts ?? [],
-    );
-    return thoughts.length === 0 ? null : <ThoughtNotes thoughts={thoughts} />;
   }
   return (
     <BeatSection
