@@ -41,7 +41,7 @@
 // `(if c (display a) (display b))` has two display forms and exactly one firing, so any positional
 // zip silently misattributes.
 
-import { type SchemeValue, z, symbol, type CallCtx } from "@here.build/arrival";
+import { parse, type SchemeValue, z, symbol, type CallCtx } from "@here.build/arrival";
 import type { SymbolDeclaration } from "@here.build/arrival/capability";
 // `writeForm` is the SOURCE writer (provenance/slice.ts) — it renders a parsed form back to the
 // text a human/model wrote. NOT `toSExprString`, which is the VALUE printer: that renders the
@@ -127,6 +127,32 @@ function annotateNestedDisplays(form: SchemeValue): SchemeValue {
   const cdr = annotateNestedDisplays(form.cdr);
   if (car === form.car && cdr === form.cdr) return form; // nothing changed — share the subtree
   return new APair(car, cdr) as SchemeValue;
+}
+
+/**
+ * Source-first version of {@link stripTopLevelDisplay}.
+ *
+ * When `display` does not appear in the form source at all (the 99% case), returns
+ * the raw source string untouched without parsing or boxing JS ASTs. Only falls back
+ * to parsing that single form when `display` actually appears in the text.
+ */
+export async function stripTopLevelDisplaySource(
+  src: string,
+): Promise<{ readonly code: string | SchemeValue; readonly unwrappedTopLevel: boolean }> {
+  if (!src.includes(DISPLAY)) return { code: src, unwrappedTopLevel: false };
+  let parsed: readonly SchemeValue[];
+  try {
+    parsed = await parse(src);
+  } catch {
+    // Let Rust's execState report the syntax error cleanly.
+    return { code: src, unwrappedTopLevel: false };
+  }
+  if (parsed.length !== 1) return { code: src, unwrappedTopLevel: false };
+  const raw = parsed[0]!;
+  const unwrappedTopLevel = isTopLevelDisplay(raw);
+  const stripped = stripTopLevelDisplay(raw);
+  if (stripped === raw) return { code: src, unwrappedTopLevel: false };
+  return { code: stripped, unwrappedTopLevel };
 }
 
 /**

@@ -2,11 +2,11 @@
  * Re-run a program against the children it already minted. Does not seal the
  * job, does not append notes, and does not move the watch cursor.
  */
-import { parse } from "@here.build/arrival";
+import { disposeRunContext, parse } from "@here.build/arrival";
 import type { EvalTrace } from "@here.build/arrival/provenance";
 import { crossingEpoch, crossingOriginAfter, ProgrammaticJob } from "@inhuman.tools/harness-model";
 import { callArgsSchema } from "@inhuman.tools/harness-model/schemas";
-import { unwrapTopLevelBegins } from "@inhuman.tools/substrate/unwrap-begin";
+import { hasSourceSyntaxSuspicion, unwrapTopLevelSources } from "@inhuman.tools/substrate/unwrap-begin";
 import { when } from "mobx";
 
 import { evaluateForms, observed, type SharedEval } from "./evaluate.js";
@@ -27,11 +27,24 @@ async function once(
     await evaluateForms(job, host, opened.forms, { kind: "once", ...limits }, runtime);
     return;
   }
-  const sourceForms = unwrapTopLevelBegins(await parse(sourceText));
+  if (hasSourceSyntaxSuspicion(sourceText)) {
+    await parse(sourceText);
+  }
+  const sourceForms = unwrapTopLevelSources(sourceText).forms;
   const shared: SharedEval = { signal: host.signal ?? new AbortController().signal };
-  const loaded = await evaluateForms(job, host, sourceForms, { kind: "source-load", ...limits, shared }, runtime);
-  if (loaded.kind !== "ok") return;
-  await evaluateForms(job, host, opened.forms, { kind: "source-body", ...limits, shared }, runtime);
+  try {
+    const loaded = await evaluateForms(job, host, sourceForms, { kind: "source-load", ...limits, shared }, runtime);
+    if (loaded.kind !== "ok") return;
+    await evaluateForms(job, host, opened.forms, { kind: "source-body", ...limits, shared }, runtime);
+  } finally {
+    if (shared.runCtx !== undefined) {
+      try {
+        await disposeRunContext(shared.runCtx);
+      } catch {
+        /* best-effort cleanup of Wasm session */
+      }
+    }
+  }
 }
 
 async function periods(

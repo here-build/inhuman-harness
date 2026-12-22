@@ -6,7 +6,13 @@ import { parse } from "@here.build/arrival";
 import { writeForm } from "@here.build/arrival/provenance";
 import { describe, expect, it } from "vitest";
 
-import { unwrapTopLevel, unwrapTopLevelBegins, unwrapTopLevelSource } from "../unwrap-begin.js";
+import {
+  hasSourceSyntaxSuspicion,
+  unwrapTopLevel,
+  unwrapTopLevelBegins,
+  unwrapTopLevelSource,
+  unwrapTopLevelSources,
+} from "../unwrap-begin.js";
 
 async function spliced(src: string): Promise<string[]> {
   const forms = unwrapTopLevelBegins(await parse(src));
@@ -79,5 +85,27 @@ describe("unwrapTopLevel kinds", () => {
       vector: ["vector"],
       nested: [],
     });
+  });
+
+  it("unwrapTopLevelSources preserves raw form text and tracks splice kinds without AST boxing", () => {
+    expect(unwrapTopLevelSources("(begin (+ 1 2) [(list 3 4) 5])")).toEqual({
+      forms: ["(+ 1 2)", "3", "4", "5"],
+      kinds: ["begin", "vector", "list"],
+    });
+    expect(unwrapTopLevelSources("'(begin 1 2) (begin 3 . 4)")).toEqual({
+      forms: ["'(begin 1 2)", "(begin 3 . 4)"],
+      kinds: [],
+    });
+  });
+
+  it("hasSourceSyntaxSuspicion flags unbalanced delimiters, unterminated strings/comments, and datum comments", () => {
+    expect(hasSourceSyntaxSuspicion("(+ 1 2) {:a 1}")).toBe(false);
+    expect(hasSourceSyntaxSuspicion('"(unbalanced inside string" (+ 1 2)')).toBe(false);
+    expect(hasSourceSyntaxSuspicion("(+ 1 2")).toBe(true);
+    expect(hasSourceSyntaxSuspicion("{:a 1")).toBe(true);
+    expect(hasSourceSyntaxSuspicion("(+ 1 2))")).toBe(true);
+    expect(hasSourceSyntaxSuspicion('"unterminated')).toBe(true);
+    expect(hasSourceSyntaxSuspicion("#| unterminated")).toBe(true);
+    expect(hasSourceSyntaxSuspicion("#; (ignored) (+ 1 2)")).toBe(true);
   });
 });

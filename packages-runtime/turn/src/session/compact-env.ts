@@ -26,6 +26,7 @@
  * `isWarm` reads the live clock.
  */
 import {
+  disposeRunContext,
   EnvCapability,
   execState,
   jsToScheme,
@@ -450,21 +451,25 @@ export async function applyCompact(
           }),
     },
   });
-  const fn = names.map((name) => state.scope.lookup(name)).find(is_callable_value);
-  invariant(fn !== undefined, `compact strategy: program does not define ${names.join(" or ")}`);
-  const raw = await abortable(() => callLoaded(state.runCtx, fn, compactTranscript, fullTranscript), opts);
-  if (!Array.isArray(raw) || raw.length === 0) {
-    return { ok: false, reason: "empty-check-in" };
+  try {
+    const fn = names.map((name) => state.scope.lookup(name)).find(is_callable_value);
+    invariant(fn !== undefined, `compact strategy: program does not define ${names.join(" or ")}`);
+    const raw = await abortable(() => callLoaded(state.runCtx, fn, compactTranscript, fullTranscript), opts);
+    if (!Array.isArray(raw) || raw.length === 0) {
+      return { ok: false, reason: "empty-check-in" };
+    }
+    const checkIn = raw
+      .filter((cell): cell is EatCell => isEatCellValue(cell))
+      .map((cell) => (cell instanceof MessageChunk ? cell.asCheckIn() : cell));
+    if (checkIn.length === 0) return { ok: false, reason: "empty-check-in" };
+    // Prefix occupancy is the gauge; the check-in is fresh content with no gauge.
+    const prefixTokens = compactTranscript.tokensUsed();
+    const checkInTokens = contentTokensOf(checkIn);
+    if (checkInTokens >= prefixTokens) return { ok: false, reason: "did-not-shrink" };
+    return { ok: true, checkIn };
+  } finally {
+    await disposeRunContext(state.runCtx);
   }
-  const checkIn = raw
-    .filter((cell): cell is EatCell => isEatCellValue(cell))
-    .map((cell) => (cell instanceof MessageChunk ? cell.asCheckIn() : cell));
-  if (checkIn.length === 0) return { ok: false, reason: "empty-check-in" };
-  // Prefix occupancy is the gauge; the check-in is fresh content with no gauge.
-  const prefixTokens = compactTranscript.tokensUsed();
-  const checkInTokens = contentTokensOf(checkIn);
-  if (checkInTokens >= prefixTokens) return { ok: false, reason: "did-not-shrink" };
-  return { ok: true, checkIn };
 }
 
 /**

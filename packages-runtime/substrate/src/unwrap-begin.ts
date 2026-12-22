@@ -167,7 +167,51 @@ function matchGroup(
   return undefined;
 }
 
-function wrapperInterior(src: string): string[] | undefined {
+function expectedCloser(openTok: string): string {
+  if (openTok === "[") return "]";
+  if (openTok === "{") return "}";
+  return ")";
+}
+
+function isUnterminatedStringToken(tok: string): boolean {
+  if (!tok.startsWith('"')) return false;
+  if (tok.length < 2 || !tok.endsWith('"')) return true;
+  let backslashes = 0;
+  for (let i = tok.length - 2; i >= 0 && tok[i] === "\\"; i -= 1) backslashes += 1;
+  return backslashes % 2 === 1;
+}
+
+/**
+ * Fast lexical pre-check: returns `true` when source has unbalanced delimiters,
+ * unterminated string/block-comment tokens, a top-level `.`, or `#;` datum comments
+ * (so callers can fall back to Arrival's full parser for exact diagnostics or splicing).
+ */
+export function hasSourceSyntaxSuspicion(src: string): boolean {
+  const tokens = tokenize(src, true);
+  const stack: string[] = [];
+  for (const { token } of tokens) {
+    if (token.startsWith("#|")) {
+      if (!token.endsWith("|#")) return true;
+      continue;
+    }
+    if (token === "#;") return true;
+    if (isSkippable(token)) continue;
+    if (isUnterminatedStringToken(token)) return true;
+    if (isOpen(token)) {
+      stack.push(expectedCloser(token));
+      continue;
+    }
+    if (CLOSE.has(token)) {
+      const expected = stack.pop();
+      if (expected !== token) return true;
+      continue;
+    }
+    if (stack.length === 0 && token === ".") return true;
+  }
+  return stack.length > 0;
+}
+
+function wrapperInteriorWithKind(src: string): { readonly kind: TopLevelSplice; readonly body: string[] } | undefined {
   const tokens = tokenize(src, true);
   const firstIdx = skipSkippable(tokens, 0);
   const first = tokenAt(tokens, firstIdx);
@@ -180,20 +224,52 @@ function wrapperInterior(src: string): string[] | undefined {
     const closer = tokenAt(tokens, closed.closeIdx);
     if (closer == null) return undefined;
     const innerStart = first.offset + first.token.length;
-    return splitTopLevel(src.slice(innerStart, closer.offset));
+    return { kind: "vector", body: splitTopLevel(src.slice(innerStart, closer.offset)) };
   }
 
   if (first.token !== "(") return undefined;
   const nameIdx = skipSkippable(tokens, firstIdx + 1);
   const name = tokenAt(tokens, nameIdx);
-  if (name == null || !SPLICE_HEADS.has(name.token.toLowerCase())) return undefined;
+  const lowerName = name?.token.toLowerCase();
+  if (name == null || (lowerName !== "begin" && lowerName !== "list")) return undefined;
   const closed = matchGroup(tokens, firstIdx, ")");
   if (closed == null || closed.dotted) return undefined;
   if (skipSkippable(tokens, closed.closeIdx + 1) < tokens.length) return undefined;
   const closer = tokenAt(tokens, closed.closeIdx);
   if (closer == null) return undefined;
   const innerStart = name.offset + name.token.length;
-  return splitTopLevel(src.slice(innerStart, closer.offset));
+  return { kind: lowerName, body: splitTopLevel(src.slice(innerStart, closer.offset)) };
+}
+
+export type TopLevelSourceUnwrap = {
+  readonly forms: readonly string[];
+  readonly kinds: readonly TopLevelSplice[];
+};
+
+/**
+ * Source-level equivalent of {@link unwrapTopLevel}: recursively splices top-level
+ * `(begin …)`, `(list …)`, and `[…]`/`#(…)` wrappers into their raw form substrings
+ * without parsing or boxing JS ASTs.
+ */
+export function unwrapTopLevelSources(src: string): TopLevelSourceUnwrap {
+  if (src.trim() === "") return { forms: [], kinds: [] };
+  const out: string[] = [];
+  const kinds: TopLevelSplice[] = [];
+  const seen = new Set<TopLevelSplice>();
+  const visit = (stmt: string): void => {
+    const wrapped = wrapperInteriorWithKind(stmt);
+    if (wrapped === undefined) {
+      out.push(stmt);
+      return;
+    }
+    if (!seen.has(wrapped.kind)) {
+      seen.add(wrapped.kind);
+      kinds.push(wrapped.kind);
+    }
+    for (const inner of wrapped.body) visit(inner);
+  };
+  for (const stmt of splitTopLevel(src)) visit(stmt);
+  return { forms: out, kinds };
 }
 
 /**
@@ -203,19 +279,8 @@ function wrapperInterior(src: string): string[] | undefined {
 export function unwrapTopLevelSource(src: string): string {
   if (src.trim() === "") return src;
   try {
-    const out: string[] = [];
-    let spliced = false;
-    const visit = (stmt: string): void => {
-      const body = wrapperInterior(stmt);
-      if (body === undefined) {
-        out.push(stmt);
-        return;
-      }
-      spliced = true;
-      for (const inner of body) visit(inner);
-    };
-    for (const stmt of splitTopLevel(src)) visit(stmt);
-    return spliced ? out.join("\n") : src;
+    const unwrapped = unwrapTopLevelSources(src);
+    return unwrapped.kinds.length > 0 ? unwrapped.forms.join("\n") : src;
   } catch {
     return src;
   }

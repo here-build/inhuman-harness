@@ -2,10 +2,10 @@
  * One-shot Scheme program. The host passes the vocabulary. `period` is rejected
  * here; ongoing evaluation is the watchdog.
  */
-import { parse, type SchemeValue } from "@here.build/arrival";
+import { disposeRunContext, parse } from "@here.build/arrival";
 import { ProgrammaticJob } from "@inhuman.tools/harness-model";
 import { callArgsSchema, REPL_PERIOD_ERR } from "@inhuman.tools/harness-model/schemas";
-import { unwrapTopLevelBegins } from "@inhuman.tools/substrate/unwrap-begin";
+import { hasSourceSyntaxSuspicion, unwrapTopLevelSources } from "@inhuman.tools/substrate/unwrap-begin";
 
 import {
   canApplyProgramResults,
@@ -48,10 +48,13 @@ export async function runProgram(chunk: ProgrammaticJob, host: ProgramHost): Pro
     const runtime = programRuntimeOf(chunk, host);
     runtime.arm({ watching: false, moduleRoot: opened.moduleRoot });
     const sourceText = opened.source.source;
-    let sourceForms: readonly SchemeValue[] | undefined;
+    let sourceForms: readonly string[] | undefined;
     if (sourceText != null) {
       try {
-        sourceForms = unwrapTopLevelBegins(await parse(sourceText));
+        if (hasSourceSyntaxSuspicion(sourceText)) {
+          await parse(sourceText);
+        }
+        sourceForms = unwrapTopLevelSources(sourceText).forms;
       } catch (error) {
         if (canApplyProgramResults(host)) sealChunk(chunk, fail(errorText(error)));
         return;
@@ -77,6 +80,13 @@ export async function runProgram(chunk: ProgrammaticJob, host: ProgramHost): Pro
           : loaded;
       } finally {
         timeout.dispose();
+        if (shared.runCtx !== undefined) {
+          try {
+            await disposeRunContext(shared.runCtx);
+          } catch {
+            /* best-effort cleanup of Wasm session */
+          }
+        }
       }
     });
     if (!canApplyProgramResults(host)) return;

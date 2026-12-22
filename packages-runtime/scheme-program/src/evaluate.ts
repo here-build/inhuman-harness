@@ -2,10 +2,17 @@
  * One Arrival evaluation of a ProgrammaticJob. Inner tools parent onto
  * `job.children`. Wait is Arrival's trampoline. Not catalog execute.
  */
-import { execState, type LexicalScope, type SchemeValue } from "@here.build/arrival";
+import {
+  disposeRunContext,
+  execState,
+  type LexicalScope,
+  type RunContext,
+  type SchemeValue,
+} from "@here.build/arrival";
 import { createDisplaySink } from "@here.build/arrival/host-internals";
+import { tokenize } from "@here.build/arrival/lsp-internals";
 import { EvalTrace } from "@here.build/arrival/provenance";
-import { APair, AString, ASymbol, AVoid } from "@here.build/arrival/reflect-internals";
+import { AString, AVoid } from "@here.build/arrival/reflect-internals";
 import { toSExprString } from "@here.build/arrival-serializer";
 import {
   AgentCallJob,
@@ -26,12 +33,12 @@ import {
   SCHEME_REPL_NAMING,
   ToolCallJob,
 } from "@inhuman.tools/harness-model";
-import { isTopLevelDisplay, stripTopLevelDisplay } from "@inhuman.tools/substrate/display";
+import { stripTopLevelDisplaySource } from "@inhuman.tools/substrate/display";
 import { importDoor, unboundInExprDoor } from "@inhuman.tools/substrate/doors";
 import { type TopLevelSplice } from "@inhuman.tools/substrate/unwrap-begin";
 import { action, runInAction } from "mobx";
 
-import { extendEmission, harnessEmission, type ProgramEmission } from "./emission.js";
+import { harnessEmission, type ProgramEmission } from "./emission.js";
 import { failureCodeOf } from "./failure.js";
 import { filePathOf } from "./file-path.js";
 import type { ProgramHost, ProgramRuntime } from "./host.js";
@@ -72,6 +79,7 @@ export type EvalOutcome =
 
 export type SharedEval = {
   scope?: LexicalScope;
+  runCtx?: RunContext;
   readonly signal: AbortSignal;
   emission?: ProgramEmission;
 };
@@ -329,7 +337,7 @@ export function observed<T>(host: ProgramHost, run: (trace: EvalTrace | undefine
 export async function evaluateForms(
   chunk: ProgrammaticJob,
   host: ProgramHost,
-  forms: readonly SchemeValue[],
+  forms: readonly string[],
   opts: EvaluateOpts,
   runtime: ProgramRuntime,
 ): Promise<EvalOutcome> {
@@ -347,6 +355,7 @@ export async function evaluateForms(
   const trace = opts.trace ?? (tick == null ? undefined : new EvalTrace());
   let timeout: { readonly signal: AbortSignal; readonly dispose: () => void } | undefined;
   let signal: AbortSignal | undefined = shared?.signal;
+  let ownedRunCtx: RunContext | undefined;
 
   try {
     // Rooting the prelude is not the program. A short eval limit must not fire during that setup.
@@ -358,9 +367,14 @@ export async function evaluateForms(
         config,
         ...(setupSignal != null ? { signal: setupSignal } : {}),
       });
+      if (shared !== undefined) {
+        shared.scope = rooted.scope;
+        shared.runCtx = rooted.runCtx;
+      } else {
+        ownedRunCtx = rooted.runCtx;
+      }
       if (!canApplyProgramResults(host)) return { kind: "park" };
       scope = rooted.scope;
-      if (shared !== undefined) shared.scope = scope;
     }
     if (shared == null) {
       timeout = createEvaluationTimeout(host.signal, timeoutMs);
@@ -368,16 +382,10 @@ export async function evaluateForms(
     }
     const origin = tick?.origin ?? 0;
     runtime.beginTick({ signal: signal ?? new AbortController().signal, origin, maxInternalCalls });
-    const evaluated = forms.map((raw) => ({ raw, form: stripTopLevelDisplay(raw) }));
     let emission = shared?.emission;
     if (emission === undefined) {
-      emission = harnessEmission(evaluated.map((item) => item.form));
+      emission = harnessEmission();
       if (shared !== undefined) shared.emission = emission;
-    } else if (opts.kind === "source-body") {
-      extendEmission(
-        emission,
-        evaluated.map((item) => item.form),
-      );
     }
     const epoch = crossingEpoch(chunk, origin);
     armCrossings(emission, origin, epoch, opts.kind !== "source-body");
@@ -389,12 +397,13 @@ export async function evaluateForms(
     let lastRaw: SchemeValue | undefined;
     let failures = 0;
     let failureCode: string | undefined;
-    for (let idx = 0; idx < evaluated.length; idx += 1) {
-      const item = evaluated[idx]!;
+    for (let idx = 0; idx < forms.length; idx += 1) {
+      const raw = forms[idx]!;
       runtime.clearFailure();
       const remainingMs = timeoutMs == null ? undefined : timeoutMs - (Date.now() - started);
       try {
-        const state = await execState(item.form, {
+        const prepared = await stripTopLevelDisplaySource(raw);
+        const state = await execState(prepared.code, {
           capabilities,
           config,
           scope,
@@ -405,7 +414,7 @@ export async function evaluateForms(
           ...(trace == null ? {} : { tap: trace }),
         });
         if (!canApplyProgramResults(host)) return { kind: "park" };
-        const wasTopLevelDisplay = tick == null && isTopLevelDisplay(item.raw);
+        const wasTopLevelDisplay = tick == null && prepared.unwrappedTopLevel;
         for (const value of state.values) {
           if (value instanceof AVoid) continue;
           lastRaw = value;
@@ -419,27 +428,27 @@ export async function evaluateForms(
       } catch (error) {
         const stopped = signal == null ? undefined : handleEvaluationStop(chunk, host, signal, timeoutMs, error);
         if (stopped != null) return stopped;
-        const defined = definedNameOf(item.raw);
+        const defined = definedNameOf(raw);
         if (defined !== undefined) failedDefines.add(defined);
-        const raw = errorText(error).replace(/^Error:\s*/, "");
+        const rawErr = errorText(error).replace(/^Error:\s*/, "");
         // A failed define leaves its binding missing. Later references to THAT binding are a cascade,
         // not an independent fault — report the skip explicitly rather than silently dropping the form,
         // and never suppress unrelated unbound-variable bugs.
-        const attempted = UNBOUND_VARIABLE.exec(raw)?.[1];
+        const attempted = UNBOUND_VARIABLE.exec(rawErr)?.[1];
         if (attempted != null && failedDefines.has(attempted)) {
           values.push(`Skipped: '${attempted}' was not bound because an earlier (define ${attempted} …) failed.`);
           if (stopOnFormError) {
-            const remaining = evaluated.length - idx - 1;
+            const remaining = forms.length - idx - 1;
             if (remaining > 0) {
               values.push(
-                `Stopped after error in form ${idx + 1}/${evaluated.length}; ${remaining} remaining form(s) were not evaluated.`,
+                `Stopped after error in form ${idx + 1}/${forms.length}; ${remaining} remaining form(s) were not evaluated.`,
               );
             }
             break;
           }
           continue;
         }
-        let text = raw.startsWith("Error:") ? raw : `Error: ${raw}`;
+        let text = rawErr.startsWith("Error:") ? rawErr : `Error: ${rawErr}`;
         if (attempted != null) {
           const door =
             unboundInExprDoor(
@@ -455,10 +464,10 @@ export async function evaluateForms(
         failures += 1;
         failureCode ??= failureCodeOf(error) ?? runtime.failureCode();
         if (stopOnFormError) {
-          const remaining = evaluated.length - idx - 1;
+          const remaining = forms.length - idx - 1;
           if (remaining > 0) {
             values.push(
-              `Stopped after error in form ${idx + 1}/${evaluated.length}; ${remaining} remaining form(s) were not evaluated.`,
+              `Stopped after error in form ${idx + 1}/${forms.length}; ${remaining} remaining form(s) were not evaluated.`,
             );
           }
           break;
@@ -474,6 +483,13 @@ export async function evaluateForms(
     return { kind: "fail", values: [errorText(error)] };
   } finally {
     timeout?.dispose();
+    if (ownedRunCtx !== undefined) {
+      try {
+        await disposeRunContext(ownedRunCtx);
+      } catch {
+        /* best-effort cleanup of Wasm session */
+      }
+    }
     try {
       if (opts.trace === undefined) trace?.clear();
     } catch {
@@ -482,14 +498,31 @@ export async function evaluateForms(
   }
 }
 
-function definedNameOf(form: SchemeValue): string | undefined {
-  if (!(form instanceof APair)) return undefined;
-  if (!(form.car instanceof ASymbol) || String(form.car.valueOf()) !== "define") return undefined;
-  if (!(form.cdr instanceof APair)) return undefined;
-  const target = form.cdr.car;
-  if (target instanceof ASymbol) return String(target.valueOf());
-  if (target instanceof APair && target.car instanceof ASymbol) return String(target.car.valueOf());
-  return undefined;
+function isSkippableToken(tok: string): boolean {
+  return /^\s+$/.test(tok) || tok.startsWith(";") || tok.startsWith("#|");
+}
+
+function definedNameOf(form: string): string | undefined {
+  const tokens = tokenize(form, true);
+  let i = 0;
+  const next = (): string | undefined => {
+    while (i < tokens.length) {
+      const tok = tokens[i++]!.token;
+      if (!isSkippableToken(tok)) return tok;
+    }
+    return undefined;
+  };
+  if (next() !== "(") return undefined;
+  if (next() !== "define") return undefined;
+  const target = next();
+  if (target === undefined) return undefined;
+  if (target === "(") {
+    const fnName = next();
+    if (fnName === undefined || fnName === "(" || fnName === ")" || fnName === "[" || fnName === "]") return undefined;
+    return fnName;
+  }
+  if (target === ")" || target === "[" || target === "]" || target.startsWith('"')) return undefined;
+  return target;
 }
 
 function withDisplayNote(value: PrintedValue): PrintedValue {

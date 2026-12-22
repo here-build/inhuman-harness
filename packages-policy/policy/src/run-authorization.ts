@@ -1,4 +1,4 @@
-import { execState, toJS, type EnvCapability } from "@here.build/arrival";
+import { disposeRunContext, execState, toJS, type EnvCapability } from "@here.build/arrival";
 
 import { authorizationSource } from "./authorize.js";
 
@@ -15,9 +15,13 @@ export async function authorize(
     capabilities: [options.capability],
     config: { ...options.config, document },
   });
-  const value = state.values.at(0);
-  if (value === undefined) return null;
-  const decided = toJS(value);
-  if (decided === "allow" || decided === "deny") return decided;
-  return null;
+  try {
+    const value = state.values.at(0);
+    if (value === undefined) return null;
+    const decided = toJS(value);
+    if (decided === "allow" || decided === "deny") return decided;
+    return null;
+  } finally {
+    await disposeRunContext(state.runCtx);
+  }
 }

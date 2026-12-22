@@ -1,14 +1,18 @@
-import { parse, type SchemeValue } from "@here.build/arrival";
+import { parse } from "@here.build/arrival";
 import { ProgrammaticJob, periodMsOf, SCHEME_REPL_NAMING, SCHEME_REPL_TOOL_NAME } from "@inhuman.tools/harness-model";
 import { emptyExprDoor, isUnterminatedDictLiteral, unterminatedDictDoor } from "@inhuman.tools/substrate/doors";
-import { type TopLevelSplice, unwrapTopLevel } from "@inhuman.tools/substrate/unwrap-begin";
+import {
+  hasSourceSyntaxSuspicion,
+  type TopLevelSplice,
+  unwrapTopLevelSources,
+} from "@inhuman.tools/substrate/unwrap-begin";
 
 import { canApplyProgramResults, errorText, fail, sealChunk } from "./evaluate.js";
 import type { ProgramHost } from "./host.js";
 import { moduleRootOf, programSourceOf, type ProgramSource } from "./source.js";
 
 export type OpenedProgram = {
-  readonly forms: readonly SchemeValue[];
+  readonly forms: readonly string[];
   readonly kinds: readonly TopLevelSplice[];
   readonly timeoutMs: number | undefined;
   readonly maxInternalCalls: number | undefined;
@@ -47,10 +51,13 @@ export async function openProgram(
   if (source.source != null && source.sourcePath == null) {
     return refuse(fail("Error: source requires sourcePath"));
   }
-  let forms: readonly SchemeValue[];
+  let forms: readonly string[];
   let kinds: readonly TopLevelSplice[] = [];
   try {
-    const unwrapped = unwrapTopLevel(await parse(data.expr));
+    if (hasSourceSyntaxSuspicion(data.expr)) {
+      await parse(data.expr);
+    }
+    const unwrapped = unwrapTopLevelSources(data.expr);
     forms = unwrapped.forms;
     kinds = unwrapped.kinds;
   } catch (error) {

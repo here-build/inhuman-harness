@@ -52,7 +52,7 @@ import type { ToolJsonSchema } from "./tool-schema.js";
 import { createContextRing, type SerializableContextRing } from "./type-hints/context-ring.js";
 import { deliverTypeHints } from "./type-hints/deliver.js";
 import type { TypeHintLens, TypeHintsMode } from "./type-hints/types.js";
-import { unwrapTopLevelBegins } from "./unwrap-begin.js";
+import { unwrapTopLevelBegins, unwrapTopLevelSources } from "./unwrap-begin.js";
 
 /** Extra grace period for the outer timeout race. Used only when evaluation is parked inside
  * a host await (e.g. a stuck upstream tool) that the in-band budget check cannot reach. */
@@ -485,6 +485,8 @@ export function createDoorsRunner(options: DoorsRunnerOptions): DoorsRunner {
       // the form count) must not reuse the text split of the wrapping begin.
       const statements = splitTopLevel(expr);
       const textAligned = forms === parsed && statements.length === forms.length;
+      const unwrappedSources = textAligned ? statements : unwrapTopLevelSources(expr).forms;
+      const sourceAligned = unwrappedSources.length === forms.length;
       const displayText = forms.map((form, i) => (textAligned ? statements[i]! : displayTextFor(form, i, forms, expr)));
 
       const statementFacts = forms.map((form) => analyzeStatement(form));
@@ -537,7 +539,9 @@ export function createDoorsRunner(options: DoorsRunnerOptions): DoorsRunner {
           // TOP-LEVEL `(display X)` → X (pass-through: the model asked to see X, and X becomes the
           // answer). NESTED `(display X)` → identity + a recorded echo. A form with no display at
           // all is returned BY IDENTITY, so the common case costs nothing.
-          const running = execState(stripTopLevelDisplay(form), {
+          const stripped = stripTopLevelDisplay(form);
+          const execInput = stripped === form && sourceAligned ? unwrappedSources[index]! : stripped;
+          const running = execState(execInput, {
             capabilities: input.capabilities,
             config: input.config,
             runCtx: input.runCtx,
