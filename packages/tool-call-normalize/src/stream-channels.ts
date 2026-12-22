@@ -14,6 +14,54 @@ function tagAlts(tags: string[]): string {
   return tags.map((t) => t.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`)).join("|");
 }
 
+type CompiledChannel = {
+  readonly openThinkRe: RegExp;
+  readonly closeThinkRe: RegExp;
+  readonly prefixSet: ReadonlySet<string>;
+  readonly tailEndChars: ReadonlySet<string>;
+  readonly maxTailLen: number;
+};
+
+const compiledChannels = new Map<string, CompiledChannel>();
+const TOOL_OPEN_RE_I = toolOpenRe("i");
+
+function getCompiledChannel(thinkTags: readonly string[]): CompiledChannel {
+  const key = thinkTags.join("\0");
+  const existing = compiledChannels.get(key);
+  if (existing !== undefined) return existing;
+
+  const alts = tagAlts([...thinkTags]);
+  const openThinkRe = new RegExp(String.raw`<(${alts})\b[^>]*>`, "gi");
+  const closeThinkRe = new RegExp(String.raw`</(${alts})\s*>`, "gi");
+
+  const prefixSet = new Set<string>(["<", "</"]);
+  const tailEndChars = new Set<string>(["<", "/"]);
+  let maxTailLen = 2;
+
+  const addPrefix = (p: string): void => {
+    const lower = p.toLowerCase();
+    prefixSet.add(lower);
+    if (lower.length > 0) tailEndChars.add(lower[lower.length - 1]!);
+    if (lower.length > maxTailLen) maxTailLen = lower.length;
+  };
+
+  for (const t of thinkTags) {
+    for (let i = 1; i < t.length + 2; i++) {
+      addPrefix(`<${t.slice(0, i)}`);
+      addPrefix(`</${t.slice(0, i)}`);
+    }
+  }
+  for (const p of TOOL_OPEN_HOLD_PREFIXES) {
+    for (let i = 1; i <= p.length; i++) {
+      addPrefix(p.slice(0, i));
+    }
+  }
+
+  const compiled: CompiledChannel = { openThinkRe, closeThinkRe, prefixSet, tailEndChars, maxTailLen };
+  compiledChannels.set(key, compiled);
+  return compiled;
+}
+
 export type ChannelState = {
   channel: "prose" | "reasoning";
   /** incomplete suffix held across chunks */
@@ -102,14 +150,13 @@ export function* feedChannels(state: ChannelState, piece: string): Generator<Out
   let buf = state.hold + piece;
   state.hold = "";
 
-  const alts = tagAlts(state.thinkTags);
-  const openThinkRe = new RegExp(String.raw`<(${alts})\b[^>]*>`, "gi");
-  const closeThinkRe = new RegExp(String.raw`</(${alts})\s*>`, "gi");
+  const compiled = getCompiledChannel(state.thinkTags);
+  const { openThinkRe, closeThinkRe } = compiled;
 
   // Work line-by-line for fences; think tags can be mid-line.
   while (buf.length > 0) {
     // Incomplete trailing special: hold
-    const holdAt = incompleteSuffix(buf, state);
+    const holdAt = incompleteSuffix(buf, compiled);
     if (holdAt < buf.length) {
       const safe = buf.slice(0, holdAt);
       state.hold = buf.slice(holdAt);
@@ -150,7 +197,7 @@ export function* feedChannels(state: ChannelState, piece: string): Generator<Out
     const cm = closeThinkRe.exec(buf);
 
     // §8 parity: unterminated think closes at first high-precision tool marker
-    const toolM = state.channel === "reasoning" ? toolOpenRe("i").exec(buf) : null;
+    const toolM = state.channel === "reasoning" ? TOOL_OPEN_RE_I.exec(buf) : null;
 
     let fenceAt = -1;
     let fenceRun: { ch: string; n: number } | null = null;
@@ -295,46 +342,31 @@ export function* flushChannelHold(state: ChannelState): Generator<Out> {
   if (ev) yield ev;
 }
 
-function incompleteSuffix(buf: string, state: ChannelState): number {
+function incompleteSuffix(buf: string, compiled: CompiledChannel): number {
   // If ends with partial think tag / fence / tool open, hold it across chunks.
   // Tool open hold matters most in reasoning (pass mode / feedChannels-only paths)
   // so a split `<tool` + `_call>` still ends think at the complete marker.
+  if (buf.length === 0) return 0;
   let holdFrom = buf.length;
-  const tails: string[] = ["<", "</"];
+  const last = buf.at(-1)!;
   // Trailing run of backticks or tildes: fences are ANY run length ≥ 3, so a
   // run could still be extending (a 5th/6th backtick may be in the next
   // chunk) — hold the WHOLE contiguous run, never just a fixed 1-3 char
-  // suffix. A fixed-length tail list (the previous "`"/"``"/"```" entries)
-  // only ever holds the last ≤3 chars: a run of exactly 4+ would have its
-  // leading char(s) released as "safe" on their own, fragmenting one
-  // physical fence-delimiter line across two feedChannels calls and losing
-  // the true run length (`fm.n`) the fence open/close comparison needs.
-  if (buf.length > 0) {
-    const last = buf.at(-1)!;
-    if (last === "`" || last === "~") {
-      let runStart = buf.length;
-      while (runStart > 0 && buf[runStart - 1] === last) runStart--;
-      holdFrom = Math.min(holdFrom, runStart);
-    }
+  // suffix.
+  if (last === "`" || last === "~") {
+    let runStart = buf.length;
+    while (runStart > 0 && buf[runStart - 1] === last) runStart--;
+    holdFrom = Math.min(holdFrom, runStart);
   }
-  for (const t of state.thinkTags) {
-    for (let i = 1; i < t.length + 2; i++) {
-      tails.push(`<${t.slice(0, i)}`);
-      tails.push(`</${t.slice(0, i)}`);
-    }
+  if (!compiled.tailEndChars.has(last.toLowerCase())) {
+    return holdFrom;
   }
-  for (const p of TOOL_OPEN_HOLD_PREFIXES) {
-    for (let i = 1; i <= p.length; i++) {
-      tails.push(p.slice(0, i));
-    }
-  }
-  const lower = buf.toLowerCase();
-  for (const t of tails) {
-    const tl = t.toLowerCase();
-    for (let k = 1; k <= tl.length; k++) {
-      if (lower.endsWith(tl.slice(0, k))) {
-        holdFrom = Math.min(holdFrom, buf.length - k);
-      }
+  const windowLen = Math.min(buf.length, compiled.maxTailLen);
+  const tail = buf.slice(buf.length - windowLen).toLowerCase();
+  for (let k = windowLen; k >= 1; k--) {
+    if (compiled.prefixSet.has(tail.slice(windowLen - k))) {
+      holdFrom = Math.min(holdFrom, buf.length - k);
+      break;
     }
   }
   return holdFrom;

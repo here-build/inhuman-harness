@@ -57,7 +57,8 @@ function requireRoot(ctx: { readonly root?: string }): string {
 }
 
 class TailBuffer {
-  readonly #chunks: Buffer[] = [];
+  #chunks: Buffer[] = [];
+  #head = 0;
   #size = 0;
   total = 0;
 
@@ -68,20 +69,24 @@ class TailBuffer {
     if (this.max <= 0 || chunk.length === 0) return;
     this.#chunks.push(chunk);
     this.#size += chunk.length;
-    while (this.#chunks.length > 1 && this.#size - (this.#chunks[0]?.length ?? 0) >= this.max) {
-      const dropped = this.#chunks.shift();
+    while (this.#chunks.length - this.#head > 1 && this.#size - (this.#chunks[this.#head]?.length ?? 0) >= this.max) {
+      const dropped = this.#chunks[this.#head++];
       if (dropped !== undefined) this.#size -= dropped.length;
+    }
+    if (this.#head > 64 && this.#head * 2 >= this.#chunks.length) {
+      this.#chunks = this.#chunks.slice(this.#head);
+      this.#head = 0;
     }
   }
 
   rawBuffer(): Buffer {
     if (this.#size === 0) return Buffer.alloc(0);
-    return Buffer.concat(this.#chunks);
+    return Buffer.concat(this.#head === 0 ? this.#chunks : this.#chunks.slice(this.#head));
   }
 
   text(): string {
     if (this.max <= 0 || this.#size === 0) return "";
-    const combined = Buffer.concat(this.#chunks);
+    const combined = Buffer.concat(this.#head === 0 ? this.#chunks : this.#chunks.slice(this.#head));
     const slice = combined.length <= this.max ? combined : combined.subarray(combined.length - this.max);
     return slice.toString("utf8");
   }
@@ -237,8 +242,31 @@ export async function runShell(
     writeSpillBytes(incoming);
   };
 
-  const publish = (): void => {
-    ctx.onTail?.({ text: liveTail.text(), totalBytes: liveTail.total });
+  const TAIL_PUBLISH_INTERVAL_MS = 50;
+  let publishTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastPublishedAt = 0;
+
+  const publishNow = (): void => {
+    if (publishTimer !== undefined) {
+      clearTimeout(publishTimer);
+      publishTimer = undefined;
+    }
+    if (ctx.onTail === undefined) return;
+    lastPublishedAt = Date.now();
+    ctx.onTail({ text: liveTail.text(), totalBytes: liveTail.total });
+  };
+
+  const schedulePublish = (): void => {
+    if (ctx.onTail === undefined) return;
+    const now = Date.now();
+    if (lastPublishedAt === 0 || now - lastPublishedAt >= TAIL_PUBLISH_INTERVAL_MS) {
+      publishNow();
+      return;
+    }
+    if (publishTimer === undefined) {
+      publishTimer = setTimeout(publishNow, TAIL_PUBLISH_INTERVAL_MS - (now - lastPublishedAt));
+      publishTimer.unref();
+    }
   };
 
   return await new Promise<ShellResult>((resolve, reject) => {
@@ -271,7 +299,7 @@ export async function runShell(
     const finish = (exitCode: number | null): void => {
       if (settled) return;
       settled = true;
-      publish();
+      publishNow();
       const extra = signal.aborted ? shellAbortText(signal.reason, timeoutMs) : undefined;
       const cancelled = extra === "cancelled";
       const timedOut = extra !== undefined && extra !== "cancelled";
@@ -303,7 +331,7 @@ export async function runShell(
         ensureSpillForChunk(chunk);
         streamTail.push(chunk);
         liveTail.push(chunk);
-        publish();
+        schedulePublish();
       };
     child.stdout?.on("data", ingest(stdoutTail));
     child.stderr?.on("data", ingest(stderrTail));

@@ -232,22 +232,12 @@ export class DocumentContainer<TRoot extends Model = Model, TAwareness extends A
     return this.#registry;
   }
 
-  #bindSingleNode(node: Model): void {
-    const current = this.#registry.get(node.uuid);
-    const currentLink = node[CONTAINER_LINK];
-    if (current === node && currentLink?.container === this) {
-      return;
-    }
+  #sharedNodeLink: ModelContainerLink | undefined;
 
-    this.#registry.set(node.uuid, node);
-    if (this.#isApplyingPatches) {
-      this.#knownNodes.add(node.uuid);
-    } else if (!this.#committedNodeIds.has(node.uuid)) {
-      this.#dirtyNodeRevisions.set(node.uuid, this.revision);
-    }
-
+  #nodeLink(): ModelContainerLink {
+    if (this.#sharedNodeLink !== undefined) return this.#sharedNodeLink;
     const isApplyingPatches = (): boolean => this.#isApplyingPatches;
-    const link: ModelContainerLink = {
+    this.#sharedNodeLink = {
       container: this,
       get isApplyingPatches(): boolean {
         return isApplyingPatches();
@@ -269,8 +259,24 @@ export class DocumentContainer<TRoot extends Model = Model, TAwareness extends A
       },
       transact: <T>(fn: () => T) => this.transact(fn),
     };
+    return this.#sharedNodeLink;
+  }
 
-    node[CONTAINER_LINK] = link;
+  #bindSingleNode(node: Model): void {
+    const current = this.#registry.get(node.uuid);
+    const currentLink = node[CONTAINER_LINK];
+    if (current === node && currentLink?.container === this) {
+      return;
+    }
+
+    this.#registry.set(node.uuid, node);
+    if (this.#isApplyingPatches) {
+      this.#knownNodes.add(node.uuid);
+    } else if (!this.#committedNodeIds.has(node.uuid)) {
+      this.#dirtyNodeRevisions.set(node.uuid, this.revision);
+    }
+
+    node[CONTAINER_LINK] = this.#nodeLink();
   }
 
   registerNode(node: Model): void {

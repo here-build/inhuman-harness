@@ -48,15 +48,24 @@ function resolveContainedFile(rootDir: string, rawRelPath: string): string | nul
  * Probes current Git `HEAD` commit and computes working-tree Git blob SHA-1s
  * for `relPaths` without invoking any LLM.
  */
-export function probeGitHeadAndBlob(workspacePath: string, relPaths: readonly string[]): GitHeadAndBlobReport {
+interface GitRepoContext {
+  readonly canonicalWs: string;
+  readonly isGitRepo: boolean;
+  readonly repoRoot: string | null;
+  readonly headCommit: string | null;
+  readonly fileCache: Map<string, GitBlobProbeEntry & { readonly text?: string }>;
+  readonly historicalBlobs: Map<string, string | null>;
+}
+
+function resolveGitRepoContext(workspacePath: string): GitRepoContext | null {
   let canonicalWs: string;
   try {
     canonicalWs = realpathSync(workspacePath);
     if (!statSync(canonicalWs).isDirectory()) {
-      return { isGitRepo: false, repoRoot: null, headCommit: null, blobs: {}, files: {} };
+      return null;
     }
   } catch {
-    return { isGitRepo: false, repoRoot: null, headCommit: null, blobs: {}, files: {} };
+    return null;
   }
 
   let repoRoot: string | null = null;
@@ -85,82 +94,124 @@ export function probeGitHeadAndBlob(workspacePath: string, relPaths: readonly st
     }
   }
 
-  const baseDir = repoRoot ?? canonicalWs;
+  return {
+    canonicalWs,
+    isGitRepo,
+    repoRoot,
+    headCommit,
+    fileCache: new Map(),
+    historicalBlobs: new Map(),
+  };
+}
+
+function probeFilesWithContext(
+  ctx: GitRepoContext,
+  relPaths: readonly string[],
+  captureText = false,
+): GitHeadAndBlobReport {
+  const baseDir = ctx.repoRoot ?? ctx.canonicalWs;
   const blobs: Record<string, string | null> = {};
   const files: Record<string, GitBlobProbeEntry> = {};
 
   for (const rawPath of relPaths) {
     const key = normalizeAnchorPath(rawPath);
-    if (key in files) continue;
-    const absFile = resolveContainedFile(baseDir, key) ?? resolveContainedFile(canonicalWs, key);
+    const cached = ctx.fileCache.get(key);
+    if (cached !== undefined && (!captureText || !cached.exists || cached.text !== undefined)) {
+      blobs[rawPath] = cached.blobSha;
+      blobs[key] = cached.blobSha;
+      files[key] = cached;
+      continue;
+    }
+    const absFile = resolveContainedFile(baseDir, key) ?? resolveContainedFile(ctx.canonicalWs, key);
     if (absFile == null || !existsSync(absFile)) {
+      const entry: GitBlobProbeEntry = { path: key, exists: false, blobSha: null };
+      ctx.fileCache.set(key, entry);
       blobs[rawPath] = null;
       blobs[key] = null;
-      files[key] = { path: key, exists: false, blobSha: null };
+      files[key] = entry;
       continue;
     }
     try {
       const stat = statSync(absFile);
       if (!stat.isFile()) {
+        const entry: GitBlobProbeEntry = { path: key, exists: false, blobSha: null };
+        ctx.fileCache.set(key, entry);
         blobs[rawPath] = null;
         blobs[key] = null;
-        files[key] = { path: key, exists: false, blobSha: null };
+        files[key] = entry;
         continue;
       }
       const bytes = readFileSync(absFile);
       const sha = computeGitBlobSha(bytes);
+      const entry: GitBlobProbeEntry & { readonly text?: string } = captureText
+        ? { path: key, exists: true, blobSha: sha, text: bytes.toString("utf8") }
+        : { path: key, exists: true, blobSha: sha };
+      ctx.fileCache.set(key, entry);
       blobs[rawPath] = sha;
       blobs[key] = sha;
-      files[key] = { path: key, exists: true, blobSha: sha };
+      files[key] = entry;
     } catch {
+      const entry: GitBlobProbeEntry = { path: key, exists: false, blobSha: null };
+      ctx.fileCache.set(key, entry);
       blobs[rawPath] = null;
       blobs[key] = null;
-      files[key] = { path: key, exists: false, blobSha: null };
+      files[key] = entry;
     }
   }
 
   return {
-    isGitRepo,
-    repoRoot,
-    headCommit,
+    isGitRepo: ctx.isGitRepo,
+    repoRoot: ctx.repoRoot,
+    headCommit: ctx.headCommit,
     blobs,
     files,
   };
 }
 
-function readHistoricalBlobSha(repoRoot: string, commit: string, relPath: string): string | null {
+export function probeGitHeadAndBlob(workspacePath: string, relPaths: readonly string[]): GitHeadAndBlobReport {
+  const ctx = resolveGitRepoContext(workspacePath);
+  if (ctx === null) {
+    return { isGitRepo: false, repoRoot: null, headCommit: null, blobs: {}, files: {} };
+  }
+  return probeFilesWithContext(ctx, relPaths);
+}
+
+function readHistoricalBlobSha(
+  repoRoot: string,
+  commit: string,
+  relPath: string,
+  cache?: Map<string, string | null>,
+): string | null {
   if (!/^[0-9a-f]{4,64}$/i.test(commit)) return null;
-  const res = spawnSync("git", ["-C", repoRoot, "rev-parse", `${commit}:${relPath}`], {
+  const cacheKey = `${commit}:${relPath}`;
+  if (cache !== undefined && cache.has(cacheKey)) {
+    return cache.get(cacheKey) ?? null;
+  }
+  const res = spawnSync("git", ["-C", repoRoot, "rev-parse", cacheKey], {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "ignore"],
     timeout: 3_000,
   });
+  let result: string | null = null;
   if (res.status === 0 && typeof res.stdout === "string") {
     const out = res.stdout.trim();
-    return out === "" ? null : out;
+    if (out !== "") result = out;
   }
-  return null;
+  cache?.set(cacheKey, result);
+  return result;
 }
 
-export function verifyCodeAnchors(workspacePath: string, anchors: readonly CodeAnchor[]): FreshnessEvaluation {
-  if (anchors.length === 0) {
+function verifyCodeAnchorsWithContext(ctx: GitRepoContext | null, anchors: readonly CodeAnchor[]): FreshnessEvaluation {
+  if (anchors.length === 0 || ctx === null) {
     return { freshness: "unverified", driftedPaths: [] };
   }
-  let wsExists = false;
-  try {
-    wsExists = statSync(workspacePath).isDirectory();
-  } catch {
-    wsExists = false;
-  }
-  if (!wsExists) {
-    return { freshness: "unverified", driftedPaths: [] };
-  }
-
-  const probe = probeGitHeadAndBlob(
-    workspacePath,
+  const needsText = anchors.some((a) => a.symbol != null && a.symbol.trim() !== "");
+  const probe = probeFilesWithContext(
+    ctx,
     anchors.map((a) => a.path),
+    needsText,
   );
-  const baseDir = probe.repoRoot ?? realpathSync(workspacePath);
+  const baseDir = probe.repoRoot ?? ctx.canonicalWs;
 
   let hasMissing = false;
   let hasDrifted = false;
@@ -169,7 +220,7 @@ export function verifyCodeAnchors(workspacePath: string, anchors: readonly CodeA
 
   for (const anchor of anchors) {
     const normPath = normalizeAnchorPath(anchor.path);
-    const entry = probe.files[normPath];
+    const entry = ctx.fileCache.get(normPath);
     if (entry == null || !entry.exists || entry.blobSha == null) {
       hasMissing = true;
       driftedSet.add(normPath);
@@ -187,7 +238,7 @@ export function verifyCodeAnchors(workspacePath: string, anchors: readonly CodeA
       }
     } else if (anchor.commit != null && anchor.commit !== "") {
       if (probe.isGitRepo && probe.repoRoot != null) {
-        const historicalBlob = readHistoricalBlobSha(probe.repoRoot, anchor.commit, normPath);
+        const historicalBlob = readHistoricalBlobSha(probe.repoRoot, anchor.commit, normPath, ctx.historicalBlobs);
         if (historicalBlob != null) {
           if (historicalBlob !== entry.blobSha) {
             anchorDrifted = true;
@@ -205,19 +256,24 @@ export function verifyCodeAnchors(workspacePath: string, anchors: readonly CodeA
     }
 
     if (!anchorDrifted && anchor.symbol != null && anchor.symbol.trim() !== "") {
-      const absFile = resolveContainedFile(baseDir, normPath);
-      if (absFile != null) {
-        try {
-          const text = readFileSync(absFile, "utf8");
-          if (!text.includes(anchor.symbol.trim())) {
+      let text = entry.text;
+      if (text === undefined) {
+        const absFile = resolveContainedFile(baseDir, normPath);
+        if (absFile != null) {
+          try {
+            text = readFileSync(absFile, "utf8");
+          } catch {
             anchorDrifted = true;
             anchorVerified = false;
-          } else {
-            anchorVerified = true;
           }
-        } catch {
+        }
+      }
+      if (text !== undefined) {
+        if (!text.includes(anchor.symbol.trim())) {
           anchorDrifted = true;
           anchorVerified = false;
+        } else {
+          anchorVerified = true;
         }
       }
     }
@@ -245,14 +301,25 @@ export function verifyCodeAnchors(workspacePath: string, anchors: readonly CodeA
   };
 }
 
+export function verifyCodeAnchors(workspacePath: string, anchors: readonly CodeAnchor[]): FreshnessEvaluation {
+  if (anchors.length === 0) {
+    return { freshness: "unverified", driftedPaths: [] };
+  }
+  return verifyCodeAnchorsWithContext(resolveGitRepoContext(workspacePath), anchors);
+}
+
 export function createGitFreshnessProbe(workspacePath: string): AnchorFreshnessProbe {
   const memo = new Map<string, FreshnessEvaluation>();
+  let repoCtx: GitRepoContext | null | undefined;
   return (anchors: readonly CodeAnchor[]): FreshnessEvaluation => {
     if (anchors.length === 0) return { freshness: "unverified", driftedPaths: [] };
     const key = JSON.stringify(anchors);
     const cached = memo.get(key);
     if (cached !== undefined) return cached;
-    const evaluation = verifyCodeAnchors(workspacePath, anchors);
+    if (repoCtx === undefined) {
+      repoCtx = resolveGitRepoContext(workspacePath);
+    }
+    const evaluation = verifyCodeAnchorsWithContext(repoCtx, anchors);
     memo.set(key, evaluation);
     return evaluation;
   };

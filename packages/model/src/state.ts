@@ -205,12 +205,14 @@ function bindArrayObserver<T>(
     const link = self[CONTAINER_LINK];
     switch (kind) {
       case "childList": {
-        const remaining = new Set(arr);
-        for (const removed of change.removed) {
-          if (!remaining.has(removed)) {
-            detachParent(removed);
-            if (removed instanceof Model) {
-              link?.notifyDetached?.(removed);
+        if (change.removed.length > 0) {
+          const remaining = new Set(arr);
+          for (const removed of change.removed) {
+            if (!remaining.has(removed)) {
+              detachParent(removed);
+              if (removed instanceof Model) {
+                link?.notifyDetached?.(removed);
+              }
             }
           }
         }

@@ -127,7 +127,24 @@ function rewriteLegacyExpectationsTag(tag: string): string {
  * retired `@inhuman.tools/plexus-expectations:*` node tags to `@inhuman.tools/expectations:*`.
  * Returns `true` when a pre-normalized table rebuild was applied.
  */
+export const CURRENT_SQLITE_SCHEMA_VERSION = 1;
+
+export function readSqliteSchemaVersion(driver: SqliteSyncDriver): number {
+  const row = driver.prepare("PRAGMA user_version").get();
+  if (isRecord(row) && typeof row["user_version"] === "number") {
+    return row["user_version"];
+  }
+  return 0;
+}
+
+export function writeSqliteSchemaVersion(driver: SqliteSyncDriver, version: number): void {
+  driver.exec(`PRAGMA user_version = ${Math.trunc(version)};`);
+}
+
 export function migrateLegacySqliteSchema(driver: SqliteSyncDriver): boolean {
+  if (readSqliteSchemaVersion(driver) >= CURRENT_SQLITE_SCHEMA_VERSION) {
+    return false;
+  }
   const existingTables = new Set<string>();
   for (const row of driver.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()) {
     if (isRecord(row) && typeof row["name"] === "string") {

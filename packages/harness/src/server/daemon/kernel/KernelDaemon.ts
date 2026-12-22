@@ -486,6 +486,8 @@ export class KernelDaemon extends PlaneHost {
   readonly #scmCache = new Map<string, ScmResourceRow>();
   #kernelStateCache: KernelStateRow | undefined;
   readonly #sessionsCache = new Map<string, SessionRow>();
+  readonly #sessionApprovalsDigest = new Map<string, string>();
+  readonly #sessionGrantsDigest = new Map<string, string>();
   readonly #storedSessionIds = new Set<string>();
   readonly #sessionNodeRowLengths = new Map<string, Map<string, number>>();
   readonly #bootProjectScopeIds = new Set<string>();
@@ -4132,7 +4134,13 @@ export class KernelDaemon extends PlaneHost {
         now,
         previousCreatedAt: this.#approvalCreatedAt.get(sessionId),
       });
-      const sessionGrants = parseGrantRows(root.grantsJson).map((row) => toStoredGrantRow(this.kernelId, row));
+      const approvalsDigest = pendingApprovals.length === 0 ? "" : JSON.stringify(pendingApprovals);
+      const approvalsChanged = force || this.#sessionApprovalsDigest.get(sessionId) !== approvalsDigest;
+      const grantsDigest = root.grantsJson;
+      const grantsChanged = force || this.#sessionGrantsDigest.get(sessionId) !== grantsDigest;
+      const sessionGrants = grantsChanged
+        ? parseGrantRows(grantsDigest).map((row) => toStoredGrantRow(this.kernelId, row))
+        : [];
 
       let revision: number;
       let capturedRevision = session.revision;
@@ -4154,7 +4162,7 @@ export class KernelDaemon extends PlaneHost {
       if (!force) {
         revision = Math.max(revision, prev?.revision ?? 0);
       }
-      const sessionRow: SessionRow = {
+      const candidateRow: SessionRow = {
         archivedAtMs: prev?.archivedAtMs ?? null,
         ...face,
         parentSessionId: face.parentSessionId ?? prev?.parentSessionId ?? null,
@@ -4167,42 +4175,70 @@ export class KernelDaemon extends PlaneHost {
         createdAtMs: prev?.createdAtMs ?? now,
         lastActiveAtMs: now,
       };
-      await this.db.batch((tx) => {
-        tx.set("sessions", sessionRow);
-        if (force) {
-          commitSessionNodesInBatch(
-            tx,
-            sessionId,
-            {
-              rootId: root.uuid,
-              revision,
-              upserts: forceRows,
-              deletes: [],
-              replaceAll: true,
-            },
-            this.kernelId,
+      const sessionMetaChanged =
+        force ||
+        prev === undefined ||
+        now - prev.lastActiveAtMs >= 5_000 ||
+        Object.keys(candidateRow).some((k) => {
+          if (k === "lastActiveAtMs" || k === "revision") return false;
+          return (
+            (candidateRow as unknown as Record<string, unknown>)[k] !== (prev as unknown as Record<string, unknown>)[k]
           );
-        } else if (hasNodeDelta && nodeDelta !== undefined) {
-          commitSessionNodesInBatch(tx, sessionId, { ...nodeDelta, monotonicRevision: true }, this.kernelId);
-        }
-        tx.retainOnly(
-          "pending_approvals",
-          { sessionId },
-          pendingApprovals.map((row) => row.approvalId),
-        );
-        if (pendingApprovals.length > 0) {
-          tx.setMany("pending_approvals", pendingApprovals);
-        }
-        tx.retainOnly(
-          "grants",
-          { sessionId },
-          sessionGrants.map((row) => row.id),
-        );
-        if (sessionGrants.length > 0) {
-          tx.setMany("grants", sessionGrants);
-        }
-      });
-      this.#recordApprovalTimes(sessionId, pendingApprovals);
+        });
+      const sessionRow: SessionRow = sessionMetaChanged
+        ? candidateRow
+        : { ...candidateRow, lastActiveAtMs: prev.lastActiveAtMs };
+
+      if (force || hasNodeDelta || sessionMetaChanged || approvalsChanged || grantsChanged) {
+        await this.db.batch((tx) => {
+          if (sessionMetaChanged) {
+            tx.set("sessions", sessionRow);
+          }
+          if (force) {
+            commitSessionNodesInBatch(
+              tx,
+              sessionId,
+              {
+                rootId: root.uuid,
+                revision,
+                upserts: forceRows,
+                deletes: [],
+                replaceAll: true,
+              },
+              this.kernelId,
+            );
+          } else if (hasNodeDelta && nodeDelta !== undefined) {
+            commitSessionNodesInBatch(tx, sessionId, { ...nodeDelta, monotonicRevision: true }, this.kernelId);
+          }
+          if (approvalsChanged) {
+            tx.retainOnly(
+              "pending_approvals",
+              { sessionId },
+              pendingApprovals.map((row) => row.approvalId),
+            );
+            if (pendingApprovals.length > 0) {
+              tx.setMany("pending_approvals", pendingApprovals);
+            }
+          }
+          if (grantsChanged) {
+            tx.retainOnly(
+              "grants",
+              { sessionId },
+              sessionGrants.map((row) => row.id),
+            );
+            if (sessionGrants.length > 0) {
+              tx.setMany("grants", sessionGrants);
+            }
+          }
+        });
+      }
+      if (approvalsChanged) {
+        this.#recordApprovalTimes(sessionId, pendingApprovals);
+        this.#sessionApprovalsDigest.set(sessionId, approvalsDigest);
+      }
+      if (grantsChanged) {
+        this.#sessionGrantsDigest.set(sessionId, grantsDigest);
+      }
       this.#sessionsCache.set(sessionId, sessionRow);
       this.#storedSessionIds.add(sessionId);
       if (force) {

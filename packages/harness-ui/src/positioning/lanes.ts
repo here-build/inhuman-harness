@@ -127,6 +127,7 @@ const BOTTOM_AIR_PX = 12;
 
 interface ElasticMeasurement {
   readonly noteEl: HTMLElement | null;
+  readonly stickyTop: number;
   readonly lh: number;
   readonly tailHeight: number;
   readonly baseContentMax: number;
@@ -137,6 +138,8 @@ function measureElasticSlot(slot: HTMLElement, noteEl: HTMLElement | null, noteH
   const contentEl = slot.querySelector<HTMLElement>(".auxiliary-content");
   const tailEl = contentEl?.firstElementChild instanceof HTMLElement ? contentEl.firstElementChild : null;
   const contentStyle = contentEl ? getComputedStyle(contentEl) : null;
+  const parsedStickyTop = noteEl ? Number.parseFloat(getComputedStyle(noteEl).top) : NaN;
+  const stickyTop = Number.isFinite(parsedStickyTop) && parsedStickyTop >= 0 ? parsedStickyTop : 16;
   const parsedLh = contentStyle ? Number.parseFloat(contentStyle.lineHeight) : NaN;
   const parsedFs = contentStyle ? Number.parseFloat(contentStyle.fontSize) : NaN;
   const lh =
@@ -148,7 +151,7 @@ function measureElasticSlot(slot: HTMLElement, noteEl: HTMLElement | null, noteH
   const baseContentMax = BASE_CONTENT_LINES * lh;
   const tailHeight = tailEl ? Math.max(tailEl.offsetHeight, tailEl.getBoundingClientRect().height) : noteHeight;
   const baseHeight = tailHeight > baseContentMax ? baseContentMax + lh : tailHeight;
-  return { noteEl, lh, tailHeight, baseContentMax, baseHeight };
+  return { noteEl, stickyTop, lh, tailHeight, baseContentMax, baseHeight };
 }
 
 /**
@@ -285,15 +288,19 @@ export function useLaneLayout({ timelineRef, enabled = true, version }: UseLaneL
       for (const item of solved) {
         const slot = slotMap.get(item.id);
         if (!slot) continue;
-        slot.style.setProperty("--rt-slot-top", `${item.top}px`);
-        slot.style.setProperty("--rt-slot-height", `${item.height}px`);
+        const nextTop = `${item.top}px`;
+        if (slot.style.getPropertyValue("--rt-slot-top") !== nextTop) {
+          slot.style.setProperty("--rt-slot-top", nextTop);
+        }
+        const nextHeight = `${item.height}px`;
+        if (slot.style.getPropertyValue("--rt-slot-height") !== nextHeight) {
+          slot.style.setProperty("--rt-slot-height", nextHeight);
+        }
         if (item.contentMax != null) {
           const meta = elasticMap.get(item.id);
           if (meta) {
-            const parsedStickyTop = meta.noteEl ? Number.parseFloat(getComputedStyle(meta.noteEl).top) : NaN;
-            const stickyTop = Number.isFinite(parsedStickyTop) && parsedStickyTop >= 0 ? parsedStickyTop : 16;
             const viewportCap = Number.isFinite(scrollportHeight)
-              ? Math.max(meta.baseContentMax, scrollportHeight - stickyTop - BOTTOM_AIR_PX)
+              ? Math.max(meta.baseContentMax, scrollportHeight - meta.stickyTop - BOTTOM_AIR_PX)
               : Infinity;
             const corridor = Math.min(item.contentMax, viewportCap);
             const clipped = meta.tailHeight > corridor + 1;

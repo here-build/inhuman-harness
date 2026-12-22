@@ -24,7 +24,8 @@ export interface WatchOptions {
 }
 
 const DEFAULT_DEBOUNCE_MS = 120;
-const DEFAULT_POLL_MS = 80;
+const DEFAULT_POLL_MS = 1_000;
+const WATCHED_RECONCILE_EVERY = 5;
 
 /**
  * Flat watcher over an explicit path list. Emits a single debounced `onChange`
@@ -38,17 +39,20 @@ export class FileSetWatcher extends DisposableClass {
   readonly #onChange: () => void;
   readonly #debounceMs: number;
   readonly #pollIntervalMs: number;
+  readonly #explicitPoll: boolean;
   readonly #ignorePermissionErrors: boolean;
   readonly #watchers = new Map<string, FSWatcher>();
   /** kqueue reports atime bumps as `change`; a reader of the file would loop on itself. */
   readonly #stamps = new Map<string, string>();
   #sweepTimer: ReturnType<typeof setInterval> | undefined;
+  #sweepTick = 0;
   #debounce: ReturnType<typeof setTimeout> | undefined;
 
   constructor(paths: readonly string[], onChange: () => void, options: WatchOptions = {}) {
     super();
     this.#onChange = onChange;
     this.#debounceMs = options.debounceMs ?? DEFAULT_DEBOUNCE_MS;
+    this.#explicitPoll = options.pollIntervalMs !== undefined;
     this.#pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_MS;
     this.#ignorePermissionErrors = options.ignorePermissionErrors ?? false;
     this.set(paths);
@@ -123,9 +127,12 @@ export class FileSetWatcher extends DisposableClass {
 
   #sweep(): void {
     if (this.disposed) return;
+    this.#sweepTick += 1;
+    const checkWatched = this.#explicitPoll || this.#sweepTick % WATCHED_RECONCILE_EVERY === 0;
     let changed = false;
     for (const path of this.#paths) {
       const watching = this.#watchers.has(path);
+      if (watching && !checkWatched) continue;
       const next = stamp(path);
       if (!watching) {
         if (next === "") continue;

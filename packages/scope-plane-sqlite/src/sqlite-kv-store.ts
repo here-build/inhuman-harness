@@ -55,7 +55,12 @@ import {
 } from "drizzle-orm/sqlite-core";
 
 import { openSqliteDriver, type SqliteDriverOptions, type SqliteSyncDriver } from "./driver.js";
-import { migrateLegacySqliteSchema } from "./sqlite-migration.js";
+import {
+  CURRENT_SQLITE_SCHEMA_VERSION,
+  migrateLegacySqliteSchema,
+  readSqliteSchemaVersion,
+  writeSqliteSchemaVersion,
+} from "./sqlite-migration.js";
 
 const SQLITE_PARAM_CHUNK = 400;
 
@@ -203,7 +208,7 @@ export class SqliteKvStore extends AsyncDisposableClass implements HarnessKvStor
     super();
     this.#driver = openSqliteDriver(path, options);
     this.#db = createSqliteDrizzleDb(this.#driver);
-    if (options?.readonly !== true) {
+    if (options?.readonly !== true && readSqliteSchemaVersion(this.#driver) < CURRENT_SQLITE_SCHEMA_VERSION) {
       const migratedLegacy = migrateLegacySqliteSchema(this.#driver);
       this.#driver.exec("DROP INDEX IF EXISTS idx_projects_workspace;");
       this.#driver.exec(bootstrapHarnessSqliteSql);
@@ -217,6 +222,7 @@ export class SqliteKvStore extends AsyncDisposableClass implements HarnessKvStor
           .where(not(exists(hasNodes)))
           .run();
       }
+      writeSqliteSchemaVersion(this.#driver, CURRENT_SQLITE_SCHEMA_VERSION);
     }
   }
 

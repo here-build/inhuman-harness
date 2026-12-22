@@ -282,21 +282,30 @@ export function createStreamSession(opts: NormalizeOptions = {}): {
    * downstream (a safety net, not a guarantee).
    */
   const committedSpans: Array<RawSpan & { fate: "text" | "call" | "dropped" }> = [];
+  let maxCommittedEnd = 0;
   function commit(span: RawSpan, fate: "call"): void;
   function commit(span: RawSpan, fate: "text" | "dropped", text: string, toRecovery: boolean): void;
   function commit(span: RawSpan, fate: "text" | "call" | "dropped", text?: string, toRecovery?: boolean): void {
     if (span.start >= span.end) return; // zero-width: no characters, nothing to resolve.
-    for (const prior of committedSpans) {
-      NormalizeError.invariant(
-        span.start >= prior.end || prior.start >= span.end,
-        "double_commit",
-        `span [${span.start},${span.end}) fate=${fate} overlaps already-` +
-          `committed span [${prior.start},${prior.end}) fate=${prior.fate} — ` +
-          `every character must resolve to exactly one fate (text, call, or ` +
-          `dropped), never two`,
-      );
+    if (span.start < maxCommittedEnd) {
+      for (const prior of committedSpans) {
+        NormalizeError.invariant(
+          span.start >= prior.end || prior.start >= span.end,
+          "double_commit",
+          `span [${span.start},${span.end}) fate=${fate} overlaps already-` +
+            `committed span [${prior.start},${prior.end}) fate=${prior.fate} — ` +
+            `every character must resolve to exactly one fate (text, call, or ` +
+            `dropped), never two`,
+        );
+      }
     }
-    committedSpans.push({ start: span.start, end: span.end, fate });
+    const tail = committedSpans.at(-1);
+    if (tail !== undefined && tail.end === span.start && tail.fate === fate) {
+      tail.end = span.end;
+    } else {
+      committedSpans.push({ start: span.start, end: span.end, fate });
+    }
+    if (span.end > maxCommittedEnd) maxCommittedEnd = span.end;
     if (fate === "call") return;
     if (toRecovery) recoveryText += text ?? "";
   }
