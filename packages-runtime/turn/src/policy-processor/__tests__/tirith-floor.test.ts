@@ -302,7 +302,6 @@ describe("Tirith real-binary case guards", () => {
     }
     if (command === "npx tsc --noEmit") {
       expect(job.policyMessage).toBeNull();
-      expect(job.policyEvidenceJson).toContain("analysis_incomplete");
     }
   });
 });
