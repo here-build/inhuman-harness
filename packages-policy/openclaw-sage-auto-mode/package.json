@@ -36,7 +36,7 @@
     "@types/node": "^24.19.2",
     "eslint": "10.13.0",
     "typescript": "6.0.3",
-    "vitest": "5.0.5"
+    "vitest": "^5.1.2"
   },
   "license": "MIT",
   "repository": {
@@ -52,5 +52,7 @@
       "pluginApi": ">=2026.9.6"
     }
   },
-  "browserslist": ["node >= 22"]
+  "browserslist": [
+    "node >= 22"
+  ]
 }

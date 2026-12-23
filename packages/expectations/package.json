@@ -41,7 +41,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@here.build/collections": "0.10.0",
+    "@here.build/collections": "^0.10.0",
     "@inhuman.tools/error-with-invariant": "workspace:^",
     "@inhuman.tools/harness-commons": "workspace:^",
     "@inhuman.tools/model": "workspace:^",
@@ -53,9 +53,9 @@
     "@-internal-/tsconfig": "workspace:*",
     "@types/node": "^24.19.2",
     "eslint": "10.13.0",
-    "prettier": "3.9.10",
+    "prettier": "^3.9.10",
     "typescript": "6.0.3",
-    "vitest": "5.0.5"
+    "vitest": "^5.1.2"
   },
   "repository": {
     "type": "git",

@@ -28,8 +28,8 @@
   "dependencies": {
     "@inhuman.tools/harness-commons": "workspace:^",
     "@inhuman.tools/plugin-sdk": "workspace:^",
-    "@modelcontextprotocol/sdk": "1.32.2",
-    "better-sqlite3": "^13.0.3",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "better-sqlite3": "^13.2.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
@@ -41,7 +41,7 @@
     "@types/node": "^24.19.2",
     "eslint": "10.13.0",
     "typescript": "6.0.3",
-    "vitest": "5.0.5"
+    "vitest": "^5.1.2"
   },
   "engines": {
     "node": ">=22"

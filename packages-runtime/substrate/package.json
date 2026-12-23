@@ -70,8 +70,8 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@here.build/arrival": "^0.12.0",
-    "@here.build/arrival-serializer": "^0.12.0",
+    "@here.build/arrival": "^0.13.1",
+    "@here.build/arrival-serializer": "^0.13.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
@@ -80,7 +80,7 @@
     "@types/node": "^24.19.2",
     "eslint": "10.13.0",
     "typescript": "6.0.3",
-    "vitest": "5.0.5"
+    "vitest": "^5.1.2"
   },
   "browserslist": [
     "last 2 chrome versions",

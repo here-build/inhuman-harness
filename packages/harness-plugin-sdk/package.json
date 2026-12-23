@@ -29,7 +29,7 @@
     "zod": "^4.6.7"
   },
   "peerDependencies": {
-    "@here.build/arrival": "^0.12.0"
+    "@here.build/arrival": "^0.13.1"
   },
   "peerDependenciesMeta": {
     "@here.build/arrival": {
@@ -41,7 +41,7 @@
     "eslint": "10.13.0",
     "@types/node": "^24.19.2",
     "typescript": "6.0.3",
-    "vitest": "5.0.5"
+    "vitest": "^5.1.2"
   },
   "license": "MIT",
   "repository": {

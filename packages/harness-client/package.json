@@ -43,7 +43,7 @@
     "@inhuman.tools/rpc-control": "workspace:^",
     "@inhuman.tools/rpc-core": "workspace:^",
     "@inhuman.tools/rpc-runtime": "workspace:^",
-    "@orpc/client": "1.16.1"
+    "@orpc/client": "^1.17.4"
   },
   "peerDependencies": {
     "ws": "^8.22.0"
@@ -56,11 +56,11 @@
   "devDependencies": {
     "@-internal-/eslint-configs": "workspace:*",
     "@types/node": "^24.19.2",
-    "@types/ws": "8.18.2",
+    "@types/ws": "^8.18.2",
     "eslint": "10.13.0",
     "typescript": "6.0.3",
-    "vitest": "5.0.5",
-    "ws": "8.22.0"
+    "vitest": "^5.1.2",
+    "ws": "^8.23.2"
   },
   "license": "MIT",
   "repository": {

@@ -17,13 +17,13 @@
   "dependencies": {
     "@inhuman.tools/chunked-websocket": "workspace:*",
     "@inhuman.tools/harness-peer": "workspace:*",
-    "better-auth": "1.7.25",
-    "hono": "4.13.19",
-    "jose": "^6.2.13"
+    "better-auth": "^1.7.30",
+    "hono": "^4.13.19",
+    "jose": "^6.3.1"
   },
   "devDependencies": {
     "@-internal-/eslint-configs": "workspace:*",
-    "@cloudflare/vitest-plugin": "^1.4.7",
+    "@cloudflare/vitest-plugin": "^1.12.0",
     "@inhuman.tools/harness": "workspace:*",
     "@inhuman.tools/harness-contract": "workspace:*",
     "@inhuman.tools/harness-model": "workspace:^",
@@ -31,8 +31,8 @@
     "@types/node": "^24.19.2",
     "eslint": "10.13.0",
     "typescript": "6.0.3",
-    "vitest": "5.0.5",
-    "wrangler": "^4.152.0"
+    "vitest": "^5.1.2",
+    "wrangler": "^4.174.0"
   },
   "license": "MIT",
   "author": "Merkle Bonsai"

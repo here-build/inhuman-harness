@@ -43,9 +43,9 @@
     "test": "tsc -p tsconfig.json --noEmit && vitest run"
   },
   "dependencies": {
-    "@here.build/arrival": "^0.12.0",
-    "@here.build/arrival-serializer": "^0.12.0",
-    "@here.build/arrival-sugarcoat": "^0.12.0",
+    "@here.build/arrival": "^0.13.1",
+    "@here.build/arrival-serializer": "^0.13.0",
+    "@here.build/arrival-sugarcoat": "^0.13.0",
     "@here.build/collections": "^0.10.0",
     "@inhuman.tools/harness-contract": "workspace:^",
     "@inhuman.tools/harness-diagnostics": "workspace:^",
@@ -59,17 +59,17 @@
     "@inhuman.tools/rpc-core": "workspace:^",
     "@inhuman.tools/rpc-runtime": "workspace:^",
     "@inhuman.tools/scope-plane": "workspace:^",
-    "@types/ws": "8.18.2",
+    "@types/ws": "^8.18.2",
     "mobx": "^6.16.0",
     "sh-syntax": "^0.7.0",
-    "ws": "8.22.0"
+    "ws": "^8.23.2"
   },
   "devDependencies": {
     "@-internal-/eslint-configs": "workspace:*",
     "@types/node": "^24.19.2",
     "eslint": "10.13.0",
     "typescript": "6.0.3",
-    "vitest": "5.0.5"
+    "vitest": "^5.1.2"
   },
   "license": "MIT",
   "repository": {

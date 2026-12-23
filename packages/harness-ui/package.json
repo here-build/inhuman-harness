@@ -78,8 +78,8 @@
     "@tabler/icons-react": "^3.49.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
-    "react-aria": "^3.53.1",
-    "react-aria-components": "^1.22.1",
+    "react-aria": "3.53.1",
+    "react-aria-components": "1.22.1",
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
     "remend": "^1.4.0",
@@ -101,7 +101,7 @@
     "react-dom": "^19.3.1",
     "storybook": "10.6.3",
     "typescript": "6.0.3",
-    "vitest": "5.0.5"
+    "vitest": "^5.1.2"
   },
   "license": "MIT",
   "author": "Merkle Bonsai",

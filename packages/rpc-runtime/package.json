@@ -37,8 +37,8 @@
   },
   "dependencies": {
     "@inhuman.tools/rpc-core": "workspace:^",
-    "@orpc/contract": "1.16.1",
-    "@orpc/server": "1.16.1",
+    "@orpc/contract": "^1.17.4",
+    "@orpc/server": "^1.17.4",
     "zod": "^4.6.7"
   },
   "devDependencies": {
@@ -46,7 +46,7 @@
     "@types/node": "^24.19.2",
     "eslint": "10.13.0",
     "typescript": "6.0.3",
-    "vitest": "5.0.5"
+    "vitest": "^5.1.2"
   },
   "license": "MIT",
   "repository": {
