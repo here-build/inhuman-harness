@@ -87,7 +87,7 @@ export interface TranscriptHost {
   formatToolCall?(call: ToolCallDescriptor): ToolCallPresentation | null | undefined;
   formatTurnStop?(detail: string): ToolCallPresentation | null | undefined;
   renderToolDetails?(details: ToolDetailsRenderProps): ReactNode;
-  renderAnnotation?(kind: "progress" | "thoughts", content: ReactNode): ReactNode;
+  renderAnnotation?(kind: "progress" | "thoughts" | "memory", content: ReactNode): ReactNode;
   renderUserAttachments?(attachments: readonly UserAttachmentIdentity[]): ReactNode;
   /** Optional host override for the file attachment preview dialog opened when clicking an attachment chip. */
   renderAttachmentPreview?(props: AttachmentPreviewDialogProps): ReactNode;

@@ -87,6 +87,16 @@ export interface VoiceCatalog {
     readonly agentCompletedStatus: string;
     readonly agentAskingApprovalStatus: string;
     readonly agentAskingQuestionStatus: string;
+    readonly memoryRecallLiveHeading: string;
+    readonly memoryRecallHitHeading: string;
+    readonly memoryRecallMissHeading: string;
+    readonly memoryRecallFailedHeading: string;
+    readonly memoryRecallCancelledHeading: string;
+    readonly memoryOffloadLiveHeading: string;
+    readonly memoryOffloadSavedHeading: string;
+    readonly memoryOffloadEmptyHeading: string;
+    readonly memoryOffloadFailedHeading: string;
+    readonly memoryOffloadCancelledHeading: string;
     readonly userMessageLabel: string;
     readonly assistantMessageLabel: string;
     readonly editMessageAction: string;
@@ -102,6 +112,8 @@ export interface VoiceCatalog {
     readonly lookInScope: string;
     readonly lookNoMatchesSuffix: string;
     readonly lookBinarySuffix: string;
+    readonly revisitTurnVerb: string;
+    readonly revisitEarlierTurnFallback: string;
     readonly failLinePrefix: string;
     readonly failVerbWrite: string;
     readonly failVerbEdit: string;
@@ -338,6 +350,16 @@ export const enVoiceCatalog: VoiceCatalog = {
     agentCompletedStatus: "Completed",
     agentAskingApprovalStatus: "awaiting approval",
     agentAskingQuestionStatus: "has a question",
+    memoryRecallLiveHeading: "Trying to recall",
+    memoryRecallHitHeading: "Recalled",
+    memoryRecallMissHeading: "Recalled nothing about",
+    memoryRecallFailedHeading: "Recall failed",
+    memoryRecallCancelledHeading: "Recall cancelled",
+    memoryOffloadLiveHeading: "Saving to memory",
+    memoryOffloadSavedHeading: "Saved to memory",
+    memoryOffloadEmptyHeading: "Nothing saved",
+    memoryOffloadFailedHeading: "Memory save failed",
+    memoryOffloadCancelledHeading: "Memory save cancelled",
     userMessageLabel: "Your message",
     assistantMessageLabel: "Assistant message",
     editMessageAction: "Edit",
@@ -353,6 +375,8 @@ export const enVoiceCatalog: VoiceCatalog = {
     lookInScope: "in",
     lookNoMatchesSuffix: "(no matches)",
     lookBinarySuffix: "(binary)",
+    revisitTurnVerb: "Revisited",
+    revisitEarlierTurnFallback: "Revisited earlier turn",
     failLinePrefix: "Failed to",
     failVerbWrite: "write",
     failVerbEdit: "edit",

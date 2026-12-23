@@ -19,6 +19,7 @@ function beat(id: string, title = false, thought = false, model = ""): TapeBeat 
     connection: model === "" ? "" : "grok",
     cells: [],
     thoughts: thought ? [{ id: `${id}:thought`, text: id }] : [],
+    memories: [],
     agents: [],
     settles: [],
   };

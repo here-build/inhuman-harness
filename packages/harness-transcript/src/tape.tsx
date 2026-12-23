@@ -75,6 +75,9 @@ import {
   type AgentFaceCopy,
   type AgentState,
   type LookItem,
+  type MemoryCell,
+  memoryFace,
+  type MemoryFaceCopy,
   type SystemToolCellKind,
   type TapeBodyCell,
   type ToolBody,
@@ -110,6 +113,37 @@ function agentStatusCopy(transcript: ReturnType<typeof useVoice>["transcript"]):
     completedStatus: transcript.agentCompletedStatus,
     askingApprovalStatus: transcript.agentAskingApprovalStatus,
     askingQuestionStatus: transcript.agentAskingQuestionStatus,
+  };
+}
+
+function memoryStatusCopy(transcript: ReturnType<typeof useVoice>["transcript"]): MemoryFaceCopy {
+  return {
+    memoryRecallLiveHeading: transcript.memoryRecallLiveHeading,
+    memoryRecallHitHeading: transcript.memoryRecallHitHeading,
+    memoryRecallMissHeading: transcript.memoryRecallMissHeading,
+    memoryRecallFailedHeading: transcript.memoryRecallFailedHeading,
+    memoryRecallCancelledHeading: transcript.memoryRecallCancelledHeading,
+    memoryOffloadLiveHeading: transcript.memoryOffloadLiveHeading,
+    memoryOffloadSavedHeading: transcript.memoryOffloadSavedHeading,
+    memoryOffloadEmptyHeading: transcript.memoryOffloadEmptyHeading,
+    memoryOffloadFailedHeading: transcript.memoryOffloadFailedHeading,
+    memoryOffloadCancelledHeading: transcript.memoryOffloadCancelledHeading,
+    askingApprovalStatus: transcript.agentAskingApprovalStatus,
+    askingQuestionStatus: transcript.agentAskingQuestionStatus,
+  };
+}
+
+function memoryToAgentCell(cell: MemoryCell): AgentCell {
+  return {
+    kind: "agent",
+    id: cell.id,
+    sessionId: cell.sessionId,
+    spec: cell.spec,
+    message: cell.prompt,
+    background: cell.background,
+    ...(cell.call === undefined ? {} : { call: cell.call }),
+    outcome: cell.outcome,
+    ...(cell.detail === undefined ? {} : { detail: cell.detail }),
   };
 }
 
@@ -337,6 +371,7 @@ function CellView({
     );
   }
   if (cell.kind === "reads") return <ReadLine cell={cell} onOpen={onOpen} />;
+  if (cell.kind === "revisit") return <RevisitLine cell={cell} />;
   if (cell.kind === "agent") return <AgentList cells={[cell]} />;
   const custom =
     cell.turnStop !== undefined
@@ -379,7 +414,10 @@ function CellView({
           : cell.nested
               .filter(
                 (inner): inner is TapeBodyCell =>
-                  inner.kind !== "round" && inner.kind !== "progress" && inner.kind !== "settle",
+                  inner.kind !== "round" &&
+                  inner.kind !== "progress" &&
+                  inner.kind !== "settle" &&
+                  inner.kind !== "memory",
               )
               .map((inner) => (
                 <CellFence key={inner.id} fallbackText={voice.transcript.cellErrorNotice}>
@@ -435,7 +473,10 @@ function CellView({
           : cell.nested
               .filter(
                 (inner): inner is TapeBodyCell =>
-                  inner.kind !== "round" && inner.kind !== "progress" && inner.kind !== "settle",
+                  inner.kind !== "round" &&
+                  inner.kind !== "progress" &&
+                  inner.kind !== "settle" &&
+                  inner.kind !== "memory",
               )
               .map((inner) => (
                 <CellFence key={inner.id} fallbackText={voice.transcript.cellErrorNotice}>
@@ -834,6 +875,30 @@ const UserPicture = observer(function UserPictureView({
     </figure>
   );
 });
+
+/** Quiet ambient line when the model revisits a non-read tool result from an earlier turn. */
+function RevisitLine({ cell }: { readonly cell: Extract<TapeBodyCell, { kind: "revisit" }> }) {
+  const voice = useVoice();
+  return (
+    <div className="read-lines">
+      <p className="read-line">
+        {cell.prompt === "" ? (
+          voice.transcript.revisitEarlierTurnFallback
+        ) : (
+          <>
+            {voice.transcript.revisitTurnVerb} “{cell.prompt}”
+          </>
+        )}
+        {cell.outcome === "live" ? (
+          <>
+            {" "}
+            <Outcome outcome="live" />
+          </>
+        ) : null}
+      </p>
+    </div>
+  );
+}
 
 /** A run of read-family calls: one sentence per verb, in call order. Each item opens what it saw. */
 function ReadLine({
@@ -2028,7 +2093,56 @@ function WorkflowPeek({
   );
 }
 
-type BeatPart = "body" | "title" | "thoughts";
+const MemoryNote = observer(function MemoryNoteView({ cell }: { readonly cell: MemoryCell }) {
+  const host = useTranscriptHost();
+  const voice = useVoice();
+  const glance = glanceOf(host, cell.sessionId);
+  const face = memoryFace(cell, glance, memoryStatusCopy(voice.transcript));
+  const [peeking, setPeeking] = useState(false);
+  const body = (
+    <>
+      <p className="memory-heading">{face.heading}</p>
+      {face.prompt === "" ? null : <p className="memory-prompt">{face.prompt}</p>}
+      {face.title === "" ? null : <h3 className="memory-title">{face.title}</h3>}
+      {face.description === "" ? null : <p className="memory-description">{face.description}</p>}
+    </>
+  );
+  return (
+    <>
+      <aside className="memory-note" data-memory-kind={cell.memoryKind} data-state={face.state}>
+        <AuxiliaryPreview>
+          {cell.sessionId === "" ? (
+            body
+          ) : (
+            <Button
+              variant="content"
+              type="button"
+              className="memory-note-trigger"
+              aria-haspopup="dialog"
+              onPress={() => setPeeking(true)}
+            >
+              {body}
+            </Button>
+          )}
+        </AuxiliaryPreview>
+      </aside>
+      {peeking ? <AgentPeek cell={memoryToAgentCell(cell)} onClose={() => setPeeking(false)} /> : null}
+    </>
+  );
+});
+
+function MemoryNotes({ memories }: { readonly memories: readonly MemoryCell[] }) {
+  if (memories.length === 0) return null;
+  return (
+    <div className="memory-notes side-note">
+      {memories.map((cell) => (
+        <MemoryNote key={cell.id} cell={cell} />
+      ))}
+    </div>
+  );
+}
+
+type BeatPart = "body" | "title" | "thoughts" | "memories";
 
 type TimelineItem = {
   readonly id: string;
@@ -2038,6 +2152,7 @@ type TimelineItem = {
   readonly mark: TapeBeat["mark"];
   readonly modelSpan: ModelSpan | null;
   readonly thoughts: readonly unknown[];
+  readonly memories: readonly MemoryCell[];
   /** A user ask: the strongest context boundary, it breaks any open reasoning run. */
   readonly ask: boolean;
   readonly bodyShape: BeatBodyShape;
@@ -2177,6 +2292,22 @@ function TimelineLayout<T extends TimelineItem>({
         thoughtRun.beats.push(beat);
       }
     }
+    if (beat.memories.length > 0) {
+      flushThoughts();
+      const content = renderBeat(beat, "memories");
+      const rendered = content != null && host.renderAnnotation ? host.renderAnnotation("memory", content) : content;
+      slots.push(
+        <li
+          className="annotation-slot side-right"
+          key={`${beat.id}:memory`}
+          data-kind="memory"
+          data-beat-row={beat.row}
+          style={{ "--beat-row": beat.row } as CSSProperties}
+        >
+          {rendered}
+        </li>,
+      );
+    }
     const endingModels = modelByEndRow.get(beat.row);
     if (endingModels != null) {
       flushThoughts();
@@ -2233,8 +2364,8 @@ function TimelineLayout<T extends TimelineItem>({
     if (hasVisibleMark(beat.mark) || beat.ask) openThoughtAnchor = null;
     const openedThoughtHere = beat.thoughts.length > 0 && openThoughtAnchor === null;
     if (openedThoughtHere) openThoughtAnchor = beat.row;
-    const closedModelHere = modelByEndRow.has(beat.row);
-    if (closedModelHere) openThoughtAnchor = null;
+    const closedAfterBody = modelByEndRow.has(beat.row) || beat.memories.length > 0;
+    if (closedAfterBody) openThoughtAnchor = null;
 
     if (beat.ask || beat.bodyShape === "other") {
       readsRuns.push(undefined);
@@ -2245,7 +2376,7 @@ function TimelineLayout<T extends TimelineItem>({
     const beforeBodyFold = hasVisibleMark(beat.mark) || openedThoughtHere;
     if (beat.bodyShape === "empty") {
       readsRuns.push(undefined);
-      if (activeReadsRun !== null && (beforeBodyFold || closedModelHere)) {
+      if (activeReadsRun !== null && (beforeBodyFold || closedAfterBody)) {
         activeReadsRun.interleaved = true;
       }
       continue;
@@ -2253,10 +2384,10 @@ function TimelineLayout<T extends TimelineItem>({
 
     if (activeReadsRun === null) {
       readsRuns.push(undefined);
-      activeReadsRun = { interleaved: closedModelHere };
+      activeReadsRun = { interleaved: closedAfterBody };
     } else {
       readsRuns.push(activeReadsRun.interleaved || beforeBodyFold ? "lane" : "flat");
-      activeReadsRun.interleaved = closedModelHere;
+      activeReadsRun.interleaved = closedAfterBody;
     }
   }
 
@@ -2427,6 +2558,8 @@ export function BeatTimeline({
           <TitleNote beat={beat} />
         ) : part === "thoughts" ? (
           <ThoughtNotes thoughts={(run ?? [beat]).flatMap((item) => item.thoughts)} />
+        ) : part === "memories" ? (
+          <MemoryNotes memories={beat.memories} />
         ) : (
           <BeatSection beat={beat} row={beat.row} onOpen={onOpen} />
         )
@@ -2445,6 +2578,7 @@ const LiveBeat = observer(function LiveBeatView({
   projectPath,
   beatId,
   mark,
+  memories,
   row,
   part,
   onOpen,
@@ -2455,6 +2589,7 @@ const LiveBeat = observer(function LiveBeatView({
   readonly projectPath: string;
   readonly beatId: string;
   readonly mark: TapeBeat["mark"];
+  readonly memories: readonly MemoryCell[];
   readonly row: number;
   readonly part: BeatPart;
   readonly delegatedBriefId?: string;
@@ -2463,6 +2598,7 @@ const LiveBeat = observer(function LiveBeatView({
   readonly thoughtRun?: readonly { readonly id: string; readonly turn: SessionTurn }[];
 }) {
   if (part === "title") return <TitleNote beat={{ id: beatId, mark }} />;
+  if (part === "memories") return <MemoryNotes memories={memories} />;
   if (part === "thoughts") {
     // The outline carries only thought presence; the run's texts come from each round's beats.
     const thoughts = (thoughtRun ?? [{ id: beatId, turn }]).flatMap((item) =>
@@ -2478,7 +2614,7 @@ const LiveBeat = observer(function LiveBeatView({
   if (beat == null) {
     // A plugin can change before the first completion. Its status-only round
     // still needs a body anchor for the desktop annotation layout.
-    return part === "body" && mark != null ? (
+    return part === "body" && (mark != null || memories.length > 0) ? (
       <section className="beat" data-beat-row={row} style={{ "--beat-row": row } as CSSProperties} />
     ) : null;
   }
@@ -2554,6 +2690,7 @@ function SessionTimeline({
               delegatedBriefId={delegatedBriefId}
               beatId={beat.id}
               mark={beat.mark}
+              memories={beat.memories}
               onOpen={onOpen}
               projectPath={root.path}
               row={beat.row}

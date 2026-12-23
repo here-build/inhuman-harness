@@ -2,7 +2,7 @@ import type { SessionTurn } from "@inhuman.tools/harness-model";
 import { comparer, computed, type IComputedValue } from "mobx";
 
 import { groupBeats, type ProgressMark, type TapeBeat } from "./tape-beats.js";
-import { type AgentCell, projectUserTurn } from "./tape-read.js";
+import { type AgentCell, type MemoryCell, projectUserTurn } from "./tape-read.js";
 
 export type BeatBodyShape = "reads" | "empty" | "other";
 
@@ -12,6 +12,7 @@ export type BeatOutline = {
   readonly model: string;
   readonly connection: string;
   readonly hasThoughts: boolean;
+  readonly memories: readonly MemoryCell[];
   /** The round answers a user ask: a new question breaks any open reasoning run. */
   readonly ask: boolean;
   readonly bodyShape: BeatBodyShape;
@@ -29,7 +30,7 @@ export function beatBodyShape(
       ? cells
       : cells.filter((cell) => cell.kind !== "agent" || (cell.id != null && !decked.has(cell.id)));
   if (visible.length === 0) return "empty";
-  return visible.every((cell) => cell.kind === "reads") ? "reads" : "other";
+  return visible.every((cell) => cell.kind === "reads" || cell.kind === "revisit") ? "reads" : "other";
 }
 
 type TurnLive = {
@@ -57,6 +58,7 @@ function turnLive(turn: SessionTurn, projectPath: string): TurnLive {
         model: beat.model,
         connection: beat.connection,
         hasThoughts: beat.thoughts.length > 0,
+        memories: beat.memories,
         ask: beat.cells.some((cell) => cell.kind === "user"),
         bodyShape: beatBodyShape(beat.cells),
         agents: beat.agents.map((agent) => ({ ...agent, live: agent.outcome === "live" })),

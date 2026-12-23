@@ -1876,7 +1876,8 @@
 
   .auxiliary-preview[data-preview-open] > .auxiliary-content > .tape-thought,
   .auxiliary-preview[data-preview-open] > .auxiliary-content > .auxiliary-tail > .tape-thought,
-  .auxiliary-preview[data-preview-open] > .auxiliary-content > .progress-mark {
+  .auxiliary-preview[data-preview-open] > .auxiliary-content > .progress-mark,
+  .auxiliary-preview[data-preview-open] > .auxiliary-content > .memory-note {
     background: var(--wash);
     border-left-color: var(--selection-marker);
   }
@@ -1909,7 +1910,8 @@
   }
 
   /* The popup has plain content, not the side-note's decorative bar. */
-  .auxiliary-popup .tape-thought {
+  .auxiliary-popup .tape-thought,
+  .auxiliary-popup .memory-note {
     border: 0;
     box-shadow: none;
     padding: 0;
@@ -1984,6 +1986,101 @@
     font-size: var(--text-sm);
     line-height: 1.45;
     white-space: pre-wrap;
+  }
+
+  .memory-notes {
+    display: flex;
+    flex-direction: column;
+    gap: var(--note-gap);
+    width: 100%;
+    min-width: 0;
+  }
+
+  .memory-note {
+    --memory-bar: var(--working);
+    width: 100%;
+    padding: calc(var(--spacing, 0.25rem) * 1) calc(var(--spacing, 0.25rem) * 3) calc(var(--spacing, 0.25rem) * 1) calc(var(--spacing, 0.25rem) * 4);
+    border-left: 2px solid var(--memory-bar);
+    background: var(--canvas);
+    text-align: left;
+    z-index: 1;
+  }
+
+  .memory-note[data-state="asking"] {
+    --memory-bar: var(--warning);
+  }
+
+  .memory-note:is([data-state="ok"], [data-state="cancelled"]) {
+    --memory-bar: var(--edge);
+  }
+
+  .memory-note[data-state="failed"] {
+    --memory-bar: var(--danger);
+  }
+
+  .memory-note-trigger {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    width: 100%;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .memory-note-trigger:disabled {
+    cursor: default;
+  }
+
+  .memory-heading {
+    margin: 0;
+    font-family: var(--font-heading);
+    font-size: var(--text-xs);
+    font-weight: var(--font-weight-strong);
+    line-height: 1.3;
+    color: var(--muted);
+  }
+
+  .memory-note[data-state="live"] .memory-heading,
+  .memory-note[data-state="asking"] .memory-heading {
+    color: var(--ink);
+  }
+
+  .memory-note[data-state="failed"] .memory-heading {
+    color: var(--danger);
+  }
+
+  .memory-prompt {
+    margin: calc(var(--spacing, 0.25rem) * 1) 0 0;
+    color: var(--ink);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    white-space: pre-wrap;
+    text-wrap: pretty;
+  }
+
+  .memory-title {
+    margin: calc(var(--spacing, 0.25rem) * 1.5) 0 0;
+    font-family: var(--font-heading);
+    font-size: var(--text-sm);
+    font-weight: var(--font-weight-strong);
+    line-height: 1.3;
+    color: var(--ink);
+    text-wrap: balance;
+  }
+
+  .memory-description {
+    margin: calc(var(--spacing, 0.25rem) * 0.5) 0 0;
+    color: var(--muted);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    white-space: pre-wrap;
+    text-wrap: pretty;
   }
 
   /* The lane holds down to an 89rem row: a 69rem tape beside the 18rem rail
@@ -2116,6 +2213,12 @@
        continuation may tighten; a lane-only one keeps the round gap. */
     .beat-slot[data-reads-run="lane"] .beat-body {
       margin-block-start: 0;
+    }
+
+    .annotation-slot[data-kind="memory"] {
+      grid-column: 2;
+      grid-row: calc(var(--beat-row) * 5 + 4);
+      margin-block: calc(-1 * var(--round-gap) + var(--cell-gap)) var(--round-gap);
     }
 
     /* The model follows the last round it ran; edge to edge, its gutter padding sets the text on the body edge. */

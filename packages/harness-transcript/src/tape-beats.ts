@@ -1,4 +1,4 @@
-import type { AgentCell, TapeBodyCell, TapeCell } from "./tape-read.js";
+import type { AgentCell, MemoryCell, TapeBodyCell, TapeCell } from "./tape-read.js";
 
 export type { TapeBodyCell } from "./tape-read.js";
 
@@ -16,6 +16,7 @@ export type TapeBeat = {
   readonly connection: string;
   readonly cells: readonly TapeBodyCell[];
   readonly thoughts: readonly { readonly id: string; readonly text: string }[];
+  readonly memories: readonly MemoryCell[];
   readonly agents: readonly AgentCell[];
   /** Calls whose background result this round took in. */
   readonly settles: readonly string[];
@@ -38,15 +39,24 @@ export function groupBeats(cells: readonly TapeCell[]): TapeBeat[] {
   let connection = "";
   let bucket: TapeBodyCell[] = [];
   let thoughts: { id: string; text: string }[] = [];
+  let memories: MemoryCell[] = [];
   let agents: AgentCell[] = [];
   let settles: string[] = [];
   const flush = (): void => {
-    if (mark == null && bucket.length === 0 && thoughts.length === 0 && agents.length === 0 && settles.length === 0) {
+    if (
+      mark == null &&
+      bucket.length === 0 &&
+      thoughts.length === 0 &&
+      memories.length === 0 &&
+      agents.length === 0 &&
+      settles.length === 0
+    ) {
       return;
     }
-    beats.push({ id, mark, model, connection, cells: bucket, thoughts, agents, settles });
+    beats.push({ id, mark, model, connection, cells: bucket, thoughts, memories, agents, settles });
     bucket = [];
     thoughts = [];
+    memories = [];
     agents = [];
     settles = [];
   };
@@ -74,6 +84,11 @@ export function groupBeats(cells: readonly TapeCell[]): TapeBeat[] {
 
         break;
       }
+      case "memory": {
+        memories.push(cell);
+
+        break;
+      }
       case "agent": {
         // The note reads inline, under the call that sent it; the round also keeps
         // its agents as marks, for the span pass and the live outline.
@@ -88,6 +103,7 @@ export function groupBeats(cells: readonly TapeCell[]): TapeBeat[] {
         break;
       }
       case "reads":
+      case "revisit":
       case "tool": {
         bucket.push(cell);
       }

@@ -1,6 +1,7 @@
 import {
   AgentCallJob,
   type BlobPeek,
+  BotCallJob,
   CallJob,
   clampChars,
   CONTEXT_NEED_TOOL_NAME,
@@ -95,10 +96,40 @@ export type ReadLineCell = {
   readonly receipts?: readonly ToolCell[];
 };
 
-export type TapeBodyCell = Exclude<TapeCell, { kind: "progress" | "round" | "settle" }>;
+/** A `context_recall` that reached back into a non-read tool call from an earlier turn. */
+export type RevisitCell = {
+  readonly kind: "revisit";
+  readonly id: string;
+  readonly turnId: string;
+  readonly prompt: string;
+  readonly outcome: ToolOutcome;
+};
+
+export type TapeBodyCell = Exclude<TapeCell, { kind: "progress" | "round" | "settle" | "memory" }>;
 
 /** How a spawned agent's call ended. A running background call already holds an `ok` ack, so this reads the call's own outcome. */
 export type AgentOutcome = "live" | "ok" | "failed" | "cancelled";
+
+export type MemoryKind = "tingle" | "offload";
+
+export type MemoryDisposition = "hit" | "miss" | "retained" | "empty";
+
+/** A memory bot call (`tingle` / `offload`), rendered in the right annotation lane instead of as an agent. */
+export type MemoryCell = {
+  readonly kind: "memory";
+  readonly id: string;
+  readonly memoryKind: MemoryKind;
+  readonly sessionId: string;
+  readonly spec: string;
+  readonly prompt: string;
+  readonly background: boolean;
+  readonly call?: ToolCallDescriptor;
+  readonly outcome: AgentOutcome;
+  readonly disposition?: MemoryDisposition;
+  /** Extracted recalled memory text for a settled `tingle` hit. */
+  readonly recalled?: string;
+  readonly detail?: string;
+};
 
 /** An agent this session spawned. Its note follows the call that sent it and holds to the top of the tape while the round scrolls. */
 export type AgentCell = {
@@ -136,7 +167,9 @@ export type TapeCell =
   | { readonly kind: "speech"; readonly id: string; readonly text: string; readonly thought: string }
   | ToolCell
   | ReadLineCell
+  | RevisitCell
   | AgentCell
+  | MemoryCell
   /** Background results this round took in: where those agents' spans close. */
   | { readonly kind: "settle"; readonly id: string; readonly calls: readonly string[] }
   | {
@@ -207,7 +240,7 @@ export function projectUserTurn(turn: SessionTurn, projectPath: string, blobs?: 
     const marks = roundCells.filter((cell) => cell.kind === "progress");
     const merged = mergeProgress(marks);
     if (merged != null) cells.push({ ...merged, id: `${roundId}:title` });
-    cells.push(...roundCells.filter((cell) => cell.kind !== "progress"));
+    cells.push(...dedupeRevisits(roundCells.filter((cell) => cell.kind !== "progress")));
     roundCells = [];
   };
   for (const chunk of [...turn.doneWork, ...turn.queue]) {
@@ -273,11 +306,15 @@ export function projectUserTurn(turn: SessionTurn, projectPath: string, blobs?: 
         });
       }
     } else if (chunk instanceof ToolCallJob) {
-      pushTool(roundCells, chunk, tools, projectPath, blobs);
+      pushTool(roundCells, chunk, tools, projectPath, blobs, turn);
     } else if (chunk instanceof ProgrammaticJob) {
-      const nested = schemeProgramCells(chunk, projectPath, tools, blobs);
-      // A program that only signals context_need or runs completed schema/model queries has no tape row.
-      if (chunk.toolCalls.length > 0 && chunk.toolCalls.every((tool) => tool.name === CONTEXT_NEED_TOOL_NAME)) {
+      const nested = schemeProgramCells(chunk, projectPath, tools, blobs, turn);
+      // A program that only signals context_need, suppressed context_recall, or completed schema/model queries has no tape row.
+      if (
+        chunk.toolCalls.length > 0 &&
+        nested.length === 0 &&
+        chunk.toolCalls.every((tool) => tool.name === CONTEXT_NEED_TOOL_NAME || tool.name === CONTEXT_RECALL_TOOL_NAME)
+      ) {
         return;
       }
       if (
@@ -294,6 +331,8 @@ export function projectUserTurn(turn: SessionTurn, projectPath: string, blobs?: 
       }
       const nestedMark = mergeProgress(nested.filter((cell) => cell.kind === "progress"));
       if (nestedMark != null) roundCells.push(nestedMark);
+      const nestedMemories = nested.filter((cell) => cell.kind === "memory");
+      if (nestedMemories.length > 0) roundCells.push(...nestedMemories);
       const outcome = outcomeOf(chunk.completed, chunk.outcomeSnap);
       // Agents the program spawned follow its row on the tape, not inside its receipt:
       // the list of sent workers reads directly under the call that sent them.
@@ -313,7 +352,7 @@ export function projectUserTurn(turn: SessionTurn, projectPath: string, blobs?: 
             genericBody: false,
           },
           body: schemeReceipt(chunk),
-          nested: nested.filter((cell) => cell.kind !== "agent"),
+          nested: nested.filter((cell) => cell.kind !== "agent" && cell.kind !== "memory"),
           ...(chunk.toolCalls.length > 0 ? { program: chunk } : {}),
         },
         ...nested.filter((cell) => cell.kind === "agent"),
@@ -333,9 +372,10 @@ export function schemeProgramCells(
   projectPath = "",
   tools: ToolCallJob[] = [],
   blobs?: BlobPeek,
+  turn?: SessionTurn,
 ): TapeCell[] {
   const nested: TapeCell[] = [];
-  for (const tool of program.toolCalls) pushTool(nested, tool, tools, projectPath, blobs);
+  for (const tool of program.toolCalls) pushTool(nested, tool, tools, projectPath, blobs, turn);
   return nested;
 }
 
@@ -361,6 +401,140 @@ export function metadataMark(job: ToolCallJob): {
 
 const TASK_TOOLS = new Set(["task__create", "task__start", "task__drop", "task__after", "task__validate"]);
 const GOAL_TOOLS = new Set(["goal__set", "goal__clear"]);
+const CONTEXT_RECALL_TOOL_NAME = "context_recall";
+const READ_FAMILY_TOOLS = new Set(["read_file", "list_dir", "grep", "glob", "fff_search"]);
+const REVISIT_PROMPT_MAX_CHARS = 96;
+const MIN_RECALL_PREFIX = 4;
+
+function clampSingleLine(text: string, maxChars: number): string {
+  const flat = text.replaceAll(/\s+/g, " ").trim();
+  if (flat === "") return "";
+  const chars = [...flat];
+  if (chars.length <= maxChars) return flat;
+  const prefix = chars.slice(0, maxChars - 1).join("");
+  const boundary = prefix.lastIndexOf(" ");
+  return `${(boundary > maxChars * 0.5 ? prefix.slice(0, boundary) : prefix).trimEnd()}…`;
+}
+
+type ResolvedRecall =
+  | { readonly kind: "same-turn" }
+  | { readonly kind: "read-family" }
+  | { readonly kind: "earlier-turn"; readonly turnId: string; readonly prompt: string }
+  | { readonly kind: "unknown" };
+
+function collectTurnJobs(turn: SessionTurn): Array<ToolCallJob | ProgrammaticJob> {
+  const out: Array<ToolCallJob | ProgrammaticJob> = [];
+  const seen = new Set<ToolCallJob | ProgrammaticJob>();
+  const visit = (job: ToolCallJob | ProgrammaticJob): void => {
+    if (seen.has(job)) return;
+    seen.add(job);
+    out.push(job);
+    if (job instanceof ProgrammaticJob) {
+      for (const inner of job.toolCalls) visit(inner);
+    }
+    for (const child of job.children) {
+      if (child instanceof ToolCallJob || child instanceof ProgrammaticJob) visit(child);
+    }
+  };
+  for (const chunk of [...turn.doneWork, ...turn.queue]) {
+    if (chunk instanceof ToolCallJob || chunk instanceof ProgrammaticJob) visit(chunk);
+  }
+  return out;
+}
+
+function reachableTurnsFrom(head: SessionTurn): SessionTurn[] {
+  const out: SessionTurn[] = [];
+  for (let cell: unknown = head; cell instanceof SessionTurn && !out.includes(cell); cell = cell.turnTail) {
+    out.push(cell);
+  }
+  return out;
+}
+
+function resolveRecallRef(currentTurn: SessionTurn, rawRef: string): ResolvedRecall {
+  let ref = rawRef.trim();
+  if (ref === "") return { kind: "unknown" };
+  const turns = reachableTurnsFrom(currentTurn);
+  const earlierOutcome = (targetTurn: SessionTurn): ResolvedRecall =>
+    targetTurn === currentTurn
+      ? { kind: "same-turn" }
+      : {
+          kind: "earlier-turn",
+          turnId: targetTurn.uuid,
+          prompt: clampSingleLine(String(targetTurn.prompt), REVISIT_PROMPT_MAX_CHARS),
+        };
+
+  for (let hop = 0; hop < 4; hop += 1) {
+    if (ref.startsWith("visual:")) {
+      const id = ref.slice("visual:".length);
+      for (const candidate of turns) {
+        if (candidate.visuals.some((visual) => visual.id === id)) return earlierOutcome(candidate);
+      }
+      return { kind: "unknown" };
+    }
+    if (ref.startsWith("agent:")) {
+      const workerId = ref.slice("agent:".length);
+      for (const candidate of turns) {
+        for (const job of collectTurnJobs(candidate)) {
+          if (job instanceof CallJob && job.workerSessionId === workerId) return earlierOutcome(candidate);
+        }
+      }
+      return { kind: "unknown" };
+    }
+    if (!ref.startsWith("job:")) return { kind: "unknown" };
+    const isLog = ref.endsWith("#log");
+    const prefix = ref
+      .slice("job:".length)
+      .replace(/#(?:args|log)$/, "");
+    if (prefix.length < MIN_RECALL_PREFIX) return { kind: "unknown" };
+    const hits: Array<{ readonly turn: SessionTurn; readonly job: ToolCallJob | ProgrammaticJob }> = [];
+    for (const candidate of turns) {
+      for (const job of collectTurnJobs(candidate)) {
+        if (job.uuid.startsWith(prefix)) hits.push({ turn: candidate, job });
+      }
+    }
+    if (hits.length !== 1) return { kind: "unknown" };
+    const { turn: targetTurn, job: targetJob } = hits[0]!;
+    if (!isLog && targetJob instanceof ToolCallJob && targetJob.name === CONTEXT_RECALL_TOOL_NAME) {
+      const inner = targetJob.argString("ref");
+      if (inner === "") return { kind: "unknown" };
+      ref = inner;
+      continue;
+    }
+    if (targetTurn === currentTurn) return { kind: "same-turn" };
+    if (!isLog && targetJob instanceof ToolCallJob && READ_FAMILY_TOOLS.has(targetJob.name)) {
+      return { kind: "read-family" };
+    }
+    return earlierOutcome(targetTurn);
+  }
+  return { kind: "unknown" };
+}
+
+function mergeRevisitOutcome(a: ToolOutcome, b: ToolOutcome): ToolOutcome {
+  if (a === "failed" || b === "failed") return "failed";
+  if (a === "live" || b === "live") return "live";
+  return "ok";
+}
+
+/** Deduplicate paged or repeated recalls of the same earlier turn within a single round. */
+function dedupeRevisits(cells: readonly TapeCell[]): TapeCell[] {
+  const out: TapeCell[] = [];
+  const indexByTurn = new Map<string, number>();
+  for (const cell of cells) {
+    if (cell.kind !== "revisit") {
+      out.push(cell);
+      continue;
+    }
+    const existingIndex = indexByTurn.get(cell.turnId);
+    if (existingIndex === undefined) {
+      indexByTurn.set(cell.turnId, out.length);
+      out.push(cell);
+    } else {
+      const prev = out[existingIndex] as RevisitCell;
+      out[existingIndex] = { ...prev, outcome: mergeRevisitOutcome(prev.outcome, cell.outcome) };
+    }
+  }
+  return out;
+}
 
 /** One note per round. The latest title wins. */
 export function mergeProgress(
@@ -476,8 +650,14 @@ function pushTool(
   tools: ToolCallJob[],
   projectPath: string,
   blobs?: BlobPeek,
+  turn?: SessionTurn,
 ): void {
   if (job instanceof CallJob) {
+    const memoryKind = memoryKindOf(job);
+    if (memoryKind !== null) {
+      cells.push(memoryCell(job, memoryKind));
+      return;
+    }
     cells.push(agentCell(job));
     return;
   }
@@ -486,16 +666,29 @@ function pushTool(
     cells.push({ kind: "progress", id: job.uuid, ...mark });
     return;
   }
+  const outcome = outcomeOf(job.completed, job.outcomeSnap);
+  if (job.name === CONTEXT_RECALL_TOOL_NAME && turn !== undefined && outcome !== "failed") {
+    const resolved = resolveRecallRef(turn, job.argString("ref"));
+    if (resolved.kind === "same-turn" || resolved.kind === "read-family") return;
+    if (resolved.kind === "earlier-turn") {
+      cells.push({
+        kind: "revisit",
+        id: job.uuid,
+        turnId: resolved.turnId,
+        prompt: resolved.prompt,
+        outcome,
+      });
+      return;
+    }
+  }
   if (
     job.name === UPDATE_METADATA_TOOL_NAME ||
     job.name === CONTEXT_NEED_TOOL_NAME ||
-    ((TASK_TOOLS.has(job.name) || GOAL_TOOLS.has(job.name)) &&
-      !["failed", "cancelled"].includes(outcomeOf(job.completed, job.outcomeSnap)))
+    ((TASK_TOOLS.has(job.name) || GOAL_TOOLS.has(job.name)) && !["failed", "cancelled"].includes(outcome))
   ) {
     return;
   }
   const look = lookOf(job);
-  const outcome = outcomeOf(job.completed, job.outcomeSnap);
   const receipt = toolReceiptWithKind(job, tools, projectPath, blobs);
   const mcpFields =
     job instanceof MCPToolJob
@@ -545,6 +738,199 @@ function firstString(args: Readonly<Record<string, unknown>> | null, keys: reado
 }
 
 export { type ToolBody } from "./tool-receipt.js";
+
+export function memoryKindOf(job: CallJob): MemoryKind | null {
+  if (job.name === "tingle" || job.name === "offload") return job.name;
+  return null;
+}
+
+function parseMemoryOutcome(value: unknown): Record<string, unknown> | null {
+  let parsed = value;
+  if (typeof parsed === "string") {
+    const trimmed = parsed.trim();
+    if (trimmed.startsWith("{")) {
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch {
+        return null;
+      }
+    }
+  }
+  return parsed != null && typeof parsed === "object" && !Array.isArray(parsed)
+    ? (parsed as Record<string, unknown>)
+    : null;
+}
+
+function memoryDispositionOf(parsed: Record<string, unknown> | null): MemoryDisposition | undefined {
+  if (parsed == null) return undefined;
+  const kind = parsed.kind;
+  if (kind === "hit" || kind === "miss" || kind === "retained" || kind === "empty") {
+    return kind;
+  }
+  return undefined;
+}
+
+function recalledMemoryText(value: unknown, parsed: Record<string, unknown> | null): string | undefined {
+  if (parsed != null && parsed.kind === "hit" && parsed.pack != null && typeof parsed.pack === "object") {
+    const items = (parsed.pack as { items?: unknown }).items;
+    if (Array.isArray(items)) {
+      const parts: string[] = [];
+      for (const item of items) {
+        if (item == null || typeof item !== "object") continue;
+        const rec = item as { summary?: unknown; snippet?: unknown };
+        const summary = typeof rec.summary === "string" ? rec.summary.trim() : "";
+        const snippet = typeof rec.snippet === "string" ? rec.snippet.trim() : "";
+        if (summary !== "" && snippet !== "" && snippet !== summary) {
+          parts.push(snippet.startsWith(summary) ? snippet : `${summary}\n${snippet}`);
+        } else if (summary !== "" || snippet !== "") {
+          parts.push(summary || snippet);
+        }
+      }
+      const joined = parts.join("\n\n").trim();
+      if (joined !== "") return joined;
+    }
+  }
+  if (parsed == null && typeof value === "string") {
+    const trimmed = value.trim();
+    if (trimmed !== "") return trimmed;
+  }
+  return undefined;
+}
+
+export function memoryCell(job: CallJob, memoryKind: MemoryKind): MemoryCell {
+  const prompt = (
+    memoryKind === "tingle"
+      ? job.argString("prompt") || job.argString("message")
+      : job.argString("guidance") || job.argString("prompt") || job.argString("message")
+  ).trim();
+  const spec =
+    (job instanceof BotCallJob ? job.botName.trim() : "") ||
+    job.argString("spec").trim() ||
+    (job instanceof AgentCallJob ? job.faceName.trim() : "") ||
+    memoryKind;
+  const failure = job.outcome instanceof FailureOutcome ? job.outcome : null;
+  const success = job.outcome instanceof SuccessfulOutcome ? job.outcome : null;
+  const parsed = success == null ? null : parseMemoryOutcome(success.value);
+  const disposition = memoryDispositionOf(parsed);
+  const recalled =
+    memoryKind === "tingle" && success != null && disposition !== "miss"
+      ? recalledMemoryText(success.value, parsed)
+      : undefined;
+  const detail =
+    failure?.message.trim() ||
+    (success?.value == null
+      ? ""
+      : typeof success.value === "string"
+        ? success.value
+        : JSON.stringify(success.value, null, 2));
+  return {
+    kind: "memory",
+    id: job.uuid,
+    memoryKind,
+    sessionId: job.workerSessionId.trim(),
+    spec,
+    prompt,
+    background: job.background,
+    call: {
+      name: job.name,
+      args: job.args,
+      completed: job.completed,
+      outcome: outcomeOf(job.completed, job.outcomeSnap),
+      outcomeSnap: job.outcomeSnap,
+      genericBody: false,
+    },
+    ...(disposition === undefined ? {} : { disposition }),
+    ...(recalled === undefined ? {} : { recalled }),
+    ...(detail === "" ? {} : { detail }),
+    outcome: !job.completed
+      ? "live"
+      : job.cancelled || failure?.code === "cancelled"
+        ? "cancelled"
+        : job.outcome instanceof FailureOutcome
+          ? "failed"
+          : "ok",
+  };
+}
+
+export type MemoryFace = {
+  readonly heading: string;
+  readonly prompt: string;
+  readonly title: string;
+  readonly description: string;
+  readonly state: AgentState;
+};
+
+/** Optional localized strings for {@link memoryFace}. */
+export interface MemoryFaceCopy {
+  readonly memoryRecallLiveHeading?: string;
+  readonly memoryRecallHitHeading?: string;
+  readonly memoryRecallMissHeading?: string;
+  readonly memoryRecallFailedHeading?: string;
+  readonly memoryRecallCancelledHeading?: string;
+  readonly memoryOffloadLiveHeading?: string;
+  readonly memoryOffloadSavedHeading?: string;
+  readonly memoryOffloadEmptyHeading?: string;
+  readonly memoryOffloadFailedHeading?: string;
+  readonly memoryOffloadCancelledHeading?: string;
+  readonly askingApprovalStatus?: string;
+  readonly askingQuestionStatus?: string;
+}
+
+/** Right-lane projection of a `tingle`/`offload` call: live progress while running, concise result once settled. */
+export function memoryFace(cell: MemoryCell, glance: SessionOverview | null, copy: MemoryFaceCopy = {}): MemoryFace {
+  const asking =
+    cell.outcome === "live" &&
+    glance != null &&
+    (glance.asking || glance.unfinished === "ask" || glance.unfinished === "question");
+  const state: AgentState = asking ? "asking" : cell.outcome;
+  const active = state === "live" || state === "asking";
+  const heading =
+    cell.memoryKind === "tingle"
+      ? active
+        ? copy.memoryRecallLiveHeading || "Trying to recall"
+        : state === "failed"
+          ? copy.memoryRecallFailedHeading || "Recall failed"
+          : state === "cancelled"
+            ? copy.memoryRecallCancelledHeading || "Recall cancelled"
+            : cell.disposition === "miss"
+              ? copy.memoryRecallMissHeading || "Recalled nothing about"
+              : copy.memoryRecallHitHeading || "Recalled"
+      : active
+        ? copy.memoryOffloadLiveHeading || "Saving to memory"
+        : state === "failed"
+          ? copy.memoryOffloadFailedHeading || "Memory save failed"
+          : state === "cancelled"
+            ? copy.memoryOffloadCancelledHeading || "Memory save cancelled"
+            : cell.disposition === "empty"
+              ? copy.memoryOffloadEmptyHeading || "Nothing saved"
+              : copy.memoryOffloadSavedHeading || "Saved to memory";
+  if (!active) {
+    const prompt =
+      cell.memoryKind === "tingle" && state === "ok" && cell.disposition !== "miss"
+        ? (cell.recalled ?? "")
+        : cell.prompt;
+    return {
+      heading,
+      prompt,
+      title: "",
+      description: "",
+      state,
+    };
+  }
+  const description =
+    state === "asking"
+      ? glance?.unfinished === "question"
+        ? glance.questionLine.trim() || copy.askingQuestionStatus || "has a question"
+        : glance?.askLine.trim() || copy.askingApprovalStatus || "awaiting approval"
+      : (glance?.status.trim() ?? "");
+  return {
+    heading,
+    prompt: cell.prompt,
+    title: glance?.title.trim() ?? "",
+    description,
+    state,
+  };
+}
 
 export function agentCell(job: CallJob): AgentCell {
   const message = job instanceof AgentCallJob ? job.description : job.argString("message");
