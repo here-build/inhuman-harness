@@ -94,6 +94,10 @@ type ActiveSubscription = {
   readonly primary: StreamState;
   readonly companion: StreamState | null;
   emittedRows: Map<string, Record<string, unknown>>;
+  /** Maintained sorted order for bounded top-N (`limit !== undefined`) lanes. */
+  sortedRows: Record<string, unknown>[];
+  /** Reference count of pending approvals per `sessionId` for `active_sessions`. */
+  askCountBySession: Map<string, number>;
   hasEmittedInitial: boolean;
   disposed: boolean;
 };
@@ -339,6 +343,21 @@ function rowsEqual(a: Record<string, unknown>, b: Record<string, unknown>): bool
   return true;
 }
 
+function compareOrderedRows(
+  a: Record<string, unknown>,
+  b: Record<string, unknown>,
+  orderBy: readonly ElectricLaneOrderBy[],
+  pkField: string,
+): number {
+  const ordered = compareOrder(a, b, orderBy as ScanOrder<Record<string, unknown>>);
+  if (ordered !== 0) return ordered;
+  const pkA = String(a[pkField] ?? "");
+  const pkB = String(b[pkField] ?? "");
+  if (pkA < pkB) return -1;
+  if (pkA > pkB) return 1;
+  return 0;
+}
+
 function sortRows(
   rows: Record<string, unknown>[],
   orderBy: readonly ElectricLaneOrderBy[] | undefined,
@@ -347,17 +366,84 @@ function sortRows(
   if (orderBy === undefined || orderBy.length === 0) {
     return rows;
   }
-  const scanOrder = orderBy as ScanOrder<Record<string, unknown>>;
-  rows.sort((a, b) => {
-    const ordered = compareOrder(a, b, scanOrder);
-    if (ordered !== 0) return ordered;
-    const pkA = String(a[pkField] ?? "");
-    const pkB = String(b[pkField] ?? "");
-    if (pkA < pkB) return -1;
-    if (pkA > pkB) return 1;
-    return 0;
-  });
+  rows.sort((a, b) => compareOrderedRows(a, b, orderBy, pkField));
   return rows;
+}
+
+function binarySearchRowIndex(
+  sortedRows: readonly Record<string, unknown>[],
+  target: Record<string, unknown>,
+  orderBy: readonly ElectricLaneOrderBy[],
+  pkField: string,
+): { readonly found: boolean; readonly index: number } {
+  let low = 0;
+  let high = sortedRows.length - 1;
+  while (low <= high) {
+    const mid = (low + high) >>> 1;
+    const cmp = compareOrderedRows(sortedRows[mid]!, target, orderBy, pkField);
+    if (cmp === 0) return { found: true, index: mid };
+    if (cmp < 0) low = mid + 1;
+    else high = mid - 1;
+  }
+  return { found: false, index: low };
+}
+
+function updateSortedRowsIncremental(
+  sortedRows: Record<string, unknown>[],
+  materialized: ReadonlyMap<string, Record<string, unknown>>,
+  prevRowsByPk: ReadonlyMap<string, Record<string, unknown> | undefined>,
+  orderBy: readonly ElectricLaneOrderBy[],
+  pkField: string,
+): void {
+  for (const [pk, prevRow] of prevRowsByPk) {
+    const nextRow = materialized.get(pk);
+    if (prevRow !== undefined && nextRow !== undefined) {
+      if (compareOrderedRows(prevRow, nextRow, orderBy, pkField) === 0) {
+        const pos = binarySearchRowIndex(sortedRows, prevRow, orderBy, pkField);
+        if (pos.found) {
+          sortedRows[pos.index] = nextRow;
+        } else {
+          sortedRows.splice(pos.index, 0, nextRow);
+        }
+        continue;
+      }
+      const oldPos = binarySearchRowIndex(sortedRows, prevRow, orderBy, pkField);
+      if (oldPos.found) {
+        sortedRows.splice(oldPos.index, 1);
+      }
+      const newPos = binarySearchRowIndex(sortedRows, nextRow, orderBy, pkField);
+      sortedRows.splice(newPos.index, 0, nextRow);
+    } else if (prevRow !== undefined) {
+      const oldPos = binarySearchRowIndex(sortedRows, prevRow, orderBy, pkField);
+      if (oldPos.found) {
+        sortedRows.splice(oldPos.index, 1);
+      }
+    } else if (nextRow !== undefined) {
+      const newPos = binarySearchRowIndex(sortedRows, nextRow, orderBy, pkField);
+      sortedRows.splice(newPos.index, 0, nextRow);
+    }
+  }
+}
+
+function rebuildAskCounts(companion: StreamState): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const ask of companion.materialized.values()) {
+    if (typeof ask.sessionId === "string" && ask.sessionId !== "") {
+      counts.set(ask.sessionId, (counts.get(ask.sessionId) ?? 0) + 1);
+    }
+  }
+  return counts;
+}
+
+function adjustAskCount(counts: Map<string, number>, sessionId: unknown, delta: 1 | -1): string | undefined {
+  if (typeof sessionId !== "string" || sessionId === "") return undefined;
+  const next = (counts.get(sessionId) ?? 0) + delta;
+  if (next <= 0) {
+    counts.delete(sessionId);
+  } else {
+    counts.set(sessionId, next);
+  }
+  return sessionId;
 }
 
 function createStreamState(spec: ElectricLaneQuerySpec): StreamState {
@@ -448,6 +534,8 @@ export class ElectricShapeSource extends DisposableClass implements ShapeSource 
       primary,
       companion,
       emittedRows: new Map(),
+      sortedRows: [],
+      askCountBySession: new Map(),
       hasEmittedInitial: false,
       disposed: false,
     };
@@ -487,6 +575,13 @@ export class ElectricShapeSource extends DisposableClass implements ShapeSource 
   ): void {
     let sawReset = false;
     let mutated = false;
+    const isPrimary = state === sub.primary;
+    const trackIncremental = sub.hasEmittedInitial && !sub.primary.refetching && !(sub.companion?.refetching ?? false);
+    const touchedPrimaryPks = trackIncremental ? new Set<string>() : undefined;
+    const prevPrimaryRows =
+      trackIncremental && isPrimary && sub.spec.limit !== undefined
+        ? new Map<string, Record<string, unknown> | undefined>()
+        : undefined;
 
     for (const msg of messages) {
       if ("headers" in msg && msg.headers.control !== undefined) {
@@ -513,19 +608,56 @@ export class ElectricShapeSource extends DisposableClass implements ShapeSource 
 
       const op = msg.headers.operation;
       const target = state.refetchBuffer ?? state.materialized;
+      const isLiveTarget = state.refetchBuffer === null;
       if (op === "insert" || op === "update") {
         if (msg.value === undefined) continue;
         const keyFallback = extractElectricPrimaryKey(state.spec.table, msg);
-        const existing = op === "update" ? target.get(keyFallback) : undefined;
-        const { pk, row } = normalizeElectricRow(state.spec.table, msg.value, keyFallback, existing);
+        const existing = target.get(keyFallback);
+        const { pk, row } = normalizeElectricRow(
+          state.spec.table,
+          msg.value,
+          keyFallback,
+          op === "update" ? existing : undefined,
+        );
         if (pk !== "") {
+          if (isLiveTarget && prevPrimaryRows !== undefined && !prevPrimaryRows.has(pk)) {
+            prevPrimaryRows.set(pk, target.get(pk));
+          }
+          if (isLiveTarget && !isPrimary && sub.hasEmittedInitial) {
+            const oldSessionId = existing?.sessionId;
+            const newSessionId = row.sessionId;
+            if (oldSessionId !== newSessionId) {
+              const removed = adjustAskCount(sub.askCountBySession, oldSessionId, -1);
+              if (removed !== undefined) touchedPrimaryPks?.add(removed);
+              const added = adjustAskCount(sub.askCountBySession, newSessionId, 1);
+              if (added !== undefined) touchedPrimaryPks?.add(added);
+            } else if (existing === undefined) {
+              const added = adjustAskCount(sub.askCountBySession, newSessionId, 1);
+              if (added !== undefined) touchedPrimaryPks?.add(added);
+            }
+          } else if (isLiveTarget && isPrimary) {
+            touchedPrimaryPks?.add(pk);
+          }
           target.set(pk, row);
           mutated = true;
         }
       } else if (op === "delete") {
         const pk = extractElectricPrimaryKey(state.spec.table, msg);
-        if (pk !== "" && target.delete(pk)) {
-          mutated = true;
+        if (pk !== "") {
+          const existing = target.get(pk);
+          if (existing !== undefined) {
+            if (isLiveTarget && prevPrimaryRows !== undefined && !prevPrimaryRows.has(pk)) {
+              prevPrimaryRows.set(pk, existing);
+            }
+            target.delete(pk);
+            mutated = true;
+            if (isLiveTarget && !isPrimary && sub.hasEmittedInitial) {
+              const removed = adjustAskCount(sub.askCountBySession, existing.sessionId, -1);
+              if (removed !== undefined) touchedPrimaryPks?.add(removed);
+            } else if (isLiveTarget && isPrimary) {
+              touchedPrimaryPks?.add(pk);
+            }
+          }
         }
       }
     }
@@ -539,82 +671,145 @@ export class ElectricShapeSource extends DisposableClass implements ShapeSource 
       return;
     }
 
-    if (!sub.hasEmittedInitial || sawReset || mutated) {
-      this.#reconcile(sub, sawReset || !sub.hasEmittedInitial);
+    if (!sub.hasEmittedInitial || sawReset) {
+      this.#reconcileFull(sub);
+    } else if (mutated && touchedPrimaryPks !== undefined && touchedPrimaryPks.size > 0) {
+      this.#reconcileIncremental(sub, touchedPrimaryPks, prevPrimaryRows);
     }
   }
 
-  #projectVisibleRows(sub: ActiveSubscription): Record<string, unknown>[] {
+  #reconcileFull(sub: ActiveSubscription): void {
     const pkField = LANE_PRIMARY_KEYS[sub.frame.lane];
     let rows: Record<string, unknown>[];
 
     if (sub.frame.lane === "active_sessions") {
-      const askSessionIds = new Set<string>();
-      if (sub.companion !== null) {
-        for (const ask of sub.companion.materialized.values()) {
-          if (typeof ask.sessionId === "string" && ask.sessionId !== "") {
-            askSessionIds.add(ask.sessionId);
-          }
-        }
-      }
+      sub.askCountBySession = sub.companion !== null ? rebuildAskCounts(sub.companion) : new Map();
       rows = [];
       for (const session of sub.primary.materialized.values()) {
-        if (session.running === true || askSessionIds.has(String(session.sessionId))) {
+        if (session.running === true || (sub.askCountBySession.get(String(session.sessionId)) ?? 0) > 0) {
           rows.push(session);
         }
       }
+      sortRows(rows, sub.spec.orderBy, pkField);
     } else {
       rows = [...sub.primary.materialized.values()];
+      sortRows(rows, sub.spec.orderBy, pkField);
     }
 
-    sortRows(rows, sub.spec.orderBy, pkField);
+    let visible: Record<string, unknown>[];
     if (sub.spec.limit !== undefined) {
-      return rows.slice(0, sub.spec.limit);
+      sub.sortedRows = rows;
+      visible = rows.slice(0, sub.spec.limit);
+    } else {
+      sub.sortedRows = [];
+      visible = rows;
     }
-    return rows;
-  }
 
-  #reconcile(sub: ActiveSubscription, forceReset: boolean): void {
-    const pkField = LANE_PRIMARY_KEYS[sub.frame.lane];
-    const visible = this.#projectVisibleRows(sub);
     const nextMap = new Map<string, Record<string, unknown>>();
     for (const row of visible) {
       nextMap.set(String(row[pkField]), row);
     }
 
-    if (forceReset) {
-      sub.hasEmittedInitial = true;
+    sub.hasEmittedInitial = true;
+    sub.emittedRows = nextMap;
+    this.#offset += 1;
+    sub.sink({
+      kind: "shape/delta",
+      subscriptionId: sub.subscriptionId,
+      offset: this.#offset,
+      upserts: visible,
+      deletes: [],
+      reset: true,
+    });
+  }
+
+  #reconcileIncremental(
+    sub: ActiveSubscription,
+    touchedPks: ReadonlySet<string>,
+    prevPrimaryRows: ReadonlyMap<string, Record<string, unknown> | undefined> | undefined,
+  ): void {
+    const pkField = LANE_PRIMARY_KEYS[sub.frame.lane];
+
+    if (sub.spec.limit !== undefined) {
+      if (
+        sub.spec.orderBy !== undefined &&
+        sub.spec.orderBy.length > 0 &&
+        prevPrimaryRows !== undefined &&
+        prevPrimaryRows.size <= 32
+      ) {
+        updateSortedRowsIncremental(
+          sub.sortedRows,
+          sub.primary.materialized,
+          prevPrimaryRows,
+          sub.spec.orderBy,
+          pkField,
+        );
+      } else {
+        sub.sortedRows = sortRows([...sub.primary.materialized.values()], sub.spec.orderBy, pkField);
+      }
+
+      const visible = sub.sortedRows.slice(0, sub.spec.limit);
+      const nextMap = new Map<string, Record<string, unknown>>();
+      for (const row of visible) {
+        nextMap.set(String(row[pkField]), row);
+      }
+
+      const deletes: string[] = [];
+      for (const oldPk of sub.emittedRows.keys()) {
+        if (!nextMap.has(oldPk)) {
+          deletes.push(oldPk);
+        }
+      }
+
+      const upserts: Record<string, unknown>[] = [];
+      for (const [pk, row] of nextMap) {
+        const prevRow = sub.emittedRows.get(pk);
+        if (prevRow === undefined || !rowsEqual(prevRow, row)) {
+          upserts.push(row);
+        }
+      }
+
       sub.emittedRows = nextMap;
+      if (upserts.length === 0 && deletes.length === 0) return;
+
       this.#offset += 1;
       sub.sink({
         kind: "shape/delta",
         subscriptionId: sub.subscriptionId,
         offset: this.#offset,
-        upserts: visible,
-        deletes: [],
-        reset: true,
+        upserts,
+        deletes,
       });
       return;
     }
 
     const deletes: string[] = [];
-    for (const oldPk of sub.emittedRows.keys()) {
-      if (!nextMap.has(oldPk)) {
-        deletes.push(oldPk);
-      }
-    }
-
     const upserts: Record<string, unknown>[] = [];
-    for (const [pk, row] of nextMap.entries()) {
+    const isActiveSessions = sub.frame.lane === "active_sessions";
+
+    for (const pk of touchedPks) {
+      const candidate = sub.primary.materialized.get(pk);
+      const nextRow =
+        candidate !== undefined &&
+        (!isActiveSessions || candidate.running === true || (sub.askCountBySession.get(pk) ?? 0) > 0)
+          ? candidate
+          : undefined;
       const prevRow = sub.emittedRows.get(pk);
-      if (prevRow === undefined || !rowsEqual(prevRow, row)) {
-        upserts.push(row);
+
+      if (nextRow === undefined) {
+        if (prevRow !== undefined) {
+          sub.emittedRows.delete(pk);
+          deletes.push(pk);
+        }
+      } else if (prevRow === undefined || !rowsEqual(prevRow, nextRow)) {
+        sub.emittedRows.set(pk, nextRow);
+        upserts.push(nextRow);
       }
     }
 
-    sub.emittedRows = nextMap;
-    if (upserts.length === 0 && deletes.length === 0) {
-      return;
+    if (upserts.length === 0 && deletes.length === 0) return;
+    if (upserts.length > 1) {
+      sortRows(upserts, sub.spec.orderBy, pkField);
     }
 
     this.#offset += 1;

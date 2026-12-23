@@ -50,15 +50,16 @@ export type CommitDiffShapeSourceOptions = {
   readonly onError?: (error: unknown, subscriptionId: string) => void;
 };
 
-type ListEvalResult = Map<string, { readonly row: Record<string, unknown>; readonly json: string }>;
+type ListEvalResult = Map<string, Record<string, unknown>>;
 
 interface ActiveSubscription {
   readonly key: string;
   readonly clientId: string;
   readonly subscriptionId: string;
   readonly frame: ShapeSubscribeFrame;
+  readonly cacheKey: string;
   readonly sink: (delta: ShapeDeltaFrame) => void;
-  readonly lastRows: Map<string, string>;
+  lastRows: Map<string, Record<string, unknown>>;
   readonly bufferedDiffs: CommitDiff[];
   initialized: boolean;
   disposed: boolean;
@@ -74,11 +75,44 @@ function scopeRouteKey(kernelId: string, scopeId: string): string {
   return `${kernelId}\0${scopeId}`;
 }
 
+function valuesEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== "object" || a === null || typeof b !== "object" || b === null) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (!valuesEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  const recA = a as Record<string, unknown>;
+  const recB = b as Record<string, unknown>;
+  const keysA = Object.keys(recA);
+  const keysB = Object.keys(recB);
+  if (keysA.length !== keysB.length) return false;
+  for (let i = 0; i < keysA.length; i++) {
+    const key = keysA[i]!;
+    if (!Object.hasOwn(recB, key) || !valuesEqual(recA[key], recB[key])) return false;
+  }
+  return true;
+}
+
+function rowsEqual(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
+  if (a === b) return true;
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (let i = 0; i < keysA.length; i++) {
+    const key = keysA[i]!;
+    if (!Object.hasOwn(b, key) || !valuesEqual(a[key], b[key])) return false;
+  }
+  return true;
+}
+
 function buildRowMap(rows: readonly Record<string, unknown>[], pkField: string): ListEvalResult {
   const map: ListEvalResult = new Map();
   for (const row of rows) {
-    const pk = String(row[pkField]);
-    map.set(pk, { row, json: JSON.stringify(row) });
+    map.set(String(row[pkField]), row);
   }
   return map;
 }
@@ -162,11 +196,13 @@ export class CommitDiffShapeSource extends DisposableClass implements ShapeSourc
       existing.disposed = true;
     }
 
+    const targetKernelId = frame.params.kernelId ?? this.#defaultKernelId;
     const sub: ActiveSubscription = {
       key,
       clientId,
       subscriptionId: frame.subscriptionId,
       frame,
+      cacheKey: `${frame.lane}\0${targetKernelId}\0${JSON.stringify(frame.params)}`,
       sink,
       lastRows: new Map(),
       bufferedDiffs: [],
@@ -374,9 +410,7 @@ export class CommitDiffShapeSource extends DisposableClass implements ShapeSourc
       const isDirectNodeLane = sub.frame.lane === "scope_nodes" || sub.frame.lane === "session_nodes";
       if (!isDirectNodeLane) {
         const pkField = LANE_PRIMARY_KEYS[sub.frame.lane];
-        for (const row of rows) {
-          sub.lastRows.set(String(row[pkField]), JSON.stringify(row));
-        }
+        sub.lastRows = buildRowMap(rows, pkField);
       }
 
       const buffered = sub.bufferedDiffs.splice(0);
@@ -574,13 +608,11 @@ export class CommitDiffShapeSource extends DisposableClass implements ShapeSourc
     sub.refreshing = true;
 
     const runOne = async (runOffset: number, memoMap?: Map<string, Promise<ListEvalResult>>) => {
-      const targetKernelId = sub.frame.params.kernelId ?? this.#defaultKernelId;
-      const cacheKey = `${sub.frame.lane}\0${targetKernelId}\0${JSON.stringify(sub.frame.params)}`;
-      let evalPromise = memoMap?.get(cacheKey);
+      let evalPromise = memoMap?.get(sub.cacheKey);
       if (evalPromise === undefined) {
         const pkField = LANE_PRIMARY_KEYS[sub.frame.lane];
         evalPromise = this.evaluateLane(sub.frame).then((rows) => buildRowMap(rows, pkField));
-        memoMap?.set(cacheKey, evalPromise);
+        memoMap?.set(sub.cacheKey, evalPromise);
       }
       const newRowMap = await evalPromise;
       if (sub.disposed || this.disposed) return;
@@ -588,9 +620,9 @@ export class CommitDiffShapeSource extends DisposableClass implements ShapeSourc
       const upserts: Record<string, unknown>[] = [];
       const deletes: string[] = [];
 
-      for (const [pk, { row, json }] of newRowMap) {
-        const prevJson = sub.lastRows.get(pk);
-        if (prevJson === undefined || prevJson !== json) {
+      for (const [pk, row] of newRowMap) {
+        const prevRow = sub.lastRows.get(pk);
+        if (prevRow === undefined || !rowsEqual(prevRow, row)) {
           upserts.push(row);
         }
       }
@@ -602,10 +634,7 @@ export class CommitDiffShapeSource extends DisposableClass implements ShapeSourc
 
       if (upserts.length === 0 && deletes.length === 0) return;
 
-      sub.lastRows.clear();
-      for (const [pk, { json }] of newRowMap) {
-        sub.lastRows.set(pk, json);
-      }
+      sub.lastRows = newRowMap;
 
       sub.sink({
         kind: "shape/delta",

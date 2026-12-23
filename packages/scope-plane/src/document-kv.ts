@@ -78,13 +78,16 @@ export function commitSessionNodesInBatch(
   sessionId: string,
   delta: NodeDeltaInput,
   kernelId = "local",
-): void {
+): Map<string, number> {
   const keepIds: string[] = [];
   const upserts: SessionNodeRowInsert[] = [];
+  const rowLengths = new Map<string, number>();
 
   for (const row of delta.upserts) {
     const id = rowPairId(sessionId, row.uuid);
     if (delta.replaceAll === true) keepIds.push(id);
+    const rowJson = JSON.stringify(row);
+    rowLengths.set(row.uuid, rowJson.length);
     upserts.push({
       id,
       kernelId,
@@ -93,7 +96,7 @@ export function commitSessionNodesInBatch(
       tag: row.tag,
       isRoot: row.uuid === delta.rootId,
       revision: delta.revision,
-      rowJson: JSON.stringify(row),
+      rowJson,
     });
   }
 
@@ -109,6 +112,7 @@ export function commitSessionNodesInBatch(
   if (delta.replaceAll === true) {
     tx.retainOnly("session_nodes", { sessionId }, keepIds);
   }
+  return rowLengths;
 }
 
 export function upsertSessionEffectInBatch(

@@ -275,6 +275,29 @@ const KERNEL_PACKAGE = {
 /** Shutdown waits this long for parks and pending writes before tearing down anyway. */
 const SHUTDOWN_DEADLINE_MS = 5_000;
 
+/** Bounded concurrency for parallel project and resident session hydration on kernel startup. */
+const BOOT_HYDRATION_CONCURRENCY = 6;
+
+async function runBounded<T>(
+  items: readonly T[],
+  concurrency: number,
+  shouldStop: () => boolean,
+  worker: (item: T) => Promise<void>,
+): Promise<void> {
+  if (items.length === 0) return;
+  let nextIndex = 0;
+  const workerCount = Math.min(concurrency, items.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (!shouldStop()) {
+        const index = nextIndex++;
+        if (index >= items.length) return;
+        await worker(items[index]!);
+      }
+    }),
+  );
+}
+
 /** Drivers forbidden on `"server"` contour: host subprocess (`mcp-stdio`), local ML runtime (`local-ml`), and client-only loopback OAuth (`chatgpt`, `grok`) (#01, #05). */
 const SERVER_BLOCKED_DRIVERS = new Set<string>([MCP_STDIO_DRIVER, "local-ml", "chatgpt", "grok"]);
 
@@ -2225,13 +2248,23 @@ export class KernelDaemon extends PlaneHost {
     if (this.closed) return;
     await this.#dbStateStore?.warm();
     if (this.closed) return;
+    const distinctStore =
+      "distinctValues" in this.db && typeof this.db.distinctValues === "function"
+        ? (this.db as unknown as {
+            distinctValues(
+              table: "session_nodes" | "scope_nodes",
+              column: "sessionId" | "scopeId",
+              where: { readonly kernelId: string },
+            ): Promise<readonly string[]>;
+          })
+        : undefined;
     const [
       kernelState,
       projects,
       scmResources,
       sessions,
-      sessionNodeKeys,
-      scopeNodeKeys,
+      sessionNodeDiscovery,
+      scopeNodeDiscovery,
       persistentGrants,
       pendingApprovals,
       preloadedKernelNodes,
@@ -2240,8 +2273,12 @@ export class KernelDaemon extends PlaneHost {
       this.db.scan("projects", { where: { kernelId: this.kernelId } }),
       this.db.scan("scm_resources", { where: { kernelId: this.kernelId } }),
       this.db.scan("sessions", { where: { kernelId: this.kernelId } }),
-      this.db.keys("session_nodes", { kernelId: this.kernelId }),
-      this.db.keys("scope_nodes", { kernelId: this.kernelId }),
+      distinctStore !== undefined
+        ? distinctStore.distinctValues("session_nodes", "sessionId", { kernelId: this.kernelId })
+        : this.db.keys("session_nodes", { kernelId: this.kernelId }),
+      distinctStore !== undefined
+        ? distinctStore.distinctValues("scope_nodes", "scopeId", { kernelId: this.kernelId })
+        : this.db.keys("scope_nodes", { kernelId: this.kernelId }),
       this.db.scan("grants", { where: { kernelId: this.kernelId } }),
       this.db.scan("pending_approvals", { where: { kernelId: this.kernelId } }),
       loadScopeNodesFromKv(this.db, KERNEL_SCOPE_ID, this.kernelId),
@@ -2271,21 +2308,32 @@ export class KernelDaemon extends PlaneHost {
       }
       map.set(row.approvalId, row.createdAtMs);
     }
-    for (const key of sessionNodeKeys) {
-      const pair = splitRowPairId(key);
-      if (pair !== null) this.#storedSessionIds.add(pair[0]);
-    }
-    const kernelScopePrefix = `${this.kernelId}:`;
-    for (const key of scopeNodeKeys) {
-      const pair = splitRowPairId(key);
-      if (pair === null) continue;
-      const owner = pair[0];
-      const scopeId =
-        this.kernelId !== "local" && owner.startsWith(kernelScopePrefix)
-          ? owner.slice(kernelScopePrefix.length)
-          : owner;
-      if (scopeId.startsWith("project:")) {
-        this.#bootProjectScopeIds.add(scopeId.slice("project:".length));
+    if (distinctStore !== undefined) {
+      for (const sessionId of sessionNodeDiscovery) {
+        if (sessionId !== "") this.#storedSessionIds.add(sessionId);
+      }
+      for (const scopeId of scopeNodeDiscovery) {
+        if (scopeId.startsWith("project:")) {
+          this.#bootProjectScopeIds.add(scopeId.slice("project:".length));
+        }
+      }
+    } else {
+      for (const key of sessionNodeDiscovery) {
+        const pair = splitRowPairId(key);
+        if (pair !== null) this.#storedSessionIds.add(pair[0]);
+      }
+      const kernelScopePrefix = `${this.kernelId}:`;
+      for (const key of scopeNodeDiscovery) {
+        const pair = splitRowPairId(key);
+        if (pair === null) continue;
+        const owner = pair[0];
+        const scopeId =
+          this.kernelId !== "local" && owner.startsWith(kernelScopePrefix)
+            ? owner.slice(kernelScopePrefix.length)
+            : owner;
+        if (scopeId.startsWith("project:")) {
+          this.#bootProjectScopeIds.add(scopeId.slice("project:".length));
+        }
       }
     }
     this.doc = this.#hydrateKernel(preloadedKernelNodes);
@@ -2488,15 +2536,24 @@ export class KernelDaemon extends PlaneHost {
     for (const workspace of this.#bootProjectScopeIds) {
       storedWorkspaces.add(workspace);
     }
+    const workspacesToHydrate: string[] = [];
     for (const workspace of storedWorkspaces) {
-      if (this.closed) return;
       if (workspace === "" || workspace === this.#globalHost.path) continue;
       const storedKind = projectKindsByWorkspace.get(workspace);
       const mustExistOnDisk = this.contour === "local" && (storedKind === "local" || storedKind === undefined);
       if (mustExistOnDisk && !existsSync(workspace)) continue;
-      // One unloadable project is that project's failure, not the kernel's.
-      await this.project(workspace).ready.catch((error: unknown) => fail(`project ${workspace}`, error));
+      workspacesToHydrate.push(workspace);
     }
+    await runBounded(
+      workspacesToHydrate,
+      BOOT_HYDRATION_CONCURRENCY,
+      () => this.closed,
+      async (workspace) => {
+        // One unloadable project is that project's failure, not the kernel's.
+        await this.project(workspace).ready.catch((error: unknown) => fail(`project ${workspace}`, error));
+      },
+    );
+    if (this.closed) return;
     const prunedSessions = new Set<string>();
     const touchedProjectPaths = new Set<string>();
     runInAction(() => {
@@ -2546,11 +2603,17 @@ export class KernelDaemon extends PlaneHost {
       }
       await this.flushKernel();
     }
-    for (const [id, glance] of Object.entries(kernel.root.sessions)) {
-      if (glance?.resident !== true) continue;
-      if (this.closed) break;
-      await this.attachSession(id).catch((error: unknown) => fail(`resident ${id}`, error));
-    }
+    const residentSessionIds = Object.entries(kernel.root.sessions)
+      .filter(([, glance]) => glance?.resident === true)
+      .map(([id]) => id);
+    await runBounded(
+      residentSessionIds,
+      BOOT_HYDRATION_CONCURRENCY,
+      () => this.closed,
+      async (id) => {
+        await this.attachSession(id).catch((error: unknown) => fail(`resident ${id}`, error));
+      },
+    );
     // An attach in flight when dispose ran may have registered a daemon after it.
     if (!this.closed) {
       this.#activate();
@@ -3672,7 +3735,11 @@ export class KernelDaemon extends PlaneHost {
   #recordSessionNodeRows(
     sessionId: string,
     rows: readonly { readonly uuid: string }[],
-    options?: { readonly replaceAll?: boolean; readonly deletes?: readonly string[] },
+    options?: {
+      readonly replaceAll?: boolean;
+      readonly deletes?: readonly string[];
+      readonly lengths?: ReadonlyMap<string, number>;
+    },
   ): void {
     let map = this.#sessionNodeRowLengths.get(sessionId);
     if (options?.replaceAll || map === undefined) {
@@ -3684,8 +3751,14 @@ export class KernelDaemon extends PlaneHost {
         map.delete(deletedId);
       }
     }
-    for (const row of rows) {
-      map.set(row.uuid, JSON.stringify(row).length);
+    if (options?.lengths !== undefined) {
+      for (const [uuid, len] of options.lengths) {
+        map.set(uuid, len);
+      }
+    } else {
+      for (const row of rows) {
+        map.set(row.uuid, JSON.stringify(row).length);
+      }
     }
   }
 
@@ -3818,9 +3891,10 @@ export class KernelDaemon extends PlaneHost {
           ? parseGrantRows(sessionDoc.root.grantsJson).map((entry) => toStoredGrantRow(this.kernelId, entry))
           : undefined;
 
+      let nodeLengths: Map<string, number> | undefined;
       await this.db.batch((tx) => {
         tx.set("sessions", nextSessionRow);
-        commitSessionNodesInBatch(
+        nodeLengths = commitSessionNodesInBatch(
           tx,
           checkpoint.sessionId,
           {
@@ -3872,6 +3946,7 @@ export class KernelDaemon extends PlaneHost {
       this.#recordSessionNodeRows(checkpoint.sessionId, checkpoint.upsertedNodes, {
         replaceAll: options?.force === true,
         deletes: deletedNodeIds,
+        lengths: nodeLengths,
       });
       if (sessionDoc !== undefined) {
         sessionDoc.commitNodeDelta({
@@ -4189,13 +4264,14 @@ export class KernelDaemon extends PlaneHost {
         ? candidateRow
         : { ...candidateRow, lastActiveAtMs: prev.lastActiveAtMs };
 
+      let nodeLengths: Map<string, number> | undefined;
       if (force || hasNodeDelta || sessionMetaChanged || approvalsChanged || grantsChanged) {
         await this.db.batch((tx) => {
           if (sessionMetaChanged) {
             tx.set("sessions", sessionRow);
           }
           if (force) {
-            commitSessionNodesInBatch(
+            nodeLengths = commitSessionNodesInBatch(
               tx,
               sessionId,
               {
@@ -4208,7 +4284,12 @@ export class KernelDaemon extends PlaneHost {
               this.kernelId,
             );
           } else if (hasNodeDelta && nodeDelta !== undefined) {
-            commitSessionNodesInBatch(tx, sessionId, { ...nodeDelta, monotonicRevision: true }, this.kernelId);
+            nodeLengths = commitSessionNodesInBatch(
+              tx,
+              sessionId,
+              { ...nodeDelta, monotonicRevision: true },
+              this.kernelId,
+            );
           }
           if (approvalsChanged) {
             tx.retainOnly(
@@ -4242,7 +4323,7 @@ export class KernelDaemon extends PlaneHost {
       this.#sessionsCache.set(sessionId, sessionRow);
       this.#storedSessionIds.add(sessionId);
       if (force) {
-        this.#recordSessionNodeRows(sessionId, forceRows, { replaceAll: true });
+        this.#recordSessionNodeRows(sessionId, forceRows, { replaceAll: true, lengths: nodeLengths });
         if (!session.isDestroyed) {
           session.commitSnapshot({
             revision: capturedRevision,
@@ -4251,7 +4332,7 @@ export class KernelDaemon extends PlaneHost {
           });
         }
       } else if (hasNodeDelta && nodeDelta !== undefined) {
-        this.#recordSessionNodeRows(sessionId, nodeDelta.upserts, { deletes: nodeDelta.deletes });
+        this.#recordSessionNodeRows(sessionId, nodeDelta.upserts, { deletes: nodeDelta.deletes, lengths: nodeLengths });
         if (!session.isDestroyed) {
           session.commitNodeDelta(nodeDelta);
         }

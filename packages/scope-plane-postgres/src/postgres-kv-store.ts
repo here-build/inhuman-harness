@@ -6,6 +6,7 @@ import { HARNESS_PG_MIGRATIONS_DIR } from "@inhuman.tools/harness-contract/migra
 import {
   createHarnessPgTables,
   HARNESS_TABLE_NAMES,
+  splitRowPairId,
   type HarnessPgSchema,
   type TableName,
 } from "@inhuman.tools/harness-contract/schema";
@@ -84,6 +85,138 @@ import {
 
 const PG_INSERT_PARAM_BUDGET = 32_000;
 const PG_IN_CLAUSE_CHUNK = 10_000;
+const GLOBAL_WRITE_SCOPE_KEY = "*";
+
+const SESSION_SCOPED_TABLES = new Set<TableName>([
+  "sessions",
+  "pending_approvals",
+  "grants",
+  "session_turns",
+  "session_nodes",
+  "session_effects",
+  "session_blobs",
+]);
+
+function exactStringFilter(value: unknown): string | undefined {
+  if (typeof value === "string" && value !== "") return value;
+  if (isFilterObject(value) && typeof value.eq === "string" && value.eq !== "") {
+    return value.eq;
+  }
+  return undefined;
+}
+
+type BatchWriteScope = { readonly kind: "global" } | { readonly kind: "scoped"; readonly keys: readonly string[] };
+
+function extractBatchWriteScope(ops: readonly BatchOp[]): BatchWriteScope {
+  const kernelIds = new Set<string>();
+  const sessionIds = new Set<string>();
+  const scopeIds = new Set<string>();
+  let allSessionScoped = true;
+  let allScopeNodeScoped = true;
+
+  for (const op of ops) {
+    if (!SESSION_SCOPED_TABLES.has(op.table)) {
+      allSessionScoped = false;
+    }
+    if (op.table !== "scope_nodes") {
+      allScopeNodeScoped = false;
+    }
+
+    switch (op.kind) {
+      case "setMany": {
+        for (const raw of op.rows) {
+          const row = raw as Record<string, unknown>;
+          const kernelId = typeof row.kernelId === "string" && row.kernelId !== "" ? row.kernelId : "local";
+          kernelIds.add(kernelId);
+          if (allSessionScoped) {
+            const sessionId = typeof row.sessionId === "string" && row.sessionId !== "" ? row.sessionId : undefined;
+            if (sessionId !== undefined) {
+              sessionIds.add(sessionId);
+            } else {
+              allSessionScoped = false;
+            }
+          }
+          if (allScopeNodeScoped) {
+            const scopeId = typeof row.scopeId === "string" && row.scopeId !== "" ? row.scopeId : undefined;
+            if (scopeId !== undefined) {
+              scopeIds.add(scopeId);
+            } else {
+              allScopeNodeScoped = false;
+            }
+          }
+        }
+        break;
+      }
+
+      case "deleteMany": {
+        if (op.table === "session_nodes") {
+          for (const key of op.keys) {
+            const pair = splitRowPairId(key);
+            if (pair === null || pair[0] === "") return { kind: "global" };
+            sessionIds.add(pair[0]);
+          }
+        } else if (op.table === "scope_nodes") {
+          for (const key of op.keys) {
+            const pair = splitRowPairId(key);
+            if (pair === null || pair[0] === "") return { kind: "global" };
+            const owner = pair[0];
+            const colonIdx = owner.indexOf(":");
+            if (colonIdx !== -1 && !owner.startsWith("project:")) {
+              kernelIds.add(owner.slice(0, colonIdx));
+              scopeIds.add(owner.slice(colonIdx + 1));
+            } else {
+              scopeIds.add(owner);
+            }
+          }
+        } else {
+          return { kind: "global" };
+        }
+        break;
+      }
+
+      case "deleteWhere":
+      case "retainOnly": {
+        const kernelId = exactStringFilter(op.where.kernelId);
+        const sessionId = exactStringFilter(op.where.sessionId);
+        const scopeId = exactStringFilter(op.where.scopeId);
+        if (kernelId !== undefined) {
+          kernelIds.add(kernelId);
+        }
+        if (sessionId !== undefined) {
+          sessionIds.add(sessionId);
+        } else if (allSessionScoped) {
+          allSessionScoped = false;
+        }
+        if (scopeId !== undefined) {
+          scopeIds.add(scopeId);
+        } else if (allScopeNodeScoped) {
+          allScopeNodeScoped = false;
+        }
+        if (kernelId === undefined && sessionId === undefined && scopeId === undefined) {
+          return { kind: "global" };
+        }
+        break;
+      }
+    }
+  }
+
+  if (kernelIds.size === 0) {
+    return { kind: "global" };
+  }
+  if (kernelIds.size === 1) {
+    const [kernelId] = kernelIds;
+    if (allSessionScoped && sessionIds.size === 1) {
+      const [sessionId] = sessionIds;
+      return { kind: "scoped", keys: [`k:${kernelId}:s:${sessionId}`] };
+    }
+    if (allScopeNodeScoped && scopeIds.size === 1) {
+      const [scopeId] = scopeIds;
+      return { kind: "scoped", keys: [`k:${kernelId}:scope:${scopeId}`] };
+    }
+    return { kind: "scoped", keys: [`k:${kernelId}`] };
+  }
+  return { kind: "scoped", keys: [...kernelIds].map((kid) => `k:${kid}`) };
+}
 
 type PgDrizzleDb = PgDatabase<PgQueryResultHKT, HarnessPgSchema>;
 type PgDrizzleTx = Parameters<Parameters<PgDrizzleDb["transaction"]>[0]>[0];
@@ -569,7 +702,7 @@ export class PostgresKvStore extends AsyncDisposableClass implements HarnessKvSt
   readonly #db: PgDrizzleDb;
   readonly #listeners = new Set<(diff: CommitDiff) => void>();
   #offset = mintInitialCommitOffset();
-  #writeChain: Promise<unknown> = Promise.resolve();
+  readonly #writeChains = new Map<string, Promise<unknown>>();
 
   constructor(driver: PgDriverPort | PgPoolLike, options?: PostgresKvStoreOptions) {
     super();
@@ -734,6 +867,24 @@ export class PostgresKvStore extends AsyncDisposableClass implements HarnessKvSt
   }
 
   @disposableGuard
+  async distinctValues<T extends TableName, K extends keyof HarnessRowMap[T] & string>(
+    table: T,
+    column: K,
+    where?: ScanWhere<HarnessRowMap[T]>,
+  ): Promise<readonly HarnessRowMap[T][K][]> {
+    const meta = this.#metaOf(table);
+    const col = meta.cols.get(column);
+    if (col === undefined) {
+      throw new Error(`Unknown column ${table}.${column}`);
+    }
+    const whereExpr = buildPgWhere(table, meta, where as ScanWhere<Record<string, unknown>> | undefined);
+    let q = this.#db.selectDistinct({ val: col }).from(meta.table).$dynamic();
+    if (whereExpr !== undefined) q = q.where(whereExpr);
+    const rows = await q;
+    return rows.map((row) => row.val as HarnessRowMap[T][K]);
+  }
+
+  @disposableGuard
   async count<T extends TableName>(table: T, where?: ScanWhere<HarnessRowMap[T]>): Promise<number> {
     const meta = this.#metaOf(table);
     const whereExpr = buildPgWhere(table, meta, where as ScanWhere<Record<string, unknown>> | undefined);
@@ -773,8 +924,62 @@ export class PostgresKvStore extends AsyncDisposableClass implements HarnessKvSt
       return { offset: this.#offset, spaces: [] };
     }
 
-    const run = this.#writeChain.then(() => this.#executeBatch(ops));
-    this.#writeChain = run.catch(() => {});
+    const scope = extractBatchWriteScope(ops);
+    const prevPromises: Promise<unknown>[] = [];
+    const registerKeys: readonly string[] = scope.kind === "global" ? [GLOBAL_WRITE_SCOPE_KEY] : scope.keys;
+
+    if (scope.kind === "global") {
+      for (const chain of this.#writeChains.values()) {
+        prevPromises.push(chain);
+      }
+    } else {
+      const globalChain = this.#writeChains.get(GLOBAL_WRITE_SCOPE_KEY);
+      if (globalChain !== undefined) prevPromises.push(globalChain);
+
+      for (const key of scope.keys) {
+        const direct = this.#writeChains.get(key);
+        if (direct !== undefined) prevPromises.push(direct);
+
+        const secondColon = key.indexOf(":", 2);
+        if (secondColon !== -1) {
+          // Sub-scope key (`k:<kid>:s:<sid>` or `k:<kid>:scope:<scopeId>`): wait for any kernel-wide barrier.
+          const kernelChain = this.#writeChains.get(key.slice(0, secondColon));
+          if (kernelChain !== undefined) prevPromises.push(kernelChain);
+        } else {
+          // Kernel-wide key (`k:<kid>`): wait for all in-flight sub-scopes of this kernel.
+          const prefix = `${key}:`;
+          for (const [existingKey, chain] of this.#writeChains) {
+            if (existingKey.startsWith(prefix)) {
+              prevPromises.push(chain);
+            }
+          }
+        }
+      }
+    }
+
+    const waitFor =
+      prevPromises.length === 0
+        ? Promise.resolve()
+        : prevPromises.length === 1
+          ? prevPromises[0]!
+          : Promise.all(prevPromises);
+
+    const run = waitFor.then(() => this.#executeBatch(ops));
+    const settled = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    for (const key of registerKeys) {
+      this.#writeChains.set(key, settled);
+    }
+    void settled.then(() => {
+      for (const key of registerKeys) {
+        if (this.#writeChains.get(key) === settled) {
+          this.#writeChains.delete(key);
+        }
+      }
+      return undefined;
+    });
     return run;
   }
 
@@ -952,7 +1157,8 @@ export class PostgresKvStore extends AsyncDisposableClass implements HarnessKvSt
   }
 
   protected override async disposeAsync(): Promise<void> {
-    await this.#writeChain.catch(() => {});
+    await Promise.all(this.#writeChains.values());
+    this.#writeChains.clear();
     this.#listeners.clear();
     if (this.#ownsDriver && this.#driver.close !== undefined) {
       await this.#driver.close();
