@@ -11,6 +11,7 @@ import { Button } from "@inhuman.tools/harness-ui/primitives/button";
 import { TextField } from "@inhuman.tools/harness-ui/primitives/text-field";
 import { observer } from "mobx-react-lite";
 
+import { ConnectStep, type ConnectInitialFlow } from "../connect-step.js";
 import {
   asText,
   ConnectionRow,
@@ -137,7 +138,7 @@ function ModelSlotField({
 
 /** Live-apply settings panel for Decision model, Memory embeddings, Summary model, and local/auxiliary weights. */
 export const MemorySettings = observer(function MemorySettingsView() {
-  const { dial, ready, notice, setNotice, success, run, reconnect, flow } = useConnectionRun();
+  const { dial, ready, flowPort, notice, setNotice, success, run, reconnect, flow } = useConnectionRun();
   const kvs = dial.kernel?.root.kvs as Record<string, string | undefined> | undefined;
   const drivers = dial.kernel?.root.drivers as Record<string, unknown> | undefined;
   const supportsLocalMl = Boolean(drivers && "local-ml" in drivers);
@@ -146,7 +147,17 @@ export const MemorySettings = observer(function MemorySettingsView() {
   const [quickRole, setQuickRole] = useState<"" | "decision-local" | "embedding-local" | "api">("");
   const [quickRepo, setQuickRepo] = useState("");
   const [quickUrl, setQuickUrl] = useState("");
+  const [quickModel, setQuickModel] = useState("");
   const [quickToken, setQuickToken] = useState("");
+  const [quickSuccess, setQuickSuccess] = useState("");
+  const [pendingQuickFlow, setPendingQuickFlow] = useState<{
+    readonly role: "decision-local" | "embedding-local" | "api";
+    readonly driver: "local-ml" | "auxiliary-api";
+    readonly name: string;
+    readonly settings: Record<string, unknown>;
+    readonly fallbackModel: string;
+    readonly flow: ConnectInitialFlow;
+  } | null>(null);
   const [installing, setInstalling] = useState(false);
 
   const decisionConnKv = asText(kvs?.decisionConnection ?? kvs?.judgeConnection);
@@ -234,62 +245,137 @@ export const MemorySettings = observer(function MemorySettingsView() {
     });
   };
 
+  const resolveCreatedModel = (connectionId: string, fallbackModel: string): string => {
+    const trimmed = fallbackModel.trim();
+    if (trimmed !== "") return trimmed;
+    const spec = dial.kernel?.root.connections?.[connectionId] as
+      | { configuration?: { model?: unknown }; live?: { decisionModels?: unknown; models?: unknown } }
+      | undefined;
+    if (typeof spec?.configuration?.model === "string" && spec.configuration.model.trim() !== "") {
+      return spec.configuration.model.trim();
+    }
+    const decisionModels = Array.isArray(spec?.live?.decisionModels) ? spec.live.decisionModels : [];
+    const firstDecision = decisionModels.find((m): m is string => typeof m === "string" && m.trim() !== "");
+    if (firstDecision !== undefined) return firstDecision.trim();
+    const liveModels = Array.isArray(spec?.live?.models) ? spec.live.models : [];
+    const firstLive = liveModels.find((m): m is string => typeof m === "string" && m.trim() !== "");
+    return firstLive !== undefined ? firstLive.trim() : "";
+  };
+
+  const applyQuickConnection = (
+    role: "decision-local" | "embedding-local" | "api",
+    connectionId: string,
+    fallbackModel: string,
+  ) => {
+    const resolvedModel = resolveCreatedModel(connectionId, fallbackModel);
+    if (role === "decision-local") {
+      setDraft((prev) => ({ ...prev, decisionConnectionId: connectionId, decisionModel: resolvedModel }));
+      commitDecision(connectionId, resolvedModel);
+      setQuickSuccess(`Connected local decision model (${connectionId}).`);
+    } else if (role === "embedding-local") {
+      setDraft((prev) => ({
+        ...prev,
+        embeddingMode: "local",
+        embeddingConnectionId: connectionId,
+        embeddingModel: resolvedModel,
+      }));
+      commitEmbedding("local", connectionId, resolvedModel);
+      setQuickSuccess(`Connected local embedding model (${connectionId}).`);
+    } else {
+      const currentMissing = draft.decisionConnectionId === "" || !connById.has(draft.decisionConnectionId);
+      if (currentMissing) {
+        const nextModel = resolvedModel !== "" ? resolvedModel : draft.decisionModel;
+        setDraft((prev) => ({ ...prev, decisionConnectionId: connectionId, decisionModel: nextModel }));
+        commitDecision(connectionId, nextModel);
+        setQuickSuccess(`Connected ${connectionId} and set it as the decision provider.`);
+      } else {
+        setQuickSuccess(`Connected ${connectionId}.`);
+      }
+    }
+    setPendingQuickFlow(null);
+    setQuickRole("");
+    setQuickRepo("");
+    setQuickUrl("");
+    setQuickModel("");
+    setQuickToken("");
+  };
+
   const handleQuickCreate = async () => {
     if (!ready || installing) return;
     setNotice("");
+    setQuickSuccess("");
     setInstalling(true);
     try {
       if (quickRole === "decision-local" || quickRole === "embedding-local") {
         const defaultRepo = quickRole === "decision-local" ? decisionRec.selected.id : embeddingRec.selected.id;
         const repo = quickRepo.trim() || defaultRepo;
+        const name = repo.split("/").pop() ?? "local-ml";
+        const settings: Record<string, unknown> = {
+          source: "hf",
+          role: quickRole === "decision-local" ? "decision" : "embedding",
+          model: repo,
+        };
         const res = await dial.control.connections.create({
           source: { kind: "driver", driver: "local-ml" },
-          name: repo.split("/").pop() ?? "local-ml",
-          settings: {
-            source: "hf",
-            role: quickRole === "decision-local" ? "decision" : "embedding",
-            model: repo,
-          },
+          name,
+          settings,
           ...(quickToken.trim() === "" ? {} : { secrets: { hfToken: quickToken.trim() } }),
         });
-        if (res.status === "done") {
-          const connectionId = res.result.connectionId;
-          if (quickRole === "decision-local") {
-            setDraft((prev) => ({ ...prev, decisionConnectionId: connectionId, decisionModel: repo }));
-            commitDecision(connectionId, repo);
-          } else {
-            setDraft((prev) => ({
-              ...prev,
-              embeddingMode: "local",
-              embeddingConnectionId: connectionId,
-              embeddingModel: repo,
-            }));
-            commitEmbedding("local", connectionId, repo);
-          }
-          setQuickRole("");
-          setQuickRepo("");
-          setQuickToken("");
+        if (res.status === "needs_input") {
+          setPendingQuickFlow({
+            role: quickRole,
+            driver: "local-ml",
+            name,
+            settings,
+            fallbackModel: repo,
+            flow: {
+              flowId: res.flowId,
+              step: res.step,
+              ...(res.expiresAtMs === undefined ? {} : { expiresAtMs: res.expiresAtMs }),
+            },
+          });
+          return;
         }
+        if (res.status === "cancelled") {
+          setNotice("Connection cancelled.");
+          return;
+        }
+        applyQuickConnection(quickRole, res.result.connectionId, repo);
       } else if (quickRole === "api") {
         if (quickUrl.trim() === "") {
           setNotice("Enter an OpenAI-compatible API endpoint URL.");
           return;
         }
+        const model = quickModel.trim();
+        const settings: Record<string, unknown> = {
+          baseUrl: quickUrl.trim(),
+          ...(model === "" ? {} : { model }),
+        };
         const res = await dial.control.connections.create({
           source: { kind: "driver", driver: "auxiliary-api" },
-          settings: { baseUrl: quickUrl.trim() },
-          ...(quickToken.trim() === "" ? {} : { secrets: { apiKey: quickToken.trim() } }),
+          settings,
+          secrets: quickToken.trim() === "" ? {} : { apiKey: quickToken.trim() },
         });
-        if (res.status === "done") {
-          const connectionId = res.result.connectionId;
-          if (draft.decisionConnectionId === "") {
-            setDraft((prev) => ({ ...prev, decisionConnectionId: connectionId }));
-            commitDecision(connectionId, draft.decisionModel);
-          }
-          setQuickRole("");
-          setQuickUrl("");
-          setQuickToken("");
+        if (res.status === "needs_input") {
+          setPendingQuickFlow({
+            role: "api",
+            driver: "auxiliary-api",
+            name: "",
+            settings,
+            fallbackModel: model,
+            flow: {
+              flowId: res.flowId,
+              step: res.step,
+              ...(res.expiresAtMs === undefined ? {} : { expiresAtMs: res.expiresAtMs }),
+            },
+          });
+          return;
         }
+        if (res.status === "cancelled") {
+          setNotice("Connection cancelled.");
+          return;
+        }
+        applyQuickConnection("api", res.result.connectionId, model);
       }
     } catch (error) {
       report(setNotice, error);
@@ -314,7 +400,7 @@ export const MemorySettings = observer(function MemorySettingsView() {
   return (
     <>
       <Notice message={notice} />
-      <Success message={success} />
+      <Success message={quickSuccess || success} />
       <div className="flex flex-col gap-5">
         <SettingsGroup
           title="Decision model"
@@ -489,17 +575,48 @@ export const MemorySettings = observer(function MemorySettingsView() {
             </Button>
           </div>
 
-          {quickRole !== "" ? (
+          {pendingQuickFlow !== null && flowPort !== null ? (
+            <div className="settings-row">
+              <ConnectStep
+                key={pendingQuickFlow.flow.flowId}
+                start={{
+                  driver: pendingQuickFlow.driver,
+                  name: pendingQuickFlow.name,
+                  settings: pendingQuickFlow.settings,
+                }}
+                port={flowPort}
+                initialFlow={pendingQuickFlow.flow}
+                submitLabel="Continue"
+                onDone={(connectionId) => {
+                  applyQuickConnection(pendingQuickFlow.role, connectionId, pendingQuickFlow.fallbackModel);
+                }}
+                onCancel={() => {
+                  setPendingQuickFlow(null);
+                  setNotice("Connection cancelled.");
+                }}
+              />
+            </div>
+          ) : quickRole !== "" ? (
             <div className="settings-row">
               {quickRole === "api" ? (
-                <TextField
-                  label="API endpoint URL"
-                  value={quickUrl}
-                  inputClassName="mono"
-                  placeholder="http://127.0.0.1:8000/v1"
-                  spellCheck={false}
-                  onChange={setQuickUrl}
-                />
+                <>
+                  <TextField
+                    label="API endpoint URL"
+                    value={quickUrl}
+                    inputClassName="mono"
+                    placeholder="https://api.levanto.ai/v1"
+                    spellCheck={false}
+                    onChange={setQuickUrl}
+                  />
+                  <TextField
+                    label="Model ID (optional)"
+                    value={quickModel}
+                    inputClassName="mono"
+                    placeholder="Auto-detected from /models if omitted"
+                    spellCheck={false}
+                    onChange={setQuickModel}
+                  />
+                </>
               ) : (
                 <TextField
                   label="HuggingFace repository"
@@ -522,7 +639,14 @@ export const MemorySettings = observer(function MemorySettingsView() {
                 <Button variant="default" disabled={installing} onClick={() => void handleQuickCreate()}>
                   {installing ? "Connecting…" : "Connect and apply"}
                 </Button>
-                <Button variant="ghost" onClick={() => setQuickRole("")}>
+                <Button
+                  variant="ghost"
+                  onClick={() => {
+                    setQuickRole("");
+                    setQuickModel("");
+                    setPendingQuickFlow(null);
+                  }}
+                >
                   Cancel
                 </Button>
               </div>

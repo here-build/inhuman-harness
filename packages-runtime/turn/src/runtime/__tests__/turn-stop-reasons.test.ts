@@ -92,7 +92,6 @@ describe("provider stop reasons", () => {
     expect(continued).toBeDefined();
     expect(f.completions()[1]?.expectation.systemNote).toContain(LENGTH_CONTINUE_NOTE);
     expect(stopKind(f.turn)).toBe("no-trigger");
-    expect(f.host.classifyIntent).toHaveBeenCalledTimes(1);
   });
 
   it("stops after lengthContinuations rounds in a row and says so", async () => {
@@ -152,19 +151,13 @@ describe("provider stop reasons", () => {
     expect(f.completions()).toHaveLength(2);
   });
 
-  it("skips continuation judge and avoids tool prompt wording when session has zero callable tools", async () => {
+  it("avoids tool prompt wording when session has zero callable tools", async () => {
     const f = turnFixture(
       (c) => void (c.responseThought = "hmm"),
       (c) => void (c.responseText = "Plain answer without tools."),
     );
     catalogOf(f.session)?.replacePack([]);
-    f.host.classifyIntent.mockResolvedValue({
-      verdict: null,
-      status: "failed",
-      detail: "Judge offline",
-    });
     await f.run();
-    expect(f.host.classifyIntent).not.toHaveBeenCalled();
     expect(f.completions()).toHaveLength(2);
     expect(f.completions()[1]?.expectation.systemNote).not.toContain("call a tool");
     expect(stopKind(f.turn)).toBe("no-trigger");
@@ -175,7 +168,6 @@ describe("provider stop reasons", () => {
     await f.run();
     expect(stopKind(f.turn)).toBe("content-filter");
     expect(notices(f.turn)[0]).toContain("content filter");
-    expect(f.host.classifyIntent).not.toHaveBeenCalled();
     expect(f.completions()).toHaveLength(1);
   });
 

@@ -53,7 +53,6 @@ await runtime.run(turn, {
   waitInbound: async () => true,
   openRound: async () => true,
   closeRound: async () => {},
-  classifyIntent: async () => ({ verdict: null, status: "unconfigured", detail: "" }),
   startAmbientCompact: () => {},
   resolvers: {
     completion: async (job) => {

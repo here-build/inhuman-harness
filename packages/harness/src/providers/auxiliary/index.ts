@@ -403,10 +403,11 @@ export class AuxiliaryApiDriverConnection extends ExpectationDriver<never, Auxil
   static probeFetch: typeof fetch = fetch;
   @observable.shallow override accessor state: {
     models: string[];
+    decisionModels: string[];
     modelNames: Record<string, string>;
     capabilities: CapabilityKind[];
     decision: DecisionCapabilities | undefined;
-  } = { models: [], modelNames: {}, capabilities: ["embedding"], decision: undefined };
+  } = { models: [], decisionModels: [], modelNames: {}, capabilities: ["embedding"], decision: undefined };
 
   static async adopt(args: DriverAdoptArgs, callback: AdoptCallback): Promise<DriverAdoptBags> {
     const settings: Record<string, unknown> = { ...(args.settings ?? {}) };
@@ -538,8 +539,9 @@ export class AuxiliaryApiDriverConnection extends ExpectationDriver<never, Auxil
     }
     const capabilities: CapabilityKind[] =
       decision?.native === true ? ["embedding", "decision"] : ["embedding"];
+    const decisionModels = decision?.native === true ? [...models] : [];
     runInAction(() => {
-      this.state = { models, modelNames, capabilities, decision };
+      this.state = { models, decisionModels, modelNames, capabilities, decision };
     });
   }
 
@@ -572,6 +574,7 @@ export class AuxiliaryApiDriverConnection extends ExpectationDriver<never, Auxil
     ) {
       throw new ConnectionMiss("noconnect", `connection ${this.connectionId} does not support decision`);
     }
+    const cls = this.constructor as typeof AuxiliaryApiDriverConnection;
     return callDecisionsEndpoint({
       baseUrl: this.settings.baseUrl,
       apiKey: this.#apiKey(),
@@ -580,6 +583,7 @@ export class AuxiliaryApiDriverConnection extends ExpectationDriver<never, Auxil
       images: req.images,
       questions: req.questions,
       capabilities: this.state.decision,
+      fetchImpl: cls.probeFetch,
       signal: req.signal,
     });
   }

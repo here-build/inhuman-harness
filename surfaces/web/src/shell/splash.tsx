@@ -25,7 +25,7 @@ function collectExistingProviderModels(
       configuration?: { model?: unknown };
       live?: { models?: unknown; decisionModels?: unknown };
     };
-    if (!spec.driver?.abilityClaim?.includes("completion")) continue;
+    if (!spec.driver?.abilityClaim?.includes("completion") && !spec.driver?.abilityClaim?.includes("decision")) continue;
     const connectionName = (spec.name ?? connectionId).trim() || connectionId;
     const decisionModels = Array.isArray(spec.live?.decisionModels)
       ? spec.live.decisionModels.filter((m): m is string => typeof m === "string" && m.trim() !== "")
@@ -110,11 +110,15 @@ export const Splash = observer(function SplashView() {
           };
         }}
         onSaveDecision={async ({ connectionId, model }) => {
+          const spec = root?.connections?.[connectionId] as { configuration?: { model?: unknown } } | undefined;
+          const syncedModel =
+            typeof spec?.configuration?.model === "string" ? spec.configuration.model.trim() : "";
+          const resolved = model.trim() === "" || model.trim() === connectionId ? syncedModel || model : model;
           await dial.control.kernel.patchConfig({
             decisionConnectionId: connectionId,
-            decisionModel: model,
+            decisionModel: resolved,
             judgeConnectionId: connectionId,
-            judgeModel: model,
+            judgeModel: resolved,
           });
         }}
         onSaveEmbedding={async (selection) => {
@@ -126,10 +130,19 @@ export const Splash = observer(function SplashView() {
               auxiliaryOnboardingDone: true,
             });
           } else {
+            const spec = root?.connections?.[selection.connectionId] as
+              | { configuration?: { model?: unknown } }
+              | undefined;
+            const syncedModel =
+              typeof spec?.configuration?.model === "string" ? spec.configuration.model.trim() : "";
+            const resolved =
+              selection.model.trim() === "" || selection.model.trim() === selection.connectionId
+                ? syncedModel || selection.model
+                : selection.model;
             await dial.control.kernel.patchConfig({
               embeddingMode: selection.mode,
               embeddingConnectionId: selection.connectionId,
-              embeddingModel: selection.model,
+              embeddingModel: resolved,
               auxiliaryOnboardingDone: true,
             });
           }

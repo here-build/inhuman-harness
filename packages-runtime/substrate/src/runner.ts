@@ -10,6 +10,8 @@
 // and model-agnostic.
 
 import {
+  BudgetExceededError,
+  UnboundVariableError,
   execState,
   parse,
   type EnvCapability,
@@ -58,7 +60,6 @@ import { unwrapTopLevelBegins, unwrapTopLevelSources } from "./unwrap-begin.js";
  * a host await (e.g. a stuck upstream tool) that the in-band budget check cannot reach. */
 const PARKED_GRACE_MS = 250;
 
-const UNBOUND_VARIABLE = /Unbound variable [`']?([^`'\s]+)/;
 const UNAVAILABLE_IMPORT_SYNTAX = /^(import)\s+@\s+\S+\s+is not available\b/;
 
 const timeoutMessage = (timeoutMs: number): string =>
@@ -177,12 +178,6 @@ function topLevelDefineStatementNumber(
     if (facts[i]!.definedName === name) return i + 1;
   }
   return undefined;
-}
-
-/** True if the error is the bare "Unbound variable" form for a library symbol (not a tool). */
-function isLibraryEnriched(raw: string, name: string): boolean {
-  const bareWall = `Unbound variable \`${name}'`;
-  return raw.startsWith(bareWall) && raw.length > bareWall.length;
 }
 
 /** The environment-notes channel's preamble label (E3,
@@ -597,12 +592,11 @@ export function createDoorsRunner(options: DoorsRunnerOptions): DoorsRunner {
           }
         } catch (error) {
           erroredStatementIndexes.push(index);
+          if (error instanceof BudgetExceededError) return timeoutResult();
           const raw = error instanceof Error ? error.message : String(error);
-          if (raw.includes("execution budget exceeded")) return timeoutResult();
           let text = `Error: ${raw}`;
-          const unbound = UNBOUND_VARIABLE.exec(raw);
-          if (unbound) {
-            const attempted = unbound[1]!;
+          if (error instanceof UnboundVariableError) {
+            const attempted = error.variable;
             const qualifiedToolNames = [...signatureByName.keys()];
             const door = unboundInExprDoor(
               attempted,
@@ -614,7 +608,7 @@ export function createDoorsRunner(options: DoorsRunnerOptions): DoorsRunner {
             );
             if (door) {
               text += session.enrichInline(door, attempted);
-            } else if (!isLibraryEnriched(raw, attempted)) {
+            } else if (!error.enriched) {
               // THE IMPORT-FORM DOOR (doors.ts's `importDoor`) — consulted after unboundInExprDoor
               // (a tool literally named `import`/`scheme` is implausible, but a tool-resolution
               // door still takes precedence by design) and before scopeConfusionDoor (an

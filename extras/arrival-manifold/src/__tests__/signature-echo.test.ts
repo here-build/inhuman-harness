@@ -172,7 +172,7 @@ describe("signature-echo — e2e through the manifold server (misuse → Signatu
     const text = textOf(r);
     // did-you-mean is an ADDITIVE suffix (unbound-variable.ts) — the frozen first line still
     // matches, now WITH the suggestion appended.
-    expect(text.split("\n")[0]).toBe("Error: Unbound variable `add' — did you mean `and`?");
+    expect(text.split("\n")[0]).toBe("Error: Unbound variable `add' — did you mean `add1` or `and`?");
     expect(text).toContain("the symbol you want is `toy/add`");
     expect(text).not.toContain("Signature:");
   });

@@ -38,7 +38,7 @@ async function tool(): Promise<ManifoldTool> {
           name: "get",
           description: "returns a list",
           inputSchema: { type: "object", properties: {} },
-          invoke: async () => "[1,2,3]",
+          invoke: async () => [1, 2, 3],
         },
       ],
     },

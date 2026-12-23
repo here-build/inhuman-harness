@@ -37,6 +37,7 @@ import {
   admitTurn,
   cancelTurnCommand,
   continueTurn,
+  drainPendingNotices,
   drainPromptQueue,
   enqueuePrompt,
   removeQueuedCommand,
@@ -641,6 +642,12 @@ export class SessionRuntime extends AsyncDisposableClass {
     });
   }
 
+  drainNotices(host: SessionCommandHost): Promise<void> {
+    return this.#command(host, () => {
+      drainPendingNotices(host);
+    });
+  }
+
   async run(turn: SessionTurn, host: TurnIteratorHost, signal?: AbortSignal): Promise<void> {
     this.#assertOwned();
     if (this.phase !== "active" || this.admissionHeld) throw new Error("session execution is not active");
@@ -680,7 +687,6 @@ export class SessionRuntime extends AsyncDisposableClass {
           admit: (call) => host.admit(call),
           openRound: (resumed) => host.openRound(resumed),
           closeRound: (settle) => host.closeRound(settle),
-          classifyIntent: (completion, intentSignal) => host.classifyIntent(completion, intentSignal),
           startAmbientCompact: (options) => host.startAmbientCompact(options),
           loopLimits: loopLimits == null ? undefined : (current) => loopLimits.call(host, current),
           remoteMcp: remoteMcp == null ? undefined : (key) => remoteMcp.call(host, key),

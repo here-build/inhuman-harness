@@ -104,10 +104,9 @@ describe("turn sequence rules with mock resolution", () => {
     const running = f.run();
     await entered.promise;
     expect(f.turn.queue).toEqual([]);
-    expect(f.host.classifyIntent).not.toHaveBeenCalled();
     resolved.resolve();
     await running;
-    expect(f.host.classifyIntent).toHaveBeenCalledOnce();
+    expect(f.completions()).toHaveLength(1);
   });
 
   it("resolves metadata before admitting ordinary work, regardless of response order", async () => {
@@ -248,8 +247,6 @@ describe("turn sequence rules with mock resolution", () => {
           );
         },
         (completion) => {
-          // A service-only reply must not be classified as a final answer.
-          expect(f.host.classifyIntent).not.toHaveBeenCalled();
           const need = f.resolvers.work.mock.calls[0]?.[0];
           expect(need).toMatchObject({ name: "context_need", completed: true, triggersReactLoop: false });
           // context_need is tape-hidden; its resolved job is not replayed as ordinary work.
@@ -264,7 +261,6 @@ describe("turn sequence rules with mock resolution", () => {
       expect(f.resolvers.work).toHaveBeenCalledTimes(1);
       expect(f.completions()[0]?.expectation.responseText).toBe("");
       expect(f.completions()[1]?.expectation.responseText).toBe("Finished the remaining work.");
-      expect(f.host.classifyIntent).toHaveBeenCalledOnce();
       expect(f.turn.doneWork.filter((step) => step instanceof ReACTChunk)).toMatchObject([
         { skipped: false },
         { openPage: true, skipped: true },
@@ -408,10 +404,9 @@ describe("turn sequence rules with mock resolution", () => {
     await f.run();
     expect(f.completions()).toHaveLength(2);
     expect(f.completions()[1]?.expectation.systemNote).toContain(THOUGHT_CONTINUE_NOTE);
-    expect(f.host.classifyIntent).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["continue", "question", "seal"] as const)("applies intent verdict %s", async (verdict) => {
+  it("seals plain text replies without a continuation check", async () => {
     const f = turnFixture(
       (completion) => {
         completion.responseText = "Should I proceed?";
@@ -420,15 +415,12 @@ describe("turn sequence rules with mock resolution", () => {
         completion.responseText = "Done.";
       },
     );
-    f.host.classifyIntent.mockResolvedValueOnce({ verdict, status: "judged", detail: "" });
     await f.run();
-    expect(f.completions()).toHaveLength(verdict === "continue" ? 2 : 1);
-    expect(
-      f.turn.doneWork.filter(
-        (cell) => cell instanceof ReACTChunk && cell.decision?.causes.some((cause) => cause.kind === "intent"),
-      ),
-    ).toHaveLength(verdict === "continue" ? 1 : 0);
-    expect(f.turn.questionLine !== "").toBe(verdict === "question");
+    expect(f.completions()).toHaveLength(1);
+    expect(f.turn.doneWork.find((cell) => cell instanceof ReACTChunk)).toMatchObject({
+      decision: { kind: "halt", reason: "no-trigger" },
+    });
+    expect(f.turn.questionLine).toBe("");
   });
 
   it("leaves pending cells untouched if cancelled before iteration", async () => {
@@ -455,7 +447,6 @@ describe("turn sequence rules with mock resolution", () => {
       completion.fail("crash", "provider failed", "null");
     });
     await f.run();
-    expect(f.host.classifyIntent).not.toHaveBeenCalled();
     expect(f.host.admit).not.toHaveBeenCalled();
     expect(f.turn.doneWork.find((cell) => cell instanceof ReACTChunk)).toMatchObject({
       decision: { kind: "blocked", reason: "provider-failed" },

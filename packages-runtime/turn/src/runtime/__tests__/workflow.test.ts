@@ -75,7 +75,6 @@ it("admits a supplied tool and waits for its actual receipt before the successor
     waitInbound: async () => true,
     openRound: async () => true,
     closeRound: async () => {},
-    classifyIntent: async () => ({ verdict: null, status: "unconfigured", detail: "" }),
     startAmbientCompact: () => {},
     resolvers: {
       completion: async (job) => {

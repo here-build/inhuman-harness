@@ -18,6 +18,7 @@ import {
   type GrantScope,
   HARNESS_CONSTITUTION,
   HOST_QUEUE_VERBS,
+  isAtTip,
   isEvalRequestCancelled,
   mcpConnectionsEqual,
   mcpToolListStamp,
@@ -1220,6 +1221,18 @@ export class SessionDaemon extends PlaneHost {
       if (this.closed || this.#parked || this.root.promptQueue.length === 0) return;
       if (this.root.findRunningTurn() != null || this.root.kvs.connection.trim() === "") return;
       await this.sessionRuntime.drain(this.#commandHost());
+    });
+  }
+
+  /** Serialized with the door so a notice wake cannot twin-mint beside a user turn. */
+  drainPendingNotices(): Promise<void> {
+    return this.#serialize(async () => {
+      if (this.closed || this.#parked || this.root.pendingNotices.length === 0) return;
+      if (this.root.findRunningTurn() != null || this.root.promptQueue.length > 0) return;
+      const head = this.root.head;
+      if (head == null || !isAtTip(head, this.root.tip)) return;
+      if (this.root.kvs.connection.trim() === "") return;
+      await this.sessionRuntime.drainNotices(this.#commandHost());
     });
   }
 

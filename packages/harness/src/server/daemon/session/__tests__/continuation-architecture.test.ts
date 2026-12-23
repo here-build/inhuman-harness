@@ -20,7 +20,6 @@ import {
   beginCaptureCut,
   boundaries,
   captureCut,
-  configureJudge,
   finishCaptureCut,
   liveSession,
   replicaOf,
@@ -119,82 +118,6 @@ test("a settled tool, input and activating note authorize one successor; ambient
     decision: decision(restored)?.kind,
     incomplete: restored.lastTurnIncomplete,
   }).toEqual({ rounds: 2, decision: "halt", incomplete: false });
-});
-
-test("new input arriving during a final-answer judgment survives the awaited detector", async () => {
-  const live = await liveSession();
-  await configureJudge(live);
-  let release!: () => void;
-  live.model.judge({
-    text: '{"choice":"done"}',
-    gate: new Promise<void>((resolve) => {
-      release = resolve;
-    }),
-  });
-  const { turn } = await startTurn(live);
-  live.model.reply({ text: "Done." });
-  await wait(() =>
-    turn.children.some(
-      (job) => job instanceof CompletionJob && job.expectation.completionMode === "isolated" && !job.completed,
-    ),
-  );
-  const waiting = replicaOf(live.session);
-  expect({ exited: (waiting.root.head as SessionTurn).reducerExited, unfinished: waiting.root.unfinished }).toEqual({
-    exited: false,
-    unfinished: "turn",
-  });
-  await live.session.steerTurn({ turnId: turn.uuid, prompt: "check this too" });
-  release();
-  await wait(() => rounds(turn).length === 2);
-  expect({
-    causes: boundaries(turn)[0]?.decision?.causes.map((cause) => cause.kind),
-    intent: boundaries(turn)[0]?.decision?.intent?.verdict,
-    successor: boundaries(turn)[0]?.decision?.nextRoundId,
-  }).toEqual({ causes: ["input"], intent: "seal", successor: rounds(turn)[1]?.uuid });
-  live.model.reply({ text: "Also done." });
-  await wait(() => turn.reducerExited);
-});
-
-test.each(["cancel", "rewind"] as const)("%s prevents a late judge from admitting stale work", async (ending) => {
-  const live = await liveSession();
-  await configureJudge(live);
-  let release!: () => void;
-  let prior: SessionTurn | null = null;
-  if (ending === "rewind") {
-    prior = (await startTurn(live, "earlier request")).turn;
-    live.model.reply({ text: "Earlier done." });
-    await wait(() => prior!.reducerExited);
-  }
-  const { turn } = await startTurn(live);
-  if (prior != null) turn.turnTail = prior;
-  live.model.judge({
-    text: '{"choice":"continue"}',
-    ignoreAbort: true,
-    gate: new Promise<void>((resolve) => {
-      release = resolve;
-    }),
-  });
-  live.model.reply({ text: "I will edit now." });
-  await wait(() =>
-    turn.children.some(
-      (job) => job instanceof CompletionJob && job.expectation.completionMode === "isolated" && !job.completed,
-    ),
-  );
-  if (ending === "cancel") await live.session.cancelTurn(turn.uuid);
-  else {
-    live.session.root.tip = turn;
-    await live.session.rewindTurn(prior!.uuid);
-  }
-  release();
-  await wait(() => turn.reducerExited);
-  // Flush and a fresh replica make a late completion observable without timing sleeps.
-  const doc = await live.kernel.acquireSession(live.session.sessionId);
-  await live.kernel.flushSession(doc!);
-  expect({
-    rounds: rounds(turn).length,
-    successors: boundaries(turn).map((cell) => cell.decision?.nextRoundId ?? null),
-    cancelled: turn.cancelled,
-  }).toEqual({ rounds: 1, successors: [null], cancelled: true });
 });
 
 test.each([

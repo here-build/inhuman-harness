@@ -90,8 +90,10 @@ export function AuxiliaryOnboardingBlock({
   const [error, setError] = useState("");
   const [pendingFlow, setPendingFlow] = useState<{
     readonly driver: "local-ml" | "auxiliary-api";
+    readonly createdMode: "local" | "api";
     readonly name: string;
     readonly settings: Record<string, unknown>;
+    readonly fallbackModel: string;
     readonly flow: ConnectInitialFlow;
   } | null>(null);
 
@@ -153,7 +155,14 @@ export function AuxiliaryOnboardingBlock({
             : (effectiveHfRepo.split("/").pop() ?? `local-${stage}`);
         const res = await onCreateConnection({ driver: "local-ml", name, settings, secrets });
         if (res.status === "needs_input") {
-          setPendingFlow({ driver: "local-ml", name, settings, flow: res.flow });
+          setPendingFlow({
+            driver: "local-ml",
+            createdMode: "local",
+            name,
+            settings,
+            fallbackModel: localSource === "path" ? localPath.trim() : effectiveHfRepo,
+            flow: res.flow,
+          });
           return;
         }
         if (res.status === "cancelled") {
@@ -178,7 +187,14 @@ export function AuxiliaryOnboardingBlock({
         const name = `${stage}-api`;
         const res = await onCreateConnection({ driver: "auxiliary-api", name, settings, secrets });
         if (res.status === "needs_input") {
-          setPendingFlow({ driver: "auxiliary-api", name, settings, flow: res.flow });
+          setPendingFlow({
+            driver: "auxiliary-api",
+            createdMode: "api",
+            name,
+            settings,
+            fallbackModel: apiModel.trim(),
+            flow: res.flow,
+          });
           return;
         }
         if (res.status === "cancelled") {
@@ -217,8 +233,18 @@ export function AuxiliaryOnboardingBlock({
               port={flowPort}
               initialFlow={pendingFlow.flow}
               submitLabel="Continue"
-              onDone={() => {
+              onDone={(connectionId) => {
+                const pending = pendingFlow;
                 setPendingFlow(null);
+                setBusy(true);
+                setError("");
+                void finishCreatedConnection(pending.createdMode, connectionId, pending.fallbackModel)
+                  .catch((err: unknown) => {
+                    setError(err instanceof Error ? err.message : String(err));
+                  })
+                  .finally(() => {
+                    setBusy(false);
+                  });
               }}
               onCancel={() => setPendingFlow(null)}
             />

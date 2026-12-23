@@ -102,11 +102,6 @@ export function turnFixture(...replies: ModelReply[]) {
     waitInbound: vi.fn<TurnIteratorHost["waitInbound"]>(async () => true),
     openRound: vi.fn<TurnIteratorHost["openRound"]>(async () => true),
     closeRound: vi.fn<TurnIteratorHost["closeRound"]>(async () => {}),
-    classifyIntent: vi.fn<TurnIteratorHost["classifyIntent"]>(async () => ({
-      verdict: "seal",
-      status: "judged",
-      detail: "",
-    })),
     startAmbientCompact: vi.fn<TurnIteratorHost["startAmbientCompact"]>(),
   } satisfies TurnIteratorHost;
   return {

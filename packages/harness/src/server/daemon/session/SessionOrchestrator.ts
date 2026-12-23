@@ -21,12 +21,12 @@ import {
   AskAgentSpec,
   cancelOutcomeText,
   CompletionExpectation,
-  type IntentAssessment,
   CompletionJob,
   delegatesPermissionMode,
   deskPermissionSnap,
   type DeskPermissionSnap,
   hostingTurnOf,
+  isAtTip,
   type KernelDocument,
   McpToolExpectation,
   MCPToolJob,
@@ -46,7 +46,7 @@ import {
   WebExtractToolJob,
   WebSearchToolJob,
 } from "@inhuman.tools/harness-model";
-import { configuredCompletionModel, reActLoopIntentDetectedTriggerFor } from "@inhuman.tools/harness-model/shared";
+import { configuredCompletionModel } from "@inhuman.tools/harness-model/shared";
 import {
   type CapabilityConnection,
   type CompleteRequest,
@@ -69,7 +69,7 @@ import {
   shouldSkipTurnCancel,
   type TurnEnding,
 } from "@inhuman.tools/turn/agent-calls";
-import { createTurnResolvers, SessionOwnershipError, internJudgeWire } from "@inhuman.tools/turn/runtime";
+import { createTurnResolvers, SessionOwnershipError } from "@inhuman.tools/turn/runtime";
 import { resolveOwnedWorker, workspaceEnvOf } from "@inhuman.tools/turn/tool-runtime";
 import { autorun, comparer, computed, reaction, runInAction, when } from "mobx";
 
@@ -134,7 +134,6 @@ import { isParkAbort, SessionBehavior } from "./behavior-host.js";
 import { loadCompactProgram } from "./compact.js";
 import { CompletionFlights } from "./completion-flight.js";
 import { PROJECT_LAYER_POLL_MS, readProjectAuthorization } from "./project-authorization.js";
-import { assessTextOnlyContinueIntern } from "./re-act-loop-intent-detected-trigger.js";
 import type { SessionDaemon } from "./SessionDaemon.js";
 import { resolveCompactStrategyPath } from "../../defaults/index.js";
 import {
@@ -161,13 +160,12 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
   readonly #disposeBoundWire: () => void;
   readonly #disposeLive: () => void;
   readonly #disposePromptQueue: () => void;
+  readonly #disposePendingNotices: () => void;
   readonly #disposeAutoAllow: () => void;
   readonly #disposeDesk: () => void;
   readonly #disposeCompletions: () => void;
   readonly #closeScope: () => void;
   #closed = false;
-  /** Judge pairs that cannot send json_schema. Sticky skip, not retry. */
-  readonly #reActLoopIntentDetectedTriggerHaltKeys = new Set<string>();
   /** Cutoff round → prefix key of the ambient completion still running. */
   readonly #ambientInflight = new Map<CompletionJob, string>();
   readonly #decisionAborts = new Set<AbortController>();
@@ -340,6 +338,24 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
       (key) => {
         if (key === "" || !this.canApplyResults) return;
         void this.sessionDaemon.drainPromptQueue();
+      },
+    );
+    this.#disposePendingNotices = reaction(
+      () => {
+        if (!this.activated || this.#closed || !this.canApplyResults) return "";
+        const root = this.session.root;
+        if (root.findRunningTurn() != null || root.promptQueue.length > 0) return "";
+        const head = root.head;
+        if (head == null || !isAtTip(head, root.tip)) return "";
+        const connection = (root.kvs.connection ?? "").trim();
+        if (connection === "") return "";
+        const notices = root.pendingNotices;
+        if (notices.length === 0) return "";
+        return `${notices.map((note) => note.uuid).join(",")}:${connection}`;
+      },
+      (key) => {
+        if (key === "" || !this.canApplyResults) return;
+        void this.sessionDaemon.drainPendingNotices();
       },
     );
     this.registerExecutor(
@@ -610,8 +626,6 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
                     );
                   },
                   closeRound: (settle) => this.#behavior.closeRound(turn, settle),
-                  classifyIntent: (expectation, abort) =>
-                    this.#reActLoopIntentDetectedTrigger(turn, expectation, abort),
                   startAmbientCompact: (options) => {
                     void startAmbientCompact({
                       ...options,
@@ -1774,6 +1788,7 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
     this.#disposeConnections();
     this.#disposeBoundWire();
     this.#disposePromptQueue();
+    this.#disposePendingNotices();
     this.#disposeAutoAllow();
     this.#disposeDesk();
     // A park pauses the round it interrupts; only a dispose ends it.
@@ -1958,32 +1973,6 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
       this.kernel.root.kvs,
       this.kernel.root.connections[connectionId],
     );
-  }
-
-  async #reActLoopIntentDetectedTrigger(
-    turn: SessionTurn,
-    expectation: CompletionExpectation,
-    signal: AbortSignal,
-  ): Promise<IntentAssessment> {
-    if (
-      !reActLoopIntentDetectedTriggerFor(
-        this.kernel.root.reActLoopIntentDetectedTrigger,
-        expectation.connectionId,
-        expectation.model,
-      )
-    )
-      return { verdict: null, status: "disabled", detail: "Continuation judge is disabled." };
-    const wire = internJudgeWire(this.session.root.kvs, this.kernel.root.kvs, (id) => this.#configuredModel(id));
-    if (wire == null) return { verdict: null, status: "unconfigured", detail: "No continuation judge is configured." };
-    return assessTextOnlyContinueIntern({
-      speech: expectation.responseText,
-      wire,
-      haltKeys: this.#reActLoopIntentDetectedTriggerHaltKeys,
-      home: turn,
-      decideChoice: (req) => this.decideChoice(req),
-      complete: (req) => this.complete(req),
-      signal,
-    });
   }
 }
 

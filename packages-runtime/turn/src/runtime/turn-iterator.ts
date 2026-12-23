@@ -15,7 +15,6 @@ import {
   ToolCallJob,
   TurnPromptChunk,
   type TurnChunk,
-  type IntentAssessment,
   type RoundGate,
 } from "@inhuman.tools/harness-model/session";
 import { type ToolCall } from "@inhuman.tools/tool-call-normalize";
@@ -23,7 +22,6 @@ import { runInAction } from "mobx";
 
 import { ambientCutoff, ambientModel, type startAmbientCompact } from "./ambient-compact.js";
 import type { RuntimeDiagnostics, RuntimeNoteLog, TurnSettle } from "./ports.js";
-import { questionLineFromSpeech } from "./re-act-loop-intent-detected-trigger.js";
 import { assessBoundary, boundaryNote, refreshBoundaryEvents } from "./round-boundary.js";
 import { CONTENT_FILTER_STOP, maxRoundsMessage, refusalText, roundCapReached } from "./round-stop.js";
 import { toolCallFromResponse } from "./tool-call.js";
@@ -59,7 +57,6 @@ export interface TurnIteratorHost {
   waitInbound(signal: AbortSignal): Promise<boolean>;
   openRound(resumed: boolean): Promise<boolean>;
   closeRound(settle: TurnSettle): Promise<void>;
-  classifyIntent(completion: CompletionExpectation, signal: AbortSignal): Promise<IntentAssessment>;
   startAmbientCompact(options: Omit<Parameters<typeof startAmbientCompact>[0], "complete" | "inflight">): void;
   /**
    * The loop limits to record on this turn when it starts. Absent means unlimited rounds and
@@ -112,17 +109,10 @@ export async function iterateTurn(turn: SessionTurn, host: TurnIteratorHost, sig
               if (turnLoopStopped(turn, signal)) return;
               chunk.roundClosed = true;
             }
-            const assessed = await assessBoundary(turn, chunk, host, signal);
+            const assessed = assessBoundary(turn, chunk, host);
             if (turnLoopStopped(turn, signal)) return;
             const decision = refreshBoundaryEvents(turn, host, assessed);
-            turn.commitBoundary(
-              chunk,
-              decision,
-              host.notes.peek(session.sessionId),
-              decision.reason === "awaiting-user" && chunk.source != null
-                ? questionLineFromSpeech(chunk.source.expectation.responseText)
-                : "",
-            );
+            turn.commitBoundary(chunk, decision, host.notes.peek(session.sessionId), "");
           }
           if (chunk.decision?.kind !== "advance") continue;
           if (chunk.decision.nextRoundId != null) continue;

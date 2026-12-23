@@ -98,6 +98,24 @@ function mintContinueTurn(host: SessionCommandHost, head: SessionTurn): void {
   host.log?.("continue admitted");
 }
 
+function mintNoticeTurn(host: SessionCommandHost, head: SessionTurn): void {
+  const notices = host.session.pendingNotices;
+  if (notices.length === 0) return;
+  const continuation = new ReACTChunk();
+  continuation.decision = decideRound([{ cause: { kind: "input", sources: notices.map((note) => note.uuid) } }]);
+  const turn = new SessionTurn({
+    turnTail: head,
+    prompt: asUserPrompt(""),
+    queue: [continuation],
+    toolsDefinition: host.toolsFor(head),
+    ...retentionStamp(host),
+  });
+  host.session.seatHead(turn);
+  host.session.claimNotices(turn);
+  refreshTurn(host, turn);
+  host.log?.("notices admitted");
+}
+
 function skillSplit(
   host: SessionCommandHost,
   text: UserPrompt,
@@ -450,4 +468,15 @@ export function drainPromptQueue(host: SessionCommandHost): void {
   if ((host.session.kvs.connection ?? "").trim() === "") return;
   host.session.promptQueue.shift();
   mintUserTurn(host, asUserPrompt(trimmed));
+}
+
+export function drainPendingNotices(host: SessionCommandHost): void {
+  if (host.closed) return;
+  if (host.session.findRunningTurn() != null) return;
+  if (host.session.promptQueue.length > 0) return;
+  const head = host.session.head;
+  if (head == null || !isAtTip(head, host.session.tip)) return;
+  if ((host.session.kvs.connection ?? "").trim() === "") return;
+  if (host.session.pendingNotices.length === 0) return;
+  mintNoticeTurn(host, head);
 }

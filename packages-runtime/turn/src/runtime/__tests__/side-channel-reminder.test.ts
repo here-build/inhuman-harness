@@ -98,7 +98,6 @@ test("an empty context_need-only reply opens another round, and speech seals", a
   f.turn.turnTail = quietTail(4);
   await f.run();
   expect(f.completions()).toHaveLength(2);
-  expect(f.host.classifyIntent).toHaveBeenCalledTimes(1);
 });
 
 test("a cutoff compact eat keeps the summary and drops the buried nag", () => {

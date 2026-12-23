@@ -45,7 +45,7 @@ describe("REPL continue semantics", () => {
     expect(result.isError).toBeFalsy();
     expect(texts(result)).toEqual([
       "2",
-      "Error: car: the number primitive does not support car (no arrival/tagless-final/car).",
+      "Error: [E-TYPE-ERROR] car: not a pair (expected pair, got exact)",
       "6",
       "8",
     ]);
@@ -64,8 +64,8 @@ describe("REPL continue semantics", () => {
     const allFail = await tool.call({ expr: "(car 1) (car 2)" });
     expect(allFail.isError).toBe(true);
     expect(texts(allFail)).toEqual([
-      "Error: car: the number primitive does not support car (no arrival/tagless-final/car).",
-      "Error: car: the number primitive does not support car (no arrival/tagless-final/car).",
+      "Error: [E-TYPE-ERROR] car: not a pair (expected pair, got exact)",
+      "Error: [E-TYPE-ERROR] car: not a pair (expected pair, got exact)",
     ]);
     // The single-statement failure keeps the historical frozen shape: ONE block, isError.
     const single = await tool.call({ expr: "(car 1)" });
@@ -85,7 +85,7 @@ describe("REPL continue semantics", () => {
     const result = await tool.call({ expr: "(define broken (car 42))\n(+ broken 1)" });
     expect(result.isError).toBe(true); // both statements failed
     const blocks = texts(result);
-    expect(blocks[0]).toContain("does not support car");
+    expect(blocks[0]).toContain("car: not a pair");
     // H-4: the frozen first line stays verbatim; the cascade door appends its teaching below it.
     expect(blocks[1]!.split("\n")[0]).toBe("Error: Unbound variable `broken'");
     expect(blocks[1]).toContain(

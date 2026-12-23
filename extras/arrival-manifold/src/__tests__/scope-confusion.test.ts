@@ -45,7 +45,7 @@ describe("scope-confusion — e2e through the manifold tool", () => {
     });
     expect(result.isError).toBe(true);
     const blocks = texts(result);
-    expect(blocks[0]).toContain("does not support car");
+    expect(blocks[0]).toContain("car: not a pair");
     // H-4: the frozen first line is preserved verbatim; the cascade teaching is appended below it.
     expect(blocks[1]!.split("\n")[0]).toBe("Error: Unbound variable `broken-source'");
     expect(blocks[1]).toContain("Fix the FIRST error (see the error at statement 1)");

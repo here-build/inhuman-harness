@@ -6,6 +6,7 @@ export {
   admitTurn,
   cancelTurnCommand,
   continueTurn,
+  drainPendingNotices,
   drainPromptQueue,
   enqueuePrompt,
   removeQueuedCommand,

@@ -12,8 +12,8 @@
 // ("provenance-clone trap: x === y is NOT sufficient... use instance-aware checks") — the
 // runner was the one place that ignored its own rule.
 
-import { LexicalScope, RunContext, disposeRunContext, execState, type EvalTap } from "@here.build/arrival";
-import { AValue } from "@here.build/arrival/reflect-internals";
+import { LexicalScope, RunContext, disposeRunContext, execState } from "@here.build/arrival";
+import { EvalTrace } from "@here.build/arrival/provenance";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import type { AttachmentSink } from "../attachment-sink.js";
@@ -63,18 +63,8 @@ const noTools = new Map<string, BoundTool>();
  *  non-empty provenance Set via `withProvenance()`, exactly the operation `AVoid.withProvenance`
  *  performs when a REAL tap fires across a membrane crossing. This isolates the runner-side bug
  *  (its `r === theVoid` identity filter) from the timing details of when a real tap re-stamps. */
-function makeRestampingTap(): EvalTap {
-  let nextId = 0;
-  const provenance = new Set([1]);
-  return {
-    enter: (node, parent) => ({ id: nextId++, node, parent, state: "open" }) as never,
-    exit: (_invocation, result) => {
-      if ("value" in result && result.value instanceof AValue) {
-        return { value: result.value.withProvenance(provenance) };
-      }
-      return undefined;
-    },
-  };
+function makeRestampingTap(): EvalTrace {
+  return new EvalTrace();
 }
 
 describe("runner.ts — void results re-stamped by a tap must never render as 'undefined' (E1)", () => {

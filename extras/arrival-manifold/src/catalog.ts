@@ -81,7 +81,7 @@ export function buildCatalog(signatures: readonly ToolSignature[], options: Cata
     returned as its own message. Compose instead of round-tripping:
       (users/get :id (:owner_id (repos/get :name "acme/app")))   ; nest — results are values
       (define orders (shop/list-orders :status "open"))          ; defines persist across calls
-      (reduce + 0 (map (cut :total <>) orders))                  ; SRFI-1/13/26/28/43/95 subsets loaded (fold→reduce)
+      (reduce + 0 (map (cut :total <>) orders))                  ; SRFI-1/13/26/28/43/95 subsets loaded
 
     Results print as Clojure-style literals — {:key value} dicts, [a b] vectors — and
     keywords are accessors: (:key obj). JSON tool output arrives parsed.

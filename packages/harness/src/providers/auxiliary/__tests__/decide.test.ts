@@ -108,6 +108,7 @@ describe("auxiliary drivers: decideChoice and decideYesno", () => {
     await conn.ensureBootstrapStarted();
 
     expect(conn.state.capabilities).toContain("decision");
+    expect(conn.state.decisionModels).toEqual(["sage-judge"]);
     expect(conn.state.decision?.protocol).toBe("levanto-sage");
 
     const choice = await conn.decideChoice({

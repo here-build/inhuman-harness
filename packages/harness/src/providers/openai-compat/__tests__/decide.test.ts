@@ -1,3 +1,5 @@
+import { createServer } from "node:http";
+
 import {
   CompletionExpectation,
   CompletionJob,
@@ -106,5 +108,43 @@ describe("openai-compat connection: decideChoice and decideYesno via structured 
         state: "ctx",
       }),
     ).rejects.toThrow(/not in enum|invalid choice/);
+  });
+
+  it("does not mark connection needsAuth when speculative decision probe routes return 401/403", async () => {
+    const server = createServer((req, res) => {
+      if (req.method === "GET" && req.url === "/v1/models") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ data: [{ id: "m1" }] }));
+        return;
+      }
+      if (req.method === "POST" && (req.url === "/v1/systemone" || req.url === "/v1/decisions" || req.url === "/v1/decide/batch")) {
+        res.writeHead(403, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "forbidden probe route" }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const addr = server.address();
+    if (addr == null || typeof addr === "string") throw new Error("unexpected address");
+    const baseUrl = `http://127.0.0.1:${addr.port}/v1`;
+    onTestFinished(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          server.close((err) => (err ? reject(err) : resolve()));
+        }),
+    );
+
+    const conn = new OpenAiCompatDriverConnection("compat-probe-403", {
+      baseUrl,
+      model: "m1",
+      decisionProbe: true,
+    });
+    onTestFinished(() => conn[Symbol.asyncDispose]());
+    await conn.ensureBootstrapStarted();
+
+    expect(conn.needsAuth).toBe(false);
+    expect(conn.state.auth).not.toBe("needs-auth");
   });
 });

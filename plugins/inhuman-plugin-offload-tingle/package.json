@@ -1,6 +1,6 @@
 {
   "name": "@inhuman.tools/plugin-offload-tingle",
-  "version": "0.5.3",
+  "version": "0.5.4",
   "description": "Cited project memory. Writer and scout behaviors, with an optional SQLite MCP adapter.",
   "type": "module",
   "exports": {

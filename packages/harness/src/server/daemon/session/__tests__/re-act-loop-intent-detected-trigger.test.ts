@@ -1,7 +1,6 @@
 import { CompletionExpectation, CompletionJob, SessionTurn, responseCall } from "@inhuman.tools/harness-model";
 import {
   internJudgeWire,
-  RE_ACT_LOOP_INTENT_DETECTED_TRIGGER_NOTE,
   THOUGHT_CONTINUE_NOTE,
   thoughtWithoutAnswer,
 } from "@inhuman.tools/turn/runtime";
@@ -49,39 +48,32 @@ test("all provider reasoning channels require an answer but spoken text ends tha
   ).toEqual([true, true, true, true, true, false, false]);
 });
 
-test("promised work with metadata consumes its persisted intent allowance and then offers continuation", async () => {
+test("promised work with metadata seals without running the continuation judge", async () => {
   const live = await liveSession();
   await configureJudge(live);
   const { turn } = await startTurn(live);
-  for (let index = 0; index < 3; index += 1) {
-    live.model.judge({ text: JSON.stringify({ choice: "continue" }) });
-    live.model.reply({
-      text: "I will inspect the files now.",
-      calls: [
-        responseCall(`need-${index}`, "context_need", JSON.stringify({ current_phase_settled: index % 2 === 0 })),
-      ],
-    });
-    await wait(() => (index < 2 ? rounds(turn).length === index + 2 : turn.reducerExited));
-    expect({
-      phase: index,
-      assessments: intentDecisions(turn).map(({ disposition, budget }) => ({ disposition, budget })),
-      nextNote: rounds(turn)[index + 1]?.expectation.systemNote ?? null,
-      exited: turn.reducerExited,
-    }).toEqual({
-      phase: index,
-      assessments: Array.from({ length: index + 1 }, (_, used) => ({
-        disposition: used === 2 ? "exhausted" : "eligible",
-        budget: { used, limit: 2 },
-      })),
-      nextNote: index < 2 ? RE_ACT_LOOP_INTENT_DETECTED_TRIGGER_NOTE : null,
-      exited: index === 2,
-    });
-  }
+  live.model.reply({
+    text: "I will inspect the files now.",
+    calls: [responseCall("need-0", "context_need", JSON.stringify({ current_phase_settled: true }))],
+  });
+  await wait(() => turn.reducerExited);
   const replica = replicaOf(live.session);
+  const restored = replica.root.head as SessionTurn;
   expect({
-    reason: boundaries(replica.root.head as SessionTurn).at(-1)?.decision?.reason,
-    incomplete: (replica.root.head as SessionTurn).lastTurnIncomplete,
-  }).toEqual({ reason: "trigger-budget", incomplete: true });
+    rounds: rounds(restored).length,
+    assessments: intentDecisions(restored),
+    reason: boundaries(restored).at(-1)?.decision?.reason,
+    incomplete: restored.lastTurnIncomplete,
+    judgeChildren: restored.children.filter(
+      (job) => job instanceof CompletionJob && job.expectation.completionMode === "isolated",
+    ).length,
+  }).toEqual({
+    rounds: 1,
+    assessments: [],
+    reason: "no-trigger",
+    incomplete: false,
+    judgeChildren: 0,
+  });
 });
 
 test("reasoning repairs work without a judge and stop after their persisted allowance", async () => {

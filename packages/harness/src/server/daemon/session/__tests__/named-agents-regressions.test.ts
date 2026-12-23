@@ -217,4 +217,73 @@ describe("named agents review regressions", { timeout: 15_000 }, () => {
       row: undefined,
     });
   });
+
+  it("wakes an idle parent when a background subagent completes and claims the result notice once", async () => {
+    const env = await setup();
+    const { call, worker } = await invoke(env);
+    call.background = true;
+    const producer = env.caller.root.head!;
+    env.caller.root.kvs.connection = scriptedConnectionId("dummy");
+    modelOf(env.caller).reply({ text: "acknowledged" });
+
+    expect(env.caller.root.findRunningTurn()).toBeNull();
+    expect(producer.reducerExited).toBe(true);
+
+    const callback = new AgentCallbackJob({
+      name: "agent__respond",
+      argsJson: JSON.stringify({ requestId: call.uuid, response: "subagent finished ok" }),
+      humanApprove: true,
+    });
+    const workerTurn = new SessionTurn({ turnTail: worker.root.head!, queue: [callback] });
+    worker.root.head = workerTurn;
+
+    await when(() => callback.completed && call.completed, { timeout });
+    await when(
+      () => {
+        const head = env.caller.root.head;
+        return head != null && head !== producer && head.reducerExited;
+      },
+      { timeout },
+    );
+
+    const wakeTurn = env.caller.root.head!;
+    const completion = wakeTurn.doneWork.map((chunk) => tapeCompletion(chunk)).find((row) => row != null);
+    if (completion == null) throw new Error("expected wake turn completion");
+    const noticeChunk = wakeTurn.doneWork.find((chunk) => chunk instanceof TurnNotificationChunk);
+    expect({
+      parentTurn: wakeTurn.turnTail === producer,
+      noticeText: noticeChunk?.notificationText() ?? "",
+      wireHasResult: [...viewWire(completion)].some((row) =>
+        chatContentText(row.content).includes("subagent finished ok"),
+      ),
+      remainingPending: env.caller.root.pendingNotices.length,
+    }).toEqual({
+      parentTurn: true,
+      noticeText: expect.stringContaining("subagent finished ok"),
+      wireHasResult: true,
+      remainingPending: 0,
+    });
+  });
+
+  it("does not wake an idle parent on pendingNotices when rewound off tip", async () => {
+    const env = await setup();
+    const { call } = await invoke(env);
+    call.background = true;
+    const earlier = env.caller.root.head!;
+    const tip = new SessionTurn({ turnTail: earlier, queue: [], reducerExited: true });
+    env.caller.root.head = earlier;
+    env.caller.root.tip = tip;
+    env.caller.root.kvs.connection = scriptedConnectionId("dummy");
+
+    call.notifications.push(new AgentCallNotification({ message: "off-tip note" }));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    expect({
+      headUnchanged: env.caller.root.head === earlier,
+      stillPending: env.caller.root.pendingNotices.some((note) => note.message === "off-tip note"),
+    }).toEqual({
+      headUnchanged: true,
+      stillPending: true,
+    });
+  });
 });

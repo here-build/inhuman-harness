@@ -1,1 +1,1 @@
-export { filePathOf, stampFilePath } from "@inhuman.tools/scheme-program";
+export { filePathExtension, filePathOf, stampFilePath } from "@inhuman.tools/scheme-program";

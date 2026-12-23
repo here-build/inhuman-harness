@@ -901,17 +901,23 @@ test.each(["settle", "rewind"] as const)(
       await session.rewindTurn(earlier.uuid);
       await when(() => job.completed, { timeout: TIMEOUT });
     }
+    if (ending === "settle") modelOf(session).reply({ text: "acknowledged" });
     callback.release();
     await callback.returned;
     await when(() => job.completed, { timeout: TIMEOUT });
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    if (ending === "settle") {
+      await when(() => session.root.head !== overlay && session.root.head!.reducerExited, { timeout: TIMEOUT });
+    } else {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
     const ownerId = kernel.behavior.directory.ownerId("stalled", "session", "s1", "state");
+    const head = session.root.head!;
     expect({
       receipt: JSON.parse(job.receiptJson ?? ""),
       log: kernel.behavior.directory.get(ownerId).log.map(toJS),
       notes: latePluginNotes(kernel),
       problem: session.root.pluginProblem,
-      head: session.root.head.uuid,
+      head: ending === "settle" ? head.turnTail?.uuid : head.uuid,
     }).toEqual({
       receipt: { ok: true, text: expect.stringContaining("background receipt") },
       log: ending === "settle" ? ["mark"] : [],

@@ -1,8 +1,5 @@
 /** Detect positive continuation requests from settled facts; never infer completion from silence. */
-import {
-  RE_ACT_LOOP_INTENT_DETECTED_TRIGGER_STREAK_MAX,
-  THOUGHT_WITHOUT_ANSWER_STREAK_MAX,
-} from "@inhuman.tools/continuation";
+import { THOUGHT_WITHOUT_ANSWER_STREAK_MAX } from "@inhuman.tools/continuation";
 import { asSystemPrompt, prompt } from "@inhuman.tools/harness-commons";
 import {
   callbackRequiredNote,
@@ -17,7 +14,6 @@ import {
   type CompletionJob,
   type ContinuationCandidate,
   type ContinuationKind,
-  type IntentAssessment,
   type RoundDecision,
   type RoundGate,
   SessionRoot,
@@ -26,7 +22,6 @@ import { splitThink } from "@inhuman.tools/tool-call-normalize";
 
 import {
   LENGTH_CONTINUE_NOTE,
-  RE_ACT_LOOP_INTENT_DETECTED_TRIGGER_NOTE,
   THOUGHT_CONTINUE_NOTE,
   thoughtWithoutAnswer,
 } from "./re-act-loop-intent-detected-trigger.js";
@@ -39,7 +34,6 @@ const THOUGHT_CONTINUE_ANSWER_ONLY_NOTE = prompt.system`You stopped after reason
 
 const REPAIR_ATTEMPTS = 4;
 const THOUGHT_ATTEMPTS = THOUGHT_WITHOUT_ANSWER_STREAK_MAX;
-const INTENT_ATTEMPTS = RE_ACT_LOOP_INTENT_DETECTED_TRIGGER_STREAK_MAX;
 
 /**
  * Only an actual successful work receipt resets repair budgets. Rejected calls are not progress.
@@ -105,13 +99,8 @@ function liveCandidates(turn: SessionTurn, host: TurnIteratorHost): Continuation
   return out;
 }
 
-/** No effects except the bounded intent assessment. The caller commits the returned decision. */
-export async function assessBoundary(
-  turn: SessionTurn,
-  boundary: ReACTChunk,
-  host: TurnIteratorHost,
-  signal: AbortSignal,
-): Promise<RoundDecision> {
+/** No effects. The caller commits the returned decision. */
+export function assessBoundary(turn: SessionTurn, boundary: ReACTChunk, host: TurnIteratorHost): RoundDecision {
   const source = boundary.source;
   const completion = source?.expectation;
   const candidates: ContinuationCandidate[] = [];
@@ -180,55 +169,10 @@ export async function assessBoundary(
     }
   }
   candidates.push(...liveCandidates(turn, host));
-  // A judge is needed only when tools exist and no cheaper trigger already authorizes the next invocation.
-  const hasCallableTools =
-    completion != null &&
-    completion.document?.root instanceof SessionRoot &&
-    selectCompletionTools(completion).length > 0;
-  const preliminary = decideRound(candidates, gate);
-  if (
-    hasCallableTools &&
-    completion != null &&
-    gate == null &&
-    preliminary.kind !== "advance" &&
-    splitThink(completion.responseText).content.trim() !== ""
-  ) {
-    if (boundary.intentAssessment == null) {
-      let assessment: IntentAssessment;
-      try {
-        assessment = await host.classifyIntent(completion, signal);
-      } catch (error) {
-        assessment = {
-          verdict: null,
-          status: "failed",
-          detail: error instanceof Error ? error.message : String(error),
-        };
-      }
-      if (!signal.aborted) boundary.intentAssessment = assessment;
-    }
-    if (boundary.intentAssessment?.verdict === "continue") add("intent", [source!.uuid], INTENT_ATTEMPTS);
-  }
-  // Input may arrive while the judge runs. Refresh event facts before the synchronous commit.
-  const stable = candidates.filter(
-    (candidate) => candidate.cause.kind !== "input" && candidate.cause.kind !== "plugin",
-  );
-  const finalCandidates = [...stable, ...liveCandidates(turn, host)];
-  if (gate == null && roundCapReached(turn) && decideRound(finalCandidates).kind === "advance") {
+  if (gate == null && roundCapReached(turn) && decideRound(candidates).kind === "advance") {
     gate = { reason: "round-limit", detail: maxRoundsMessage(turn.maxRounds ?? 0) };
   }
-  const assessment = boundary.intentAssessment;
-  if (
-    gate == null &&
-    decideRound(finalCandidates).kind !== "advance" &&
-    assessment != null &&
-    (assessment.status === "failed" || assessment.status === "invalid" || assessment.status === "unsupported")
-  ) {
-    gate = {
-      reason: "continuation-unavailable",
-      detail: `Continuation check unavailable. Check the judge connection and model in settings, then resume the turn. ${assessment.detail}`,
-    };
-  }
-  return decideRound(finalCandidates, gate, boundary.intentAssessment);
+  return decideRound(candidates, gate);
 }
 
 /** Every admitted cause contributes context. Ambient notes enrich a round but cannot authorize one. */
@@ -244,7 +188,6 @@ export function boundaryNote(turn: SessionTurn, boundary: ReACTChunk | null, hos
       selectCompletionTools(completion).length > 0;
     notes.push(hasTools ? THOUGHT_CONTINUE_NOTE : THOUGHT_CONTINUE_ANSWER_ONLY_NOTE);
   }
-  if (kinds.has("intent")) notes.push(RE_ACT_LOOP_INTENT_DETECTED_TRIGGER_NOTE);
   if (kinds.has("auxiliary-repair") && boundary?.source != null) {
     const sources = new Set(
       boundary.decision?.causes.filter((cause) => cause.kind === "auxiliary-repair").flatMap((cause) => cause.sources),

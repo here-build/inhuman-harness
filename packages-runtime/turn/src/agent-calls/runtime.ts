@@ -7,7 +7,7 @@
  * completed+orchestrated rejected even if approved. keepAlive true stretches
  * the same loop. Two open rows: first respond is not final.
  */
-import { Job, walkWork, WorkExpectation } from "@inhuman.tools/expectations";
+import { Job, walkWork, type WorkContainer, WorkExpectation } from "@inhuman.tools/expectations";
 import {
   AgentCallJob,
   CallJob,
@@ -152,7 +152,8 @@ export type CloseTurnOptions = {
  *
  * 1. the failure, if any, is recorded on the turn (`broke`);
  * 2. every open Job and expectation under the turn ends (a finish leaves
- *    them alone: background work outlives the turn);
+ *    them alone; a broke ending without cancel leaves open background
+ *    subtrees alone so running background work and subagents outlive it);
  * 3. the cancel ack (`cancelled`) follows a cancel request;
  * 4. unclaimed steers composed against this turn move to the queue lane (also
  *    on cancel: Stop does not discard what the user already sent), only for a
@@ -162,13 +163,29 @@ export type CloseTurnOptions = {
  *
  * Idempotent: a second close sweeps what is still open and leaves the rest.
  */
+function openBackgroundSubtree(turn: SessionTurn): Set<WorkContainer> {
+  const preserved = new Set<WorkContainer>();
+  for (const node of turn.openBackgroundWork) {
+    // walkWork(node) yields descendants only, not node itself.
+    preserved.add(node);
+    for (const item of walkWork(node)) {
+      preserved.add(item);
+    }
+  }
+  return preserved;
+}
+
 export function closeTurn(turn: SessionTurn, ending: TurnEnding, options: CloseTurnOptions = {}): void {
   runInAction(() => {
     const first = !turn.reducerExited;
+    const cancelled = ending.kind === "cancel" || turn.cancelRequested;
     if (ending.kind === "broke" && turn.broke === "")
       turn.broke = ending.detail === "" ? "turn stopped" : ending.detail;
+    const preserved = ending.kind === "broke" && !cancelled ? openBackgroundSubtree(turn) : undefined;
     // A normal finish leaves what is open (background jobs, their attempts) to outlive the turn.
+    // A broke ending closes foreground work while leaving open background subtrees running.
     for (const node of ending.kind === "finish" ? [] : walkWork(turn)) {
+      if (preserved?.has(node)) continue;
       if (node instanceof WorkExpectation) {
         if (!node.isDone) endExpectation(node, options);
         continue;
@@ -181,7 +198,6 @@ export function closeTurn(turn: SessionTurn, ending: TurnEnding, options: CloseT
         endCancelled(node, options);
       }
     }
-    const cancelled = ending.kind === "cancel" || turn.cancelRequested;
     if (cancelled) turn.cancelled = true;
     const session = options.session;
     if (first && session != null && session.liveChain.includes(turn)) demoteSteers(session, turn.uuid);

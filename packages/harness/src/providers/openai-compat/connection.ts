@@ -383,7 +383,26 @@ export class OpenAiCompatDriverConnection extends ExpectationDriver<
     this.reportLive();
     this.#startClock();
 
-    await this.#probe();
+    try {
+      await this.#probe();
+    } catch (error) {
+      const status =
+        error !== null && typeof error === "object" && "status" in error
+          ? (error as { status?: unknown }).status
+          : undefined;
+      const isKnownNativeDecision = resolveKnownDecisionCapabilities(this.#baseUrl)?.native === true;
+      if (isKnownNativeDecision && (status === 404 || status === 405)) {
+        runInAction(() => {
+          this.#healthy = true;
+        });
+        this.#noteOk();
+        step(
+          `models probe skipped for decision-only host: connection=${this.connectionId} status=${String(status)}`,
+        );
+      } else {
+        throw error;
+      }
+    }
     await this.#probeDecisionProtocol();
     void this.#probeCacheFlavor(this.state.models).catch(() => {});
     this.#healthTimer = setInterval(() => {
@@ -446,15 +465,18 @@ export class OpenAiCompatDriverConnection extends ExpectationDriver<
         fetchImpl: (probeUrl, init) => runWithEgressPolicy(policy, () => harnessFetch(probeUrl, init)),
       });
       const detail = body.trim().slice(0, 240);
-      const error = new Error(
-        gcpMismatch ??
-          describeHttpFailure({
-            why: "models probe",
-            method: "GET",
-            url,
-            status: response.status,
-            detail,
-          }),
+      const error = Object.assign(
+        new Error(
+          gcpMismatch ??
+            describeHttpFailure({
+              why: "models probe",
+              method: "GET",
+              url,
+              status: response.status,
+              detail,
+            }),
+        ),
+        { status: response.status },
       );
       this.#noteProbeFail(error);
       throw error;
@@ -538,7 +560,7 @@ export class OpenAiCompatDriverConnection extends ExpectationDriver<
         headers: this.#headers,
         preferredProtocol: this.settings.decisionProtocol,
         probeUnknown: shouldProbeUnknown,
-        fetchImpl: (input, init) => this.handshakeFetch(input, init),
+        fetchImpl: (input, init) => this.#probeFetchNoChallenge(input, init),
         signal: AbortSignal.timeout(timeoutMs),
       });
       runInAction(() => {
@@ -1052,6 +1074,18 @@ export class OpenAiCompatDriverConnection extends ExpectationDriver<
       });
     }
     return res;
+  }
+
+  /** Speculative probe door (decision protocol detection): does not mark the connection needsAuth on 401/403. */
+  async #probeFetchNoChallenge(input: FetchInput, init?: RequestInit, signal?: AbortSignal): Promise<Response> {
+    const policy = currentEgressPolicy() ?? this.#egressPolicy;
+    return runWithEgressPolicy(policy, () =>
+      harnessFetch(input, {
+        ...init,
+        headers: this.stamp(init?.headers),
+        signal: signal ?? init?.signal,
+      }),
+    );
   }
 
   /** Handshake door. Always hits the wire. Never throws on !fresh. Never waits send-ready. */

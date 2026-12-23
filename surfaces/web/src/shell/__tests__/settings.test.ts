@@ -488,4 +488,51 @@ describe("Web section", () => {
     expect(status.textContent).toContain("1 decision model");
     expect(dial.kernel!.root.kvs.decisionModel).toBe("typesafe/jev-1.14");
   });
+
+  it("renders needs_input flow and rebinds dangling decisionConnectionId when connecting an auxiliary API", async () => {
+    dial.kernel?.destroy();
+    dial = new StoryDial({ kernel: kernel({ wires: WIRES }) });
+    runInAction(() => {
+      dial.kernel!.root.kvs.decisionConnection = "auxiliary-api";
+      dial.kernel!.root.kvs.judgeConnection = "auxiliary-api";
+    });
+    const createSpy = vi.spyOn(dial.control.connections, "create").mockResolvedValue({
+      status: "needs_input",
+      flowId: "aux-flow-1",
+      expiresAtMs: Date.now() + 60_000,
+      step: {
+        kind: "input",
+        title: "Model ID",
+        description: "Enter the decision model ID.",
+      } satisfies FlowStep,
+    });
+    const submitSpy = vi.spyOn(dial.flow, "submit").mockResolvedValue({
+      status: "done",
+      result: { connectionId: "levanto" },
+    });
+
+    await act(async () => root.render(h(SettingsDialog, { onDismiss: vi.fn() })));
+    await click("Memory & Auxiliary");
+    await click("Connect Auxiliary API");
+    await fill("API endpoint URL", "https://api.levanto.ai/v1");
+    await click("Connect and apply");
+
+    expect(createSpy).toHaveBeenCalledWith({
+      source: { kind: "driver", driver: "auxiliary-api" },
+      settings: { baseUrl: "https://api.levanto.ai/v1" },
+      secrets: {},
+    });
+    // The ConnectStep prompt must appear instead of silently leaving the UI unchanged.
+    expect(within(document.body).getByText("Model ID")).toBeTruthy();
+
+    await fill("Model ID", "jev-latest");
+    await click("Continue");
+
+    expect(submitSpy).toHaveBeenCalledWith({
+      flowId: "aux-flow-1",
+      answer: { kind: "text", input: "jev-latest" },
+    });
+    expect(dial.kernel!.root.kvs.decisionConnection).toBe("levanto");
+    expect(dial.kernel!.root.kvs.judgeConnection).toBe("levanto");
+  });
 });

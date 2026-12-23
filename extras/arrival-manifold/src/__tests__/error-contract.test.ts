@@ -62,11 +62,9 @@ describe("manifold error contract (H-4, frozen)", () => {
   it("wrong-operand application — the teaching door names the op and the offending primitive", async () => {
     const tool = await contractTool();
     expect(await expectError(tool, "(car 42)")).toBe(
-      "Error: car: the number primitive does not support car (no arrival/tagless-final/car).",
+      "Error: [E-TYPE-ERROR] car: not a pair (expected pair, got exact)",
     );
-    expect(await expectError(tool, '(+ "a" 1)')).toBe(
-      "Error: Cannot apply + to (string, number): argument 0 is string",
-    );
+    expect(await expectError(tool, '(+ "a" 1)')).toBe("Error: cannot apply + to (string, number)");
   });
 
   it("tool impl throwing — the upstream error text reaches the model VERBATIM (never rewrapped)", async () => {
@@ -139,7 +137,9 @@ describe("manifold error contract (H-4, frozen)", () => {
 
   it("a scheme-raised (error ...) surfaces its message under the same prefix", async () => {
     const tool = await contractTool();
-    expect(await expectError(tool, '(error "domain rule violated")')).toBe("Error: domain rule violated");
+    expect(await expectError(tool, '(error "domain rule violated")')).toBe(
+      'Error: [E-SCHEME-RAISE] unhandled exception: {:error #t :message "domain rule violated" :irritants ()} — wrap the raising expression in (guard ...) or (try ... (catch e ...))',
+    );
   });
 
   it("s/* type-assertion failure — names the expected kind, the actual typeof, and a truncated preview", async () => {

@@ -1,5 +1,5 @@
 export { appendNotify, failureCodeOf, SchemeReplToolFailure } from "./failure.js";
-export { filePathOf, stampFilePath } from "./file-path.js";
+export { filePathExtension, filePathOf, stampFilePath } from "./file-path.js";
 export { type ProgramHost, type ProgramRuntime } from "./host.js";
 export { SCHEME_REPL_DISPLAY_NOTE } from "./notes.js";
 export { replayEvaluation } from "./replay-eval.js";

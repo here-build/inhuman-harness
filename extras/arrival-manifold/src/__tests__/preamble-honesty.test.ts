@@ -151,6 +151,7 @@ const CLAIMS: readonly ClaimRow[] = [
     evals: [
       ["(filter odd? '(1 2 3 4 5))", "[1 3 5]"],
       ["(reduce + 0 '(1 2 3))", "6"],
+      ["(fold + 0 '(1 2 3))", "6"],
       ["(fold-right cons '() '(1 2 3))", "[1 2 3]"],
       ["(find even? '(1 2 3))", "2"],
       ["(take '(1 2 3 4) 2)", "[1 2]"],
@@ -165,13 +166,6 @@ const CLAIMS: readonly ClaimRow[] = [
       // both arms as one list-of-lists product; nested lists still flip to brackets.
       ["(partition odd? '(1 2 3 4))", "[[1 3] [2 4]]"],
     ],
-  },
-  {
-    // SRFI-1's own flagship left-fold is absent from the assembled env; the preamble routes
-    // models to reduce. `any` is bound in the current Arrival roster and is covered above.
-    claim: "honesty carve-out — `fold` is NOT bound; the routing hint stands",
-    anchor: /fold→reduce/,
-    forbidden: ["(fold + 0 '(1 2 3))"],
   },
   {
     // Claimed via the SRFI-list anchor (row above); string-split is the SRFI-152 carve-in

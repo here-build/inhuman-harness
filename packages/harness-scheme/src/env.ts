@@ -100,7 +100,7 @@ import { z } from "zod";
 
 import { boundToolsOf } from "./bound-tools.js";
 import { effectLaneOf, laneTaintedError, type TaintedLane } from "./effect-lanes.js";
-import { stampFilePath } from "./file-path.js";
+import { filePathExtension, stampFilePath } from "./file-path.js";
 import {
   decodedKeywordsOf,
   isDecodedKeyword,
@@ -1249,6 +1249,7 @@ export const schemeReplCapability = EnvCapability.define("harness/scheme-repl", 
 
 export const machineRuntimeSchemeCapability = EnvCapability.define("harness/machine-runtime", {
   configuration: replConfiguration,
+  extensions: [filePathExtension],
   symbols: (symbol, sz) => ({
     read_file: symbol.native`read_file: read a UTF-8 text file under the project root`(
       {
@@ -1584,7 +1585,7 @@ export const schemeLoadAliasCapability = EnvCapability.define("harness/scheme-re
   deps: [arrivalLoaderCapability],
   symbols: (symbol) => ({
     load: symbol.defineSyntax`load: alias of require; spills .scm defines into this run`(
-      "(lambda (specifier) `(require ,specifier))",
+      "(syntax-rules () ((_ specifier) (require specifier)))",
     ),
   }),
 });

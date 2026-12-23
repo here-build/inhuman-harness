@@ -1,6 +1,6 @@
 {
   "name": "@inhuman.tools/scope-plane-postgres",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "PostgreSQL driver for @inhuman.tools/scope-plane HarnessKvStore and AsyncSecretsStoreBackend.",
   "type": "module",
   "main": "./dist/index.js",
