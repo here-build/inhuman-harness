@@ -159,6 +159,9 @@ export function createStreamSession(opts: NormalizeOptions = {}): {
   const idStyle = opts.idStyle ?? "stable";
   const markers = toolOpenMarkers(opts);
   const closeMarkers = toolCloseMarkers(opts);
+  const lowerCloseMarkers = closeMarkers.map((c) => c.toLowerCase());
+  const maxCloseMarkerLen = closeMarkers.reduce((max, c) => Math.max(max, c.length), 0);
+  let insideScannedLen = 0;
   const maxBuf = opts.maxBufferChars ?? 256_000;
   /** Single resolved dialect with step() — forced dialect or modelHint. */
   const stepDialect = resolveStepDialect(opts);
@@ -636,6 +639,7 @@ export function createStreamSession(opts: NormalizeOptions = {}): {
 
           hold = combined.slice(openAt);
           holdMode = "inside";
+          insideScannedLen = 0;
           // Tool marker ends unterminated think for channel state (absorb
           // path holds the marker outside feedChannels).
           if (channels.channel === "reasoning") {
@@ -754,6 +758,7 @@ export function createStreamSession(opts: NormalizeOptions = {}): {
           // stream valve; ground/maybe_open are never subject to it (they
           // are already bounded by the scanner's holdLength).
           holdMode = "ground";
+          insideScannedLen = 0;
           if (useStep && stepDialect?.createStreamState) {
             stepState = stepDialect.createStreamState();
           }
@@ -896,8 +901,23 @@ export function createStreamSession(opts: NormalizeOptions = {}): {
           // step not holding and consumed 0 — fall through to close-marker path
         }
 
-        const closeEnd = firstClosedToolEnd(hold, closeMarkers);
+        let closeEnd = -1;
+        let hasCloseCandidate = insideScannedLen === 0;
+        if (!hasCloseCandidate) {
+          const tailStart = Math.max(0, insideScannedLen - Math.max(0, maxCloseMarkerLen - 1));
+          const tailLower = hold.slice(tailStart).toLowerCase();
+          for (const c of lowerCloseMarkers) {
+            if (tailLower.includes(c)) {
+              hasCloseCandidate = true;
+              break;
+            }
+          }
+        }
+        if (hasCloseCandidate) {
+          closeEnd = firstClosedToolEnd(hold, closeMarkers);
+        }
         if (closeEnd >= 0) {
+          insideScannedLen = 0;
           const spanStart = holdAbsStart;
           const span = hold.slice(0, closeEnd);
           const spanEnd = holdAbsStart + closeEnd;
@@ -971,6 +991,7 @@ export function createStreamSession(opts: NormalizeOptions = {}): {
           }
           continue;
         }
+        insideScannedLen = hold.length;
         break;
       }
     }

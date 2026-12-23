@@ -69,6 +69,8 @@ export class DocumentContainer<TRoot extends Model = Model, TAwareness extends A
   readonly #registry = new Map<string, Model>();
   readonly #knownNodes = new Set<string>();
   readonly #committedNodeIds = new Set<string>();
+  readonly #uncommittedNodeIds = new Set<string>();
+  readonly #pendingDeletedNodeIds = new Set<string>();
   readonly #dirtyNodeRevisions = new Map<string, number>();
   readonly #detachedCandidates = new Set<string>();
   readonly #listeners = new Set<(batch: ModelPatchBatch) => void>();
@@ -270,6 +272,10 @@ export class DocumentContainer<TRoot extends Model = Model, TAwareness extends A
     }
 
     this.#registry.set(node.uuid, node);
+    this.#pendingDeletedNodeIds.delete(node.uuid);
+    if (!this.#committedNodeIds.has(node.uuid)) {
+      this.#uncommittedNodeIds.add(node.uuid);
+    }
     if (this.#isApplyingPatches) {
       this.#knownNodes.add(node.uuid);
     } else if (!this.#committedNodeIds.has(node.uuid)) {
@@ -331,6 +337,10 @@ export class DocumentContainer<TRoot extends Model = Model, TAwareness extends A
 
   unregisterNode(node: Model): void {
     this.#registry.delete(node.uuid);
+    this.#uncommittedNodeIds.delete(node.uuid);
+    if (this.#committedNodeIds.has(node.uuid)) {
+      this.#pendingDeletedNodeIds.add(node.uuid);
+    }
     this.#knownNodes.delete(node.uuid);
     delete node[CONTAINER_LINK];
   }
@@ -358,6 +368,8 @@ export class DocumentContainer<TRoot extends Model = Model, TAwareness extends A
     for (const id of this.#registry.keys()) {
       this.#committedNodeIds.add(id);
     }
+    this.#uncommittedNodeIds.clear();
+    this.#pendingDeletedNodeIds.clear();
     this.#dirtyNodeRevisions.clear();
     this.#detachedCandidates.clear();
   }
@@ -380,9 +392,27 @@ export class DocumentContainer<TRoot extends Model = Model, TAwareness extends A
     }
     for (const id of upsertedIds) {
       this.#committedNodeIds.add(id);
+      this.#uncommittedNodeIds.delete(id);
+      if (!this.#registry.has(id)) {
+        this.#pendingDeletedNodeIds.add(id);
+      }
       const dirtyRev = this.#dirtyNodeRevisions.get(id);
       if (dirtyRev !== undefined && dirtyRev <= snapshot.revision) {
         this.#dirtyNodeRevisions.delete(id);
+      }
+    }
+    if (snapshot.replaceAll) {
+      this.#uncommittedNodeIds.clear();
+      for (const id of this.#registry.keys()) {
+        if (!this.#committedNodeIds.has(id)) {
+          this.#uncommittedNodeIds.add(id);
+        }
+      }
+      this.#pendingDeletedNodeIds.clear();
+      for (const id of this.#committedNodeIds) {
+        if (!this.#registry.has(id)) {
+          this.#pendingDeletedNodeIds.add(id);
+        }
       }
     }
   }
@@ -401,9 +431,11 @@ export class DocumentContainer<TRoot extends Model = Model, TAwareness extends A
         this.#dirtyNodeRevisions.delete(id);
       }
     }
-    for (const id of this.#registry.keys()) {
-      if (!this.#committedNodeIds.has(id)) {
+    for (const id of this.#uncommittedNodeIds) {
+      if (this.#registry.has(id) && !this.#committedNodeIds.has(id)) {
         toSerialize.add(id);
+      } else {
+        this.#uncommittedNodeIds.delete(id);
       }
     }
 
@@ -429,9 +461,11 @@ export class DocumentContainer<TRoot extends Model = Model, TAwareness extends A
     }
 
     const deletes: string[] = [];
-    for (const committedId of this.#committedNodeIds) {
-      if (!this.#registry.has(committedId)) {
+    for (const committedId of this.#pendingDeletedNodeIds) {
+      if (this.#committedNodeIds.has(committedId) && !this.#registry.has(committedId)) {
         deletes.push(committedId);
+      } else {
+        this.#pendingDeletedNodeIds.delete(committedId);
       }
     }
 
@@ -450,6 +484,10 @@ export class DocumentContainer<TRoot extends Model = Model, TAwareness extends A
   }): void {
     for (const row of delta.upserts) {
       this.#committedNodeIds.add(row.uuid);
+      this.#uncommittedNodeIds.delete(row.uuid);
+      if (!this.#registry.has(row.uuid)) {
+        this.#pendingDeletedNodeIds.add(row.uuid);
+      }
       const dirtyRev = this.#dirtyNodeRevisions.get(row.uuid);
       if (dirtyRev !== undefined && dirtyRev <= delta.revision) {
         this.#dirtyNodeRevisions.delete(row.uuid);
@@ -458,6 +496,10 @@ export class DocumentContainer<TRoot extends Model = Model, TAwareness extends A
     for (const rawId of delta.deletes) {
       const id = extractNodeId(rawId);
       this.#committedNodeIds.delete(id);
+      this.#pendingDeletedNodeIds.delete(id);
+      if (this.#registry.has(id)) {
+        this.#uncommittedNodeIds.add(id);
+      }
       const dirtyRev = this.#dirtyNodeRevisions.get(id);
       if (dirtyRev !== undefined && dirtyRev <= delta.revision) {
         this.#dirtyNodeRevisions.delete(id);
@@ -510,6 +552,8 @@ export class DocumentContainer<TRoot extends Model = Model, TAwareness extends A
             if (this.root.uuid !== targetRootId) {
               this.#registry.delete(this.root.uuid);
               this.#committedNodeIds.delete(this.root.uuid);
+              this.#uncommittedNodeIds.delete(this.root.uuid);
+              this.#pendingDeletedNodeIds.delete(this.root.uuid);
               (this.root as { uuid: string }).uuid = targetRootId;
             }
             this.#bindSingleNode(this.root);
@@ -758,6 +802,7 @@ export class DocumentContainer<TRoot extends Model = Model, TAwareness extends A
               this.unregisterNode(existing);
             }
             this.#committedNodeIds.delete(nodeId);
+            this.#pendingDeletedNodeIds.delete(nodeId);
           }
         }
 
@@ -767,6 +812,8 @@ export class DocumentContainer<TRoot extends Model = Model, TAwareness extends A
           this.#committedNodeIds.add(id);
           this.#knownNodes.add(id);
         }
+        this.#uncommittedNodeIds.clear();
+        this.#pendingDeletedNodeIds.clear();
         this.#dirtyNodeRevisions.clear();
         this.#detachedCandidates.clear();
 
@@ -1137,6 +1184,8 @@ export class DocumentContainer<TRoot extends Model = Model, TAwareness extends A
         const nextRoot = hydrateModel<TRoot>(snapshot, nextRegistry);
         this.root = nextRoot;
         this.#registry.clear();
+        this.#uncommittedNodeIds.clear();
+        this.#pendingDeletedNodeIds.clear();
         this.#knownNodes.clear();
         this.registerNode(nextRoot);
         this.guid = snapshot.guid ?? nextRoot.uuid;

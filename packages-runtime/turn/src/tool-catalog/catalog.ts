@@ -10,7 +10,7 @@
  */
 import { invariant } from "@inhuman.tools/error-with-invariant";
 import { DisposableClass, disposableGuard, prompt, type SystemPrompt } from "@inhuman.tools/harness-commons";
-import { action, computed, observable } from "mobx";
+import { action, computed, observable, runInAction } from "mobx";
 
 import { releaseCatalogRoots } from "./bindings.js";
 import { type CatalogRecipe, dedupeRecipes, findRecipe, invokeCyclePath } from "./recipes.js";
@@ -85,11 +85,11 @@ export class KernelToolCatalog extends DisposableClass {
     return this.connectionHost?.connectionEntries ?? [];
   }
 
-  @computed
+  @computed({ keepAlive: true })
   get #byWire(): Map<string, CatalogEntry> {
     const map = new Map<string, CatalogEntry>();
     if (this.source != null) {
-      for (const entry of this.source.catalogEntries()) {
+      for (const entry of this.source.#byWire.values()) {
         if (this.permits?.(entry.wireName) !== false) map.set(entry.wireName, entry);
       }
     } else {
@@ -224,16 +224,18 @@ export class KernelToolCatalog extends DisposableClass {
 
   protected dispose(): void {
     this.#projectRecipesByPath.clear();
-    this.packEntries = [];
-    this.recipes = [];
-    this.compiledRecipes = [];
-    this.surfaceRecipes = [];
-    this.projectRecipes = [];
-    this.privateWorkerEntries = [];
-    this.behaviorEntries = [];
-    this.projectPackEntries = [];
-    this.connectionHost = undefined;
-    this.botRevisions = new Map();
+    runInAction(() => {
+      this.packEntries = [];
+      this.recipes = [];
+      this.compiledRecipes = [];
+      this.surfaceRecipes = [];
+      this.projectRecipes = [];
+      this.privateWorkerEntries = [];
+      this.behaviorEntries = [];
+      this.projectPackEntries = [];
+      this.connectionHost = undefined;
+      this.botRevisions = new Map();
+    });
     releaseCatalogRoots(this);
   }
 }

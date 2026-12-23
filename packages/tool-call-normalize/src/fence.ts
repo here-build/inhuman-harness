@@ -12,36 +12,44 @@ export type FenceMask = {
   masked: string;
 };
 
-const LINE_PREFIX = /^(?:> ?)*[ \t]{0,3}/;
-const FENCE_RUN = /(`{3,}|~{3,})/;
+const LINE_PREFIX_EXACT = /^(?:> ?)*[ \t]{0,3}$/;
+const MID_LINE_TOOL_TAG_RE = /<(?:longcat[_-]?arg[_-]?value\s*|parameter\s*=[^>]*)>$/i;
+const NON_NEWLINE_RUN = /[^\n]+/g;
+
+function countFenceRun(text: string, idx: number): number {
+  const ch = text[idx];
+  if (ch !== "`" && ch !== "~") return 0;
+  let end = idx + 1;
+  while (end < text.length && text[end] === ch) end++;
+  const len = end - idx;
+  return len >= 3 ? len : 0;
+}
 
 /** Does `text` at `idx` start a fence run with valid line prefix? */
-function fenceAtLine(text: string, idx: number): { fence: string; afterOpen: number } | null {
+function fenceAtLine(text: string, idx: number): { ch: string; len: number; afterOpen: number } | null {
+  const len = countFenceRun(text, idx);
+  if (len === 0) return null;
   // find start of line
   let lineStart = idx;
   while (lineStart > 0 && text[lineStart - 1] !== "\n") lineStart--;
-  const lineHead = text.slice(lineStart, idx);
-  if (!LINE_PREFIX.test(lineHead) || LINE_PREFIX.exec(lineHead)![0].length !== lineHead.length) {
+  if (lineStart < idx && !LINE_PREFIX_EXACT.test(text.slice(lineStart, idx))) {
     return null;
   }
-  const m = FENCE_RUN.exec(text.slice(idx));
-  if (!m || m.index !== 0) return null;
-  const fence = m[1]!;
-  return { fence, afterOpen: idx + fence.length };
+  return { ch: text[idx]!, len, afterOpen: idx + len };
 }
 
 /** Mid-line open after a tool arg open-tag close: ...arg_value>``` or ...parameter=x> ``` */
-function midLineToolTagOpen(text: string, idx: number): { fence: string; afterOpen: number } | null {
+function midLineToolTagOpen(text: string, idx: number): { ch: string; len: number; afterOpen: number } | null {
   if (idx === 0 || text[idx - 1] !== ">") return null;
+  const len = countFenceRun(text, idx);
+  if (len === 0) return null;
   // Require the `>` to close a tool-ish open tag, not `</think>` / `</p>`.
   // `before` ends at the `>` (exclusive of fence start at idx).
   const before = text.slice(Math.max(0, idx - 80), idx);
-  if (!/<(?:longcat[_-]?arg[_-]?value\s*|parameter\s*=[^>]*)>$/i.test(before)) {
+  if (!MID_LINE_TOOL_TAG_RE.test(before)) {
     return null;
   }
-  const m = FENCE_RUN.exec(text.slice(idx));
-  if (!m || m.index !== 0) return null;
-  return { fence: m[1]!, afterOpen: idx + m[1]!.length };
+  return { ch: text[idx]!, len, afterOpen: idx + len };
 }
 
 export function maskFences(
@@ -65,11 +73,10 @@ export function maskFences(
     failClosed?: boolean;
   },
 ): FenceMask {
-  if (!text) return { masked: text };
+  if (!text || (!text.includes("`") && !text.includes("~"))) return { masked: text };
   const matches: Array<{ start: number; end: number }> = [];
   const opens: Array<{
     start: number;
-    fence: string;
     afterOpen: number;
     ch: string;
     n: number;
@@ -87,10 +94,9 @@ export function maskFences(
     if (!hit) continue;
     opens.push({
       start: i,
-      fence: hit.fence,
       afterOpen: hit.afterOpen,
-      ch: hit.fence[0]!,
-      n: hit.fence.length,
+      ch: hit.ch,
+      n: hit.len,
     });
     // advance past this run
     i = hit.afterOpen - 1;
@@ -122,7 +128,7 @@ export function maskFences(
         continue;
       }
       const closeHit = fenceAtLine(text, idxTick);
-      if (closeHit && closeHit.fence[0] === o.ch && closeHit.fence.length >= o.n) {
+      if (closeHit && closeHit.ch === o.ch && closeHit.len >= o.n) {
         closeStart = idxTick;
         closeEnd = closeHit.afterOpen;
         // absorb trailing whitespace/newline
@@ -152,11 +158,13 @@ export function maskFences(
   }
 
   if (matches.length === 0) return { masked: text };
-  const chars = text.split("");
+  const parts: string[] = [];
+  let cursor = 0;
   for (const { start, end } of matches) {
-    for (let i = start; i < end; i++) {
-      if (chars[i] !== "\n") chars[i] = " ";
-    }
+    if (start > cursor) parts.push(text.slice(cursor, start));
+    parts.push(text.slice(start, end).replaceAll(NON_NEWLINE_RUN, (m) => " ".repeat(m.length)));
+    cursor = end;
   }
-  return { masked: chars.join("") };
+  if (cursor < text.length) parts.push(text.slice(cursor));
+  return { masked: parts.join("") };
 }

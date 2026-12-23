@@ -14,7 +14,6 @@
  */
 
 import {
-  parse,
   type ArithmeticExpression,
   type AssignmentPrefix,
   type Command,
@@ -29,6 +28,7 @@ import {
 } from "unbash";
 
 import { resolveKnown, type Which } from "./identity.js";
+import { parseBashCached } from "./parse-cache.js";
 import type { Question, Reading } from "./types.js";
 import { isInertWord, isLiteralWord } from "./word.js";
 
@@ -137,7 +137,7 @@ type PrepOpts = {
 };
 
 export function prep(source: string, opts?: PrepOpts): PrepResult {
-  const script = parse(source);
+  const script = parseBashCached(source);
   const errors = [...(script.errors ?? [])];
   if (errors.length > 0) {
     return { questions: [], unparsed: [{ via: "parse-error", source }], errors, redirects: [] };
@@ -456,7 +456,7 @@ function peelShellC(
       emitCommand(ctx, rawArgv0, suffix, nextFrame, false);
       return;
     }
-    const inner = parse(body);
+    const inner = parseBashCached(body);
     if (inner.errors !== undefined && inner.errors.length > 0) {
       ctx.unparsed.push({ via: "script-string", source: body });
       return;
@@ -486,7 +486,7 @@ function peelEval(command: Command, ctx: Ctx, frame: Frame, redirects: readonly 
   emitCommand(ctx, "eval", suffix, { ...frame, redirects }, false);
   if (suffix.length === 0) return;
   const body = suffix.join(" ");
-  const inner = parse(body);
+  const inner = parseBashCached(body);
   if (inner.errors !== undefined && inner.errors.length > 0) {
     ctx.unparsed.push({ via: "script-string", source: body });
     return;

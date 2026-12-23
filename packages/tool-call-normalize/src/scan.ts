@@ -210,7 +210,29 @@ export function createScanner(automaton: MarkerAutomaton): MarkerScanner {
   };
 }
 
-/** Convenience: `compileMarkers` + `createScanner` in one call. */
+const MAX_AUTOMATON_CACHE_ENTRIES = 64;
+const compiledAutomatonCache = new Map<string, MarkerAutomaton>();
+
+function markerCacheKey(markers: readonly string[]): string {
+  let key = `${markers.length}:`;
+  for (let i = 0; i < markers.length; i++) {
+    const m = markers[i]!;
+    key += `${m.length}:${m}|`;
+  }
+  return key;
+}
+
+/** Convenience: `compileMarkers` + `createScanner` in one call (automaton cached by marker set). */
 export function createMarkerScanner(markers: string[]): MarkerScanner {
-  return createScanner(compileMarkers(markers));
+  const key = markerCacheKey(markers);
+  let automaton = compiledAutomatonCache.get(key);
+  if (automaton === undefined) {
+    automaton = compileMarkers(markers);
+    if (compiledAutomatonCache.size >= MAX_AUTOMATON_CACHE_ENTRIES) {
+      const oldest = compiledAutomatonCache.keys().next().value;
+      if (oldest !== undefined) compiledAutomatonCache.delete(oldest);
+    }
+    compiledAutomatonCache.set(key, automaton);
+  }
+  return createScanner(automaton);
 }

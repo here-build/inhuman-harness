@@ -7,8 +7,9 @@
  * `||`, pipes, subshells, brace groups, `cd` that is not first, and
  * `cd` with flags/extra operands stay on the command string.
  */
-import { parse, type Command, type Node } from "unbash";
+import type { Command, Node } from "unbash";
 
+import { parseBashCached } from "./parse-cache.js";
 import { isLiteralWord } from "./word.js";
 
 type PeeledCd = {
@@ -17,7 +18,7 @@ type PeeledCd = {
 };
 
 export function peelLeadingCd(source: string): PeeledCd | null {
-  const script = parse(source);
+  const script = parseBashCached(source);
   if (script.errors !== undefined && script.errors.length > 0) return null;
   const statements = script.commands;
   if (statements.length === 0) return null;

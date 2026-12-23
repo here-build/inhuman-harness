@@ -9,6 +9,7 @@
 import { decodeXML } from "entities";
 
 export type ParseArgsResult = { ok: true; arguments: string } | { ok: false };
+export type ParseArgsObjectResult = { ok: true; value: unknown } | { ok: false };
 
 function coerceScalar(raw: string): unknown {
   const v = raw.trim();
@@ -40,18 +41,18 @@ function coerceScalar(raw: string): unknown {
 }
 
 /**
- * Try to parse a function.arguments string into a JSON object string.
- * Returns null if neither JSON nor XML-parameter dialect applies.
+ * Try to parse a function.arguments string into a parsed JSON/XML value without
+ * forcing an intermediate JSON.stringify pass.
  */
-export function tryParseFunctionArguments(raw: string): ParseArgsResult {
+export function tryParseFunctionArgumentsObject(raw: string): ParseArgsObjectResult {
   const s = raw.trim();
-  if (!s) return { ok: true, arguments: "{}" };
+  if (!s) return { ok: true, value: {} };
 
   // 1. JSON object or array-as-root (array → keep as JSON string of array? tools expect object)
   try {
     const parsed = JSON.parse(s);
     if (parsed && typeof parsed === "object") {
-      return { ok: true, arguments: JSON.stringify(parsed) };
+      return { ok: true, value: parsed };
     }
     // bare JSON string / number — not a tool args object
   } catch {
@@ -93,5 +94,15 @@ export function tryParseFunctionArguments(raw: string): ParseArgsResult {
   if (!matched || Object.keys(params).length === 0) {
     return { ok: false };
   }
-  return { ok: true, arguments: JSON.stringify(params) };
+  return { ok: true, value: params };
+}
+
+/**
+ * Try to parse a function.arguments string into a JSON object string.
+ * Returns null if neither JSON nor XML-parameter dialect applies.
+ */
+export function tryParseFunctionArguments(raw: string): ParseArgsResult {
+  const parsed = tryParseFunctionArgumentsObject(raw);
+  if (!parsed.ok) return parsed;
+  return { ok: true, arguments: JSON.stringify(parsed.value) };
 }

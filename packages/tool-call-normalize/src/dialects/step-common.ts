@@ -26,6 +26,8 @@ export type MarkupStepState = {
   started: boolean;
   /** Last body length for which args_delta was emitted. */
   argsEmittedLen: number;
+  /** Body length already verified free of an unmasked close marker. */
+  scannedLen: number;
   /** Open tag spelling that matched (for diagnostics). */
   openTag: string;
 };
@@ -37,6 +39,7 @@ export function createMarkupStepState(): MarkupStepState {
     name: null,
     started: false,
     argsEmittedLen: 0,
+    scannedLen: 0,
     openTag: "",
   };
 }
@@ -47,6 +50,7 @@ export function resetMarkupStepState(s: MarkupStepState): void {
   s.name = null;
   s.started = false;
   s.argsEmittedLen = 0;
+  s.scannedLen = 0;
   s.openTag = "";
 }
 
@@ -55,7 +59,11 @@ export function matchOpenPrefix(
   buf: string,
   openMarkers: string[],
 ): { tag: string; len: number; complete: boolean } | null {
-  const lower = buf.toLowerCase();
+  let maxLen = 0;
+  for (const m of openMarkers) {
+    if (m.length > maxLen) maxLen = m.length;
+  }
+  const lower = buf.length > maxLen ? buf.slice(0, maxLen).toLowerCase() : buf.toLowerCase();
   let best: { tag: string; len: number; complete: boolean } | null = null;
   for (const m of openMarkers) {
     const ml = m.toLowerCase();
@@ -129,73 +137,118 @@ export function maskArgValueInteriors(buf: string): string {
  *   open) — it swallows the remainder of `text`, tags included, so
  *   nothing past it (found or not) can register as a close.
  */
+const compiledGlobalRegexCache = new WeakMap<RegExp, RegExp>();
+
+function getGlobalCaseInsensitiveRegex(re: RegExp): RegExp {
+  let cached = compiledGlobalRegexCache.get(re);
+  if (cached === undefined) {
+    cached = new RegExp(re.source, "gi");
+    compiledGlobalRegexCache.set(re, cached);
+  }
+  return cached;
+}
+
 export function maskArgValues(text: string, valueDelimiters: ValueDelimiter[], outerCloseMarkers: string[]): string {
   if (valueDelimiters.length === 0 || !text) return text;
-  let out = text;
-  let cursor = 0;
+  const compiled = valueDelimiters.map((d) => ({
+    open: getGlobalCaseInsensitiveRegex(d.open),
+    close: getGlobalCaseInsensitiveRegex(d.close),
+  }));
   const lowerOuter = outerCloseMarkers.map((m) => m.toLowerCase());
+  let lowerText: string | null = null;
 
   const findOuter = (from: number): number => {
-    const lower = out.slice(from).toLowerCase();
+    lowerText ??= text.toLowerCase();
     let best = -1;
     for (const m of lowerOuter) {
       if (!m) continue;
-      const i = lower.indexOf(m);
+      const i = lowerText.indexOf(m, from);
       if (i !== -1 && (best < 0 || i < best)) best = i;
     }
-    return best < 0 ? -1 : from + best;
+    return best;
   };
 
-  while (cursor < out.length) {
-    let bestOpen: { start: number; end: number; delim: ValueDelimiter } | null = null;
-    for (const d of valueDelimiters) {
-      const re = new RegExp(d.open.source, "i");
-      const m = re.exec(out.slice(cursor));
+  let cursor = 0;
+  let lastCopied = 0;
+  let parts: string[] | null = null;
+
+  while (cursor < text.length) {
+    let bestOpen: { start: number; end: number; closeRe: RegExp } | null = null;
+    for (const d of compiled) {
+      d.open.lastIndex = cursor;
+      const m = d.open.exec(text);
       if (m) {
-        const start = cursor + m.index;
+        const start = m.index;
         if (!bestOpen || start < bestOpen.start) {
-          bestOpen = { start, end: start + m[0].length, delim: d };
+          bestOpen = { start, end: start + m[0].length, closeRe: d.close };
         }
       }
     }
     if (!bestOpen) break;
 
-    const closeRe = new RegExp(bestOpen.delim.close.source, "i");
-    const closeM = closeRe.exec(out.slice(bestOpen.end));
-    const ownCloseStart = closeM ? bestOpen.end + closeM.index : -1;
+    bestOpen.closeRe.lastIndex = bestOpen.end;
+    const closeM = bestOpen.closeRe.exec(text);
+    const ownCloseStart = closeM ? closeM.index : -1;
     const ownCloseEnd = closeM ? ownCloseStart + closeM[0].length : -1;
     const outerAt = findOuter(bestOpen.end);
 
+    let blankStart: number;
+    let blankEnd: number;
     if (ownCloseStart >= 0 && (outerAt < 0 || ownCloseStart <= outerAt)) {
       // CLEAN: interior only, tags stay findable.
-      out = out.slice(0, bestOpen.end) + " ".repeat(ownCloseStart - bestOpen.end) + out.slice(ownCloseStart);
+      blankStart = bestOpen.end;
+      blankEnd = ownCloseStart;
       cursor = ownCloseEnd;
     } else if (ownCloseStart >= 0) {
       // POISONED: whole match (tags included) blanked.
-      out = out.slice(0, bestOpen.start) + " ".repeat(ownCloseEnd - bestOpen.start) + out.slice(ownCloseEnd);
+      blankStart = bestOpen.start;
+      blankEnd = ownCloseEnd;
       cursor = ownCloseEnd;
     } else {
       // UNCLOSED: fail closed — swallow the remainder of text.
-      out = out.slice(0, bestOpen.start) + " ".repeat(out.length - bestOpen.start);
-      cursor = out.length;
+      blankStart = bestOpen.start;
+      blankEnd = text.length;
+      cursor = text.length;
+    }
+
+    if (blankEnd > blankStart) {
+      parts ??= [];
+      if (blankStart > lastCopied) parts.push(text.slice(lastCopied, blankStart));
+      parts.push(" ".repeat(blankEnd - blankStart));
+      lastCopied = blankEnd;
     }
   }
-  return out;
+
+  if (parts === null) return text;
+  if (lastCopied < text.length) parts.push(text.slice(lastCopied));
+  return parts.join("");
 }
 
-/** End offset (exclusive) of first close marker in buf, or -1. */
-export function findCloseEnd(buf: string, closeMarkers: string[], valueDelimiters: ValueDelimiter[] = []): number {
+function findCloseMatch(
+  buf: string,
+  closeMarkers: string[],
+  valueDelimiters: ValueDelimiter[] = [],
+): { end: number; len: number } | null {
   const scan = maskArgValues(buf, valueDelimiters, closeMarkers);
   const lower = scan.toLowerCase();
-  let best = -1;
+  let bestEnd = -1;
+  let bestLen = 0;
   for (const c of closeMarkers) {
     const i = lower.indexOf(c.toLowerCase());
     if (i !== -1) {
       const end = i + c.length;
-      if (best < 0 || end < best) best = end;
+      if (bestEnd < 0 || end < bestEnd) {
+        bestEnd = end;
+        bestLen = c.length;
+      }
     }
   }
-  return best;
+  return bestEnd < 0 ? null : { end: bestEnd, len: bestLen };
+}
+
+/** End offset (exclusive) of first close marker in buf, or -1. */
+export function findCloseEnd(buf: string, closeMarkers: string[], valueDelimiters: ValueDelimiter[] = []): number {
+  return findCloseMatch(buf, closeMarkers, valueDelimiters)?.end ?? -1;
 }
 
 /** Close marker length for the first close found (for body slicing). */
@@ -204,18 +257,7 @@ export function findCloseMarkerLen(
   closeMarkers: string[],
   valueDelimiters: ValueDelimiter[] = [],
 ): number {
-  const scan = maskArgValues(buf, valueDelimiters, closeMarkers);
-  const lower = scan.toLowerCase();
-  let bestI = -1;
-  let bestLen = 0;
-  for (const c of closeMarkers) {
-    const i = lower.indexOf(c.toLowerCase());
-    if (i !== -1 && (bestI < 0 || i < bestI)) {
-      bestI = i;
-      bestLen = c.length;
-    }
-  }
-  return bestLen;
+  return findCloseMatch(buf, closeMarkers, valueDelimiters)?.len ?? 0;
 }
 
 /**
@@ -340,6 +382,38 @@ export function stepMarkup(
     state.body = buffer.slice(open.len);
   }
 
+  // Close? Pair with open family (qwen wrap vs bare function).
+  const closes = closeMarkersForOpen(state.openTag, opts.closeMarkers);
+  const valueDelimiters = opts.valueDelimiters ?? [];
+
+  // Fast path once name-certain: masking (fail-closed fences and arg values) is
+  // monotonic on prefixes, so a close marker ending at <= scannedLen can never
+  // unmask later. Only run the full mask+scan when the newly appended tail
+  // (plus maxCloseLen - 1 overlap) actually contains a close marker candidate.
+  if (state.started && state.body.length >= state.scannedLen && state.scannedLen > 0) {
+    let maxCloseLen = 0;
+    for (const c of closes) {
+      if (c.length > maxCloseLen) maxCloseLen = c.length;
+    }
+    const tailStart = Math.max(0, state.scannedLen - Math.max(0, maxCloseLen - 1));
+    const tailLower = state.body.slice(tailStart).toLowerCase();
+    let hasCandidate = false;
+    for (const c of closes) {
+      if (tailLower.includes(c.toLowerCase())) {
+        hasCandidate = true;
+        break;
+      }
+    }
+    if (!hasCandidate) {
+      state.scannedLen = state.body.length;
+      if (state.body.length > state.argsEmittedLen) {
+        events.push(provisionalArgsDelta(state.body.slice(state.argsEmittedLen)));
+        state.argsEmittedLen = state.body.length;
+      }
+      return { consumed: 0, events, holding: true };
+    }
+  }
+
   // Structure-only view for name/close scanning (masked same-length so
   // offsets transfer 1:1 to state.body): a body-internal fenced example
   // (batch's fence law applies inside a tool body too, not only at message
@@ -361,15 +435,13 @@ export function stepMarkup(
     }
   }
 
-  // Close? Pair with open family (qwen wrap vs bare function).
-  const closes = closeMarkersForOpen(state.openTag, opts.closeMarkers);
-  const valueDelimiters = opts.valueDelimiters ?? [];
-  const closeEnd = findCloseEnd(maskedBody, closes, valueDelimiters);
-  if (closeEnd >= 0) {
+  const closeMatch = findCloseMatch(maskedBody, closes, valueDelimiters);
+  if (closeMatch !== null) {
+    const closeEnd = closeMatch.end;
+    const closeLen = closeMatch.len;
     const open = matchOpenPrefix(buffer, opts.openMarkers);
     const openLen = open?.complete ? open.len : state.openTag.length || 0;
     const spanEnd = openLen + closeEnd;
-    const closeLen = findCloseMarkerLen(maskedBody, closes, valueDelimiters);
     // Final name from body if start was late
     if (!state.started) {
       const name = opts.detectName(maskedBody.slice(0, closeEnd - closeLen), state.openTag);
@@ -396,6 +468,8 @@ export function stepMarkup(
     resetMarkupStepState(state);
     return { consumed, events, holding: false };
   }
+
+  state.scannedLen = state.body.length;
 
   // Mid-body args preview
   if (state.started && state.body.length > state.argsEmittedLen) {

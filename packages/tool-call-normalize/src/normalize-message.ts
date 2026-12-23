@@ -1,4 +1,4 @@
-import { tryParseFunctionArguments } from "./args-xml.js";
+import { tryParseFunctionArgumentsObject } from "./args-xml.js";
 import { coerceArgs, parseJsonArgsBody } from "./coerce.js";
 import { argsEqual } from "./dedup.js";
 import { ensureBuiltins } from "./dialects/registry.js";
@@ -9,7 +9,7 @@ import { assembleEvents } from "./ir.js";
 import { applyArgAliases, resolveName } from "./names.js";
 import { collectStreamSync } from "./normalize-stream.js";
 import { effectiveAliases, resolveDialectId } from "./resolve-dialect.js";
-import { isMissingRequired, schemaRepairArgsJson } from "./schema-repair.js";
+import { isMissingRequired, schemaRepairArgs } from "./schema-repair.js";
 import { mergeReasoning, splitThink } from "./think.js";
 import {
   type Dialect,
@@ -90,20 +90,50 @@ function applyArgAliasesToObject(
   return out;
 }
 
-function applyArgAliasesToJson(
+function hasArgAliasesFor(name: string, argAliases: Record<string, Record<string, string>>): boolean {
+  if (!argAliases) return false;
+  const specific = argAliases[name];
+  if (specific && Object.keys(specific).length > 0) return true;
+  const star = argAliases["*"];
+  return Boolean(star && Object.keys(star).length > 0);
+}
+
+function hasToolSchema(name: string, tools?: NormalizeOptions["tools"]): boolean {
+  return Boolean(tools?.some((t) => t.name === name && t.parameters !== undefined));
+}
+
+function repairAndAliasArgsJson(
   name: string,
   argsJson: string,
   argAliases: Record<string, Record<string, string>>,
-): string {
-  if (!argAliases || Object.keys(argAliases).length === 0) return argsJson;
-  try {
-    const obj = JSON.parse(argsJson) as unknown;
-    if (!obj || typeof obj !== "object" || Array.isArray(obj)) return argsJson;
-    const next = applyArgAliasesToObject(name, obj as Record<string, unknown>, argAliases);
-    return JSON.stringify(next);
-  } catch {
-    return argsJson;
+  tools?: NormalizeOptions["tools"],
+  needParsedObj = false,
+): { json: string; parsedObj?: Record<string, unknown> } {
+  const doAlias = hasArgAliasesFor(name, argAliases);
+  const doSchema = hasToolSchema(name, tools);
+  if (!doAlias && !doSchema && !needParsedObj) {
+    return { json: argsJson };
   }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(argsJson);
+  } catch {
+    return { json: argsJson };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { json: argsJson };
+  }
+  let obj = parsed as Record<string, unknown>;
+  if (!doAlias && !doSchema) {
+    return { json: argsJson, parsedObj: obj };
+  }
+  if (doAlias) {
+    obj = applyArgAliasesToObject(name, obj, argAliases);
+  }
+  if (doSchema) {
+    obj = schemaRepairArgs(name, obj, tools);
+  }
+  return { json: JSON.stringify(obj), parsedObj: obj };
 }
 
 function processRawCalls(
@@ -119,10 +149,12 @@ function processRawCalls(
     truncated?: number[];
   },
   meta: NormalizeMeta,
+  parsedArgsByCall?: WeakMap<ToolCall, Record<string, unknown>>,
 ): { calls: ToolCall[]; partialLocal: number[] } {
   const out: ToolCall[] = [];
   const partialLocal: number[] = [];
   const truncSet = new Set(opts.truncated);
+  const needParsed = Boolean(opts.tools?.length && parsedArgsByCall);
   const nameOpts = {
     tools: opts.tools,
     nameAliases: opts.nameAliases,
@@ -134,6 +166,7 @@ function processRawCalls(
     const raw = raw_!;
     let name = "";
     let argsJson = "{}";
+    let parsedObj: Record<string, unknown> | undefined;
 
     if (raw.form === "json") {
       const parsed = parseJsonArgsBody(raw.bodyJson);
@@ -162,8 +195,9 @@ function processRawCalls(
           continue;
         }
       }
-      argsJson = applyArgAliasesToJson(name, argsJson, opts.argAliases);
-      argsJson = schemaRepairArgsJson(name, argsJson, opts.tools);
+      const repaired = repairAndAliasArgsJson(name, argsJson, opts.argAliases, opts.tools, needParsed);
+      argsJson = repaired.json;
+      parsedObj = repaired.parsedObj;
     } else {
       name = raw.rawName;
       const pre = resolveName(name, nameOpts);
@@ -189,17 +223,23 @@ function processRawCalls(
           continue;
         }
       }
-      argsJson = schemaRepairArgsJson(name, argsJson, opts.tools);
+      const repaired = repairAndAliasArgsJson(name, argsJson, {}, opts.tools, needParsed);
+      argsJson = repaired.json;
+      parsedObj = repaired.parsedObj;
     }
 
     if (!argsJson || argsJson === "") argsJson = "{}";
     const id = mintId(out.length, name, argsJson, opts.idStyle, false);
     if (truncSet.has(ri)) partialLocal.push(out.length);
-    out.push({
+    const call: ToolCall = {
       id,
       type: "function",
       function: { name, arguments: argsJson },
-    });
+    };
+    if (parsedObj !== undefined && parsedArgsByCall) {
+      parsedArgsByCall.set(call, parsedObj);
+    }
+    out.push(call);
   }
   return { calls: out, partialLocal };
 }
@@ -209,22 +249,46 @@ function normalizeNativeArgs(
   name: string,
   argAliases: Record<string, Record<string, string>>,
   tools?: NormalizeOptions["tools"],
+  parsedArgsByCall?: WeakMap<ToolCall, Record<string, unknown>>,
 ): ToolCall {
-  let args = tc.function.arguments ?? "{}";
-  // Continue #11453: arguments may be XML when JSON parse would fail
-  const xmlOrJson = tryParseFunctionArguments(args);
-  if (xmlOrJson.ok) args = xmlOrJson.arguments;
-  if (argAliases && Object.keys(argAliases).length > 0) {
-    args = applyArgAliasesToJson(name, args, argAliases);
+  const rawArgs = tc.function.arguments ?? "{}";
+  // Continue #11453: arguments may be XML when JSON parse would fail.
+  // Parse once and apply aliases + schema repair in-memory before stringifying.
+  const parsed = tryParseFunctionArgumentsObject(rawArgs);
+  let args = rawArgs;
+  let parsedObj: Record<string, unknown> | undefined;
+
+  if (parsed.ok) {
+    if (parsed.value && typeof parsed.value === "object" && !Array.isArray(parsed.value)) {
+      let obj = parsed.value as Record<string, unknown>;
+      if (hasArgAliasesFor(name, argAliases)) {
+        obj = applyArgAliasesToObject(name, obj, argAliases);
+      }
+      if (hasToolSchema(name, tools)) {
+        obj = schemaRepairArgs(name, obj, tools);
+      }
+      parsedObj = obj;
+      args = JSON.stringify(obj);
+    } else {
+      args = JSON.stringify(parsed.value);
+    }
+  } else {
+    const repaired = repairAndAliasArgsJson(name, args, argAliases, tools, Boolean(tools?.length && parsedArgsByCall));
+    args = repaired.json;
+    parsedObj = repaired.parsedObj;
   }
-  args = schemaRepairArgsJson(name, args, tools);
-  if (args === tc.function.arguments && name === tc.function.name) {
-    return tc;
+
+  const out: ToolCall =
+    args === tc.function.arguments && name === tc.function.name
+      ? tc
+      : {
+          ...tc,
+          function: { ...tc.function, name, arguments: args },
+        };
+  if (parsedObj !== undefined && parsedArgsByCall) {
+    parsedArgsByCall.set(out, parsedObj);
   }
-  return {
-    ...tc,
-    function: { ...tc.function, name, arguments: args },
-  };
+  return out;
 }
 
 function resolveNativeNames(
@@ -236,6 +300,7 @@ function resolveNativeNames(
     argAliases: Record<string, Record<string, string>>;
   },
   meta: NormalizeMeta,
+  parsedArgsByCall?: WeakMap<ToolCall, Record<string, unknown>>,
 ): ToolCall[] {
   const strictDrops = new Set<number>();
   const mapped = natives.map((tc, i) => {
@@ -251,7 +316,7 @@ function resolveNativeNames(
           name: resolved.name,
           candidates: resolved.ambiguousCandidates ?? [],
         });
-        return normalizeNativeArgs(tc, tc.function.name, opts.argAliases, opts.tools);
+        return normalizeNativeArgs(tc, tc.function.name, opts.argAliases, opts.tools, parsedArgsByCall);
       }
       if (opts.mode === "strict") {
         meta.dropped.push({ name: resolved.name, reason: resolved.reason });
@@ -262,7 +327,7 @@ function resolveNativeNames(
     if (resolved.renamedFrom) {
       meta.renamed.push({ from: resolved.renamedFrom, to: resolved.name });
     }
-    return normalizeNativeArgs(tc, resolved.name, opts.argAliases, opts.tools);
+    return normalizeNativeArgs(tc, resolved.name, opts.argAliases, opts.tools, parsedArgsByCall);
   });
   if (opts.mode !== "strict") return mapped;
   return mapped.filter((_, i) => !strictDrops.has(i));
@@ -390,6 +455,17 @@ function messageToStreamChunks(input: MessageInput, opts: NormalizeOptions): Arr
 /** Name + parsed-args multiset equality (order/ids ignored). */
 function toolsNameArgsEqual(a: ToolCall[], b: ToolCall[]): boolean {
   if (a.length !== b.length) return false;
+  if (a.length === 0) return true;
+  let exactMatch = true;
+  for (let i = 0; i < a.length; i++) {
+    const ai = a[i]!;
+    const bi = b[i]!;
+    if (ai.function.name !== bi.function.name || (ai.function.arguments || "{}") !== (bi.function.arguments || "{}")) {
+      exactMatch = false;
+      break;
+    }
+  }
+  if (exactMatch) return true;
   const key = (t: ToolCall) => {
     let args = t.function.arguments || "{}";
     try {
@@ -573,6 +649,7 @@ export function normalizeMessageImpl(input: MessageInput, opts: NormalizeOptions
   let recoveredPartialLocal: number[] = [];
   let toolSpans: Array<{ start: number; end: number }> = [];
   let contentAfter = think.content;
+  const parsedArgsByCall = opts.tools?.length ? new WeakMap<ToolCall, Record<string, unknown>>() : undefined;
 
   if (mode === "detect") {
     if (dialect && scanContent) {
@@ -609,6 +686,7 @@ export function normalizeMessageImpl(input: MessageInput, opts: NormalizeOptions
         truncated: ex.truncated,
       },
       meta,
+      parsedArgsByCall,
     );
     recovered = proc.calls;
     recoveredPartialLocal = proc.partialLocal;
@@ -639,6 +717,7 @@ export function normalizeMessageImpl(input: MessageInput, opts: NormalizeOptions
           truncated: ex.truncated,
         },
         meta,
+        parsedArgsByCall,
       );
       for (const p of proc.partialLocal) {
         recoveredPartialLocal.push(recovered.length + p);
@@ -670,6 +749,7 @@ export function normalizeMessageImpl(input: MessageInput, opts: NormalizeOptions
         argAliases,
       },
       meta,
+      parsedArgsByCall,
     );
   }
 
@@ -690,14 +770,14 @@ export function normalizeMessageImpl(input: MessageInput, opts: NormalizeOptions
   // Dialect-agnostic, applied once here (both extract-truncated and native
   // paths funnel through this final tool_calls array) — AFTER the repair
   // ladder above (processRawCalls / normalizeNativeArgs already ran
-  // schemaRepairArgsJson), so a value the ladder could still coerce isn't
+  // schemaRepairArgs), so a value the ladder could still coerce isn't
   // flagged prematurely. Inert without a catalog / parameters / required[].
   if (opts.tools?.length) {
     const partialSet = new Set(meta.partial);
     for (const [i, tool_call] of tool_calls.entries()) {
       if (partialSet.has(i)) continue;
       const tc = tool_call!;
-      const argsObj = parseArgsObject(tc.function.arguments);
+      const argsObj = parsedArgsByCall?.get(tc) ?? parseArgsObject(tc.function.arguments);
       if (isMissingRequired(tc.function.name, argsObj, opts.tools)) {
         meta.partial.push(i);
       }

@@ -226,6 +226,7 @@ export function isMissingRequired(toolName: string, args: Record<string, unknown
 
 /** Parse arguments JSON string, repair, re-emit JSON string. */
 export function schemaRepairArgsJson(toolName: string, argsJson: string, tools?: ToolDef[]): string {
+  if (!toolSchema(tools, toolName)) return argsJson;
   let obj: unknown;
   try {
     obj = JSON.parse(argsJson);
