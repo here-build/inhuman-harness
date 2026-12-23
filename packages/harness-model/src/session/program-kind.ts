@@ -40,7 +40,10 @@ const DECISION_LIMIT = 512;
 
 /** Wire tool names. A catalog tool never spells itself kebab-case or namespaced. */
 const WIRE_NAME = /^[a-z]\w*$/i;
-const BUILTINS = rosterNames(BASE_ROSTER);
+let cachedBuiltins: ReadonlySet<string> | undefined;
+function getBuiltins(): ReadonlySet<string> {
+  return (cachedBuiltins ??= rosterNames(BASE_ROSTER));
+}
 
 const SYNTAX = new Set([
   "if",
@@ -128,7 +131,7 @@ function actionOf(name: string): ActionKind | undefined {
   if (name.startsWith("bot/")) return "bot";
   if (name === "mcp/call") return "command";
   // `car`, `cadr`, … are kernel accessors no roster frame binds.
-  if (!WIRE_NAME.test(name) || BUILTINS.has(name) || /^c[ad]+r$/.test(name)) return undefined;
+  if (!WIRE_NAME.test(name) || getBuiltins().has(name) || /^c[ad]+r$/.test(name)) return undefined;
   return "command";
 }
 

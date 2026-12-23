@@ -3092,6 +3092,9 @@ importers:
       '@here.build/arrival-provenance':
         specifier: ^0.13.0
         version: 0.13.0
+      '@here.build/arrival-syntax':
+        specifier: ^0.13.0
+        version: 0.13.0
       '@inhuman.tools/chunked-websocket':
         specifier: workspace:^
         version: link:../../packages/chunked-websocket
