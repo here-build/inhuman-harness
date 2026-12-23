@@ -55,24 +55,72 @@ export type PaintWriter = {
   dispose(): void;
 };
 
-export function createPaintWriter(epoch: string, post: (message: PaintDownMessage) => void): PaintWriter {
+export type PaintWriterOptions = {
+  readonly coalesceMs?: number;
+  readonly now?: () => number;
+};
+
+const DEFAULT_STREAM_COALESCE_MS = 16;
+
+export function createPaintWriter(
+  epoch: string,
+  post: (message: PaintDownMessage) => void,
+  options: PaintWriterOptions = {},
+): PaintWriter {
+  const coalesceMs = options.coalesceMs ?? DEFAULT_STREAM_COALESCE_MS;
+  const now = options.now ?? Date.now;
   let root: RootPaintInstance | null = null;
   let queued: PaintPatch[] = [];
-  let scheduled = false;
+  let scheduledMode: "none" | "microtask" | "timer" = "none";
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let scheduleGen = 0;
+  let lastStreamFlushAt = -Infinity;
   let seq = 0;
   let open = true;
   let detachPatch: (() => void) | null = null;
+
+  const clearSchedule = (): void => {
+    scheduleGen += 1;
+    scheduledMode = "none";
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+
   const flush = (): void => {
-    scheduled = false;
+    clearSchedule();
     if (!open || queued.length === 0) {
       queued = [];
       return;
     }
     const patches = queued;
     queued = [];
+    if (patches.every(isSplice)) {
+      lastStreamFlushAt = now();
+    }
     seq += 1;
     if (patches.length > 40) trace("harness:paint", `patch seq=${seq} n=${patches.length}`);
     post({ kind: "paint_patch", epoch, seq, patches });
+  };
+
+  const scheduleMicrotask = (): void => {
+    clearSchedule();
+    scheduledMode = "microtask";
+    const gen = scheduleGen;
+    queueMicrotask(() => {
+      if (scheduleGen === gen) flush();
+    });
+  };
+
+  const scheduleTimer = (delayMs: number): void => {
+    clearSchedule();
+    scheduledMode = "timer";
+    const gen = scheduleGen;
+    timer = setTimeout(() => {
+      timer = null;
+      if (scheduleGen === gen) flush();
+    }, delayMs);
   };
 
   return {
@@ -84,10 +132,19 @@ export function createPaintWriter(epoch: string, post: (message: PaintDownMessag
       root = next;
       detachPatch = onPatch(next, (patch, reversePatch) => {
         if (!open) return;
-        enqueuePatch(queued, compressReplace(patch, reversePatch));
-        if (scheduled) return;
-        scheduled = true;
-        queueMicrotask(flush);
+        const compressed = compressReplace(patch, reversePatch);
+        enqueuePatch(queued, compressed);
+        if (!isSplice(compressed)) {
+          if (scheduledMode !== "microtask") scheduleMicrotask();
+          return;
+        }
+        if (scheduledMode !== "none") return;
+        const elapsed = now() - lastStreamFlushAt;
+        if (coalesceMs > 0 && elapsed < coalesceMs) {
+          scheduleTimer(coalesceMs - elapsed);
+        } else {
+          scheduleMicrotask();
+        }
       });
       post({
         kind: "paint_init",
@@ -99,9 +156,11 @@ export function createPaintWriter(epoch: string, post: (message: PaintDownMessag
     close(mode) {
       if (!open) return;
       if (mode === "flush") flush();
-      else queued = [];
+      else {
+        clearSchedule();
+        queued = [];
+      }
       open = false;
-      scheduled = false;
     },
     dispose() {
       this.close("discard");

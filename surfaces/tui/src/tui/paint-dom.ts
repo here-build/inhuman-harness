@@ -413,6 +413,38 @@ const AgentsPaint = types
     },
   }));
 
+export type ComposerPaintFace = {
+  readonly draft: string;
+  readonly cursor: number;
+  readonly mark: number | null;
+  readonly interactive: boolean;
+  readonly readOnly: boolean;
+  readonly mode: ComposerPaintMode;
+  readonly placeholder: string;
+  readonly annotation: string;
+  readonly joinAnnotation: string;
+  readonly hotkeys: readonly ChromeHotkey[];
+  readonly errorLevel: ComposerErrorLevel | null;
+  readonly errorMessage: string;
+  readonly statusItems: readonly ChromeStatusItem[];
+  readonly quotaWindows: readonly ChromeQuotaWindow[];
+  readonly contextUsed: number;
+  readonly contextLimit: number;
+  readonly contourRole: string;
+  readonly progress: number | null;
+  readonly progressColor: string;
+  readonly progressGlowAt: number | null;
+  readonly progressAnnotation: string;
+  readonly commandChoices: unknown;
+  readonly commandAction: unknown;
+  readonly selectedCommandKey: string | null;
+  readonly scrollOffset: number;
+  readonly stackedBody: string;
+  readonly stackedViewport: number;
+  readonly stackedNumbered: boolean;
+  readonly stackedLang: string;
+};
+
 const ComposerPaint = types
   .model("ComposerPaint", {
     kind: types.literal("composer"),
@@ -449,6 +481,37 @@ const ComposerPaint = types
     children: types.optional(paintChildren, []),
   })
   .actions((self) => ({
+    setFace(next: ComposerPaintFace) {
+      if (self.draft !== next.draft) self.draft = next.draft;
+      if (self.cursor !== next.cursor) self.cursor = next.cursor;
+      if (self.mark !== next.mark) self.mark = next.mark;
+      if (self.interactive !== next.interactive) self.interactive = next.interactive;
+      if (self.readOnly !== next.readOnly) self.readOnly = next.readOnly;
+      if (self.mode !== next.mode) self.mode = next.mode;
+      if (self.placeholder !== next.placeholder) self.placeholder = next.placeholder;
+      if (self.annotation !== next.annotation) self.annotation = next.annotation;
+      if (self.joinAnnotation !== next.joinAnnotation) self.joinAnnotation = next.joinAnnotation;
+      if (!equal(self.hotkeys, next.hotkeys)) self.hotkeys = next.hotkeys;
+      if (self.errorLevel !== next.errorLevel) self.errorLevel = next.errorLevel;
+      if (self.errorMessage !== next.errorMessage) self.errorMessage = next.errorMessage;
+      if (!equal(self.statusItems, next.statusItems)) self.statusItems = next.statusItems;
+      if (!equal(self.quotaWindows, next.quotaWindows)) self.quotaWindows = next.quotaWindows;
+      if (self.contextUsed !== next.contextUsed) self.contextUsed = next.contextUsed;
+      if (self.contextLimit !== next.contextLimit) self.contextLimit = next.contextLimit;
+      if (self.contourRole !== next.contourRole) self.contourRole = next.contourRole;
+      if (self.progress !== next.progress) self.progress = next.progress;
+      if (self.progressColor !== next.progressColor) self.progressColor = next.progressColor;
+      if (self.progressGlowAt !== next.progressGlowAt) self.progressGlowAt = next.progressGlowAt;
+      if (self.progressAnnotation !== next.progressAnnotation) self.progressAnnotation = next.progressAnnotation;
+      if (!equal(self.commandChoices, next.commandChoices)) self.commandChoices = next.commandChoices;
+      if (!equal(self.commandAction, next.commandAction)) self.commandAction = next.commandAction;
+      if (self.selectedCommandKey !== next.selectedCommandKey) self.selectedCommandKey = next.selectedCommandKey;
+      if (self.scrollOffset !== next.scrollOffset) self.scrollOffset = next.scrollOffset;
+      if (self.stackedBody !== next.stackedBody) self.stackedBody = next.stackedBody;
+      if (self.stackedViewport !== next.stackedViewport) self.stackedViewport = next.stackedViewport;
+      if (self.stackedNumbered !== next.stackedNumbered) self.stackedNumbered = next.stackedNumbered;
+      if (self.stackedLang !== next.stackedLang) self.stackedLang = next.stackedLang;
+    },
     setDraft(next: string) {
       if (self.draft === next) return;
       self.draft = next;

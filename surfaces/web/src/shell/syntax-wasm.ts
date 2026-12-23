@@ -1,6 +1,8 @@
 import type { ColorScheme, HighlightLine } from "@inhuman.tools/harness-ui/blocks/syntax";
 import { observable, runInAction } from "mobx";
 
+import type { SyntaxWorkerRequest, SyntaxWorkerResponse } from "./syntax-worker.js";
+
 export type DiffTokenRun = {
   readonly text: string;
   readonly color?: string;
@@ -37,6 +39,9 @@ type SyntaxWasmExports = {
 };
 
 const CACHE_NAME = "inhuman-syntax-wasm-v1";
+const LINES_CACHE_MAX = 256;
+const DIFF_CACHE_MAX = 64;
+const WORKER_FALLBACK = Symbol("syntax-worker-fallback");
 const wasmUrl = new URL("syntax.wasm", import.meta.url);
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -44,7 +49,118 @@ const decoder = new TextDecoder();
 let liveExports: SyntaxWasmExports | null = null;
 let loadingPromise: Promise<SyntaxWasmExports | null> | null = null;
 let skipNodeSync = false;
+let syntaxWorker: Worker | null = null;
+let workerDisabled = false;
+let nextRequestId = 1;
+const pendingWorkerRequests = new Map<
+  number,
+  (value: HighlightLine[] | DiffHighlightResult | null | typeof WORKER_FALLBACK) => void
+>();
+const linesCache = new Map<string, HighlightLine[] | null>();
+const diffCache = new Map<string, DiffHighlightResult | null>();
 const syntaxWasmReady = observable.box(false, { name: "syntaxWasmReady" });
+
+function cacheGet<T>(
+  cache: Map<string, T>,
+  key: string,
+): { readonly hit: true; readonly value: T } | { readonly hit: false } {
+  if (!cache.has(key)) return { hit: false };
+  const value = cache.get(key) as T;
+  cache.delete(key);
+  cache.set(key, value);
+  return { hit: true, value };
+}
+
+function cacheSet<T>(cache: Map<string, T>, key: string, value: T, max: number): void {
+  if (cache.has(key)) cache.delete(key);
+  else if (cache.size >= max) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(key, value);
+}
+
+function isBrowserRuntime(): boolean {
+  return (
+    typeof WebAssembly !== "undefined" &&
+    typeof fetch === "function" &&
+    (typeof process === "undefined" || typeof process.getBuiltinModule !== "function")
+  );
+}
+
+function canUseSyntaxWorker(): boolean {
+  return (
+    !workerDisabled &&
+    liveExports === null &&
+    typeof Worker === "function" &&
+    typeof window !== "undefined" &&
+    isBrowserRuntime()
+  );
+}
+
+function failSyntaxWorker(): void {
+  workerDisabled = true;
+  if (syntaxWorker !== null) {
+    try {
+      syntaxWorker.terminate();
+    } catch {
+      // Ignore termination errors during teardown.
+    }
+    syntaxWorker = null;
+  }
+  for (const resolve of pendingWorkerRequests.values()) {
+    resolve(WORKER_FALLBACK);
+  }
+  pendingWorkerRequests.clear();
+}
+
+function ensureSyntaxWorker(): Worker | null {
+  if (!canUseSyntaxWorker()) return null;
+  if (syntaxWorker !== null) return syntaxWorker;
+  try {
+    const worker = new Worker(new URL("syntax-worker.ts", import.meta.url), { type: "module" });
+    worker.addEventListener("message", (event: MessageEvent<SyntaxWorkerResponse>) => {
+      const reply = event.data;
+      const resolve = pendingWorkerRequests.get(reply.id);
+      if (resolve === undefined) return;
+      pendingWorkerRequests.delete(reply.id);
+      resolve(reply.ok ? reply.result : WORKER_FALLBACK);
+    });
+    worker.addEventListener("error", () => {
+      failSyntaxWorker();
+    });
+    worker.addEventListener("messageerror", () => {
+      failSyntaxWorker();
+    });
+    syntaxWorker = worker;
+    return worker;
+  } catch {
+    failSyntaxWorker();
+    return null;
+  }
+}
+
+function requestSyntaxWorker<T extends HighlightLine[] | DiffHighlightResult>(
+  request:
+    | Omit<Extract<SyntaxWorkerRequest, { op: "highlight_lines" }>, "id">
+    | Omit<Extract<SyntaxWorkerRequest, { op: "highlight_diff" }>, "id">,
+): Promise<T | null | typeof WORKER_FALLBACK> {
+  const worker = ensureSyntaxWorker();
+  if (worker === null) return Promise.resolve(WORKER_FALLBACK);
+  const id = nextRequestId++;
+  return new Promise((resolve) => {
+    pendingWorkerRequests.set(id, (value) => {
+      resolve(value as T | null | typeof WORKER_FALLBACK);
+    });
+    try {
+      worker.postMessage({ ...request, id });
+    } catch {
+      pendingWorkerRequests.delete(id);
+      failSyntaxWorker();
+      resolve(WORKER_FALLBACK);
+    }
+  });
+}
 
 function activateExports(exports: SyntaxWasmExports): SyntaxWasmExports {
   liveExports = exports;
@@ -64,6 +180,21 @@ export function resetSyntaxWasmForTesting(options?: { readonly skipNodeSync?: bo
   liveExports = null;
   loadingPromise = null;
   skipNodeSync = options?.skipNodeSync ?? false;
+  if (syntaxWorker !== null) {
+    try {
+      syntaxWorker.terminate();
+    } catch {
+      // Ignore termination errors during test reset.
+    }
+    syntaxWorker = null;
+  }
+  workerDisabled = false;
+  for (const resolve of pendingWorkerRequests.values()) {
+    resolve(WORKER_FALLBACK);
+  }
+  pendingWorkerRequests.clear();
+  linesCache.clear();
+  diffCache.clear();
   runInAction(() => {
     syntaxWasmReady.set(false);
   });
@@ -190,12 +321,12 @@ export async function initSyntaxWasm(
   }
 }
 
-if (
-  typeof WebAssembly !== "undefined" &&
-  typeof fetch === "function" &&
-  (typeof process === "undefined" || typeof process.getBuiltinModule !== "function")
-) {
-  void ensureSyntaxWasm();
+if (isBrowserRuntime()) {
+  if (canUseSyntaxWorker()) {
+    ensureSyntaxWorker();
+  } else {
+    void ensureSyntaxWasm();
+  }
 }
 
 function writeUtf8(wasm: SyntaxWasmExports, text: string): readonly [number, number] {
@@ -245,6 +376,24 @@ export async function wasmHighlightLines(
   guess = false,
 ): Promise<HighlightLine[] | null> {
   if (code.length === 0) return null;
+  const cacheKey = `${scheme}\0${guess ? "1" : "0"}\0${lang}\0${code}`;
+  const cached = cacheGet(linesCache, cacheKey);
+  if (cached.hit) return cached.value;
+
+  if (canUseSyntaxWorker()) {
+    const workerResult = await requestSyntaxWorker<HighlightLine[]>({
+      op: "highlight_lines",
+      code,
+      lang,
+      scheme,
+      guess,
+    });
+    if (workerResult !== WORKER_FALLBACK) {
+      cacheSet(linesCache, cacheKey, workerResult, LINES_CACHE_MAX);
+      return workerResult;
+    }
+  }
+
   const wasm = await ensureSyntaxWasm();
   if (wasm === null) return null;
   let targetLang = lang;
@@ -258,8 +407,13 @@ export async function wasmHighlightLines(
   try {
     wasm.qd_highlight_lines(codeSpan[0], codeSpan[1], langSpan[0], langSpan[1], schemeSpan[0], schemeSpan[1]);
     const json = readResultUtf8(wasm);
-    if (json === "" || json === "null") return null;
-    return JSON.parse(json) as HighlightLine[];
+    if (json === "" || json === "null") {
+      cacheSet(linesCache, cacheKey, null, LINES_CACHE_MAX);
+      return null;
+    }
+    const parsed = JSON.parse(json) as HighlightLine[];
+    cacheSet(linesCache, cacheKey, parsed, LINES_CACHE_MAX);
+    return parsed;
   } catch {
     return null;
   } finally {
@@ -275,6 +429,23 @@ export async function wasmHighlightDiff(
   path: string,
 ): Promise<DiffHighlightResult | null> {
   if (path === "" || (oldText.length === 0 && newText.length === 0)) return null;
+  const cacheKey = `${path}\0${oldText.length}\0${oldText}\0${newText}`;
+  const cached = cacheGet(diffCache, cacheKey);
+  if (cached.hit) return cached.value;
+
+  if (canUseSyntaxWorker()) {
+    const workerResult = await requestSyntaxWorker<DiffHighlightResult>({
+      op: "highlight_diff",
+      oldText,
+      newText,
+      path,
+    });
+    if (workerResult !== WORKER_FALLBACK) {
+      cacheSet(diffCache, cacheKey, workerResult, DIFF_CACHE_MAX);
+      return workerResult;
+    }
+  }
+
   const wasm = await ensureSyntaxWasm();
   if (wasm === null) return null;
   const oldSpan = writeUtf8(wasm, oldText);
@@ -283,8 +454,13 @@ export async function wasmHighlightDiff(
   try {
     wasm.qd_highlight_diff(oldSpan[0], oldSpan[1], newSpan[0], newSpan[1], pathSpan[0], pathSpan[1]);
     const json = readResultUtf8(wasm);
-    if (json === "" || json === "null") return null;
-    return JSON.parse(json) as DiffHighlightResult;
+    if (json === "" || json === "null") {
+      cacheSet(diffCache, cacheKey, null, DIFF_CACHE_MAX);
+      return null;
+    }
+    const parsed = JSON.parse(json) as DiffHighlightResult;
+    cacheSet(diffCache, cacheKey, parsed, DIFF_CACHE_MAX);
+    return parsed;
   } catch {
     return null;
   } finally {

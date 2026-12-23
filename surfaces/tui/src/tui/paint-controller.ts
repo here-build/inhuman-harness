@@ -530,34 +530,37 @@ export function createPaintController(
       rewind.setFace(face.atTip, face.past, face.future, face.pastTotal, face.futureTotal, face.seatRim);
     },
     projectComposer(face) {
-      composer.setDraft(face.draft);
-      composer.setCursor(face.cursor);
-      composer.setMark(face.mark);
-      composer.setInteractive(face.interactive);
-      composer.setReadOnly(face.readOnly === true);
-      composer.setMode(face.mode);
-      composer.setPlaceholder(face.placeholder ?? "");
-      composer.setAnnotation(face.annotation ?? "");
-      composer.setJoinAnnotation(face.joinAnnotation ?? "");
-      composer.setHotkeys(face.hotkeys ?? []);
-      composer.setError(face.errorAnnotation?.level ?? null, face.errorAnnotation?.message ?? "");
-      composer.setStatusItems(face.statusItems ?? []);
-      composer.setQuotaWindows(face.quotaWindows ?? []);
-      composer.setContextUsed(face.contextUsed ?? 0);
-      composer.setContextLimit(face.contextLimit ?? 0);
-      composer.setContourRole(face.contourRole ?? "");
-      composer.setProgress(face.progress ?? null);
-      composer.setProgressColor(face.progressColor ?? "");
-      composer.setProgressGlowAt(face.progressGlowAt ?? null);
-      composer.setProgressAnnotation(face.progressAnnotation ?? "");
-      composer.setCommandChoices(face.commandChoices === undefined ? null : face.commandChoices);
-      composer.setCommandAction(face.commandAction === undefined ? null : face.commandAction);
-      composer.setSelectedCommandKey(face.selectedCommandKey);
-      composer.setScrollOffset(face.scrollOffset);
-      composer.setStackedBody(face.stackedBody ?? "");
-      composer.setStackedViewport(face.stackedViewport ?? 0);
-      composer.setStackedNumbered(face.stackedNumbered === true);
-      composer.setStackedLang(face.stackedLang ?? "");
+      composer.setFace({
+        draft: face.draft,
+        cursor: face.cursor,
+        mark: face.mark,
+        interactive: face.interactive,
+        readOnly: face.readOnly === true,
+        mode: face.mode,
+        placeholder: face.placeholder ?? "",
+        annotation: face.annotation ?? "",
+        joinAnnotation: face.joinAnnotation ?? "",
+        hotkeys: face.hotkeys ?? [],
+        errorLevel: face.errorAnnotation?.level ?? null,
+        errorMessage: face.errorAnnotation?.message ?? "",
+        statusItems: face.statusItems ?? [],
+        quotaWindows: face.quotaWindows ?? [],
+        contextUsed: face.contextUsed ?? 0,
+        contextLimit: face.contextLimit ?? 0,
+        contourRole: face.contourRole ?? "",
+        progress: face.progress ?? null,
+        progressColor: face.progressColor ?? "",
+        progressGlowAt: face.progressGlowAt ?? null,
+        progressAnnotation: face.progressAnnotation ?? "",
+        commandChoices: face.commandChoices === undefined ? null : face.commandChoices,
+        commandAction: face.commandAction === undefined ? null : face.commandAction,
+        selectedCommandKey: face.selectedCommandKey,
+        scrollOffset: face.scrollOffset,
+        stackedBody: face.stackedBody ?? "",
+        stackedViewport: face.stackedViewport ?? 0,
+        stackedNumbered: face.stackedNumbered === true,
+        stackedLang: face.stackedLang ?? "",
+      });
     },
     flush() {
       writer.flush();

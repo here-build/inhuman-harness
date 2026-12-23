@@ -119,6 +119,7 @@ import {
 } from "./input-primitives.js";
 import { grantsForSession, openTuiLanes, skillsFromScmRows, type TuiLanes } from "./lanes.js";
 import {
+  EMPTY_OMNIBOX,
   omniboxSeat,
   omniboxStackPanel,
   paintOmnibox,
@@ -397,7 +398,20 @@ export class Tea extends DisposableClass {
   }
 
   #paintComposerFace() {
-    const face = paintOmnibox(this.#omniboxValue);
+    const face = paintOmnibox({
+      ...this.#omniboxValue,
+      draft: {
+        draft: this.draft.draft,
+        cursor: this.draft.cursor,
+        mark: this.draft.mark,
+      },
+      cover: {
+        draft: this.#coverDraft.draft,
+        cursor: this.#coverDraft.cursor,
+        mark: this.#coverDraft.mark,
+      },
+      restoredDraft: this.#untouchedRestoredDraft,
+    });
     return this.#agentsOpen || this.#agentsPreview !== null ? { ...face, interactive: false } : face;
   }
 
@@ -941,16 +955,8 @@ export class Tea extends DisposableClass {
             ...askStack(leaf, this.rows, this.client.kernelRoot.bots),
           };
     return {
-      draft: {
-        draft: this.draft.draft,
-        cursor: this.draft.cursor,
-        mark: this.draft.mark,
-      },
-      cover: {
-        draft: this.#coverDraft.draft,
-        cursor: this.#coverDraft.cursor,
-        mark: this.#coverDraft.mark,
-      },
+      draft: EMPTY_OMNIBOX.draft,
+      cover: EMPTY_OMNIBOX.cover,
       ask,
       slash,
       overlay: overlayBag,
@@ -967,7 +973,7 @@ export class Tea extends DisposableClass {
       escClearArmed: this.escClearArmed,
       lastTurnIncomplete: this.client.sessionRoot.lastTurnIncomplete,
       atTip: !this.#browsing() && this.#isHeadAtTip,
-      restoredDraft: this.#untouchedRestoredDraft,
+      restoredDraft: false,
       retainedHistory: !this.#browsing() && !this.#isHeadAtTip,
       sessionTitle: this.#sessionTitle,
       retrying: isRetrying(running, this.#now()),
@@ -1017,9 +1023,14 @@ export class Tea extends DisposableClass {
     };
   }
 
-  @computed
+  @computed({ equals: comparer.structural })
   get #omnibox(): OmniboxSeat {
     return omniboxSeat(this.#omniboxValue);
+  }
+
+  @computed
+  get #slashVerb(): string | null {
+    return slashVerb(this.draft.draft);
   }
 
   @computed
@@ -1078,7 +1089,7 @@ export class Tea extends DisposableClass {
         const models = spec == null ? [] : Array.isArray(spec.live.models) ? spec.live.models : [];
         return { connectionId, readyState: spec?.readyState ?? null, modelCount: models.length };
       },
-      slash: () => slashVerb(this.draft.draft),
+      slash: () => this.#slashVerb,
       error: () => this.#errorAnnotation()?.message ?? "",
     });
   }
@@ -1464,8 +1475,13 @@ export class Tea extends DisposableClass {
     this.#peekSelection();
   }
 
-  @action
   handle(message: BoxBusUpMessage): void {
+    this.#handleAction(message);
+    this.#paint.flush();
+  }
+
+  @action
+  #handleAction(message: BoxBusUpMessage): void {
     switch (message.kind) {
       case "resize":
         this.cols = message.cols;
