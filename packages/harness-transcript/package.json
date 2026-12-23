@@ -160,7 +160,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@here.build/arrival-provenance": "^0.14.0",
+    "@here.build/arrival-provenance": "^0.14.1",
     "@inhuman.tools/harness-contract": "workspace:^",
     "@inhuman.tools/harness-model": "workspace:^",
     "@inhuman.tools/harness-peer": "workspace:^",
@@ -181,7 +181,7 @@
   },
   "devDependencies": {
     "@-internal-/eslint-configs": "workspace:*",
-    "@here.build/arrival": "^0.14.2",
+    "@here.build/arrival": "^0.14.6",
     "@inhuman.tools/expectations": "workspace:^",
     "@inhuman.tools/harness-commons": "workspace:^",
     "@storybook/react-vite": "10.6.3",

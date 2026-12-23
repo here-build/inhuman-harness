@@ -43,9 +43,9 @@
     "test": "tsc -p tsconfig.json --noEmit && vitest run"
   },
   "dependencies": {
-    "@here.build/arrival": "^0.14.2",
-    "@here.build/arrival-modules": "^0.14.0",
-    "@here.build/arrival-serializer": "^0.14.0",
+    "@here.build/arrival": "^0.14.6",
+    "@here.build/arrival-modules": "^0.14.1",
+    "@here.build/arrival-serializer": "^0.14.1",
     "@inhuman.tools/env-capability-module-prompt": "workspace:^",
     "@inhuman.tools/error-with-invariant": "workspace:^",
     "@inhuman.tools/harness-model": "workspace:^",
@@ -61,7 +61,7 @@
   },
   "devDependencies": {
     "@-internal-/eslint-configs": "workspace:*",
-    "@here.build/arrival-provenance": "^0.14.0",
+    "@here.build/arrival-provenance": "^0.14.1",
     "@inhuman.tools/harness-commons": "workspace:^",
     "@types/node": "^24.19.2",
     "eslint": "10.13.0",

@@ -53,7 +53,7 @@
     "research": "vitest run --project research"
   },
   "dependencies": {
-    "@here.build/arrival": "^0.14.2",
+    "@here.build/arrival": "^0.14.6",
     "@here.build/collections": "^0.10.0",
     "@inhuman.tools/activity": "workspace:^",
     "@inhuman.tools/chunked-websocket": "workspace:^",
@@ -113,7 +113,7 @@
   },
   "devDependencies": {
     "@-internal-/eslint-configs": "workspace:*",
-    "@here.build/arrival-provenance": "^0.14.0",
+    "@here.build/arrival-provenance": "^0.14.1",
     "@inhuman.tools/harness-client": "workspace:^",
     "@inhuman.tools/plugin-machine-runtime": "workspace:^",
     "@inhuman.tools/plugin-system-bots": "workspace:^",

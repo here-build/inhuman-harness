@@ -47,7 +47,7 @@
     "node": ">=22.13.0"
   },
   "dependencies": {
-    "@here.build/arrival-serializer": "^0.14.0",
+    "@here.build/arrival-serializer": "^0.14.1",
     "@inhuman.tools/harness": "workspace:^",
     "@inhuman.tools/harness-contract": "workspace:^",
     "@inhuman.tools/harness-diagnostics": "workspace:^",
@@ -68,7 +68,7 @@
   },
   "devDependencies": {
     "@-internal-/eslint-configs": "workspace:*",
-    "@here.build/arrival": "^0.14.2",
+    "@here.build/arrival": "^0.14.6",
     "@inhuman.tools/harness-commons": "workspace:^",
     "@inhuman.tools/harness-peer": "workspace:^",
     "@inhuman.tools/expectations": "workspace:^",

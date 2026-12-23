@@ -25,14 +25,14 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@here.build/arrival": "^0.14.2",
+    "@here.build/arrival": "^0.14.6",
     "@inhuman.tools/harness-model": "workspace:^",
     "@inhuman.tools/env-capability-meta-reactivity": "workspace:^",
     "@inhuman.tools/scheme-program": "workspace:^"
   },
   "devDependencies": {
     "@-internal-/eslint-configs": "workspace:*",
-    "@here.build/arrival-modules": "^0.14.0",
+    "@here.build/arrival-modules": "^0.14.1",
     "@inhuman.tools/substrate": "workspace:^",
     "@types/node": "^24.19.2",
     "eslint": "10.13.0",

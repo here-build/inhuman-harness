@@ -29,7 +29,7 @@
     "zod": "^4.6.7"
   },
   "peerDependencies": {
-    "@here.build/arrival": "^0.14.2"
+    "@here.build/arrival": "^0.14.6"
   },
   "peerDependenciesMeta": {
     "@here.build/arrival": {

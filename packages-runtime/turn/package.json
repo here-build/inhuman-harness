@@ -86,9 +86,9 @@
   },
   "dependencies": {
     "@here.build/collections": "^0.10.0",
-    "@here.build/arrival": "^0.14.2",
-    "@here.build/arrival-modules": "^0.14.0",
-    "@here.build/arrival-serializer": "^0.14.0",
+    "@here.build/arrival": "^0.14.6",
+    "@here.build/arrival-modules": "^0.14.1",
+    "@here.build/arrival-serializer": "^0.14.1",
     "@inhuman.tools/env-capability-module-prompt": "workspace:^",
     "@inhuman.tools/continuation": "workspace:^",
     "@inhuman.tools/error-with-invariant": "workspace:^",
