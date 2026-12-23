@@ -6,7 +6,6 @@
     "types": [
       "node"
     ],
-    "baseUrl": ".",
     "paths": {
       "#harness/*.js": [
         "../../packages/harness/src/*.ts",

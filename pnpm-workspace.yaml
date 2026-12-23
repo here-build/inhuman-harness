@@ -18,6 +18,8 @@ minimumReleaseAgeExclude:
   - "@here.build/*"
   - "@inhuman.tools/*"
   - "sage-sdk"
+  - "typescript@7.1.2"
+  - "@typescript/typescript-*"
 
 onlyBuiltDependencies:
   - better-sqlite3

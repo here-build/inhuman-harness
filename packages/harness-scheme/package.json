@@ -43,7 +43,7 @@
     "test": "tsc -p tsconfig.json --noEmit && vitest run"
   },
   "dependencies": {
-    "@here.build/arrival": "^0.13.1",
+    "@here.build/arrival": "^0.13.2",
     "@here.build/arrival-modules": "^0.13.1",
     "@here.build/arrival-serializer": "^0.13.0",
     "@inhuman.tools/env-capability-module-prompt": "workspace:^",
@@ -65,7 +65,7 @@
     "@inhuman.tools/harness-commons": "workspace:^",
     "@types/node": "^24.19.2",
     "eslint": "10.13.0",
-    "typescript": "6.0.3",
+    "typescript": "7.1.2",
     "vitest": "^5.1.2"
   },
   "license": "MIT",

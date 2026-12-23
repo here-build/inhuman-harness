@@ -25,7 +25,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@here.build/arrival": "^0.13.1",
+    "@here.build/arrival": "^0.13.2",
     "@inhuman.tools/harness-model": "workspace:^",
     "@inhuman.tools/env-capability-meta-reactivity": "workspace:^",
     "@inhuman.tools/scheme-program": "workspace:^"
@@ -36,7 +36,7 @@
     "@inhuman.tools/substrate": "workspace:^",
     "@types/node": "^24.19.2",
     "eslint": "10.13.0",
-    "typescript": "6.0.3",
+    "typescript": "7.1.2",
     "vitest": "^5.1.2"
   },
   "license": "MIT",

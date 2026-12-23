@@ -32,7 +32,7 @@
     "eslint-plugin-unicorn": "^79.0.0",
     "globals": "^17.13.0",
     "prettier": "^3.9.10",
-    "typescript": "6.0.3",
+    "typescript": "7.1.2",
     "typescript-eslint": "^8.72.0"
   },
   "devDependencies": {
@@ -46,5 +46,7 @@
     "url": "https://github.com/here-build/inhuman-harness.git",
     "directory": "internal/eslint-config"
   },
-  "browserslist": ["node >= 22"]
+  "browserslist": [
+    "node >= 22"
+  ]
 }

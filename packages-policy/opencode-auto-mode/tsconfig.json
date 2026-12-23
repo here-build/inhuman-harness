@@ -5,8 +5,8 @@
     "types": ["node"],
     "typeRoots": ["../policy/node_modules/@types"],
     "paths": {
-      "@inhuman.tools/policy": ["packages-policy/policy/dist/index.d.ts"],
-      "@here.build/arrival": ["packages-policy/policy/node_modules/@here.build/arrival/dist/index.d.ts"]
+      "@inhuman.tools/policy": ["../policy/dist/index.d.ts"],
+      "@here.build/arrival": ["../policy/node_modules/@here.build/arrival/dist/index.d.ts"]
     }
   },
   "include": ["src/**/*"],

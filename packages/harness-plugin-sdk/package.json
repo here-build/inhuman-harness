@@ -29,7 +29,7 @@
     "zod": "^4.6.7"
   },
   "peerDependencies": {
-    "@here.build/arrival": "^0.13.1"
+    "@here.build/arrival": "^0.13.2"
   },
   "peerDependenciesMeta": {
     "@here.build/arrival": {
@@ -40,7 +40,7 @@
     "@-internal-/eslint-configs": "workspace:*",
     "eslint": "10.13.0",
     "@types/node": "^24.19.2",
-    "typescript": "6.0.3",
+    "typescript": "7.1.2",
     "vitest": "^5.1.2"
   },
   "license": "MIT",

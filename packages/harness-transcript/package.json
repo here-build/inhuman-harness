@@ -181,7 +181,7 @@
   },
   "devDependencies": {
     "@-internal-/eslint-configs": "workspace:*",
-    "@here.build/arrival": "^0.13.1",
+    "@here.build/arrival": "^0.13.2",
     "@inhuman.tools/expectations": "workspace:^",
     "@inhuman.tools/harness-commons": "workspace:^",
     "@storybook/react-vite": "10.6.3",
@@ -192,7 +192,7 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "storybook": "10.6.3",
-    "typescript": "6.0.3",
+    "typescript": "7.1.2",
     "vitest": "^5.1.2"
   },
   "license": "MIT",
