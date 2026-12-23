@@ -145,18 +145,51 @@ function openNodeSqliteFallback(dbPath: string): SqliteConnectionAdapter {
   };
 }
 
+const DEFAULT_STATEMENT_CACHE_SIZE = 256;
+
+function withStatementCache(
+  conn: SqliteConnectionAdapter,
+  maxEntries = DEFAULT_STATEMENT_CACHE_SIZE,
+): SqliteConnectionAdapter {
+  const cache = new Map<string, SqliteStatementAdapter>();
+  return {
+    exec(sql: string): void {
+      conn.exec(sql);
+    },
+    prepare(sql: string): SqliteStatementAdapter {
+      const cached = cache.get(sql);
+      if (cached !== undefined) {
+        cache.delete(sql);
+        cache.set(sql, cached);
+        return cached;
+      }
+      const stmt = conn.prepare(sql);
+      if (cache.size >= maxEntries) {
+        const oldest = cache.keys().next().value;
+        if (oldest !== undefined) cache.delete(oldest);
+      }
+      cache.set(sql, stmt);
+      return stmt;
+    },
+    close(): void {
+      cache.clear();
+      conn.close();
+    },
+  };
+}
+
 function openSqliteConnection(dbPath: string, engine?: "better-sqlite3" | "node:sqlite"): SqliteConnectionAdapter {
   if (dbPath !== ":memory:") {
     mkdirSync(dirname(dbPath), { recursive: true });
   }
   if (engine === "node:sqlite") {
-    return openNodeSqliteFallback(dbPath);
+    return withStatementCache(openNodeSqliteFallback(dbPath));
   }
   try {
-    return openBetterSqlite3(dbPath);
+    return withStatementCache(openBetterSqlite3(dbPath));
   } catch (error) {
     if (engine === "better-sqlite3") throw error;
-    return openNodeSqliteFallback(dbPath);
+    return withStatementCache(openNodeSqliteFallback(dbPath));
   }
 }
 
@@ -265,6 +298,10 @@ export class SqliteUniversalStore implements UniversalMemoryStore {
     if (migrateLegacyCommits) {
       this.#db.exec("ALTER TABLE memory_commits RENAME TO memory_commits_v1_legacy;");
     }
+    const anchorsTableExists =
+      this.#db
+        .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'memory_note_anchors'")
+        .get<{ ok: number }>() !== undefined;
     this.#db.exec(`
       CREATE TABLE IF NOT EXISTS memory_episodes (
         tenant_id TEXT NOT NULL,
@@ -325,6 +362,19 @@ export class SqliteUniversalStore implements UniversalMemoryStore {
 
       CREATE INDEX IF NOT EXISTS idx_memory_note_links_to
         ON memory_note_links (tenant_id, kernel_id, workspace_id, to_note_id);
+
+      CREATE TABLE IF NOT EXISTS memory_note_anchors (
+        tenant_id TEXT NOT NULL,
+        kernel_id TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
+        note_id TEXT NOT NULL,
+        anchor_path TEXT NOT NULL,
+        anchor_count INTEGER NOT NULL DEFAULT 1,
+        PRIMARY KEY (tenant_id, kernel_id, workspace_id, note_id, anchor_path)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_memory_note_anchors_path
+        ON memory_note_anchors (tenant_id, kernel_id, workspace_id, anchor_path, note_id);
 
       CREATE TABLE IF NOT EXISTS memory_note_embeddings (
         tenant_id TEXT NOT NULL,
@@ -392,6 +442,27 @@ export class SqliteUniversalStore implements UniversalMemoryStore {
         )
         .run(this.scope.tenantId, this.scope.kernelId, this.scope.workspaceId);
       this.#db.exec("DROP TABLE memory_commits_v1_legacy;");
+    }
+    if (!anchorsTableExists) {
+      this.#db.exec(`
+        INSERT OR REPLACE INTO memory_note_anchors (
+          tenant_id, kernel_id, workspace_id, note_id, anchor_path, anchor_count
+        )
+        SELECT
+          n.tenant_id,
+          n.kernel_id,
+          n.workspace_id,
+          n.id,
+          json_extract(a.value, '$.path') AS anchor_path,
+          COUNT(*) AS anchor_count
+        FROM memory_notes n
+        JOIN json_each(n.anchors_json) a
+        WHERE n.invalid_at IS NULL
+          AND json_valid(n.anchors_json)
+          AND typeof(json_extract(a.value, '$.path')) = 'text'
+          AND json_extract(a.value, '$.path') != ''
+        GROUP BY n.tenant_id, n.kernel_id, n.workspace_id, n.id, anchor_path;
+      `);
     }
     this.#bootstrapped = true;
   }
@@ -537,6 +608,28 @@ export class SqliteUniversalStore implements UniversalMemoryStore {
            VALUES (?, ?, ?, ?, ?)`,
         )
         .run(this.#partitionKey, note.id, note.subwordsText, note.summary, note.body);
+    }
+  }
+
+  #syncNoteAnchors(noteId: string, anchors: readonly { path: string }[], active: boolean): void {
+    this.#db
+      .prepare(
+        `DELETE FROM memory_note_anchors
+         WHERE tenant_id = ? AND kernel_id = ? AND workspace_id = ? AND note_id = ?`,
+      )
+      .run(this.scope.tenantId, this.scope.kernelId, this.scope.workspaceId, noteId);
+    if (!active || anchors.length === 0) return;
+    const counts = new Map<string, number>();
+    for (const anchor of anchors) {
+      if (anchor.path === "") continue;
+      counts.set(anchor.path, (counts.get(anchor.path) ?? 0) + 1);
+    }
+    const insertStmt = this.#db.prepare(
+      `INSERT INTO memory_note_anchors (tenant_id, kernel_id, workspace_id, note_id, anchor_path, anchor_count)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    );
+    for (const [anchorPath, count] of counts) {
+      insertStmt.run(this.scope.tenantId, this.scope.kernelId, this.scope.workspaceId, noteId, anchorPath, count);
     }
   }
 
@@ -726,7 +819,6 @@ export class SqliteUniversalStore implements UniversalMemoryStore {
 
     const graphRank: string[] = [];
     if (seeds.length > 0) {
-      const seedPlaceholders = seeds.map(() => "?").join(", ");
       const expandedRows = this.#db
         .prepare(
           `WITH RECURSIVE seed_ids(id) AS (
@@ -750,20 +842,19 @@ export class SqliteUniversalStore implements UniversalMemoryStore {
              WHERE h.depth < 1
            ),
            shared_anchor_neighbors(note_id, weight) AS (
-             SELECT n2.id AS note_id, 1 AS weight
+             SELECT a2.note_id AS note_id, a1.anchor_count * a2.anchor_count AS weight
              FROM seed_ids s
-             JOIN memory_notes n1
-               ON n1.tenant_id = ? AND n1.kernel_id = ? AND n1.workspace_id = ? AND n1.id = s.id
-             JOIN json_each(n1.anchors_json) a1
-             JOIN memory_notes n2
-               ON n2.tenant_id = ? AND n2.kernel_id = ? AND n2.workspace_id = ?
-              AND n2.invalid_at IS NULL
-              AND n2.id NOT IN (${seedPlaceholders})
-             JOIN json_each(n2.anchors_json) a2
-               ON json_extract(a2.value, '$.path') = json_extract(a1.value, '$.path')
+             JOIN memory_note_anchors a1
+               ON a1.tenant_id = ? AND a1.kernel_id = ? AND a1.workspace_id = ? AND a1.note_id = s.id
+             JOIN memory_note_anchors a2
+               ON a2.tenant_id = a1.tenant_id
+              AND a2.kernel_id = a1.kernel_id
+              AND a2.workspace_id = a1.workspace_id
+              AND a2.anchor_path = a1.anchor_path
+              AND a2.note_id NOT IN (SELECT id FROM seed_ids)
            ),
            combined(note_id, weight) AS (
-             SELECT note_id, weight FROM hop_walk WHERE depth > 0 AND note_id NOT IN (${seedPlaceholders})
+             SELECT note_id, weight FROM hop_walk WHERE depth > 0 AND note_id NOT IN (SELECT id FROM seed_ids)
              UNION ALL
              SELECT note_id, weight FROM shared_anchor_neighbors
            )
@@ -787,11 +878,6 @@ export class SqliteUniversalStore implements UniversalMemoryStore {
           this.scope.tenantId,
           this.scope.kernelId,
           this.scope.workspaceId,
-          this.scope.tenantId,
-          this.scope.kernelId,
-          this.scope.workspaceId,
-          ...seeds,
-          ...seeds,
           this.scope.tenantId,
           this.scope.kernelId,
           this.scope.workspaceId,
@@ -1267,6 +1353,7 @@ export class SqliteUniversalStore implements UniversalMemoryStore {
           body: nextBody,
           active: nextInvalidAt == null,
         });
+        this.#syncNoteAnchors(current.id, nextAnchors, nextInvalidAt == null);
         committedNoteIds.push(current.id);
       }
 
@@ -1292,6 +1379,7 @@ export class SqliteUniversalStore implements UniversalMemoryStore {
               body: "",
               active: false,
             });
+            this.#syncNoteAnchors(noteInput.supersedesId, [], false);
           }
         }
 
@@ -1371,6 +1459,7 @@ export class SqliteUniversalStore implements UniversalMemoryStore {
           body: noteInput.body,
           active: invalidAt == null,
         });
+        this.#syncNoteAnchors(noteId, anchors, invalidAt == null);
         committedNoteIds.push(noteId);
       }
 
@@ -1538,6 +1627,7 @@ export class SqliteUniversalStore implements UniversalMemoryStore {
         body: "",
         active: false,
       });
+      this.#syncNoteAnchors(noteId, [], false);
       return true;
     }
     return false;

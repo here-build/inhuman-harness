@@ -25,6 +25,12 @@ const NULL_BODY = new Set([101, 204, 205, 304]);
 
 /** No head within this long: the machine is wedged, not slow. */
 export const HEAD_TIMEOUT_MS = 30_000;
+/** High-water mark for the response body ReadableStream before backpressure queues chunks. */
+const STREAM_HIGH_WATER_MARK_BYTES = 1024 * 1024;
+/** Hard cap on queued response body bytes per in-flight call to protect 128 MiB DO isolates. */
+const MAX_BUFFERED_STREAM_BYTES = 8 * 1024 * 1024;
+/** 32,766 = 3 * 10,922: under 32 KiB for apply(), exact multiple of 3 so btoa() emits no mid-stream '=' padding. */
+const BASE64_CHUNK_BYTES = 32_766;
 
 interface Pending {
   stream: ReadableStream<Uint8Array>;
@@ -35,15 +41,41 @@ interface Pending {
   isHead: boolean;
   timer: ReturnType<typeof setTimeout>;
   cleanupAbort?: () => void;
+  queue: Uint8Array[];
+  queueHead: number;
+  queuedBytes: number;
+  ended: boolean;
 }
 
 function encodeBase64(bytes: Uint8Array): string {
-  const chunk = 8192;
-  let binary = "";
-  for (let i = 0; i < bytes.byteLength; i += chunk) {
-    binary += String.fromCodePoint(...bytes.subarray(i, i + chunk));
+  if (bytes.byteLength === 0) return "";
+  const maybeToBase64 = (bytes as Uint8Array & { toBase64?: () => string }).toBase64;
+  if (typeof maybeToBase64 === "function") {
+    return maybeToBase64.call(bytes);
   }
-  return btoa(binary);
+  const maybeBuffer = (
+    globalThis as {
+      Buffer?: {
+        from(
+          arrayBuffer: ArrayBufferLike,
+          byteOffset?: number,
+          length?: number,
+        ): { toString(encoding: "base64"): string };
+      };
+    }
+  ).Buffer;
+  if (typeof maybeBuffer?.from === "function") {
+    return maybeBuffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
+  }
+  if (bytes.byteLength <= BASE64_CHUNK_BYTES) {
+    return btoa(String.fromCharCode.apply(null, bytes as unknown as number[]));
+  }
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.byteLength; i += BASE64_CHUNK_BYTES) {
+    const slice = bytes.subarray(i, Math.min(i + BASE64_CHUNK_BYTES, bytes.byteLength));
+    parts.push(btoa(String.fromCharCode.apply(null, slice as unknown as number[])));
+  }
+  return parts.join("");
 }
 
 const isSignalAborted = (signal: AbortSignal): boolean => signal.aborted;
@@ -87,12 +119,16 @@ export class TunnelServer {
     const headers: [string, string][] = [...request.headers].filter(([k]) => FORWARD.has(k.toLowerCase()));
 
     let controller!: ReadableStreamDefaultController<Uint8Array>;
-    const stream = new ReadableStream<Uint8Array>({
-      start: (c) => {
-        controller = c;
+    const stream = new ReadableStream<Uint8Array>(
+      {
+        start: (c) => {
+          controller = c;
+        },
+        pull: () => this.drain(id),
+        cancel: () => this.abort(id),
       },
-      cancel: () => this.abort(id),
-    });
+      new ByteLengthQueuingStrategy({ highWaterMark: STREAM_HIGH_WATER_MARK_BYTES }),
+    );
     const head = new Promise<Response>((resolve, reject) => {
       const timer = setTimeout(() => this.abort(id, "machine did not answer"), HEAD_TIMEOUT_MS);
       this.pending.set(id, {
@@ -103,6 +139,10 @@ export class TunnelServer {
         headSettled: false,
         isHead,
         timer,
+        queue: [],
+        queueHead: 0,
+        queuedBytes: 0,
+        ended: false,
       });
     });
 
@@ -177,22 +217,78 @@ export class TunnelServer {
     if (buf.byteLength < 4) return;
     const { id, bytes } = decodeChunk(buf);
     const p = this.pending.get(id);
-    if (p === undefined) return;
-    try {
-      p.controller.enqueue(bytes);
-    } catch {
-      // Stream already closed or cancelled.
+    if (p === undefined || p.ended) return;
+    if (p.queueHead === p.queue.length && (p.controller.desiredSize === null || p.controller.desiredSize > 0)) {
+      try {
+        p.controller.enqueue(bytes);
+      } catch {
+        // Stream already closed or cancelled.
+      }
+      return;
     }
+    if (p.queuedBytes + bytes.byteLength > MAX_BUFFERED_STREAM_BYTES) {
+      this.fail(id, new Error("response stream backpressure limit exceeded"));
+      try {
+        this.send(encodeServerFrame({ t: "cancel", id }));
+      } catch {
+        // Socket gone; the node cleans up on its own close.
+      }
+      return;
+    }
+    p.queue.push(bytes);
+    p.queuedBytes += bytes.byteLength;
   }
 
   /** The control socket dropped: every call riding it fails. */
   failAll(reason: string): void {
-    for (const id of this.pending.keys()) this.fail(id, new Error(reason));
+    for (const [id, p] of this.pending) {
+      if (!p.ended) this.fail(id, new Error(reason));
+    }
+  }
+
+  private drain(id: CallId): void {
+    const p = this.pending.get(id);
+    if (p === undefined) return;
+    while (p.queueHead < p.queue.length && (p.controller.desiredSize === null || p.controller.desiredSize > 0)) {
+      const chunk = p.queue[p.queueHead++]!;
+      p.queuedBytes -= chunk.byteLength;
+      try {
+        p.controller.enqueue(chunk);
+      } catch {
+        // Stream already closed or cancelled.
+        this.drop(id);
+        return;
+      }
+    }
+    if (p.queueHead >= p.queue.length) {
+      p.queue.length = 0;
+      p.queueHead = 0;
+      p.queuedBytes = 0;
+      if (p.ended) {
+        this.drop(id);
+        try {
+          p.controller.close();
+        } catch {
+          // Already closed.
+        }
+      }
+    } else if (p.queueHead >= 64 && p.queueHead * 2 >= p.queue.length) {
+      p.queue = p.queue.slice(p.queueHead);
+      p.queueHead = 0;
+    }
   }
 
   private finish(id: CallId): void {
     const p = this.pending.get(id);
     if (p === undefined) return;
+    if (p.queueHead < p.queue.length) {
+      p.ended = true;
+      clearTimeout(p.timer);
+      p.cleanupAbort?.();
+      p.cleanupAbort = undefined;
+      this.drain(id);
+      return;
+    }
     this.drop(id);
     try {
       p.controller.close();
@@ -238,6 +334,9 @@ export class TunnelServer {
     if (p !== undefined) {
       clearTimeout(p.timer);
       p.cleanupAbort?.();
+      p.queue.length = 0;
+      p.queueHead = 0;
+      p.queuedBytes = 0;
     }
     this.pending.delete(id);
   }

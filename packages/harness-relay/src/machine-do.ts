@@ -110,6 +110,9 @@ export class MachineDO extends DurableObject<Env> {
   private static readonly ALLOWED_RPC_METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
   private static readonly MUTATING_RPC_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
   private readonly opening = new Map<string, number>();
+  private readonly attachmentCache = new WeakMap<WebSocket, Attachment>();
+  private readonly roomKeyCache = new WeakMap<WebSocket, string | null>();
+  private readonly browsersByRoom = new Map<string, Map<string, WebSocket>>();
   private sweptOrphans = false;
   private readonly transport = new ChunkedDOTransport((ws, data) => this.onMessage(ws, data), {
     onProtocolError: (ws, err) => {
@@ -151,10 +154,60 @@ export class MachineDO extends DurableObject<Env> {
     this.sweepOrphanSubscriptions();
   }
 
+  private getAttachment(ws: WebSocket): Attachment | undefined {
+    const cached = this.attachmentCache.get(ws);
+    if (cached !== undefined) return cached;
+    const deserialized = (ws.deserializeAttachment() as Attachment | null) ?? undefined;
+    if (deserialized !== undefined) this.attachmentCache.set(ws, deserialized);
+    return deserialized;
+  }
+
+  private setAttachment(ws: WebSocket, att: Attachment): void {
+    ws.serializeAttachment(att);
+    this.attachmentCache.set(ws, att);
+  }
+
+  private getRoomKey(ws: WebSocket, room: string): string | null {
+    const cached = this.roomKeyCache.get(ws);
+    if (cached !== undefined) return cached;
+    const key = roomKey(room);
+    this.roomKeyCache.set(ws, key);
+    return key;
+  }
+
+  private browsersMap(key: string): Map<string, WebSocket> {
+    let map = this.browsersByRoom.get(key);
+    if (map === undefined) {
+      map = new Map<string, WebSocket>();
+      for (const ws of this.ctx.getWebSockets(`browser:${tagKey(key)}`)) {
+        if (ws.readyState !== WebSocket.OPEN) continue;
+        const att = this.getAttachment(ws);
+        if (att?.role === "browser") {
+          map.set(att.clientTag, ws);
+          this.roomKeyCache.set(ws, key);
+        }
+      }
+      this.browsersByRoom.set(key, map);
+    }
+    return map;
+  }
+
+  private browserSocket(key: string, clientTag: string): WebSocket | undefined {
+    const map = this.browsersMap(key);
+    const ws = map.get(clientTag);
+    if (ws === undefined) return undefined;
+    if (ws.readyState !== WebSocket.OPEN) {
+      map.delete(clientTag);
+      if (map.size === 0) this.browsersByRoom.delete(key);
+      return undefined;
+    }
+    return ws;
+  }
+
   private sweepOrphanSubscriptions(): void {
     const liveTags = new Set<string>();
     for (const ws of this.ctx.getWebSockets()) {
-      const a = attachmentOf(ws);
+      const a = this.getAttachment(ws);
       if (a?.role === "browser") liveTags.add(a.clientTag);
     }
     const storedTags = this.ctx.storage.sql
@@ -214,19 +267,19 @@ export class MachineDO extends DurableObject<Env> {
     for (const old of stale) old.close(CLOSE_REPLACED, "replaced");
     const pair = new WebSocketPair();
     this.ctx.acceptWebSocket(pair[1], ["control"]);
-    pair[1].serializeAttachment(att);
+    this.setAttachment(pair[1], att);
     // Back in contact: room sockets are no longer on a clock, and rooms with browsers but no daemon get dialed.
     for (const ws of this.ctx.getWebSockets()) {
-      const a = attachmentOf(ws);
+      const a = this.getAttachment(ws);
       if (a?.role === "daemon" && a.lostAt !== undefined) {
         delete a.lostAt;
-        ws.serializeAttachment(a);
+        this.setAttachment(ws, a);
       }
     }
     for (const ws of this.ctx.getWebSockets()) {
-      const a = attachmentOf(ws);
+      const a = this.getAttachment(ws);
       if (a?.role !== "browser") continue;
-      const key = roomKey(a.room);
+      const key = this.getRoomKey(ws, a.room);
       if (key !== null && this.daemonSocket(key) === undefined) this.requestOpen(a.room, key);
     }
     await userStub(this.env, att.sub).setOnline(att.machineId, true);
@@ -301,11 +354,12 @@ export class MachineDO extends DurableObject<Env> {
     }
     this.ensureCleanSql();
     this.ctx.acceptWebSocket(server, [`${role}:${tagKey(key)}`]);
+    this.roomKeyCache.set(server, key);
     if (role === "daemon") {
       const browsers = this.browserSockets(key);
       const att: DaemonAttachment = { role, room: original };
       if (browsers.length === 0) att.idleSince = Date.now();
-      server.serializeAttachment(att);
+      this.setAttachment(server, att);
       this.opening.delete(key);
       if (browsers.length > 0) {
         this.replayBrowserStateToDaemon(key, server, browsers);
@@ -320,6 +374,10 @@ export class MachineDO extends DurableObject<Env> {
       };
       if (!this.saveBrowserAttachment(server, browserAtt)) {
         return new Response(null, { status: 101, webSocket: client });
+      }
+      const existingMap = this.browsersByRoom.get(key);
+      if (existingMap !== undefined) {
+        existingMap.set(browserAtt.clientTag, server);
       }
       const daemon = this.daemonSocket(key);
       if (daemon === undefined) {
@@ -336,7 +394,7 @@ export class MachineDO extends DurableObject<Env> {
   private replayBrowserStateToDaemon(key: string, daemon: WebSocket, browsers: readonly WebSocket[]): void {
     const liveTags = new Map<string, WebSocket>();
     for (const browser of browsers) {
-      const att = attachmentOf(browser);
+      const att = this.getAttachment(browser);
       if (att?.role === "browser") liveTags.set(att.clientTag, browser);
     }
     const rows = this.ctx.storage.sql
@@ -397,7 +455,17 @@ export class MachineDO extends DurableObject<Env> {
   }
 
   private browserSockets(key: string): WebSocket[] {
-    return this.ctx.getWebSockets(`browser:${tagKey(key)}`).filter((w) => w.readyState === WebSocket.OPEN);
+    const map = this.browsersMap(key);
+    const open: WebSocket[] = [];
+    for (const [tag, ws] of map) {
+      if (ws.readyState === WebSocket.OPEN) {
+        open.push(ws);
+      } else {
+        map.delete(tag);
+      }
+    }
+    if (map.size === 0) this.browsersByRoom.delete(key);
+    return open;
   }
 
   private roomSockets(key: string): WebSocket[] {
@@ -406,10 +474,10 @@ export class MachineDO extends DurableObject<Env> {
   }
 
   private clearIdle(daemon: WebSocket): void {
-    const att = attachmentOf(daemon);
+    const att = this.getAttachment(daemon);
     if (att?.role !== "daemon" || att.idleSince === undefined) return;
     delete att.idleSince;
-    daemon.serializeAttachment(att);
+    this.setAttachment(daemon, att);
   }
 
   // ---- messages ----
@@ -425,13 +493,13 @@ export class MachineDO extends DurableObject<Env> {
 
   private onMessage(ws: WebSocket, data: ArrayBuffer | string): void {
     this.ensureCleanSql();
-    const att = attachmentOf(ws);
+    const att = this.getAttachment(ws);
     if (att === undefined) return;
     if (att.role === "control") {
       this.onControlMessage(data);
       return;
     }
-    const key = roomKey(att.room);
+    const key = this.getRoomKey(ws, att.room);
     if (key === null) return;
     // Room traffic is strictly UTF-8 JSON text; legacy binary frames are dropped.
     if (typeof data !== "string") return;
@@ -449,7 +517,7 @@ export class MachineDO extends DurableObject<Env> {
       return false;
     }
     try {
-      ws.serializeAttachment(att);
+      this.setAttachment(ws, att);
       return true;
     } catch {
       try {
@@ -604,10 +672,7 @@ export class MachineDO extends DurableObject<Env> {
         return;
       }
       case "to": {
-        const owner = this.browserSockets(key).find((b) => {
-          const a = attachmentOf(b);
-          return a?.role === "browser" && a.clientTag === plane.clientTag;
-        });
+        const owner = this.browserSocket(key, plane.clientTag);
         if (owner !== undefined) this.send(owner, plane.text);
         return;
       }
@@ -627,15 +692,23 @@ export class MachineDO extends DurableObject<Env> {
   private async gone(ws: WebSocket, code: number, reason: string): Promise<void> {
     this.ensureCleanSql();
     this.transport.detach(ws);
-    const att = attachmentOf(ws);
+    const att = this.getAttachment(ws);
+    const cachedKey = att !== undefined && att.role !== "control" ? this.getRoomKey(ws, att.room) : null;
+    this.attachmentCache.delete(ws);
+    this.roomKeyCache.delete(ws);
     if (att === undefined) return;
     if (att.role === "control") {
       await this.controlGone(ws, att);
       return;
     }
-    const key = roomKey(att.room);
+    const key = cachedKey;
     if (key === null) return;
     if (att.role === "browser") {
+      const roomMap = this.browsersByRoom.get(key);
+      if (roomMap?.get(att.clientTag) === ws) {
+        roomMap.delete(att.clientTag);
+        if (roomMap.size === 0) this.browsersByRoom.delete(key);
+      }
       const storedSubs = this.ctx.storage.sql
         .exec<{ sub_id: string }>("SELECT sub_id FROM ws_subscriptions WHERE client_tag = ?", att.clientTag)
         .toArray();
@@ -653,10 +726,10 @@ export class MachineDO extends DurableObject<Env> {
         }
       }
       if (daemon !== undefined && this.browserSockets(key).every((b) => b === ws)) {
-        const d = attachmentOf(daemon);
+        const d = this.getAttachment(daemon);
         if (d?.role === "daemon") {
           d.idleSince = Date.now();
-          daemon.serializeAttachment(d);
+          this.setAttachment(daemon, d);
           await this.scheduleAlarm(d.idleSince + this.roomGrace());
         }
       }
@@ -678,10 +751,10 @@ export class MachineDO extends DurableObject<Env> {
     // Room sockets belong to the connector and usually die with it; if they do not, the alarm ends them.
     const lostAt = Date.now();
     for (const ws of this.ctx.getWebSockets()) {
-      const a = attachmentOf(ws);
+      const a = this.getAttachment(ws);
       if (a?.role !== "daemon") continue;
       a.lostAt = lostAt;
-      ws.serializeAttachment(a);
+      this.setAttachment(ws, a);
     }
     await this.scheduleAlarm(lostAt + this.controlGrace());
     await userStub(this.env, att.sub).setOnline(att.machineId, false);
@@ -708,9 +781,9 @@ export class MachineDO extends DurableObject<Env> {
     const now = Date.now();
     let next: number | null = null;
     for (const ws of this.ctx.getWebSockets()) {
-      const att = attachmentOf(ws);
+      const att = this.getAttachment(ws);
       if (att?.role !== "daemon" || ws.readyState !== WebSocket.OPEN) continue;
-      const key = roomKey(att.room);
+      const key = this.getRoomKey(ws, att.room);
       const deadlines: number[] = [];
       if (att.idleSince !== undefined) deadlines.push(att.idleSince + this.roomGrace());
       if (att.lostAt !== undefined) deadlines.push(att.lostAt + this.controlGrace());
@@ -732,10 +805,6 @@ export class MachineDO extends DurableObject<Env> {
 function roomOf(url: URL): string | null {
   const m = /^\/(?:m|d)\/[^/]+\/room(\/.*)$/.exec(url.pathname);
   return m === null ? null : m[1]! + url.search;
-}
-
-function attachmentOf(ws: WebSocket): Attachment | undefined {
-  return (ws.deserializeAttachment() as Attachment | null) ?? undefined;
 }
 
 const ACTIVE_TUNNEL_FILE_EXT = /\.(?:html?|xhtml|svgz?|xml|[mc]?js|css|swf)$/i;
