@@ -1,10 +1,27 @@
 import path from "node:path";
 
-import { Database, sqlitePkg } from "../lib/deps.mjs";
+import { documentKvPkg, pglitePkg, postgresPkg } from "../lib/deps.mjs";
 import { compareAgainstFloor, flatTextOfBytes, measureTimed, round2, withTempDir } from "../lib/harness.mjs";
 import { BenchToolCallNode, createBenchSessionContainer } from "../lib/models.mjs";
 
-const { HarnessDatabase } = sqlitePkg;
+const { commitSessionNodesInBatch } = documentKvPkg;
+const { openPgliteDriver } = pglitePkg;
+const { PostgresKvStore } = postgresPkg;
+
+function buildBatchNodeInsertSql(rowCount) {
+  const tuples = new Array(rowCount);
+  for (let i = 0; i < rowCount; i++) {
+    const base = i * 8;
+    tuples[i] = `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}, $${base + 7}, $${base + 8})`;
+  }
+  return `INSERT INTO session_nodes (id, kernel_id, session_id, node_id, tag, is_root, revision, row_json)
+    VALUES ${tuples.join(", ")}
+    ON CONFLICT(id) DO UPDATE SET
+      tag = excluded.tag,
+      is_root = excluded.is_root,
+      revision = excluded.revision,
+      row_json = excluded.row_json`;
+}
 
 export async function runStorageFlushBench() {
   return await withTempDir("harness-bench-s01-", async (dir) => {
@@ -20,10 +37,11 @@ export async function runStorageFlushBench() {
     const seedDelta = seedContainer.takeNodeDelta();
     const rawPreSerializedRows = seedDelta.upserts.map((r) => ({
       id: `["s","${r.uuid}"]`,
+      kernelId: "local",
       sessionId: "s",
       nodeId: r.uuid,
       tag: r.tag,
-      isRoot: r.uuid === seedDelta.rootId ? 1 : 0,
+      isRoot: r.uuid === seedDelta.rootId,
       revision: seedDelta.revision,
       rowJson: JSON.stringify(r),
     }));
@@ -32,46 +50,52 @@ export async function runStorageFlushBench() {
 
     // --- Part A: Initial Session Commit (201 nodes) ---
     let floorInitialIdx = 0;
-    const floorDbPath = path.join(dir, "floor-init.db");
-    const floorHarness = new HarnessDatabase(floorDbPath);
-    floorHarness.close();
-    const rawFloorDb = new Database(floorDbPath);
-    rawFloorDb.pragma("journal_mode = WAL");
-    rawFloorDb.pragma("synchronous = NORMAL");
-    rawFloorDb.pragma("foreign_keys = ON");
-    const insertSessRaw = rawFloorDb.prepare(
-      `INSERT INTO sessions (session_id, title, workspace_path, mode, permission_mode, running, revision, created_at_ms, last_active_at_ms)
-       VALUES (?, ?, '', 'assistant', 'manual', 1, 1, ?, ?)`,
-    );
-    const insertNodeRaw = rawFloorDb.prepare(
-      `INSERT INTO session_nodes (id, session_id, node_id, tag, is_root, revision, row_json)
-       VALUES (?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET tag=excluded.tag, is_root=excluded.is_root, revision=excluded.revision, row_json=excluded.row_json`,
-    );
-    const txFloorInit = rawFloorDb.transaction((sid, now, rows) => {
-      insertSessRaw.run(sid, "Floor Bench", now, now);
-      for (let i = 0; i < rows.length; i++) {
-        const r = rows[i];
-        insertNodeRaw.run(`["${sid}","${r.nodeId}"]`, sid, r.nodeId, r.tag, r.isRoot, r.revision, r.rowJson);
-      }
-    });
+    const floorDriver = openPgliteDriver(path.join(dir, "floor-init-pg"));
+    const floorBootStore = new PostgresKvStore(floorDriver);
+    await floorBootStore.bootstrap();
+    await floorBootStore.close();
 
+    const rawFloorPg = floorDriver.client;
+    const batchNodeInsertSql = buildBatchNodeInsertSql(rawPreSerializedRows.length);
     const floorInitial = await measureTimed({
       warmup: 3,
       iterations: 20,
-      fn: () => {
+      fn: async () => {
         const sid = `f-${floorInitialIdx++}`;
-        txFloorInit(sid, Date.now(), rawPreSerializedRows);
+        const now = Date.now();
+        const params = new Array(rawPreSerializedRows.length * 8);
+        for (let i = 0; i < rawPreSerializedRows.length; i++) {
+          const r = rawPreSerializedRows[i];
+          const base = i * 8;
+          params[base] = `["${sid}","${r.nodeId}"]`;
+          params[base + 1] = r.kernelId;
+          params[base + 2] = sid;
+          params[base + 3] = r.nodeId;
+          params[base + 4] = r.tag;
+          params[base + 5] = r.isRoot;
+          params[base + 6] = r.revision;
+          params[base + 7] = r.rowJson;
+        }
+        await rawFloorPg.transaction(async (tx) => {
+          await tx.query(
+            `INSERT INTO sessions (session_id, kernel_id, title, workspace_path, mode, permission_mode, running, revision, created_at_ms, last_active_at_ms)
+             VALUES ($1, 'local', $2, '', 'assistant', 'manual', true, 1, $3, $4)`,
+            [sid, "Floor Bench", now, now],
+          );
+          await tx.query(batchNodeInsertSql, params);
+        });
       },
     });
-    rawFloorDb.close();
+    await floorDriver.close();
 
     let actualInitialIdx = 0;
-    const actualInitDb = new HarnessDatabase(path.join(dir, "actual-init.db"));
+    const actualInitDriver = openPgliteDriver(path.join(dir, "actual-init-pg"));
+    const actualInitStore = new PostgresKvStore(actualInitDriver, { ownsDriver: true });
+    await actualInitStore.bootstrap();
     const actualInitial = await measureTimed({
       warmup: 3,
       iterations: 20,
-      fn: () => {
+      fn: async () => {
         const sid = `a-${actualInitialIdx++}`;
         const container = createBenchSessionContainer({
           sessionId: sid,
@@ -80,9 +104,10 @@ export async function runStorageFlushBench() {
         });
         const delta = container.takeNodeDelta();
         const now = Date.now();
-        actualInitDb.writeTransaction(["sessions", "session_nodes"], (tx) => {
-          actualInitDb.insertSession({
+        await actualInitStore.batch((tx) => {
+          tx.set("sessions", {
             sessionId: sid,
+            kernelId: "local",
             title: "Actual Bench",
             workspacePath: "",
             mode: "assistant",
@@ -92,34 +117,40 @@ export async function runStorageFlushBench() {
             createdAtMs: now,
             lastActiveAtMs: now,
           });
-          actualInitDb.commitSessionNodesInTx(tx, sid, delta);
+          commitSessionNodesInBatch(tx, sid, delta);
         });
         container.destroy();
       },
     });
-    actualInitDb.close();
+    await actualInitStore.close();
 
     // --- Part B: Incremental Active-Turn Flush (O(delta) on 100-turn seeded session) ---
     const incIterations = 100;
-    const floorIncPath = path.join(dir, "floor-inc.db");
-    const floorSeedDb = new HarnessDatabase(floorIncPath);
+    const floorIncDriver = openPgliteDriver(path.join(dir, "floor-inc-pg"));
+    const floorSeedStore = new PostgresKvStore(floorIncDriver);
+    await floorSeedStore.bootstrap();
     const baseSess = createBenchSessionContainer({
       sessionId: "inc-floor",
       turnCount: 100,
       callsPerTurn: 3,
     });
-    floorSeedDb.insertSession({
-      sessionId: "inc-floor",
-      title: "Floor Inc",
-      workspacePath: "",
-      mode: "assistant",
-      permissionMode: "manual",
-      running: true,
-      revision: 1,
-      createdAtMs: Date.now(),
-      lastActiveAtMs: Date.now(),
+    const floorSeedDelta = baseSess.takeNodeDelta();
+    const nowFloorSeed = Date.now();
+    await floorSeedStore.batch((tx) => {
+      tx.set("sessions", {
+        sessionId: "inc-floor",
+        kernelId: "local",
+        title: "Floor Inc",
+        workspacePath: "",
+        mode: "assistant",
+        permissionMode: "manual",
+        running: true,
+        revision: 1,
+        createdAtMs: nowFloorSeed,
+        lastActiveAtMs: nowFloorSeed,
+      });
+      commitSessionNodesInBatch(tx, "inc-floor", floorSeedDelta);
     });
-    floorSeedDb.commitSessionNodes("inc-floor", baseSess.takeNodeDelta());
     const incSampleTurn = baseSess.root.turns.at(-1);
     const incTurnUuid = incSampleTurn.uuid;
     const incTurnRowJson = JSON.stringify({
@@ -140,25 +171,10 @@ export async function runStorageFlushBench() {
       childRecords: {},
     });
     baseSess.destroy();
-    floorSeedDb.close();
+    await floorSeedStore.close();
 
-    const rawIncDb = new Database(floorIncPath);
-    rawIncDb.pragma("journal_mode = WAL");
-    rawIncDb.pragma("synchronous = NORMAL");
-    const updSessRaw = rawIncDb.prepare(
-      `UPDATE sessions SET revision = ?, last_active_at_ms = ? WHERE session_id = 'inc-floor'`,
-    );
-    const upsertNodeRaw = rawIncDb.prepare(
-      `INSERT INTO session_nodes (id, session_id, node_id, tag, is_root, revision, row_json)
-       VALUES (?, 'inc-floor', ?, 'bench:session:turn', 0, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET revision=excluded.revision, row_json=excluded.row_json`,
-    );
-    const txFloorInc = rawIncDb.transaction((rev, now, turnId, json1, callId, json2) => {
-      updSessRaw.run(rev, now);
-      upsertNodeRaw.run(`["inc-floor","${turnId}"]`, turnId, rev, json1);
-      upsertNodeRaw.run(`["inc-floor","${callId}"]`, callId, rev, json2);
-    });
-
+    const rawIncPg = floorIncDriver.client;
+    const incUpsertSql = buildBatchNodeInsertSql(2);
     const incPayloads = Array.from({ length: incIterations + 15 }, (_, i) => ({
       turnJson: incTurnRowJson,
       callId: `call-${i}`,
@@ -179,38 +195,71 @@ export async function runStorageFlushBench() {
     const floorIncremental = await measureTimed({
       warmup: 10,
       iterations: incIterations,
-      fn: () => {
+      fn: async () => {
         const p = incPayloads[incFloorStep++];
-        txFloorInc(incFloorStep + 1, Date.now(), incTurnUuid, p.turnJson, p.callId, p.callJson);
+        const rev = incFloorStep + 1;
+        const now = Date.now();
+        await rawIncPg.transaction(async (tx) => {
+          await tx.query(
+            `UPDATE sessions SET revision = $1, last_active_at_ms = $2 WHERE session_id = 'inc-floor'`,
+            [rev, now],
+          );
+          await tx.query(incUpsertSql, [
+            `["inc-floor","${incTurnUuid}"]`,
+            "local",
+            "inc-floor",
+            incTurnUuid,
+            "bench:session:turn",
+            false,
+            rev,
+            p.turnJson,
+            `["inc-floor","${p.callId}"]`,
+            "local",
+            "inc-floor",
+            p.callId,
+            "bench:session:tool-call",
+            false,
+            rev,
+            p.callJson,
+          ]);
+        });
       },
     });
-    rawIncDb.close();
+    await floorIncDriver.close();
 
-    const actualIncDb = new HarnessDatabase(path.join(dir, "actual-inc.db"));
+    const actualIncDriver = openPgliteDriver(path.join(dir, "actual-inc-pg"));
+    const actualIncStore = new PostgresKvStore(actualIncDriver, { ownsDriver: true });
+    await actualIncStore.bootstrap();
     const liveContainer = createBenchSessionContainer({
       sessionId: "inc-actual",
       turnCount: 100,
       callsPerTurn: 3,
     });
-    actualIncDb.insertSession({
+    const nowActualSeed = Date.now();
+    const incSessionRow = {
       sessionId: "inc-actual",
+      kernelId: "local",
       title: "Actual Inc",
       workspacePath: "",
       mode: "assistant",
       permissionMode: "manual",
       running: true,
       revision: 1,
-      createdAtMs: Date.now(),
-      lastActiveAtMs: Date.now(),
+      createdAtMs: nowActualSeed,
+      lastActiveAtMs: nowActualSeed,
+    };
+    const actualSeedDelta = liveContainer.takeNodeDelta();
+    await actualIncStore.batch((tx) => {
+      tx.set("sessions", incSessionRow);
+      commitSessionNodesInBatch(tx, "inc-actual", actualSeedDelta);
     });
-    actualIncDb.commitSessionNodes("inc-actual", liveContainer.takeNodeDelta());
     const lastTurn = liveContainer.root.turns.at(-1);
 
     let incActualStep = 0;
     const actualIncremental = await measureTimed({
       warmup: 10,
       iterations: incIterations,
-      fn: () => {
+      fn: async () => {
         const step = incActualStep++;
         liveContainer.transact(() => {
           liveContainer.revision += 1;
@@ -226,17 +275,18 @@ export async function runStorageFlushBench() {
           );
         });
         const delta = liveContainer.takeNodeDelta();
-        actualIncDb.writeTransaction(["sessions", "session_nodes"], (tx) => {
-          actualIncDb.updateSession("inc-actual", {
+        await actualIncStore.batch((tx) => {
+          tx.set("sessions", {
+            ...incSessionRow,
             revision: delta.revision,
             lastActiveAtMs: Date.now(),
           });
-          actualIncDb.commitSessionNodesInTx(tx, "inc-actual", delta);
+          commitSessionNodesInBatch(tx, "inc-actual", delta);
         });
       },
     });
     liveContainer.destroy();
-    actualIncDb.close();
+    await actualIncStore.close();
 
     return {
       suite: "01-storage-flush",

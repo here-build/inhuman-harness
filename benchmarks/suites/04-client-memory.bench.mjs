@@ -15,10 +15,11 @@ function buildSerializedRowsJson(turnCount, callsPerTurn, seed) {
   const delta = c.takeNodeDelta();
   const rows = delta.upserts.map((u) => ({
     id: `["mem-${seed}","${u.uuid}"]`,
+    kernelId: "local",
     sessionId: `mem-${seed}`,
     nodeId: u.uuid,
     tag: u.tag,
-    isRoot: u.uuid === delta.rootId ? 1 : 0,
+    isRoot: u.uuid === delta.rootId,
     revision: delta.revision,
     rowJson: JSON.stringify(u),
   }));

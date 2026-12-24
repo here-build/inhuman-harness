@@ -1,9 +1,11 @@
 import path from "node:path";
 
-import { liveShapePkg, sqlitePkg } from "../lib/deps.mjs";
+import { liveShapePkg, pglitePkg, postgresPkg, shapeSourcePkg } from "../lib/deps.mjs";
 import { compareAgainstFloor, measureTimed, withTempDir } from "../lib/harness.mjs";
 
-const { HarnessDatabase, UpdateLaneHub } = sqlitePkg;
+const { openPgliteDriver } = pglitePkg;
+const { PostgresKvStore } = postgresPkg;
+const { CommitDiffShapeSource } = shapeSourcePkg;
 const { LiveShape, createLocalShapeTransport } = liveShapePkg;
 
 export async function runLiveShapeFanoutBench() {
@@ -55,12 +57,18 @@ export async function runLiveShapeFanoutBench() {
         },
       });
 
-      // --- Actual Stack: HarnessDatabase -> UpdateLaneHub -> N LiveShape observers ---
-      const db = new HarnessDatabase(path.join(dir, `fanout-${subscribers}.db`));
+      // --- Actual Stack: PostgresKvStore(PGlite) -> CommitDiffShapeSource -> N LiveShape observers ---
+      const driver = openPgliteDriver(path.join(dir, `fanout-${subscribers}-pg`));
+      const store = new PostgresKvStore(driver, { ownsDriver: true });
+      await store.bootstrap();
+
       const baseMs = Date.now();
+      const seedRows = [];
+      const rowMap = new Map();
       for (let i = 0; i < 40; i++) {
-        db.insertSession({
+        const row = {
           sessionId: `s-${i}`,
+          kernelId: "local",
           title: `Session ${i}`,
           workspacePath: "/workspace/a",
           mode: "assistant",
@@ -68,36 +76,70 @@ export async function runLiveShapeFanoutBench() {
           running: false,
           createdAtMs: baseMs - i * 1000,
           lastActiveAtMs: baseMs - i * 1000,
-        });
+        };
+        seedRows.push(row);
+        rowMap.set(row.sessionId, row);
       }
+      await store.setMany("sessions", seedRows);
 
-      const hub = new UpdateLaneHub(db);
+      const hub = new CommitDiffShapeSource(store);
+      const deliveredOffsets = new Array(subscribers).fill(0);
+      const waiters = new Set();
+      const notifyWaiters = () => {
+        for (const w of [...waiters]) {
+          if (deliveredOffsets.every((off) => off >= w.targetOffset)) {
+            waiters.delete(w);
+            w.resolve();
+          }
+        }
+      };
+
       const shapes = [];
       for (let j = 0; j < subscribers; j++) {
         const transport = createLocalShapeTransport(hub, `client-${j}`);
-        const shape = new LiveShape("recent_sessions", { limit: 25 }, "sessionId", undefined, transport);
-        shape.connect();
+        const shape = new LiveShape("recent_sessions", { limit: 25 }, "sessionId", undefined, transport, {
+          onDelta(delta) {
+            if (delta.offset > deliveredOffsets[j]) {
+              deliveredOffsets[j] = delta.offset;
+              notifyWaiters();
+            }
+          },
+        });
         await shape.ready();
         shapes.push(shape);
       }
+
+      const waitForOffset = (targetOffset) => {
+        if (deliveredOffsets.every((off) => off >= targetOffset)) {
+          return Promise.resolve();
+        }
+        return new Promise((resolve) => {
+          waiters.add({ targetOffset, resolve });
+        });
+      };
 
       let actualStep = 0;
       const actualStats = await measureTimed({
         warmup: 10,
         iterations: 150,
-        fn: () => {
+        fn: async () => {
           const step = actualStep++;
           const targetId = `s-${step % 25}`;
-          db.updateSession(targetId, {
+          const updated = {
+            ...rowMap.get(targetId),
             title: `Updated ${step}`,
             running: step % 2 === 0,
             lastActiveAtMs: baseMs + step * 10,
-          });
+          };
+          rowMap.set(targetId, updated);
+          const diff = await store.set("sessions", updated);
+          await waitForOffset(diff.offset);
         },
       });
 
       for (const s of shapes) s.dispose();
-      db.close();
+      hub.dispose();
+      await store.close();
 
       results[`n_${subscribers}`] = {
         subscribers,

@@ -1,11 +1,22 @@
 import path from "node:path";
 
-import { liveShapePkg, mobx, modelPkg, sqlitePkg, WebSocket, WebSocketServer } from "../lib/deps.mjs";
+import {
+  documentKvPkg,
+  liveShapePkg,
+  mobx,
+  modelPkg,
+  pglitePkg,
+  postgresPkg,
+  WebSocket,
+  WebSocketServer,
+} from "../lib/deps.mjs";
 import { compareAgainstFloor, flatTextOfBytes, measureTimed, round2, withTempDir } from "../lib/harness.mjs";
 import { BenchSessionRoot, createBenchSessionContainer, tapeStats } from "../lib/models.mjs";
 
 const { DocumentContainer } = modelPkg;
-const { HarnessDatabase } = sqlitePkg;
+const { commitSessionNodesInBatch } = documentKvPkg;
+const { openPgliteDriver } = pglitePkg;
+const { PostgresKvStore } = postgresPkg;
 const { applyNodeShapeDelta } = liveShapePkg;
 const { computed } = mobx;
 
@@ -31,7 +42,11 @@ function wsRequest(ws, reqObj) {
 
 export async function runRemoteSessionLoadBench() {
   return await withTempDir("harness-bench-s03-", async (dir) => {
-    const db = new HarnessDatabase(path.join(dir, "remote.db"));
+    const driver = openPgliteDriver(path.join(dir, "remote-pg"));
+    const store = new PostgresKvStore(driver, { ownsDriver: true });
+    await store.bootstrap();
+    const rawPg = driver.client;
+
     const profiles = [
       { key: "S", turnCount: 10, callsPerTurn: 3, warmup: 3, iterations: 20, simulatedWanHalfRttMs: 0 },
       { key: "M", turnCount: 100, callsPerTurn: 3, warmup: 3, iterations: 15, simulatedWanHalfRttMs: 0 },
@@ -50,29 +65,30 @@ export async function runRemoteSessionLoadBench() {
         });
         const delta = container.takeNodeDelta();
         const now = Date.now();
-        db.insertSession({
-          sessionId: sid,
-          title: `Remote ${p.key}`,
-          workspacePath: "/ws",
-          mode: "assistant",
-          permissionMode: "manual",
-          running: false,
-          revision: delta.revision,
-          createdAtMs: now,
-          lastActiveAtMs: now,
+        await store.batch((tx) => {
+          tx.set("sessions", {
+            sessionId: sid,
+            kernelId: "local",
+            title: `Remote ${p.key}`,
+            workspacePath: "/ws",
+            mode: "assistant",
+            permissionMode: "manual",
+            running: false,
+            revision: delta.revision,
+            createdAtMs: now,
+            lastActiveAtMs: now,
+          });
+          commitSessionNodesInBatch(tx, sid, delta);
         });
-        db.commitSessionNodes(sid, delta);
-        const rows = db.listSessionNodeRows(sid);
+        const rows = await store.scan("session_nodes", { where: { sessionId: sid } });
         const wireBytes = Buffer.byteLength(JSON.stringify({ kind: "shape/delta", subscriptionId: sid, offset: 1, upserts: rows, deletes: [], reset: true }));
         sessionSizes[sid] = { nodeCount: rows.length, wireKb: round2(wireBytes / 1024) };
         container.destroy();
       }
     }
 
-    const rawSelectStmt = db.sqlite.prepare(
-      `SELECT id, session_id AS sessionId, node_id AS nodeId, tag, is_root AS isRoot, revision, row_json AS rowJson
-       FROM session_nodes WHERE session_id = ?`,
-    );
+    const rawSelectSql = `SELECT id, kernel_id AS "kernelId", session_id AS "sessionId", node_id AS "nodeId", tag, is_root AS "isRoot", revision, row_json AS "rowJson"
+       FROM session_nodes WHERE session_id = $1`;
 
     const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
     await new Promise((resolve) => wss.once("listening", resolve));
@@ -85,15 +101,15 @@ export async function runRemoteSessionLoadBench() {
           await new Promise((r) => setTimeout(r, req.delayHalfRttMs));
         }
         if (req.kind === "floor-load") {
-          const rows = rawSelectStmt.all(req.sessionId);
-          socket.send(JSON.stringify({ kind: "floor", rows }));
+          const result = await rawPg.query(rawSelectSql, [req.sessionId]);
+          socket.send(JSON.stringify({ kind: "floor", rows: result.rows }));
         } else if (req.kind === "actual-load") {
-          const rows = db.listSessionNodeRows(req.sessionId);
+          const rows = await store.scan("session_nodes", { where: { sessionId: req.sessionId } });
           socket.send(
             JSON.stringify({
               kind: "shape/delta",
               subscriptionId: req.sessionId,
-              offset: db.commitOffset,
+              offset: store.currentOffset,
               upserts: rows,
               deletes: [],
               reset: true,
@@ -104,7 +120,7 @@ export async function runRemoteSessionLoadBench() {
             JSON.stringify({
               kind: "shape/delta",
               subscriptionId: req.sessionId,
-              offset: db.commitOffset + 1,
+              offset: store.currentOffset + 1,
               upserts: req.patchRows,
               deletes: [],
               reset: false,
@@ -179,7 +195,7 @@ export async function runRemoteSessionLoadBench() {
     }
 
     // Warm incremental delta catch-up over WebSocket on already-hydrated M session
-    const warmRows = db.listSessionNodeRows("sess-M");
+    const warmRows = await store.scan("session_nodes", { where: { sessionId: "sess-M" } });
     const warmDeltaFrame = { upserts: warmRows, deletes: [], reset: true };
     const warmContainer = new DocumentContainer(new BenchSessionRoot({ sessionId: "sess-M" }), {
       guid: "sess-M",
@@ -213,8 +229,8 @@ export async function runRemoteSessionLoadBench() {
       },
     };
     const warmPatchRows = [
-      { id: "r", sessionId: "sess-M", nodeId: rootParsedRow.uuid, tag: rootParsedRow.tag, isRoot: 1, revision: 99, rowJson: JSON.stringify(nextRootRow) },
-      { id: "t", sessionId: "sess-M", nodeId: patchTurnId, tag: patchTurnRow.tag, isRoot: 0, revision: 99, rowJson: JSON.stringify(patchTurnRow) },
+      { id: "r", kernelId: "local", sessionId: "sess-M", nodeId: rootParsedRow.uuid, tag: rootParsedRow.tag, isRoot: true, revision: 99, rowJson: JSON.stringify(nextRootRow) },
+      { id: "t", kernelId: "local", sessionId: "sess-M", nodeId: patchTurnId, tag: patchTurnRow.tag, isRoot: false, revision: 99, rowJson: JSON.stringify(patchTurnRow) },
     ];
 
     const warmDeltaFloor = await measureTimed({
@@ -243,7 +259,7 @@ export async function runRemoteSessionLoadBench() {
 
     ws.close();
     await new Promise((resolve) => wss.close(resolve));
-    db.close();
+    await store.close();
 
     return {
       suite: "03-remote-session-load",

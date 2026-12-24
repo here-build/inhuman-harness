@@ -1,12 +1,12 @@
 {
   "meta": {
-    "node": "v22.21.1",
-    "v8": "12.4.254.21-node.33",
+    "node": "v26.13.1",
+    "v8": "14.6.202.34-node.40",
     "platform": "darwin-arm64",
     "cpuModel": "Apple M4 Max",
     "cpuCores": 16,
     "totalMemGb": 128,
-    "timestamp": "2026-11-15T01:10:43.094Z"
+    "timestamp": "2026-12-24T22:16:23.596Z"
   },
   "suites": {
     "storageFlush": {
@@ -16,66 +16,66 @@
         "payloadKb": 382.25,
         "floor": {
           "samples": 20,
-          "minMs": 1.012,
-          "p50Ms": 1.14,
-          "p95Ms": 8.385,
-          "p99Ms": 9.328,
-          "maxMs": 9.328,
-          "meanMs": 2.185,
-          "totalMs": 43.701,
-          "opsPerSec": 457.65
+          "minMs": 4.154,
+          "p50Ms": 4.384,
+          "p95Ms": 5.284,
+          "p99Ms": 8.902,
+          "maxMs": 8.902,
+          "meanMs": 4.697,
+          "totalMs": 93.937,
+          "opsPerSec": 212.91
         },
         "actual": {
           "samples": 20,
-          "minMs": 10.591,
-          "p50Ms": 11.546,
-          "p95Ms": 20.171,
-          "p99Ms": 20.796,
-          "maxMs": 20.796,
-          "meanMs": 12.848,
-          "totalMs": 256.969,
-          "opsPerSec": 77.83
+          "minMs": 10.908,
+          "p50Ms": 11.97,
+          "p95Ms": 13.445,
+          "p99Ms": 14.113,
+          "maxMs": 14.113,
+          "meanMs": 12.078,
+          "totalMs": 241.557,
+          "opsPerSec": 82.8
         },
         "ratio": {
-          "floorP50Ms": 1.14,
-          "actualP50Ms": 11.546,
-          "floorP95Ms": 8.385,
-          "actualP95Ms": 20.171,
-          "overheadFactor": 10.13,
-          "efficiencyPct": 9.87
+          "floorP50Ms": 4.384,
+          "actualP50Ms": 11.97,
+          "floorP95Ms": 5.284,
+          "actualP95Ms": 13.445,
+          "overheadFactor": 2.73,
+          "efficiencyPct": 36.62
         }
       },
       "incrementalTurnFlush": {
         "seededTurns": 100,
         "floor": {
           "samples": 100,
-          "minMs": 0.039,
-          "p50Ms": 0.057,
-          "p95Ms": 0.077,
-          "p99Ms": 0.096,
-          "maxMs": 1.262,
-          "meanMs": 0.071,
-          "totalMs": 7.05,
-          "opsPerSec": 14183.63
+          "minMs": 0.168,
+          "p50Ms": 0.182,
+          "p95Ms": 0.243,
+          "p99Ms": 0.501,
+          "maxMs": 0.622,
+          "meanMs": 0.197,
+          "totalMs": 19.685,
+          "opsPerSec": 5080.11
         },
         "actual": {
           "samples": 100,
-          "minMs": 0.211,
-          "p50Ms": 0.261,
-          "p95Ms": 0.42,
-          "p99Ms": 0.564,
-          "maxMs": 4.623,
-          "meanMs": 0.322,
-          "totalMs": 32.164,
-          "opsPerSec": 3109.08
+          "minMs": 0.503,
+          "p50Ms": 0.557,
+          "p95Ms": 0.611,
+          "p99Ms": 1.05,
+          "maxMs": 1.147,
+          "meanMs": 0.57,
+          "totalMs": 57.014,
+          "opsPerSec": 1753.94
         },
         "ratio": {
-          "floorP50Ms": 0.057,
-          "actualP50Ms": 0.261,
-          "floorP95Ms": 0.077,
-          "actualP95Ms": 0.42,
-          "overheadFactor": 4.58,
-          "efficiencyPct": 21.84
+          "floorP50Ms": 0.182,
+          "actualP50Ms": 0.557,
+          "floorP95Ms": 0.243,
+          "actualP95Ms": 0.611,
+          "overheadFactor": 3.06,
+          "efficiencyPct": 32.68
         }
       }
     },
@@ -89,30 +89,30 @@
             "minMs": 0.001,
             "p50Ms": 0.001,
             "p95Ms": 0.001,
-            "p99Ms": 0.005,
-            "maxMs": 0.357,
-            "meanMs": 0.004,
-            "totalMs": 0.53,
-            "opsPerSec": 283089.37
+            "p99Ms": 0.003,
+            "maxMs": 0.004,
+            "meanMs": 0.001,
+            "totalMs": 0.145,
+            "opsPerSec": 1032695.13
           },
           "actual": {
             "samples": 150,
-            "minMs": 0.198,
-            "p50Ms": 0.231,
-            "p95Ms": 0.363,
-            "p99Ms": 0.708,
-            "maxMs": 1.647,
-            "meanMs": 0.258,
-            "totalMs": 38.64,
-            "opsPerSec": 3882
+            "minMs": 0.617,
+            "p50Ms": 0.699,
+            "p95Ms": 1.071,
+            "p99Ms": 1.309,
+            "maxMs": 1.431,
+            "meanMs": 0.742,
+            "totalMs": 111.254,
+            "opsPerSec": 1348.27
           },
           "ratio": {
             "floorP50Ms": 0.001,
-            "actualP50Ms": 0.231,
+            "actualP50Ms": 0.699,
             "floorP95Ms": 0.001,
-            "actualP95Ms": 0.363,
-            "overheadFactor": 231,
-            "efficiencyPct": 0.43
+            "actualP95Ms": 1.071,
+            "overheadFactor": 699,
+            "efficiencyPct": 0.14
           }
         },
         "n_10": {
@@ -120,32 +120,32 @@
           "floor": {
             "samples": 150,
             "minMs": 0.001,
-            "p50Ms": 0.002,
+            "p50Ms": 0.001,
             "p95Ms": 0.002,
-            "p99Ms": 0.004,
-            "maxMs": 0.005,
+            "p99Ms": 0.003,
+            "maxMs": 0.013,
             "meanMs": 0.002,
-            "totalMs": 0.252,
-            "opsPerSec": 594839.18
+            "totalMs": 0.234,
+            "opsPerSec": 640215.8
           },
           "actual": {
             "samples": 150,
-            "minMs": 0.201,
-            "p50Ms": 0.232,
-            "p95Ms": 0.339,
-            "p99Ms": 0.573,
-            "maxMs": 4.204,
-            "meanMs": 0.277,
-            "totalMs": 41.559,
-            "opsPerSec": 3609.29
+            "minMs": 0.707,
+            "p50Ms": 0.748,
+            "p95Ms": 0.98,
+            "p99Ms": 1.434,
+            "maxMs": 1.795,
+            "meanMs": 0.78,
+            "totalMs": 117.011,
+            "opsPerSec": 1281.93
           },
           "ratio": {
-            "floorP50Ms": 0.002,
-            "actualP50Ms": 0.232,
+            "floorP50Ms": 0.001,
+            "actualP50Ms": 0.748,
             "floorP95Ms": 0.002,
-            "actualP95Ms": 0.339,
-            "overheadFactor": 116,
-            "efficiencyPct": 0.86
+            "actualP95Ms": 0.98,
+            "overheadFactor": 748,
+            "efficiencyPct": 0.13
           }
         },
         "n_50": {
@@ -153,32 +153,32 @@
           "floor": {
             "samples": 150,
             "minMs": 0.003,
-            "p50Ms": 0.004,
+            "p50Ms": 0.003,
             "p95Ms": 0.004,
             "p99Ms": 0.005,
-            "maxMs": 0.019,
+            "maxMs": 0.005,
             "meanMs": 0.004,
-            "totalMs": 0.556,
-            "opsPerSec": 269926.42
+            "totalMs": 0.537,
+            "opsPerSec": 279154.94
           },
           "actual": {
             "samples": 150,
-            "minMs": 0.256,
-            "p50Ms": 0.279,
-            "p95Ms": 0.442,
-            "p99Ms": 0.576,
-            "maxMs": 1.64,
-            "meanMs": 0.305,
-            "totalMs": 45.76,
-            "opsPerSec": 3277.94
+            "minMs": 1.05,
+            "p50Ms": 1.111,
+            "p95Ms": 1.348,
+            "p99Ms": 1.655,
+            "maxMs": 1.782,
+            "meanMs": 1.146,
+            "totalMs": 171.943,
+            "opsPerSec": 872.38
           },
           "ratio": {
-            "floorP50Ms": 0.004,
-            "actualP50Ms": 0.279,
+            "floorP50Ms": 0.003,
+            "actualP50Ms": 1.111,
             "floorP95Ms": 0.004,
-            "actualP95Ms": 0.442,
-            "overheadFactor": 69.75,
-            "efficiencyPct": 1.43
+            "actualP95Ms": 1.348,
+            "overheadFactor": 370.33,
+            "efficiencyPct": 0.27
           }
         }
       }
@@ -193,33 +193,33 @@
           "simulatedRttMs": 0,
           "floor": {
             "samples": 20,
-            "minMs": 0.349,
-            "p50Ms": 0.382,
-            "p95Ms": 0.479,
-            "p99Ms": 0.524,
-            "maxMs": 0.524,
-            "meanMs": 0.4,
-            "totalMs": 7.998,
-            "opsPerSec": 2500.6
+            "minMs": 0.548,
+            "p50Ms": 0.588,
+            "p95Ms": 0.798,
+            "p99Ms": 0.867,
+            "maxMs": 0.867,
+            "meanMs": 0.639,
+            "totalMs": 12.781,
+            "opsPerSec": 1564.83
           },
           "actual": {
             "samples": 20,
-            "minMs": 0.777,
-            "p50Ms": 0.867,
-            "p95Ms": 1.224,
-            "p99Ms": 1.412,
-            "maxMs": 1.412,
-            "meanMs": 0.928,
-            "totalMs": 18.563,
-            "opsPerSec": 1077.41
+            "minMs": 0.939,
+            "p50Ms": 1.044,
+            "p95Ms": 1.16,
+            "p99Ms": 1.683,
+            "maxMs": 1.683,
+            "meanMs": 1.076,
+            "totalMs": 21.519,
+            "opsPerSec": 929.39
           },
           "ratio": {
-            "floorP50Ms": 0.382,
-            "actualP50Ms": 0.867,
-            "floorP95Ms": 0.479,
-            "actualP95Ms": 1.224,
-            "overheadFactor": 2.27,
-            "efficiencyPct": 44.06
+            "floorP50Ms": 0.588,
+            "actualP50Ms": 1.044,
+            "floorP95Ms": 0.798,
+            "actualP95Ms": 1.16,
+            "overheadFactor": 1.78,
+            "efficiencyPct": 56.32
           }
         },
         "M": {
@@ -229,33 +229,33 @@
           "simulatedRttMs": 0,
           "floor": {
             "samples": 15,
-            "minMs": 2.21,
-            "p50Ms": 2.339,
-            "p95Ms": 2.876,
-            "p99Ms": 2.876,
-            "maxMs": 2.876,
-            "meanMs": 2.413,
-            "totalMs": 36.199,
-            "opsPerSec": 414.38
+            "minMs": 4.277,
+            "p50Ms": 4.446,
+            "p95Ms": 6.299,
+            "p99Ms": 6.299,
+            "maxMs": 6.299,
+            "meanMs": 4.675,
+            "totalMs": 70.127,
+            "opsPerSec": 213.9
           },
           "actual": {
             "samples": 15,
-            "minMs": 5.923,
-            "p50Ms": 6.106,
-            "p95Ms": 7.928,
-            "p99Ms": 7.928,
-            "maxMs": 7.928,
-            "meanMs": 6.361,
-            "totalMs": 95.414,
-            "opsPerSec": 157.21
+            "minMs": 7.532,
+            "p50Ms": 8.262,
+            "p95Ms": 8.723,
+            "p99Ms": 8.723,
+            "maxMs": 8.723,
+            "meanMs": 8.18,
+            "totalMs": 122.699,
+            "opsPerSec": 122.25
           },
           "ratio": {
-            "floorP50Ms": 2.339,
-            "actualP50Ms": 6.106,
-            "floorP95Ms": 2.876,
-            "actualP95Ms": 7.928,
-            "overheadFactor": 2.61,
-            "efficiencyPct": 38.31
+            "floorP50Ms": 4.446,
+            "actualP50Ms": 8.262,
+            "floorP95Ms": 6.299,
+            "actualP95Ms": 8.723,
+            "overheadFactor": 1.86,
+            "efficiencyPct": 53.81
           }
         },
         "L": {
@@ -265,33 +265,33 @@
           "simulatedRttMs": 0,
           "floor": {
             "samples": 8,
-            "minMs": 9.057,
-            "p50Ms": 9.228,
-            "p95Ms": 11.318,
-            "p99Ms": 11.318,
-            "maxMs": 11.318,
-            "meanMs": 9.537,
-            "totalMs": 76.295,
-            "opsPerSec": 104.86
+            "minMs": 17.092,
+            "p50Ms": 17.561,
+            "p95Ms": 19.2,
+            "p99Ms": 19.2,
+            "maxMs": 19.2,
+            "meanMs": 17.75,
+            "totalMs": 141.998,
+            "opsPerSec": 56.34
           },
           "actual": {
             "samples": 8,
-            "minMs": 22.161,
-            "p50Ms": 23.458,
-            "p95Ms": 27.297,
-            "p99Ms": 27.297,
-            "maxMs": 27.297,
-            "meanMs": 24.219,
-            "totalMs": 193.754,
-            "opsPerSec": 41.29
+            "minMs": 29.334,
+            "p50Ms": 30.095,
+            "p95Ms": 40.441,
+            "p99Ms": 40.441,
+            "maxMs": 40.441,
+            "meanMs": 32.556,
+            "totalMs": 260.449,
+            "opsPerSec": 30.72
           },
           "ratio": {
-            "floorP50Ms": 9.228,
-            "actualP50Ms": 23.458,
-            "floorP95Ms": 11.318,
-            "actualP95Ms": 27.297,
-            "overheadFactor": 2.54,
-            "efficiencyPct": 39.34
+            "floorP50Ms": 17.561,
+            "actualP50Ms": 30.095,
+            "floorP95Ms": 19.2,
+            "actualP95Ms": 40.441,
+            "overheadFactor": 1.71,
+            "efficiencyPct": 58.35
           }
         },
         "M_wan40ms": {
@@ -301,69 +301,69 @@
           "simulatedRttMs": 40,
           "floor": {
             "samples": 8,
-            "minMs": 48.815,
-            "p50Ms": 49.736,
-            "p95Ms": 51.133,
-            "p99Ms": 51.133,
-            "maxMs": 51.133,
-            "meanMs": 49.877,
-            "totalMs": 399.016,
-            "opsPerSec": 20.05
+            "minMs": 46.917,
+            "p50Ms": 46.989,
+            "p95Ms": 47.664,
+            "p99Ms": 47.664,
+            "maxMs": 47.664,
+            "meanMs": 47.093,
+            "totalMs": 376.741,
+            "opsPerSec": 21.23
           },
           "actual": {
             "samples": 8,
-            "minMs": 53.041,
-            "p50Ms": 54.803,
-            "p95Ms": 56.602,
-            "p99Ms": 56.602,
-            "maxMs": 56.602,
-            "meanMs": 54.81,
-            "totalMs": 438.482,
-            "opsPerSec": 18.24
+            "minMs": 48.137,
+            "p50Ms": 50.024,
+            "p95Ms": 50.895,
+            "p99Ms": 50.895,
+            "maxMs": 50.895,
+            "meanMs": 49.986,
+            "totalMs": 399.889,
+            "opsPerSec": 20.01
           },
           "ratio": {
-            "floorP50Ms": 49.736,
-            "actualP50Ms": 54.803,
-            "floorP95Ms": 51.133,
-            "actualP95Ms": 56.602,
-            "overheadFactor": 1.1,
-            "efficiencyPct": 90.75
+            "floorP50Ms": 46.989,
+            "actualP50Ms": 50.024,
+            "floorP95Ms": 47.664,
+            "actualP95Ms": 50.895,
+            "overheadFactor": 1.06,
+            "efficiencyPct": 93.93
           }
         }
       },
       "warmIncrementalCatchup": {
         "baseTurns": 100,
         "patchNodes": 2,
-        "wireKb": 6.45,
+        "wireKb": 6.49,
         "floor": {
           "samples": 50,
-          "minMs": 0.141,
-          "p50Ms": 0.164,
-          "p95Ms": 0.206,
-          "p99Ms": 0.251,
-          "maxMs": 0.251,
-          "meanMs": 0.167,
-          "totalMs": 8.341,
-          "opsPerSec": 5994.55
+          "minMs": 0.083,
+          "p50Ms": 0.094,
+          "p95Ms": 0.144,
+          "p99Ms": 0.161,
+          "maxMs": 0.161,
+          "meanMs": 0.103,
+          "totalMs": 5.16,
+          "opsPerSec": 9689.29
         },
         "actual": {
           "samples": 50,
-          "minMs": 0.577,
-          "p50Ms": 0.615,
-          "p95Ms": 0.779,
-          "p99Ms": 1.136,
-          "maxMs": 1.136,
-          "meanMs": 0.645,
-          "totalMs": 32.228,
-          "opsPerSec": 1551.44
+          "minMs": 0.448,
+          "p50Ms": 0.475,
+          "p95Ms": 0.566,
+          "p99Ms": 1.165,
+          "maxMs": 1.165,
+          "meanMs": 0.501,
+          "totalMs": 25.029,
+          "opsPerSec": 1997.65
         },
         "ratio": {
-          "floorP50Ms": 0.164,
-          "actualP50Ms": 0.615,
-          "floorP95Ms": 0.206,
-          "actualP95Ms": 0.779,
-          "overheadFactor": 3.75,
-          "efficiencyPct": 26.67
+          "floorP50Ms": 0.094,
+          "actualP50Ms": 0.475,
+          "floorP95Ms": 0.144,
+          "actualP95Ms": 0.566,
+          "overheadFactor": 5.05,
+          "efficiencyPct": 19.79
         }
       }
     },
@@ -374,63 +374,63 @@
           "turnCount": 10,
           "nodeCount": 41,
           "copiesAveraged": 10,
-          "wireMb": 0.085,
-          "floorHeapMb": 0.089,
-          "actualHeapMb": 0.269,
-          "alphaMem": 3.02,
-          "heapToWireRatio": 3.16
+          "wireMb": 0.086,
+          "floorHeapMb": 0.038,
+          "actualHeapMb": 0.253,
+          "alphaMem": 6.66,
+          "heapToWireRatio": 2.94
         },
         "M": {
           "turnCount": 100,
           "nodeCount": 401,
           "copiesAveraged": 3,
-          "wireMb": 0.856,
-          "floorHeapMb": 0.903,
-          "actualHeapMb": 2.752,
-          "alphaMem": 3.05,
-          "heapToWireRatio": 3.21
+          "wireMb": 0.865,
+          "floorHeapMb": 0.912,
+          "actualHeapMb": 2.287,
+          "alphaMem": 2.51,
+          "heapToWireRatio": 2.64
         },
         "L": {
           "turnCount": 400,
           "nodeCount": 1601,
           "copiesAveraged": 2,
-          "wireMb": 3.412,
-          "floorHeapMb": 3.603,
-          "actualHeapMb": 10.547,
-          "alphaMem": 2.93,
-          "heapToWireRatio": 3.09
+          "wireMb": 3.448,
+          "floorHeapMb": 3.645,
+          "actualHeapMb": 9.051,
+          "alphaMem": 2.48,
+          "heapToWireRatio": 2.63
         }
       },
       "sessionSwitchLeak": {
         "cycles": 20,
         "windowCycles": 15,
-        "baselineMb": 34.695,
-        "finalMb": 38.223,
-        "slopeMbPerCycle": -0.0011,
-        "netGrowthMb": 0.032,
+        "baselineMb": 37.873,
+        "finalMb": 41.073,
+        "slopeMbPerCycle": 0.0023,
+        "netGrowthMb": 0.042,
         "hardGateMaxSlopeMbPerCycle": 0.5,
         "passed": true,
         "seriesMb": [
-          38.199,
-          38.47,
-          38.19,
-          38.461,
-          38.191,
-          38.463,
-          38.193,
-          38.463,
-          38.222,
-          38.476,
-          38.223,
-          38.467,
-          38.494,
-          38.208,
-          38.508,
-          38.22,
-          38.508,
-          38.222,
-          38.51,
-          38.223
+          41.024,
+          41.024,
+          41.025,
+          41.034,
+          41.031,
+          41.036,
+          41.037,
+          41.048,
+          41.04,
+          41.062,
+          41.064,
+          41.075,
+          41.067,
+          41.067,
+          41.064,
+          41.072,
+          41.065,
+          41.065,
+          41.065,
+          41.073
         ]
       },
       "ratioPlaceholder": {
@@ -446,15 +446,15 @@
       "suite": "05-server-multikernel-density",
       "kernelCount": 50,
       "turnsPerSession": 20,
-      "mountMsTotal": 221.544,
-      "mountMsPerKernel": 4.431,
-      "totalHeapMb": 21.61,
-      "totalRssMb": 0.453,
-      "mbPerKernel": 0.432,
-      "evictMsTotal": 16.047,
-      "evictMsPerKernel": 0.321,
-      "retainedAfterEvictMb": 0.418,
-      "reclaimedPct": 98.07
+      "mountMsTotal": 425.816,
+      "mountMsPerKernel": 8.516,
+      "totalHeapMb": 20.622,
+      "totalRssMb": 1.656,
+      "mbPerKernel": 0.412,
+      "evictMsTotal": 229.943,
+      "evictMsPerKernel": 4.599,
+      "retainedAfterEvictMb": 0.809,
+      "reclaimedPct": 96.08
     }
   }
 }

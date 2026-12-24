@@ -1,10 +1,13 @@
 import path from "node:path";
 
-import { liveShapePkg, mobx, sqlitePkg } from "../lib/deps.mjs";
+import { documentKvPkg, liveShapePkg, mobx, pglitePkg, postgresPkg, shapeSourcePkg } from "../lib/deps.mjs";
 import { forceGc, mb, round2, round3, withTempDir } from "../lib/harness.mjs";
 import { createBenchSessionContainer, tapeStats } from "../lib/models.mjs";
 
-const { HarnessDatabase, UpdateLaneHub } = sqlitePkg;
+const { commitSessionNodesInBatch } = documentKvPkg;
+const { openPgliteDriver } = pglitePkg;
+const { PostgresKvStore } = postgresPkg;
+const { CommitDiffShapeSource } = shapeSourcePkg;
 const { LiveShape, createLocalShapeTransport } = liveShapePkg;
 const { autorun, computed } = mobx;
 
@@ -14,14 +17,17 @@ export async function runServerMultikernelDensityBench() {
     const turnsPerSession = 20;
     const callsPerTurn = 2; // ~60-80 KB state per active kernel
 
-    const db = new HarnessDatabase(path.join(dir, "multi-kernel-agent.db"));
-    const hub = new UpdateLaneHub(db);
+    const driver = openPgliteDriver(path.join(dir, "multi-kernel-agent-pg"));
+    const store = new PostgresKvStore(driver, { ownsDriver: true });
+    await store.bootstrap();
+    const hub = new CommitDiffShapeSource(store);
 
     await forceGc();
     const heapBefore = process.memoryUsage().heapUsed;
     const rssBefore = process.memoryUsage().rss;
 
     const registry = new Map();
+    const readyPromises = [];
     const mountStart = performance.now();
 
     for (let k = 0; k < kernelCount; k++) {
@@ -33,8 +39,9 @@ export async function runServerMultikernelDensityBench() {
         callsPerTurn,
       });
       const now = Date.now();
-      db.insertSession({
+      const sessionRow = {
         sessionId,
+        kernelId,
         title: `Kernel ${k} Active`,
         workspacePath: `/virtual/${kernelId}`,
         mode: "assistant",
@@ -43,12 +50,17 @@ export async function runServerMultikernelDensityBench() {
         revision: container.revision,
         createdAtMs: now,
         lastActiveAtMs: now,
+      };
+      const delta = container.takeNodeDelta();
+      await store.batch((tx) => {
+        tx.set("sessions", sessionRow);
+        commitSessionNodesInBatch(tx, sessionId, delta, kernelId);
       });
-      db.commitSessionNodes(sessionId, container.takeNodeDelta());
 
       const transport = createLocalShapeTransport(hub, kernelId);
-      const recentShape = new LiveShape("recent_sessions", { limit: 10 }, "sessionId", undefined, transport);
+      const recentShape = new LiveShape("recent_sessions", { kernelId, limit: 10 }, "sessionId", undefined, transport);
       recentShape.connect();
+      readyPromises.push(recentShape.ready());
 
       const view = computed(() => tapeStats(container.root));
       let latest = null;
@@ -59,21 +71,25 @@ export async function runServerMultikernelDensityBench() {
       registry.set(kernelId, {
         kernelId,
         sessionId,
+        sessionRow,
         container,
         recentShape,
         latest,
         async [Symbol.asyncDispose]() {
           const remaining = container.takeNodeDelta();
-          if (remaining.upserts.length > 0 || remaining.deletes.length > 0) {
-            db.commitSessionNodes(sessionId, remaining);
-          }
-          db.updateSession(sessionId, { running: false, lastActiveAtMs: Date.now() });
+          await store.batch((tx) => {
+            if (remaining.upserts.length > 0 || remaining.deletes.length > 0) {
+              commitSessionNodesInBatch(tx, sessionId, remaining, kernelId);
+            }
+            tx.set("sessions", { ...sessionRow, running: false, lastActiveAtMs: Date.now() });
+          });
           stopAutorun();
           recentShape.dispose();
           container[Symbol.dispose]();
         },
       });
     }
+    await Promise.all(readyPromises);
 
     const mountMsTotal = round3(performance.now() - mountStart);
     await forceGc();
@@ -99,7 +115,8 @@ export async function runServerMultikernelDensityBench() {
     const reclaimedPct =
       totalHeapMb > 0 ? round2(((totalHeapMb - retainedAfterEvictMb) / totalHeapMb) * 100) : 100;
 
-    db.close();
+    hub.dispose();
+    await store.close();
 
     return {
       suite: "05-server-multikernel-density",
