@@ -48,7 +48,7 @@ export class WebDoorCommand extends KernelCommand {
     const projectRows = new Map<string, string>();
     let stopProjectsLane: (() => void) | undefined;
     try {
-      kernelClient = await Client.kernel(kernel);
+      kernelClient = await Client.kernel(kernel, { projectionOnlyScope: true });
       stopProjectsLane = kernelClient.subscribeLane(
         {
           subscriptionId: randomUUID(),

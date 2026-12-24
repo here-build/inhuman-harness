@@ -423,6 +423,7 @@ describe("Client HTTP oRPC v2 + pure WS rooms", () => {
     );
 
     // 1. Client.start on an unregistered project creates project & session via HTTP BEFORE WS /session upgrade.
+    // Defaults to projectionOnlyScope: true (no /project room, no scope_nodes, read-only sessionDoc).
     const started = await Client.start(root, projectPath);
     cleanups.push(() => started[Symbol.asyncDispose]());
 
@@ -432,9 +433,13 @@ describe("Client HTTP oRPC v2 + pure WS rooms", () => {
       "http:runtime.sessions.create",
       `ws:${harnessUpgradePath({ host: "session", sessionId: started.sessionId, path: projectPath })}`,
       "ws:/kernel",
-      `ws:${harnessUpgradePath({ host: "project", path: projectPath })}`,
     ]);
     expect(started.lost).toBe(false);
+    expect(started.projectionOnlyScope).toBe(true);
+    expect(started.projectProvider).toBeNull();
+    expect(started.plane).not.toBeNull();
+    expect(started.kernelView).not.toBeNull();
+    expect(started.sessionDoc.readOnly).toBe(true);
 
     // 2. Second Client.start on already-registered project skips control.projects.create.
     events.length = 0;
@@ -443,22 +448,31 @@ describe("Client HTTP oRPC v2 + pure WS rooms", () => {
       "http:runtime.sessions.create",
       `ws:${harnessUpgradePath({ host: "session", sessionId: second.sessionId, path: projectPath })}`,
       "ws:/kernel",
-      `ws:${harnessUpgradePath({ host: "project", path: projectPath })}`,
     ]);
+    expect(second.projectionOnlyScope).toBe(true);
+    expect(second.projectProvider).toBeNull();
+    expect(second.sessionDoc.readOnly).toBe(true);
 
     // 3. Client.connect to existing session handles CONFLICT cleanly; new explicit id creates via HTTP first.
     await using reattached = await Client.connect(root, projectPath, started.sessionId);
     expect(reattached.sessionId).toBe(started.sessionId);
+    expect(reattached.projectionOnlyScope).toBe(true);
+    expect(reattached.projectProvider).toBeNull();
+    expect(reattached.sessionDoc.readOnly).toBe(true);
 
     const explicitId = "explicit-s1";
     await using explicitClient = await Client.connect(root, projectPath, explicitId);
     expect(explicitClient.sessionId).toBe(explicitId);
+    expect(explicitClient.sessionDoc.readOnly).toBe(true);
 
     // 4. Client.restore & Client.sessionExists never mint.
     events.length = 0;
     await using restored = await Client.restore(root, started.sessionId);
     expect(restored.sessionId).toBe(started.sessionId);
     expect(restored.projectPath).toBe(projectPath);
+    expect(restored.projectionOnlyScope).toBe(true);
+    expect(restored.projectProvider).toBeNull();
+    expect(restored.sessionDoc.readOnly).toBe(true);
     expect(events.some((entry) => entry.startsWith("http:"))).toBe(false);
 
     await expect(Client.restore(root, "does-not-exist")).rejects.toBeInstanceOf(RestoreNotFound);
@@ -551,7 +565,8 @@ describe("Client HTTP oRPC v2 + pure WS rooms", () => {
     await started[Symbol.asyncDispose]();
     expect(started.lost).toBe(true);
 
-    // 9. projectionOnlyScope: true skips project room and sends zero scope_nodes subscriptions on kernel room.
+    // 9. Default Client.start and Client.kernel (without passing projectionOnlyScope) use projectionOnlyScope: true,
+    // skip the /project room, send zero scope_nodes subscriptions on /kernel, and keep sessionDoc read-only.
     const projId = projects.get(projectPath)!;
     const kernelStateRow: KernelStateRowInsert = {
       id: "local",
@@ -581,7 +596,7 @@ describe("Client HTTP oRPC v2 + pure WS rooms", () => {
 
     events.length = 0;
     shapeFrames.length = 0;
-    await using projClient = await Client.start(root, projectPath, undefined, { projectionOnlyScope: true });
+    await using projClient = await Client.start(root, projectPath);
     expect(events).toEqual([
       "http:runtime.sessions.create",
       `ws:${harnessUpgradePath({ host: "session", sessionId: projClient.sessionId, path: projectPath })}`,
@@ -591,6 +606,7 @@ describe("Client HTTP oRPC v2 + pure WS rooms", () => {
     expect(projClient.projectProvider).toBeNull();
     expect(projClient.plane).not.toBeNull();
     expect(projClient.kernelView).not.toBeNull();
+    expect(projClient.sessionDoc.readOnly).toBe(true);
     await when(
       () =>
         projClient.kernelView?.synced === true &&
@@ -609,7 +625,7 @@ describe("Client HTTP oRPC v2 + pure WS rooms", () => {
 
     events.length = 0;
     shapeFrames.length = 0;
-    await using projKernel = await Client.kernel(root, { projectionOnlyScope: true });
+    await using projKernel = await Client.kernel(root);
     expect(events).toEqual(["ws:/kernel"]);
     expect(projKernel.projectionOnlyScope).toBe(true);
     expect(projKernel.plane).not.toBeNull();

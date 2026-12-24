@@ -126,7 +126,7 @@ export type ClientStartOptions = {
   readonly title?: string;
   readonly settings?: SessionSettingsPatch;
   readonly token?: string;
-  /** When true, skips `scope_nodes` subscriptions and the `project` WebSocket room, reading kernel/project state via `KernelProjectionView` / `ProjectProjectionView`. */
+  /** Defaults to true: skips `scope_nodes` subscriptions and the `project` WebSocket room, reading kernel/project state via `KernelProjectionView` / `ProjectProjectionView`. Set false to opt back into legacy scope docs. */
   readonly projectionOnlyScope?: boolean;
 };
 
@@ -359,17 +359,17 @@ export class Client extends AsyncDisposableClass {
     const kernel = await realpath(kernelPath);
     const socketPath = daemonSocketPath(kernel);
     const rpc = createUnixRpc(socketPath, opts?.token === undefined ? undefined : { token: opts.token });
-    const projectionOnlyScope = opts?.projectionOnlyScope === true;
+    const projectionOnlyScope = opts?.projectionOnlyScope !== false;
     const providers: RoomConnection[] = [];
     const awarenessStops: Array<() => void> = [];
     try {
       const openOpts: OpenUnixRoomOptions | undefined =
-        opts == null
+        opts == null && !projectionOnlyScope
           ? undefined
           : {
-              reconnect: opts.reconnect,
-              syncTimeoutMs: opts.syncTimeoutMs,
-              token: opts.token,
+              ...(opts?.reconnect === undefined ? {} : { reconnect: opts.reconnect }),
+              ...(opts?.syncTimeoutMs === undefined ? {} : { syncTimeoutMs: opts.syncTimeoutMs }),
+              ...(opts?.token === undefined ? {} : { token: opts.token }),
               ...(projectionOnlyScope ? { subscribeRoomNodes: false } : {}),
             };
       const doc = await Client.#open(
@@ -445,7 +445,7 @@ export class Client extends AsyncDisposableClass {
   }): Promise<Client> {
     const restore = opts.restore === true;
     const connect = opts.connect === true;
-    const projectionOnlyScope = opts.projectionOnlyScope === true;
+    const projectionOnlyScope = opts.projectionOnlyScope !== false;
     step(`client ${restore ? "restore" : connect ? "connect" : "start"} ${opts.kernelPath}`);
     const kernel = await realpath(opts.kernelPath);
     const socketPath = daemonSocketPath(kernel);
@@ -501,7 +501,7 @@ export class Client extends AsyncDisposableClass {
         "session",
         sessionParams,
         SessionDocument.create({ sessionId: session, path: project }),
-        (container) => SessionDocument.connect(container),
+        (container) => SessionDocument.connect(container, { readOnly: true }),
         providers,
         awarenessStops,
         unixOpts,
@@ -744,7 +744,7 @@ export class Client extends AsyncDisposableClass {
       subscribe: (frame, onDelta) => {
         const provider = this.#providerForLane(frame);
         if (provider === null) return () => undefined;
-        return provider.asShapeTransport().subscribe(frame, onDelta);
+        return provider.subscribeLane(frame, onDelta);
       },
     };
   }
@@ -910,8 +910,9 @@ export class Client extends AsyncDisposableClass {
   #bindAskDesk(): void {
     this.#askDeskStop?.();
     this.#askDeskStop = null;
-    const worker = this.#ask?.doc.root;
-    if (worker == null) return;
+    const askDoc = this.#ask?.doc;
+    if (askDoc == null || askDoc.readOnly) return;
+    const worker = askDoc.root;
     this.#askDeskStop = reaction(
       () => {
         if (!delegatesPermissionMode(worker)) return null;
@@ -947,7 +948,7 @@ export class Client extends AsyncDisposableClass {
         "session",
         { sessionId: id },
         SessionDocument.create({ sessionId: id }),
-        (container) => SessionDocument.connect(container),
+        (container) => SessionDocument.connect(container, { readOnly: true }),
         providers,
         awarenessStops,
         { reconnect: false },

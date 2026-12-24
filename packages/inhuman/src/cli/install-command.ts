@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { parseKernelProjection } from "@inhuman.tools/harness-contract";
 import type { KernelHandle, KernelRpc } from "@inhuman.tools/harness-sdk";
 import { isRpcContractError } from "@inhuman.tools/rpc-core";
 import { localContract } from "@inhuman.tools/rpc-local";
@@ -10,10 +11,11 @@ import { Command, Option } from "clipanion";
 import { KernelCommand, type ShellContext } from "./context.js";
 import { confirmCliAction } from "./flow.js";
 import { openKernelHandle, openKernelRpc } from "./kernel-client.js";
+import { readLaneSnapshot } from "./lanes.js";
 
 export type PluginDeps = {
   readonly rpc?: KernelRpc;
-  readonly handle?: Pick<KernelHandle, "doc" | typeof Symbol.asyncDispose>;
+  readonly handle?: Pick<KernelHandle, "subscribeLane" | typeof Symbol.asyncDispose>;
   readonly readLine?: (stdin: NodeJS.ReadStream) => Promise<string>;
 };
 
@@ -135,7 +137,9 @@ export async function runListPlugins(
   try {
     const handle = deps.handle ?? (await openKernelHandle(args.kernel));
     try {
-      const rows = Object.values(handle.doc.root.plugins)
+      const metaRows = await readLaneSnapshot(handle, "kernel_meta", {});
+      const meta = metaRows.find((row) => row.id === "local") ?? metaRows[0];
+      const rows = Object.values(parseKernelProjection(meta?.projectionJson).plugins)
         .map((row) => ({
           name: row.pluginName,
           sourceNpm: row.sourceNpm,

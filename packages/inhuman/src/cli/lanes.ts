@@ -6,13 +6,11 @@ import type {
   PendingApprovalRow,
   ProjectRow,
   ScmResourceRow,
-  ScopeNodeRow,
   SessionNodeRow,
   SessionRow,
   ShapeDeltaFrame,
   StoredGrantRow,
   UiSlotRow,
-  UpdateLaneName,
   UpdateLaneParamsMap,
 } from "@inhuman.tools/harness-contract";
 import type { KernelHandle } from "@inhuman.tools/harness-sdk";
@@ -21,7 +19,6 @@ export type CliLaneRowMap = {
   kernel_meta: KernelStateRow;
   projects: ProjectRow;
   connections: ConnectionRow;
-  scope_nodes: ScopeNodeRow;
   session_nodes: SessionNodeRow;
   active_sessions: SessionRow;
   recent_sessions: SessionRow;
@@ -32,11 +29,12 @@ export type CliLaneRowMap = {
   ui_slots: UiSlotRow;
 };
 
-const LANE_PRIMARY_KEYS: { readonly [L in UpdateLaneName]: keyof CliLaneRowMap[L] & string } = {
+export type CliLaneName = keyof CliLaneRowMap;
+
+const LANE_PRIMARY_KEYS: { readonly [L in CliLaneName]: keyof CliLaneRowMap[L] & string } = {
   kernel_meta: "id",
   projects: "projectId",
   connections: "id",
-  scope_nodes: "id",
   session_nodes: "id",
   active_sessions: "sessionId",
   recent_sessions: "sessionId",
@@ -58,7 +56,7 @@ export function hasSubscribeLane(
 }
 
 /** Subscribe to an Electric lane, wait for the initial snapshot delta, and return the materialized rows. */
-export async function readLaneSnapshot<L extends UpdateLaneName>(
+export async function readLaneSnapshot<L extends CliLaneName>(
   handle: Pick<KernelHandle, "subscribeLane">,
   lane: L,
   params: UpdateLaneParamsMap[L],

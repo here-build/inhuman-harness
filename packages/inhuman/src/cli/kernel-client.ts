@@ -15,5 +15,5 @@ export async function openKernelRpc(kernelPath: string): Promise<KernelRpc> {
 export async function openKernelHandle(kernelPath: string): Promise<KernelHandle> {
   await ensureClient(kernelPath);
   step(`kernel handle ${kernelPath}`);
-  return Client.kernel(kernelPath);
+  return Client.kernel(kernelPath, { projectionOnlyScope: true });
 }

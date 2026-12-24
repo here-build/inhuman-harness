@@ -87,6 +87,7 @@ export class CompleteCommand extends KernelCommand {
         reconnect: false,
         syncTimeoutMs: COMPLETE_SYNC_MS,
         awarenessWaitMs: COMPLETE_AWARENESS_MS,
+        projectionOnlyScope: true,
       });
       const sessionRows = await readLaneSnapshot(
         handle,

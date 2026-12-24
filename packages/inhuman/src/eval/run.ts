@@ -119,7 +119,7 @@ export async function runEval(opts: EvalRunOpts): Promise<number> {
       const body = receiptPlainText(face.receipt);
       if (body !== "") {
         if (body.startsWith("unknown recipe") && session != null) {
-          const recipes = Object.keys(session.kernelRoot.bots).sort();
+          const recipes = Object.keys(session.kernelView?.bots ?? {}).sort();
           parts.push(
             recipes.length > 0
               ? `${pad}${body} (available: ${recipes.join(", ")})`
@@ -169,17 +169,17 @@ export async function runEval(opts: EvalRunOpts): Promise<number> {
     await opts.ensure(opts.kernel);
     let started: Client;
     if (hasCliAgentFlags(opts.agent ?? {})) {
-      await using handle = await Client.kernel(opts.kernel);
+      await using handle = await Client.kernel(opts.kernel, { projectionOnlyScope: true });
       const resolved = await resolveCliAgent(handle, opts.agent ?? {});
       if (!resolved.ok) {
         opts.streams.writeErr(resolved.error);
         return 1;
       }
-      started = await Client.start(opts.kernel, opts.project);
+      started = await Client.start(opts.kernel, opts.project, undefined, { projectionOnlyScope: true });
       session = started;
       await applyResolvedAgent(started, resolved.agent);
     } else {
-      started = await Client.start(opts.kernel, opts.project);
+      started = await Client.start(opts.kernel, opts.project, undefined, { projectionOnlyScope: true });
       session = started;
     }
     await stampTermContinue(opts.kernel, process.env, started.sessionRoot);

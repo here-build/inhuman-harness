@@ -1,10 +1,11 @@
 import { Readable, Writable } from "node:stream";
 
-import { createUnixRpc, type KernelRpc } from "@inhuman.tools/harness-sdk";
+import type { KernelStateRow } from "@inhuman.tools/harness-contract";
+import { createUnixRpc, type KernelHandle, type KernelRpc } from "@inhuman.tools/harness-sdk";
 import { describe, expect, it, vi } from "vitest";
 
 import { ShellContext } from "../context.js";
-import { runInstallPlugin, runRemovePlugin } from "../install-command.js";
+import { runInstallPlugin, runListPlugins, runRemovePlugin } from "../install-command.js";
 import { makeCli } from "../register.js";
 
 function capture(tty = false) {
@@ -120,5 +121,72 @@ describe("install & uninstall commands", () => {
     });
     expect(res).toEqual({ code: 0 });
     expect(removeSpy).toHaveBeenCalledWith({ plugin: "goal" });
+  });
+
+  it("lists installed plugins from Electric kernel_meta projection", async () => {
+    const row: KernelStateRow = {
+      id: "local",
+      kernelId: "local",
+      defaultModel: "",
+      permissionMode: "manual",
+      enabledPluginsJson: "[]",
+      kvsJson: "{}",
+      remoteStatusJson: "{}",
+      policyWarningsJson: "[]",
+      projectionJson: JSON.stringify({
+        plugins: {
+          goal: {
+            pluginName: "goal",
+            sourceNpm: "@inhuman.tools/plugin-goal",
+            sourceVersion: "1.2.3",
+            enabled: true,
+            problem: null,
+          },
+          broken: {
+            pluginName: "broken",
+            sourceNpm: "",
+            sourceVersion: "",
+            enabled: false,
+            problem: "failed to load",
+          },
+        },
+      }),
+      updatedAtMs: 1,
+    };
+    const handle: Pick<KernelHandle, "subscribeLane" | typeof Symbol.asyncDispose> = {
+      subscribeLane: (request, onDelta) => {
+        onDelta?.({
+          kind: "shape/delta",
+          subscriptionId: request.subscriptionId,
+          offset: 1,
+          reset: true,
+          upserts: [row],
+          deletes: [],
+        });
+        return () => undefined;
+      },
+      [Symbol.asyncDispose]: () => Promise.resolve(),
+    };
+
+    const jsonCap = capture();
+    expect(await runListPlugins({ kernel: "/k", json: true }, jsonCap.context, { handle })).toEqual({ code: 0 });
+    expect(JSON.parse(jsonCap.stdout)).toEqual({
+      plugins: [
+        { name: "broken", sourceNpm: "", version: "", enabled: false, problem: "failed to load" },
+        {
+          name: "goal",
+          sourceNpm: "@inhuman.tools/plugin-goal",
+          version: "1.2.3",
+          enabled: true,
+          problem: null,
+        },
+      ],
+    });
+
+    const textCap = capture();
+    expect(await runListPlugins({ kernel: "/k" }, textCap.context, { handle })).toEqual({ code: 0 });
+    expect(textCap.stdout).toBe(
+      "broken  (builtin)  [disabled]  error: failed to load\ngoal  (@inhuman.tools/plugin-goal)  [enabled]\n",
+    );
   });
 });
