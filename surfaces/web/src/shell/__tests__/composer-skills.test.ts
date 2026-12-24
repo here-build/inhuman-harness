@@ -34,19 +34,21 @@ class SkillDial {
   attaching = false;
   link = null;
   readonly look = vi.fn();
-  project = null;
-  projects = new Map();
+  projectView = null;
+  projectViewFor = () => null;
   projectRows = { list: [] as unknown[] };
   requestedTarget = { kind: "project", path: "/work" };
-  kernel = {
-    root: {
-      approvalAskThrottleMs: 0,
-      connections: {},
-      drivers: {},
-      bots: {},
-      kvs: {},
-      defaultPermissionMode: "manual",
-    },
+  kernelConnected = true;
+  kernelView = {
+    approvalAskThrottleMs: 0,
+    connections: {},
+    drivers: {},
+    bots: {},
+    botsRoster: {},
+    kvs: {},
+    defaultPermissionMode: "manual",
+    projectPaths: [] as string[],
+    commands: {},
   };
   readonly runtime = {
     turns: {

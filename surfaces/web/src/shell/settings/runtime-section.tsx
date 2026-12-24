@@ -14,10 +14,10 @@ import { Button } from "@inhuman.tools/harness-ui/primitives/button";
 import { Disclosure, DisclosurePanel, FieldButton } from "@inhuman.tools/harness-ui/primitives/navigation";
 import { observer } from "mobx-react-lite";
 
-import { RemoteAccess } from "./connections-section.js";
-import { asText, Field, isDaemonReady, Notice, runControl } from "./shared.js";
 import { useDial } from "../../client/context.js";
 import { useThemePreference, type ThemePreference } from "../theme-preference.js";
+import { RemoteAccess } from "./connections-section.js";
+import { asText, Field, isDaemonReady, Notice, runControl } from "./shared.js";
 
 /** `90%`, `0.9` and `90` name the same share; anything the harness would ignore is null. */
 function percentOf(text: string): number | null {
@@ -114,7 +114,7 @@ export const Runtime = observer(function RuntimeView() {
   const dial = useDial();
   const ready = isDaemonReady(dial);
   const isLocal = dial.contour === "local";
-  const root = dial.kernel?.root;
+  const root = dial.kernelView;
   const [scheme, setScheme] = useThemePreference();
   const [notice, setNotice] = useState("");
   const [draft, setDraft] = useState(() => runtimeDraft(root));
@@ -128,22 +128,22 @@ export const Runtime = observer(function RuntimeView() {
     setCustomRefreshMode(refreshModeOf(next.refresh) === "custom");
   }, [
     root,
-    root?.compactStrategy,
-    root?.compactTriggers?.hard,
-    root?.compactTriggers?.soft,
-    root?.compactKeepTurns,
-    root?.contextGlowRemaining,
-    root?.autoModeClassifier,
-    root?.approvalAskThrottleMs,
-    root?.speculativePolicyProcessingTools,
-    root?.shellTailBytes,
-    root?.statusline,
-    root?.statuslineRefresh,
-    root?.superKey,
-    root?.hideFloorTools,
-    root?.reActLoopIntentDetectedTrigger?.enabled,
-    root?.retryMaxAttempts,
-    root?.retryBackgroundMaxAttempts,
+    root.compactStrategy,
+    root.compactTriggers.hard,
+    root.compactTriggers.soft,
+    root.compactKeepTurns,
+    root.contextGlowRemaining,
+    root.autoModeClassifier,
+    root.approvalAskThrottleMs,
+    root.speculativePolicyProcessingTools,
+    root.shellTailBytes,
+    root.statusline,
+    root.statuslineRefresh,
+    root.superKey,
+    root.hideFloorTools,
+    root.reActLoopIntentDetectedTrigger.enabled,
+    root.retryMaxAttempts,
+    root.retryBackgroundMaxAttempts,
   ]);
 
   const patch = (payload: Parameters<typeof dial.control.kernel.patchConfig>[0]) => {

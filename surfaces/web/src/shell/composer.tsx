@@ -14,6 +14,7 @@ import {
 } from "@inhuman.tools/harness-ui";
 import { observer } from "mobx-react-lite";
 
+import { useDial } from "../client/context.js";
 import { ackCopy, approvalDecisionPayload, choiceByKey, promptKind, storeChoices } from "./ack-prompt.js";
 import { askHeading, askRisk, type AskAct } from "./ask-risk.js";
 import { createModelPickerPort } from "./connect-step.js";
@@ -30,7 +31,6 @@ import { resolveProjectId } from "./project-skills.js";
 import { ReasoningEffortPicker } from "./reasoning-effort.js";
 import { SessionStatus } from "./session-status.js";
 import { StageComposer } from "./stage-composer.js";
-import { useDial } from "../client/context.js";
 
 type DraftState = {
   draft: string;
@@ -52,7 +52,7 @@ export const Composer = observer(function ComposerView() {
   const session = dial.session;
   // The project page holds the field before a session exists. Overview does not.
   if (session == null) {
-    if (dial.requestedTarget.kind === "project" && dial.kernel != null) {
+    if (dial.requestedTarget.kind === "project" && dial.kernelConnected) {
       return <StageComposer path={dial.requestedTarget.path} />;
     }
     return null;
@@ -84,7 +84,7 @@ const SessionComposer = observer(function SessionComposerView({
   const [submittingLeafId, setSubmittingLeafId] = useState<string | null>(null);
   const ask = rawAsk != null && rawAsk.uuid === decidedLeafId ? null : rawAsk;
   const askId = ask?.uuid ?? null;
-  const waitMs = throttleMs(dial.kernel?.root.approvalAskThrottleMs);
+  const waitMs = throttleMs(dial.kernelView.approvalAskThrottleMs);
   const [comment, setComment] = useState("");
   const [remember, setRemember] = useState({ leafId: "", key: "" });
   const [seat, setSeat] = useState<CoverSeat>(() =>
@@ -433,7 +433,7 @@ const SessionComposer = observer(function SessionComposerView({
   const notice = state.status !== "" ? state.status : pictureHold;
 
   const shown = sessionModel(session?.root);
-  const wires = completionWires(dial.kernel?.root.connections);
+  const wires = completionWires(dial.kernelView.connections);
   const projectPath = session?.root.path ?? "";
   const act = ask instanceof ToolCallJob ? toAct(ask, projectPath) : null;
   const risk = act == null ? { destructive: false, phrase: "" } : askRisk(act);
@@ -471,10 +471,10 @@ const SessionComposer = observer(function SessionComposerView({
 
   return (
     <ComposerBlock
-      hidden={dial.kernel == null}
+      hidden={!dial.kernelConnected}
       topNotices={
         <>
-          {dial.kernel == null ? null : <LinkNotice />}
+          {dial.kernelConnected ? <LinkNotice /> : null}
           <SessionStatus session={session?.root ?? null} />
         </>
       }
@@ -669,6 +669,6 @@ function sessionKv(root: { readonly kvs?: Readonly<Record<string, string>> } | n
 function botSession(dial: ReturnType<typeof useDial>): boolean {
   const id = dial.session?.root.sessionId;
   if (id == null || id === "") return false;
-  const rosters = [dial.kernel?.root.botsRoster, dial.project?.root.botsRoster];
+  const rosters = [dial.kernelView.botsRoster, dial.projectView?.botsRoster];
   return rosters.some((roster) => roster != null && Object.values(roster).includes(id));
 }

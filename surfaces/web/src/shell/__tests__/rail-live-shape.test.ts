@@ -15,10 +15,26 @@ const peer = vi.hoisted(() => {
     string,
     { readonly frame: ShapeSubscribeFrame; readonly onDelta: (delta: ShapeDeltaFrame) => void }
   >();
+  const rooms: string[] = [];
 
   class FakeRoomConnection {
+    readonly awareness = {
+      setLocalState: vi.fn(),
+      setLocalStateField: vi.fn(),
+      getLocalState: vi.fn(() => null),
+      on: vi.fn(),
+      off: vi.fn(),
+    };
     shouldConnect = true;
     wsconnected = true;
+    constructor(
+      _origin: string,
+      readonly roomname: string,
+      readonly doc: unknown,
+      readonly options: { readonly subscribeRoomNodes?: boolean } = {},
+    ) {
+      rooms.push(roomname);
+    }
     subscribeLane(frame: ShapeSubscribeFrame, onDelta: (delta: ShapeDeltaFrame) => void): () => void {
       subs.set(frame.lane, { frame, onDelta });
       return () => {
@@ -35,7 +51,7 @@ const peer = vi.hoisted(() => {
     off(): void {}
   }
 
-  return { subs, RoomConnection: FakeRoomConnection };
+  return { subs, rooms, RoomConnection: FakeRoomConnection };
 });
 
 vi.mock("@inhuman.tools/harness-peer", async (importOriginal) => {
@@ -43,17 +59,6 @@ vi.mock("@inhuman.tools/harness-peer", async (importOriginal) => {
   return {
     ...actual,
     KERNEL_DOC_GUID: "harness:kernel",
-    KernelDocument: {
-      connect: vi.fn(() => ({
-        awareness: {},
-        root: {
-          projects: { "/work/alpha": "", "/work/beta": "" },
-          sessions: {},
-          botsRoster: {},
-        },
-      })),
-    },
-    ProjectDocument: { connect: vi.fn(() => ({ root: { path: "" } })) },
     SessionDocument: { connect: vi.fn(() => ({ awareness: {}, root: {} })) },
     publishKernelSeat: vi.fn(),
     publishRevalidationDemand: vi.fn(),
@@ -72,6 +77,7 @@ describe("wave 4B-1 LiveShape rail and project tabs (#38)", () => {
 
   beforeEach(() => {
     peer.subs.clear();
+    peer.rooms.length = 0;
   });
 
   afterEach(async () => {
@@ -86,6 +92,57 @@ describe("wave 4B-1 LiveShape rail and project tabs (#38)", () => {
     const dial = new Dial("ws://localhost", { snapshotStore: null });
     dials.push(dial);
     await dial.follow({ kind: "kernel" });
+
+    const projectsSub = peer.subs.get("projects")!;
+    projectsSub.onDelta({
+      kind: "shape/delta",
+      subscriptionId: projectsSub.frame.subscriptionId,
+      offset: 1,
+      reset: true,
+      upserts: [
+        {
+          projectId: "/work/alpha",
+          kernelId: "local",
+          title: "Alpha",
+          kind: "local",
+          workspacePath: "/work/alpha",
+          defaultPermissionMode: "manual",
+          authorizationJson: "",
+          repoAuthorizationJson: "",
+          policyWarningsJson: "[]",
+          kvsJson: "{}",
+          lastUsedModelJson: "{}",
+          enabledPluginsJson: "[]",
+          pluginConfigsJson: "{}",
+          botsRosterJson: "{}",
+          trusted: true,
+          contentHash: null,
+          revision: 1,
+          updatedAtMs: 1,
+        },
+        {
+          projectId: "/work/beta",
+          kernelId: "local",
+          title: "Beta",
+          kind: "local",
+          workspacePath: "/work/beta",
+          defaultPermissionMode: "manual",
+          authorizationJson: "",
+          repoAuthorizationJson: "",
+          policyWarningsJson: "[]",
+          kvsJson: "{}",
+          lastUsedModelJson: "{}",
+          enabledPluginsJson: "[]",
+          pluginConfigsJson: "{}",
+          botsRosterJson: "{}",
+          trusted: true,
+          contentHash: null,
+          revision: 1,
+          updatedAtMs: 1,
+        },
+      ],
+      deletes: [],
+    });
 
     const recentSub = peer.subs.get("recent_sessions")!;
     recentSub.onDelta({
@@ -183,7 +240,7 @@ describe("wave 4B-1 LiveShape rail and project tabs (#38)", () => {
       deletes: [],
     });
 
-    expect(dial.projects.size).toBe(0);
+    expect(peer.rooms).toEqual(["kernel"]);
 
     const container = document.createElement("div");
     document.body.appendChild(container);

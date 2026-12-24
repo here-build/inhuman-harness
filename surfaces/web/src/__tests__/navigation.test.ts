@@ -2,6 +2,7 @@
 
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import type { SessionSummaryRow } from "@inhuman.tools/harness-contract";
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
 import { makeObservable, observable, runInAction } from "mobx";
 import { userEvent, within } from "storybook/test";
@@ -61,31 +62,103 @@ function sessionSnapshot(sessionId: string) {
 /** Mirror Dial's atomic commit: a pending/failed target never replaces the
  * visible resources, but immediately revokes the old session's action port. */
 class NavigationDial {
-  readonly kernel = {
-    root: {
-      projects: { [projectPath]: "" },
-      sessions: {
-        alpha: { title: "Session alpha", status: "reading", lastPrompt: "" },
-        beta: { title: "Session beta", status: "reading", lastPrompt: "" },
+  kernelConnected = true;
+  readonly kernelView = observable({
+    projects: { [projectPath]: "" } as Record<string, string>,
+    projectPaths: [projectPath] as string[],
+    sessionsById: {
+      alpha: { title: "Session alpha", status: "reading", lastPrompt: "" },
+      beta: { title: "Session beta", status: "reading", lastPrompt: "" },
+    } as Record<string, unknown>,
+    botsRoster: {} as Record<string, string>,
+    kvs: {} as Record<string, string>,
+    defaultPermissionMode: "manual",
+    approvalAskThrottleMs: 0,
+    drivers: {} as Record<string, unknown>,
+    commands: {} as Record<string, unknown>,
+    // Something is connected, so the frame is the workspace and not the first-run splash.
+    connections: { chatgpt: { id: "chatgpt", driver: { name: "chatgpt", abilityClaim: ["completion"] } } } as Record<
+      string,
+      unknown
+    >,
+    pluginTool: () => undefined,
+  });
+  readonly projectMap = new Map<
+    string,
+    {
+      path: string;
+      projectId: string;
+      sessions: SessionSummaryRow[];
+      botsRoster: Record<string, string>;
+      kvs: Record<string, string>;
+      defaultPermissionMode: string;
+      commands: Record<string, unknown>;
+    }
+  >([
+    [
+      projectPath,
+      {
+        path: projectPath,
+        projectId: projectPath,
+        sessions: [
+          {
+            sessionId: "alpha",
+            kernelId: "local",
+            projectId: projectPath,
+            title: "Session alpha",
+            workspacePath: projectPath,
+            mode: "assistant",
+            permissionMode: "manual",
+            running: false,
+            headTurnId: "t1",
+            parentSessionId: null,
+            parentCallId: null,
+            depth: 0,
+            revision: 1,
+            createdAtMs: 1,
+            lastActiveAtMs: Number.NaN,
+            archivedAtMs: null,
+          },
+          {
+            sessionId: "beta",
+            kernelId: "local",
+            projectId: projectPath,
+            title: "Session beta",
+            workspacePath: projectPath,
+            mode: "assistant",
+            permissionMode: "manual",
+            running: false,
+            headTurnId: "t2",
+            parentSessionId: null,
+            parentCallId: null,
+            depth: 0,
+            revision: 1,
+            createdAtMs: 2,
+            lastActiveAtMs: Number.NaN,
+            archivedAtMs: null,
+          },
+        ],
+        botsRoster: {},
+        kvs: {},
+        defaultPermissionMode: "manual",
+        commands: {},
       },
-      botsRoster: {},
-      kvs: {},
-      approvalAskThrottleMs: 0,
-      // Something is connected, so the frame is the workspace and not the first-run splash.
-      connections: { chatgpt: { id: "chatgpt", driver: { name: "chatgpt", abilityClaim: ["completion"] } } },
-    },
-  };
-  readonly projectSnapshot = {
-    root: { path: projectPath, sessions: { alpha: "", beta: "" }, botsRoster: {} },
-  };
-  readonly projects = new Map([[projectPath, this.projectSnapshot]]);
-  project: typeof this.projectSnapshot | null = null;
+    ],
+  ]);
+  projectView: (typeof this.projectMap extends Map<string, infer V> ? V : never) | null = null;
+  projectViewFor(pathOrId: string) {
+    return this.projectMap.get(pathOrId) ?? null;
+  }
   readonly local = null;
   readonly kernelMeta = { list: [] as unknown[], synced: false, size: 0 };
   readonly projectRows = { list: [] as unknown[], synced: false, size: 0 };
   readonly connections = { list: [] as unknown[], synced: false, size: 0 };
-  readonly activeSessions = { list: [] as unknown[], synced: false, size: 0 };
-  readonly recentSessions = { list: [] as unknown[], synced: false, size: 0 };
+  readonly activeSessions = { list: [] as SessionSummaryRow[], synced: false, size: 0 };
+  readonly recentSessions = observable({
+    list: [...this.projectMap.get(projectPath)!.sessions] as SessionSummaryRow[],
+    synced: true,
+    size: 2,
+  });
   readonly childSessions = { list: [] as unknown[], synced: false, size: 0 };
   readonly pendingApprovals = { list: [] as unknown[], synced: false, size: 0 };
   readonly grants = { list: [] as unknown[], synced: false, size: 0 };
@@ -145,8 +218,7 @@ class NavigationDial {
 
   constructor() {
     makeObservable(this, {
-      projects: observable,
-      project: observable.ref,
+      projectView: observable.ref,
       session: observable.ref,
       attachedSessionId: observable,
       target: observable.ref,
@@ -175,7 +247,7 @@ class NavigationDial {
       runInAction(() => {
         this.target = target;
         // Preserve the exact directory resource across sibling sessions.
-        this.project = "path" in target ? (this.projects.get(target.path) ?? this.projectSnapshot) : null;
+        this.projectView = "path" in target ? (this.projectMap.get(target.path) ?? null) : null;
         this.session = sessionId == null ? null : sessionSnapshot(sessionId);
         this.attachedSessionId = sessionId;
         this.attaching = false;
@@ -279,9 +351,37 @@ describe("live application navigation", () => {
   it("restores each project's last session when switching project tabs", async () => {
     const dial = new NavigationDial();
     const otherPath = "/work/other";
-    Object.assign(dial.kernel.root.projects, { [otherPath]: "" });
-    dial.projects.set(otherPath, {
-      root: { path: otherPath, sessions: { alpha: "", beta: "" }, botsRoster: {} },
+    runInAction(() => {
+      dial.kernelView.projects[otherPath] = "";
+      dial.kernelView.projectPaths.push(otherPath);
+      const otherSessions: SessionSummaryRow[] = ["alpha", "beta"].map((sessionId, idx) => ({
+        sessionId: `${otherPath}:${sessionId}`,
+        kernelId: "local",
+        projectId: otherPath,
+        title: `Session ${sessionId}`,
+        workspacePath: otherPath,
+        mode: "assistant",
+        permissionMode: "manual",
+        running: false,
+        headTurnId: `t-${idx}`,
+        parentSessionId: null,
+        parentCallId: null,
+        depth: 0,
+        revision: 1,
+        createdAtMs: idx,
+        lastActiveAtMs: Number.NaN,
+        archivedAtMs: null,
+      }));
+      dial.projectMap.set(otherPath, {
+        path: otherPath,
+        projectId: otherPath,
+        sessions: otherSessions,
+        botsRoster: {},
+        kvs: {},
+        defaultPermissionMode: "manual",
+        commands: {},
+      });
+      dial.recentSessions.list.push(...otherSessions);
     });
     await mount(dial);
     await open("other");
@@ -289,14 +389,14 @@ describe("live application navigation", () => {
     expect(dial.target).toEqual({ kind: "project", path: otherPath });
     await open("Session beta");
     await settled();
-    expect(dial.target).toEqual(sessionTarget("beta", otherPath));
+    expect(dial.target).toEqual(sessionTarget(`${otherPath}:beta`, otherPath));
     await open("navigation");
     await settled();
     expect(dial.target).toEqual(sessionTarget("alpha"));
     expect(link("navigation").getAttribute("href")).toBe(sessionHref(projectPath, "alpha"));
     await open("other");
     await settled();
-    expect(dial.target).toEqual(sessionTarget("beta", otherPath));
+    expect(dial.target).toEqual(sessionTarget(`${otherPath}:beta`, otherPath));
   });
 
   it("does not remember failed selections or reset the kept transcript's scroll during attachment", async () => {
@@ -388,7 +488,7 @@ describe("live application navigation", () => {
     const row = link("Session beta");
     const port = element<HTMLElement>('main[aria-label="Conversation"]');
     const textarea = draft();
-    const directory = dial.project;
+    const directory = dial.projectView;
     const retainedDom = () => ({
       sidebar: element("aside") === sidebar,
       navigation: element('nav[aria-label="All projects"]') === navigation,
@@ -440,7 +540,7 @@ describe("live application navigation", () => {
     await act(async () => gate.resolve());
     await settled();
     expect(router.state.matches.find((match) => match.routeId === "/p/$path")?.id).toBe(projectMatch?.id);
-    expect(dial.project).toBe(directory);
+    expect(dial.projectView).toBe(directory);
     expect(dial.target).toEqual(sessionTarget("beta"));
     expect(transcript().textContent).toContain("Session beta");
     expect(transcript().textContent).not.toContain("Session alpha");
@@ -557,7 +657,7 @@ describe("live application navigation", () => {
     await settled();
     await act(async () => {
       runInAction(() => {
-        dial.project = null;
+        dial.projectView = null;
         dial.session = null;
         dial.target = { kind: "kernel" };
         dial.link = { kind: "unanswered" };
@@ -571,10 +671,10 @@ describe("live application navigation", () => {
 
   it("keeps a new session on the project until the first message is sent", async () => {
     const dial = new NavigationDial();
-    Object.assign(dial.kernel.root, {
+    Object.assign(dial.kernelView, {
       kvs: { connection: "chatgpt", model: "gpt-6.1-sol" },
     });
-    Object.assign(dial.kernel.root.connections, {
+    Object.assign(dial.kernelView.connections, {
       chatgpt: {
         id: "chatgpt",
         driver: { name: "chatgpt", abilityClaim: ["completion"] },

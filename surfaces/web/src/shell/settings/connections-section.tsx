@@ -182,17 +182,11 @@ export const Connections = observer(function ConnectionsView() {
   }, [projectPath, defaultScope]);
 
   const models = listedConnections(dial).filter(([, spec]) => isModelProvider(spec));
-  const catalogMap = (dial.kernel?.root.connections ?? {}) as Record<string, ModelCatalogSource | undefined>;
+  const catalogMap = dial.kernelView.connections as Readonly<Record<string, ModelCatalogSource | undefined>>;
   const wires = completionWires(catalogMap);
 
-  const kernelKvs = dial.kernel?.root.kvs ?? {};
-  const heldProject =
-    projectPath == null
-      ? null
-      : dial.project?.root.path === projectPath
-        ? dial.project.root
-        : (dial.projects.get(projectPath)?.root ?? null);
-  const projectKvs = heldProject?.kvs ?? {};
+  const kernelKvs = dial.kernelView.kvs;
+  const projectKvs = projectPath == null ? {} : (dial.projectViewFor(projectPath)?.kvs ?? {});
 
   const activeScope = projectPath != null && defaultScope === "project" ? "project" : "global";
   const currentConnection = ((activeScope === "project" ? projectKvs.connection : kernelKvs.connection) ?? "").trim();
@@ -373,7 +367,7 @@ const AddModel = observer(function AddModelView({ onDone }: { readonly onDone: (
   const dial = useDial();
   const port = createConnectFlowPort(dial);
   const [start, setStart] = useState<ConnectStepStart | null>(null);
-  const rows = providerRows(dial.kernel?.root.drivers, dial.kernel?.root.connections);
+  const rows = providerRows(dial.kernelView.drivers, dial.kernelView.connections);
   const drivers = rows.map((row) => row.driver).join("\0");
   useEffect(() => {
     dial.look([], drivers === "" ? [] : [...new Set(drivers.split("\0"))]);

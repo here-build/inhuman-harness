@@ -1,15 +1,19 @@
 import { createContext, useContext, useEffect, useMemo, type ReactNode } from "react";
 import { bindBlobCache } from "@inhuman.tools/harness-transcript/blob-cache";
-import { type TranscriptHost, TranscriptProvider } from "@inhuman.tools/harness-transcript/context";
+import {
+  type TranscriptHost,
+  type TranscriptProjectRoot,
+  TranscriptProvider,
+} from "@inhuman.tools/harness-transcript/context";
 import { createPrettyToolCallFormatter } from "@inhuman.tools/harness-transcript/pretty-tool";
 import { registerLanguageGuesser } from "@inhuman.tools/harness-transcript/tool-receipt";
 import { SyntaxHighlightProvider } from "@inhuman.tools/harness-ui";
 
-import type { Dial } from "./dial.js";
 import { canEditInline, canEditMessages, commitEdit, editMessage } from "../shell/edit-message.js";
 import { wasmSyntaxHighlighter } from "../shell/highlight.js";
 import { LinkNotice } from "../shell/link-notice.js";
 import { wasmGuessLang } from "../shell/syntax-wasm.js";
+import type { Dial } from "./dial.js";
 
 registerLanguageGuesser(wasmGuessLang);
 
@@ -29,18 +33,22 @@ type WorkflowSource = {
   ): void;
 };
 
+const EMPTY_PROJECTS: ReadonlyMap<string, { readonly root: TranscriptProjectRoot }> = new Map();
+
 /** Adapts a reference {@link Dial} controller into a {@link TranscriptHost} for `@inhuman.tools/harness-transcript`. */
 export function createDialTranscriptHost(dial: Dial): TranscriptHost {
   const maybeWorkflow = (dial as WorkflowSource).workflow;
+  const kernelHost = { root: dial.kernelView };
   return {
     get session() {
       return dial.session;
     },
     get project() {
-      return dial.project;
+      const view = dial.projectView;
+      return view == null ? null : { root: view };
     },
     get kernel() {
-      return dial.kernel;
+      return dial.kernelConnected ? kernelHost : null;
     },
     get link() {
       return dial.link;
@@ -52,15 +60,14 @@ export function createDialTranscriptHost(dial: Dial): TranscriptHost {
       return dial.requestedTarget;
     },
     get projects() {
-      return dial.projects;
+      return EMPTY_PROJECTS;
     },
+    projectFor: (pathOrId) => dial.projectViewFor(pathOrId),
     get visuals() {
       return dial.visualPort();
     },
     get attachments() {
-      return typeof (dial as { attachmentPort?: unknown }).attachmentPort === "function"
-        ? dial.attachmentPort()
-        : null;
+      return typeof (dial as { attachmentPort?: unknown }).attachmentPort === "function" ? dial.attachmentPort() : null;
     },
     get uiSlots() {
       return dial.uiSlots;
@@ -79,7 +86,7 @@ export function createDialTranscriptHost(dial: Dial): TranscriptHost {
     canEditMessagesInline: () => canEditInline(dial),
     editMessage: (turn) => editMessage(dial, turn),
     commitMessageEdit: (turn, prompt) => commitEdit(dial, turn, prompt),
-    formatToolCall: createPrettyToolCallFormatter(() => dial.kernel?.root ?? null),
+    formatToolCall: createPrettyToolCallFormatter(() => (dial.kernelConnected ? dial.kernelView : null)),
     renderLinkNotice: () => <LinkNotice />,
   };
 }

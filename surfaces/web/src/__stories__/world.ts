@@ -50,8 +50,18 @@ import { turnsOldestFirst } from "@inhuman.tools/harness-transcript/tape-read";
 import type { AttachmentAssetPort, VisualAssetPort } from "@inhuman.tools/harness-ui";
 import type { FlowResult, FlowStep } from "@inhuman.tools/rpc-core/flow";
 import type { LocalContract } from "@inhuman.tools/rpc-local";
-import { LiveShape } from "@inhuman.tools/scope-plane";
-import { makeObservable, observable, runInAction } from "mobx";
+import {
+  KernelProjectionView,
+  LiveShape,
+  ProjectProjectionView,
+  type ActiveSessionIndexName,
+  type GrantIndexName,
+  type PendingApprovalIndexName,
+  type ProjectIndexName,
+  type RecentSessionIndexName,
+  type ScmResourceIndexName,
+} from "@inhuman.tools/scope-plane";
+import { autorun, computed, makeObservable, observable, runInAction } from "mobx";
 
 import { serveWorkflow, type WorkflowRun } from "../../../../packages/harness-transcript/stories/workflow-world.js";
 import type { Dial, DialContour, Link } from "../client/dial.js";
@@ -665,6 +675,187 @@ type PlaneMethods<T> = {
     : PlaneMethods<T[K]>;
 };
 
+function serializeStoryBot(name: string, bot: BotSpec) {
+  return {
+    name: bot.name || name,
+    description: bot.description ?? "",
+    recipeScope: bot.recipeScope ?? "session",
+    keepAlive: bot.keepAlive === true,
+    instructions: typeof bot.instructions === "string" ? bot.instructions : String(bot.instructions ?? ""),
+    tools: [...(bot.tools ?? [])],
+    invokes: [...(bot.invokes ?? [])],
+    reasoningEffort: bot.reasoningEffort ?? null,
+    skills: [...(bot.skills ?? [])],
+    modelPreferences: [...(bot.modelPreferences ?? [])],
+    behaviorJson: bot.behaviorJson ?? null,
+    mcpJson: bot.mcpJson ?? "",
+    error: bot.error ?? null,
+  };
+}
+
+function serializeStoryDrivers(drivers: KernelRoot["drivers"]): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, driver] of Object.entries(drivers ?? {})) {
+    if (driver == null) continue;
+    out[key] = {
+      name: driver.name || key,
+      description: driver.description ?? "",
+      importPath: driver.importPath ?? "",
+      abilityClaim: [...(driver.abilityClaim ?? [])],
+      multiplicity: driver.multiplicity === "add-by-default" ? "add-by-default" : "add-as-secondary",
+      readyState: driver.readyState ?? null,
+      error: driver.error ?? "",
+      offers: Array.isArray(driver.offers) ? driver.offers.map((item) => ({ ...item })) : [],
+      live: driver.live != null && typeof driver.live === "object" ? { ...driver.live } : {},
+    };
+  }
+  return out;
+}
+
+function serializeStoryConnections(connections: KernelRoot["connections"]): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, spec] of Object.entries(connections ?? {})) {
+    if (spec == null) continue;
+    out[key] = {
+      id: spec.id || key,
+      driverName: spec.driver?.name ?? "",
+      name: spec.name ?? "",
+      annotation: spec.annotation ?? "",
+      readyState: spec.readyState ?? null,
+      error: spec.error ?? "",
+      configuration:
+        spec.configuration != null && typeof spec.configuration === "object" ? { ...spec.configuration } : {},
+      live: spec.live != null && typeof spec.live === "object" ? { ...spec.live } : {},
+    };
+  }
+  return out;
+}
+
+function serializeStoryPlugins(plugins: KernelRoot["plugins"]): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, plugin] of Object.entries(plugins ?? {})) {
+    if (plugin == null) continue;
+    const rec = plugin as unknown as Record<string, unknown>;
+    out[key] = {
+      pluginName: typeof rec.pluginName === "string" ? rec.pluginName : key,
+      description: typeof rec.description === "string" ? rec.description : "",
+      sourceNpm: typeof rec.sourceNpm === "string" ? rec.sourceNpm : "",
+      sourceVersion: typeof rec.sourceVersion === "string" ? rec.sourceVersion : "",
+      rootPath: typeof rec.rootPath === "string" ? rec.rootPath : "",
+      enabled: rec.enabled !== false,
+      foreground: rec.foreground !== false,
+      hasForegroundBot: rec.hasForegroundBot === true,
+      modules: Array.isArray(rec.modules) ? [...rec.modules] : [],
+      installedAt: typeof rec.installedAt === "number" ? rec.installedAt : 0,
+      problem: typeof rec.problem === "string" ? rec.problem : null,
+    };
+  }
+  return out;
+}
+
+function serializeStoryCommands(commands: Readonly<Record<string, unknown>> | undefined): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, cmd] of Object.entries(commands ?? {})) {
+    if (cmd == null || typeof cmd !== "object") continue;
+    const rec = cmd as Record<string, unknown>;
+    out[key] = {
+      verb: typeof rec.verb === "string" ? rec.verb : key,
+      description: typeof rec.description === "string" ? rec.description : "",
+      aliases: Array.isArray(rec.aliases) ? [...rec.aliases] : [],
+      source: typeof rec.source === "string" ? rec.source : "",
+      body: typeof rec.body === "string" ? rec.body : "",
+    };
+  }
+  return out;
+}
+
+function serializeStoryKernelProjection(root: KernelRoot, projects: ReadonlyMap<string, ProjectDocument>): string {
+  const projectBots: Record<string, Record<string, unknown>> = {};
+  const projectCommands: Record<string, Record<string, unknown>> = {};
+  for (const [path, doc] of projects) {
+    const bots: Record<string, unknown> = {};
+    for (const [name, bot] of Object.entries(doc.root.bots ?? {})) {
+      if (bot != null) bots[name] = serializeStoryBot(name, bot);
+    }
+    projectBots[path] = bots;
+    projectCommands[path] = serializeStoryCommands(
+      (doc.root as unknown as { commands?: Record<string, unknown> }).commands,
+    );
+  }
+  const bots: Record<string, unknown> = {};
+  for (const [name, bot] of Object.entries(root.bots ?? {})) {
+    if (bot != null) bots[name] = serializeStoryBot(name, bot);
+  }
+  const pluginTools: Record<string, unknown> = {};
+  const rawTools = (root as unknown as { pluginTools?: Record<string, unknown> }).pluginTools;
+  if (rawTools != null && typeof rawTools === "object") {
+    for (const [name, spec] of Object.entries(rawTools)) {
+      if (spec == null || typeof spec !== "object") continue;
+      const rec = spec as Record<string, unknown>;
+      pluginTools[name] = {
+        name,
+        question: typeof rec.question === "string" ? rec.question : null,
+        effect: typeof rec.effect === "string" ? rec.effect : null,
+        caption: typeof rec.caption === "string" ? rec.caption : null,
+      };
+    }
+  }
+  const triggers = root.compactTriggers as { soft?: string; hard?: string } | undefined;
+  return JSON.stringify({
+    authorizationJson: root.authorizationJson ?? "",
+    compactStrategy: root.compactStrategy ?? "@inhuman.tools/harness/compact.scm",
+    compactTriggers: { soft: triggers?.soft ?? "75%", hard: triggers?.hard ?? "95%" },
+    compactKeepTurns: root.compactKeepTurns ?? 1,
+    autoModeClassifier: root.autoModeClassifier ?? "@inhuman.tools/policy-processor/auto-mode-ask.scm",
+    contextGlowRemaining: root.contextGlowRemaining ?? "75%",
+    approvalAskThrottleMs: root.approvalAskThrottleMs ?? 0,
+    speculativePolicyProcessingTools: root.speculativePolicyProcessingTools ?? 2,
+    shellTailBytes: root.shellTailBytes ?? 16384,
+    statusline: root.statusline ?? "",
+    statuslineRefresh: root.statuslineRefresh ?? "round",
+    superKey: root.superKey === "cmd" ? "cmd" : "ctrl",
+    hideFloorTools: root.hideFloorTools === true,
+    reActLoopIntentDetectedEnabled: root.reActLoopIntentDetectedTrigger?.enabled !== false,
+    retryMaxAttempts: root.retryMaxAttempts ?? 15,
+    retryBackgroundMaxAttempts: root.retryBackgroundMaxAttempts ?? 0,
+    modelsUsage: { ...(root.modelsUsage ?? {}) },
+    lastUsedConnectionModel: { ...(root.lastUsedConnectionModel ?? {}) },
+    botsRoster: { ...(root.botsRoster ?? {}) },
+    drivers: serializeStoryDrivers(root.drivers),
+    connections: serializeStoryConnections(root.connections),
+    plugins: serializeStoryPlugins(root.plugins),
+    pluginTools,
+    commands: serializeStoryCommands((root as unknown as { commands?: Record<string, unknown> }).commands),
+    bots,
+    agentCalls: {},
+    projectBots,
+    projectCommands,
+  });
+}
+
+function projectDocToRow(doc: ProjectDocument): ProjectRow {
+  return {
+    projectId: doc.root.projectId || doc.root.path,
+    kernelId: "local",
+    title: doc.root.title,
+    kind: doc.root.kind,
+    workspacePath: doc.root.path,
+    defaultPermissionMode: doc.root.defaultPermissionMode || "manual",
+    authorizationJson: doc.root.authorizationJson || "",
+    repoAuthorizationJson: "",
+    policyWarningsJson: "[]",
+    kvsJson: JSON.stringify(doc.root.kvs ?? {}),
+    lastUsedModelJson: JSON.stringify(doc.root.lastUsedConnectionModel ?? {}),
+    enabledPluginsJson: JSON.stringify(doc.root.enabledPlugins ?? []),
+    pluginConfigsJson: JSON.stringify(doc.root.pluginConfigs ?? {}),
+    botsRosterJson: JSON.stringify(doc.root.botsRoster ?? {}),
+    trusted: doc.root.trusted,
+    contentHash: doc.root.contentHash || null,
+    revision: 1,
+    updatedAtMs: Date.now(),
+  };
+}
+
 export class StoryDial {
   kernel: KernelDocument | null;
   readonly projects = new Map<string, ProjectDocument>();
@@ -678,14 +869,57 @@ export class StoryDial {
   readonly isRemote = false;
 
   readonly kernelMeta = new LiveShape<string, KernelRow>((row) => row.id);
-  readonly projectRows = new LiveShape<string, ProjectRow>((row) => row.projectId);
+  readonly projectRows = new LiveShape<string, ProjectRow, ProjectRow, ProjectIndexName>((row) => row.projectId, {
+    indexes: {
+      workspacePath: (row) => row.workspacePath,
+      kind: (row) => row.kind,
+    },
+  });
   readonly connectionRows = new LiveShape<string, ConnectionRow>((row) => row.id);
-  readonly activeSessions = new LiveShape<string, SessionSummaryRow>((row) => row.sessionId);
-  readonly recentSessions = new LiveShape<string, SessionSummaryRow>((row) => row.sessionId);
-  readonly pendingApprovals = new LiveShape<string, PendingApprovalRow>((row) => row.approvalId);
-  readonly grants = new LiveShape<string, StoredGrantRow>((row) => row.id);
-  readonly scmResources = new LiveShape<string, ScmResourceRow>((row) => row.id);
+  readonly activeSessions = new LiveShape<string, SessionSummaryRow, SessionSummaryRow, ActiveSessionIndexName>(
+    (row) => row.sessionId,
+    {
+      indexes: {
+        projectId: (row) => row.projectId,
+        workspacePath: (row) => row.workspacePath,
+        parentSessionId: (row) => row.parentSessionId,
+      },
+    },
+  );
+  readonly recentSessions = new LiveShape<string, SessionSummaryRow, SessionSummaryRow, RecentSessionIndexName>(
+    (row) => row.sessionId,
+    {
+      indexes: {
+        projectId: (row) => row.projectId,
+        workspacePath: (row) => row.workspacePath,
+      },
+    },
+  );
+  readonly pendingApprovals = new LiveShape<string, PendingApprovalRow, PendingApprovalRow, PendingApprovalIndexName>(
+    (row) => row.approvalId,
+    {
+      indexes: {
+        sessionId: (row) => row.sessionId,
+      },
+    },
+  );
+  readonly grants = new LiveShape<string, StoredGrantRow, StoredGrantRow, GrantIndexName>((row) => row.id, {
+    indexes: {
+      scope: (row) => row.scope,
+      sessionId: (row) => row.sessionId,
+      kind: (row) => row.kind,
+    },
+  });
+  readonly scmResources = new LiveShape<string, ScmResourceRow, ScmResourceRow, ScmResourceIndexName>((row) => row.id, {
+    indexes: {
+      kind: (row) => row.kind,
+      scope: (row) => row.scope,
+      scopeId: (row) => row.scopeId,
+    },
+  });
   readonly childSessions = new Map<string, LiveShape<string, SessionSummaryRow>>();
+  readonly kernelView: KernelProjectionView;
+  readonly #stopProjectionSync: () => void;
 
   readonly calls: RpcCall[] = [];
   readonly #sessions = new Map<string, SessionDocument>();
@@ -709,40 +943,158 @@ export class StoryDial {
   constructor(world: WorldSpec) {
     this.kernel = world.kernel;
     this.contour = world.contour ?? "local";
+    this.kernelView = new KernelProjectionView({
+      kernelMeta: this.kernelMeta.asReadonly(),
+      projects: this.projectRows.asReadonly(),
+      connections: this.connectionRows.asReadonly(),
+      activeSessions: this.activeSessions.asReadonly(),
+      recentSessions: this.recentSessions.asReadonly(),
+      pendingApprovals: this.pendingApprovals.asReadonly(),
+      grants: this.grants.asReadonly(),
+      scmResources: this.scmResources.asReadonly(),
+    });
     for (const doc of world.projects ?? []) {
       this.projects.set(doc.root.path, doc);
+    }
+    for (const doc of world.sessions ?? []) this.#sessions.set(doc.root.sessionId, doc);
+    for (const doc of world.peeks ?? []) this.#peeks.set(doc.root.sessionId, doc);
+    this.#stopProjectionSync = autorun(() => {
+      const k = this.kernel;
+      const projRows = [...this.projects.values()].map((doc) => projectDocToRow(doc));
+      const existingPaths = new Set(projRows.map((row) => row.workspacePath ?? row.projectId));
+      if (k != null) {
+        for (const path of Object.keys(k.root.projects ?? {})) {
+          if (existingPaths.has(path)) continue;
+          existingPaths.add(path);
+          projRows.push({
+            projectId: path,
+            kernelId: "local",
+            title: "",
+            kind: "local",
+            workspacePath: path,
+            defaultPermissionMode: "",
+            authorizationJson: "",
+            repoAuthorizationJson: "",
+            policyWarningsJson: "[]",
+            kvsJson: "{}",
+            lastUsedModelJson: "{}",
+            enabledPluginsJson: "[]",
+            pluginConfigsJson: "{}",
+            botsRosterJson: "{}",
+            trusted: false,
+            contentHash: null,
+            revision: 1,
+            updatedAtMs: 0,
+          });
+        }
+        const projectionJson = serializeStoryKernelProjection(k.root, this.projects);
+        const kvsJson = JSON.stringify(k.root.kvs ?? {});
+        const sessionRows: SessionSummaryRow[] = [];
+        const seenSessions = new Set<string>();
+        const pathBySession = new Map<string, string>();
+        for (const [path, doc] of this.projects) {
+          for (const sid of Object.keys(doc.root.sessions ?? {})) pathBySession.set(sid, path);
+        }
+        for (const doc of this.#sessions.values()) {
+          if (doc.root.path !== "") pathBySession.set(doc.root.sessionId, doc.root.path);
+        }
+        for (const [sessionId, overview] of Object.entries(k.root.sessions ?? {})) {
+          if (overview == null || seenSessions.has(sessionId)) continue;
+          seenSessions.add(sessionId);
+          const workspacePath = pathBySession.get(sessionId) ?? "";
+          sessionRows.push({
+            sessionId,
+            kernelId: "local",
+            projectId: workspacePath,
+            title: overview.title || overview.lastPrompt || "",
+            workspacePath,
+            mode: "assistant",
+            permissionMode: "manual",
+            running: overview.openTurn === true,
+            headTurnId: overview.title || overview.lastPrompt || overview.status ? "t-story" : null,
+            parentSessionId: null,
+            parentCallId: null,
+            depth: 0,
+            revision: 1,
+            createdAtMs: overview.lastMessageAt ?? 0,
+            lastActiveAtMs: overview.lastMessageAt ?? 0,
+            archivedAtMs: null,
+          });
+        }
+        this.kernelMeta.applyDelta({
+          kind: "shape/delta",
+          subscriptionId: this.kernelMeta.subscriptionId,
+          offset: 1,
+          reset: true,
+          upserts: [
+            {
+              id: "local",
+              kernelId: "local",
+              defaultModel: k.root.kvs?.model ?? "",
+              permissionMode: k.root.defaultPermissionMode ?? "manual",
+              enabledPluginsJson: JSON.stringify(
+                Object.entries(k.root.plugins ?? {})
+                  .filter(([, plugin]) => (plugin as { enabled?: boolean } | undefined)?.enabled !== false)
+                  .map(([name]) => name),
+              ),
+              kvsJson,
+              remoteStatusJson: "",
+              policyWarningsJson: "[]",
+              projectionJson,
+              updatedAtMs: 0,
+            },
+          ],
+          deletes: [],
+        });
+        this.recentSessions.applyDelta({
+          kind: "shape/delta",
+          subscriptionId: this.recentSessions.subscriptionId,
+          offset: 1,
+          reset: true,
+          upserts: sessionRows,
+          deletes: [],
+        });
+        const pendingRows: PendingApprovalRow[] = [];
+        for (const [sessionId, overview] of Object.entries(k.root.sessions ?? {})) {
+          if (overview?.asking === true || overview?.unfinished === "ask") {
+            pendingRows.push({
+              approvalId: `story-ask:${sessionId}`,
+              kernelId: "local",
+              sessionId,
+              turnId: "t-story",
+              kind: "ask",
+              tool: "shell",
+              object: "shell",
+              summary: overview.askLine || "awaiting approval",
+              detail: "",
+              verdictJson: "{}",
+              flagsJson: "[]",
+              grantOptionsJson: "[]",
+              ackOptionsJson: "[]",
+              widenPath: null,
+              escalatedFromSessionId: null,
+              createdAtMs: overview.lastMessageAt ?? 0,
+            });
+          }
+        }
+        this.pendingApprovals.applyDelta({
+          kind: "shape/delta",
+          subscriptionId: this.pendingApprovals.subscriptionId,
+          offset: 1,
+          reset: true,
+          upserts: pendingRows,
+          deletes: [],
+        });
+      }
       this.projectRows.applyDelta({
         kind: "shape/delta",
         subscriptionId: this.projectRows.subscriptionId,
         offset: 1,
-        reset: false,
-        upserts: [
-          {
-            projectId: doc.root.projectId || doc.root.path,
-            kernelId: "local",
-            title: doc.root.title,
-            kind: doc.root.kind,
-            workspacePath: doc.root.path,
-            defaultPermissionMode: doc.root.defaultPermissionMode || "manual",
-            authorizationJson: doc.root.authorizationJson || "{}",
-            repoAuthorizationJson: "",
-            policyWarningsJson: "[]",
-            kvsJson: JSON.stringify(doc.root.kvs ?? {}),
-            lastUsedModelJson: JSON.stringify(doc.root.lastUsedConnectionModel ?? {}),
-            enabledPluginsJson: JSON.stringify(doc.root.enabledPlugins ?? []),
-            pluginConfigsJson: JSON.stringify(doc.root.pluginConfigs ?? {}),
-            botsRosterJson: JSON.stringify(doc.root.botsRoster ?? {}),
-            trusted: doc.root.trusted,
-            contentHash: doc.root.contentHash || null,
-            revision: 1,
-            updatedAtMs: Date.now(),
-          },
-        ],
+        reset: true,
+        upserts: projRows,
         deletes: [],
       });
-    }
-    for (const doc of world.sessions ?? []) this.#sessions.set(doc.root.sessionId, doc);
-    for (const doc of world.peeks ?? []) this.#peeks.set(doc.root.sessionId, doc);
+    });
     this.scmResources.applyDelta({
       kind: "shape/delta",
       subscriptionId: this.scmResources.subscriptionId,
@@ -782,6 +1134,8 @@ export class StoryDial {
     this.attaching = this.#holdAttaching;
     makeObservable(this, {
       kernel: observable.ref,
+      kernelConnected: computed,
+      projectView: computed,
       projects: observable,
       project: observable.ref,
       session: observable.ref,
@@ -790,6 +1144,27 @@ export class StoryDial {
       link: observable.ref,
       attaching: observable,
     });
+  }
+
+  get kernelConnected(): boolean {
+    return this.kernel != null;
+  }
+
+  get projectView(): ProjectProjectionView | null {
+    const target = this.target;
+    if (target.kind === "project" || target.kind === "project-session") {
+      return this.kernelView.projectFor(target.path);
+    }
+    const path = this.project?.root.path ?? this.session?.root.path ?? "";
+    return path === "" ? null : this.kernelView.projectFor(path);
+  }
+
+  projectViewFor(pathOrId: string): ProjectProjectionView | null {
+    return this.kernelView.projectFor(pathOrId);
+  }
+
+  dispose(): void {
+    this.#stopProjectionSync();
   }
 
   get attachedSessionId(): string | null {

@@ -16,6 +16,8 @@ import { IconSettings } from "@tabler/icons-react";
 import { Outlet, useRouter } from "@tanstack/react-router";
 import { observer } from "mobx-react-lite";
 
+import { useDial } from "../client/context.js";
+import { appLocation } from "../client/location.js";
 import { Composer } from "./composer.js";
 import { readEmbed } from "./embed.js";
 import { FilePreviewPane, FilePreviewProvider } from "./file-sidebar.js";
@@ -25,8 +27,6 @@ import { projectHref } from "./path.js";
 import { botIdsOf, ProjectTabs, railPane } from "./project-tabs.js";
 import { SessionRail } from "./rail-sessions.js";
 import { Splash } from "./splash.js";
-import { useDial } from "../client/context.js";
-import { appLocation } from "../client/location.js";
 
 const LazySettingsDialog = lazy(() => import("./settings.js").then((mod) => ({ default: mod.SettingsDialog })));
 
@@ -70,7 +70,7 @@ export const Frame = observer(function Shell() {
   const targetPath =
     committed.kind === "project" || committed.kind === "project-session"
       ? committed.path
-      : (dial.project?.root.path ?? null);
+      : (dial.projectView?.path ?? null);
   const sessionId = routed.kind === "session" || routed.kind === "project-session" ? routed.sessionId : null;
   const attached = sessionId != null && dial.session?.root.sessionId === sessionId ? dial.session.root : null;
   const scrollport = useRef<HTMLElement>(null);
@@ -78,7 +78,8 @@ export const Frame = observer(function Shell() {
   useLayoutEffect(() => {
     // Remember only successful attachments, never a pending or failed selection.
     if (committed.kind !== "project-session") return;
-    if (dial.kernel != null && botIdsOf(dial.kernel, dial.projects).has(committed.sessionId)) return;
+    if (dial.kernelConnected && botIdsOf(dial.kernelView, (p) => dial.projectViewFor(p)).has(committed.sessionId))
+      return;
     setProjectSessions((previous) => {
       if (previous.get(committed.path) === committed.sessionId) return previous;
       return new Map(previous).set(committed.path, committed.sessionId);
@@ -169,13 +170,13 @@ export const Frame = observer(function Shell() {
   }
 
   if (
-    dial.kernel != null &&
-    resolveOnboardingStage(dial.kernel.root.connections, dial.kernel.root.kvs, dial.kernel.root.drivers) !== null
+    dial.kernelConnected &&
+    resolveOnboardingStage(dial.kernelView.connections, dial.kernelView.kvs, dial.kernelView.drivers) !== null
   ) {
     return <Splash />;
   }
 
-  const bots = dial.kernel == null ? new Set<string>() : botIdsOf(dial.kernel, dial.projects);
+  const bots = !dial.kernelConnected ? new Set<string>() : botIdsOf(dial.kernelView, (p) => dial.projectViewFor(p));
   const pane = railPane(routed, bots, browsingBots);
 
   return (

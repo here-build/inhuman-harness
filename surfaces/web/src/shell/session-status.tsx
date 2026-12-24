@@ -12,6 +12,6 @@ export const SessionStatus = observer(function SessionStatusView({
   readonly session: SessionRoot | null;
 }) {
   const dial = useDial();
-  const props = projectSessionStatus(root, dial.kernel?.root);
+  const props = projectSessionStatus(root, dial.kernelConnected ? dial.kernelView : undefined);
   return props == null ? null : <SessionStatusBlock {...props} />;
 });

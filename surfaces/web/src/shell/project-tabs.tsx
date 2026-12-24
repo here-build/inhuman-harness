@@ -2,6 +2,7 @@ import { ProjectTabMenu, ProjectTabsBlock, SessionLight, glyph, type ProjectTabI
 import { IconFolder, IconLayoutGrid, IconRobot } from "@tabler/icons-react";
 import { observer } from "mobx-react-lite";
 
+import { useDial } from "../client/context.js";
 import { projectPulse } from "./light.js";
 import { projectHref, projectNames, sessionHref, type RouteTarget } from "./path.js";
 import {
@@ -10,7 +11,6 @@ import {
   shapeSessionsById,
   shapeSessionsForProject,
 } from "./shape-sessions.js";
-import { useDial } from "../client/context.js";
 
 export type RailPane =
   { readonly kind: "overview" } | { readonly kind: "project"; readonly path: string } | { readonly kind: "bots" };
@@ -26,17 +26,15 @@ export function railPane(target: RouteTarget, botIds: ReadonlySet<string>, brows
 }
 
 export function botIdsOf(
-  kernel: {
-    readonly root: {
-      readonly botsRoster: Record<string, string>;
-      readonly projects: Record<string, string>;
-    };
+  kernelView: {
+    readonly botsRoster: Readonly<Record<string, string>>;
+    readonly projectPaths: readonly string[];
   },
-  projects: ReadonlyMap<string, { readonly root: { readonly botsRoster: Record<string, string> } }>,
+  projectViewFor: (pathOrId: string) => { readonly botsRoster: Readonly<Record<string, string>> } | null,
 ): Set<string> {
-  const ids = new Set<string>(Object.values(kernel.root.botsRoster));
-  for (const path of Object.keys(kernel.root.projects)) {
-    const roster = projects.get(path)?.root.botsRoster;
+  const ids = new Set<string>(Object.values(kernelView.botsRoster));
+  for (const path of kernelView.projectPaths) {
+    const roster = projectViewFor(path)?.botsRoster;
     if (roster == null) continue;
     for (const id of Object.values(roster)) ids.add(id);
   }
@@ -62,15 +60,15 @@ export const ProjectTabs = observer(function ProjectTabsView({
   readonly onMint: (path: string) => void;
 }) {
   const dial = useDial();
-  const kernel = dial.kernel;
-  const known = Object.keys(kernel?.root.projects ?? {});
+  const kernelView = dial.kernelView;
+  const known = kernelView.projectPaths;
   const paths = pane.kind === "project" && !known.includes(pane.path) ? [...known, pane.path] : known;
   const names = projectNames(paths);
   const activeKey = pane.kind === "project" ? pane.path : pane.kind;
   const showBots =
     pane.kind === "bots" ||
-    Object.keys(kernel?.root.botsRoster ?? {}).length > 0 ||
-    paths.some((path) => Object.keys(dial.projects.get(path)?.root.botsRoster ?? {}).length > 0);
+    Object.keys(kernelView.botsRoster).length > 0 ||
+    paths.some((path) => Object.keys(dial.projectViewFor(path)?.botsRoster ?? {}).length > 0);
 
   const pendingIds = pendingApprovalSessionIds(dial);
   const shapeById = shapeSessionsById(dial);
@@ -78,16 +76,11 @@ export const ProjectTabs = observer(function ProjectTabsView({
     const name = names.get(path) ?? path;
     const active = pane.kind === "project" && pane.path === path;
     const sessionId = projectSessions?.get(path);
-    const held = dial.projects.get(path) ?? (dial.project?.root.path === path ? dial.project : null);
-    const idSet = new Set<string>(held == null ? [] : Object.keys(held.root.sessions));
-    for (const shapeRow of shapeSessionsForProject(shapeById, path)) {
-      idSet.add(shapeRow.sessionId);
-    }
-    const ids = [...idSet];
+    const ids = shapeSessionsForProject(shapeById, path).map((row) => row.sessionId);
     const lights = ids.map((id) =>
       combinedSessionLight(
         dial.session?.root.sessionId === id ? dial.session.root : null,
-        kernel?.root.sessions[id],
+        undefined,
         shapeById.get(id),
         pendingIds,
         id,
@@ -97,7 +90,7 @@ export const ProjectTabs = observer(function ProjectTabsView({
     const approvals = lights.filter((light) => light === "waiting-for-you").length;
 
     const hrefSession =
-      sessionId != null && (held?.root.sessions[sessionId] != null || shapeById.get(sessionId)?.workspacePath === path)
+      sessionId != null && shapeById.get(sessionId)?.workspacePath === path
         ? sessionHref(path, sessionId)
         : projectHref(path);
 

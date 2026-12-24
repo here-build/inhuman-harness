@@ -1,10 +1,11 @@
 import type { RegionGraph } from "@here.build/arrival-provenance";
-import { type SessionOverview, type ToolCallJob, CallJob } from "@inhuman.tools/harness-model";
+import { type ToolCallJob, CallJob } from "@inhuman.tools/harness-model";
 import { isWorkflowLeafMeta } from "@inhuman.tools/harness-model/session";
 
-import { indexRegions } from "./region-nesting.js";
+import type { TranscriptSessionGlance } from "../context.js";
 import { type AgentState, agentCell, agentFace } from "../tape-read.js";
 import { outcomeOf } from "../tool-receipt.js";
+import { indexRegions } from "./region-nesting.js";
 
 /** A crossing's live face beside the trace: its state before the value lands, and a one-line status. */
 export type WorkflowCell = {
@@ -33,7 +34,7 @@ const leafJobs = (graph: RegionGraph): Map<number, string> => {
 export function jobCells(
   graph: RegionGraph,
   jobs: () => readonly ToolCallJob[],
-  glanceOf: (sessionId: string) => SessionOverview | null,
+  glanceOf: (sessionId: string) => TranscriptSessionGlance | null,
 ): CellSource {
   const ids = leafJobs(graph);
   return {

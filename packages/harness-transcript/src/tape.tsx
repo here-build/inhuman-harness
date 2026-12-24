@@ -21,7 +21,6 @@ import type { SlotId, UiSlotRow } from "@inhuman.tools/harness-contract";
 import type { UiActionTarget } from "@inhuman.tools/harness-core";
 import {
   type ProgrammaticJob,
-  type SessionOverview,
   type SessionDocument,
   type SessionRoot,
   type SessionTurn,
@@ -65,7 +64,12 @@ import { IconBinaryTree2, IconFile, IconInfoCircle, IconX } from "@tabler/icons-
 import { observer } from "mobx-react-lite";
 import { createPortal } from "react-dom";
 
-import { type TranscriptHost, useTranscriptHost } from "./context.js";
+import {
+  type TranscriptHost,
+  type TranscriptProjectRoot,
+  type TranscriptSessionGlance,
+  useTranscriptHost,
+} from "./context.js";
 import { DiffView } from "./diff-view.js";
 import { naturalName, projectNames, projectSessionStatus, wireName } from "./names.js";
 import { Outcome } from "./outcome.js";
@@ -612,6 +616,7 @@ function AttachmentThumb({
         if (controller.signal.aborted || bytes.byteLength === 0) return;
         objectUrl = URL.createObjectURL(new Blob([bytes], { type: preview.mime }));
         setThumbUrl(objectUrl);
+        return undefined;
       })
       .catch(() => {
         if (!controller.signal.aborted) setFailed(true);
@@ -671,9 +676,7 @@ const UserAttachments = observer(function UserAttachmentsView({
   }
   const port = host.attachments ?? null;
   const activeSessionId =
-    nonEmptyText(contextSessionId) ??
-    resolveAttachmentSessionId(port) ??
-    nonEmptyText(host.session?.root.sessionId);
+    nonEmptyText(contextSessionId) ?? resolveAttachmentSessionId(port) ?? nonEmptyText(host.session?.root.sessionId);
 
   const downloadAttachment = async (attachment: UserAttachmentIdentity): Promise<void> => {
     if (port == null || activeSessionId == null) return;
@@ -1750,7 +1753,7 @@ function ThoughtStrip({ ref, text }: { readonly ref: Ref<HTMLDivElement>; readon
  * A spawned agent, said as its status: who, on which model, doing what, how it
  * is going. The worker's transcript is behind it, not in it.
  */
-function AgentNote({ cell, glance }: { readonly cell: AgentCell; readonly glance: SessionOverview | null }) {
+function AgentNote({ cell, glance }: { readonly cell: AgentCell; readonly glance: TranscriptSessionGlance | null }) {
   const host = useTranscriptHost();
   const voice = useVoice();
   const face = agentFace(cell, glance, agentStatusCopy(voice.transcript));
@@ -2848,7 +2851,7 @@ const WorkspaceHome = observer(function WorkspaceHomeView({
   project,
 }: {
   readonly host: TranscriptHost;
-  readonly project: { readonly path: string; readonly sessions: Readonly<Record<string, string>> } | null;
+  readonly project: TranscriptProjectRoot | null;
 }) {
   const voice = useVoice();
   const routed = host.requestedTarget;
@@ -2864,13 +2867,17 @@ const WorkspaceHome = observer(function WorkspaceHomeView({
   }
   const known = Object.keys(host.kernel?.root.projects ?? {});
   const name = projectNames(known.includes(path) ? known : [...known, path]).get(path) ?? path;
-  const sessions = project?.path === path ? project.sessions : (host.projects.get(path)?.root.sessions ?? {});
+  const sessions =
+    project?.path === path
+      ? project.sessions
+      : (host.projectFor?.(path)?.sessions ?? host.projects.get(path)?.root.sessions ?? {});
+  const sessionCount = Array.isArray(sessions) ? sessions.length : Object.keys(sessions).length;
   return (
     <section className="transcript-empty transcript-column">
       <h2>{name}</h2>
       <p className="mono empty-project-path">{path}</p>
       <p>
-        {Object.keys(sessions).length === 0
+        {sessionCount === 0
           ? voice.transcript.projectEmptyFirstMessageHint
           : voice.transcript.projectExistingSessionsHint}
       </p>

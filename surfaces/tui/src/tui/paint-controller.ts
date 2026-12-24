@@ -15,7 +15,6 @@ import {
   debugMode,
   FileMutateToolJob,
   isNoteClaimed,
-  type KernelRoot,
   ProgrammaticJob,
   reactChunks,
   SessionTurn,
@@ -47,6 +46,7 @@ import type {
   ComposerCommandChoice,
   ComposerCommandFallback,
 } from "./input-primitives.js";
+import { asKernelRootForText, type TuiKernelView } from "./lanes.js";
 import {
   createAgents,
   createCompletion,
@@ -205,13 +205,15 @@ type CellWatch = {
   nested: boolean;
   judge: boolean;
   glance?: (job: CallJob) => CallStatus;
-  kernel?: KernelRoot | null;
+  kernel?: TuiKernelView | null;
+  getKernel?: () => TuiKernelView | null;
   blobs?: BlobPeek;
 };
 
 export type PaintControllerOpts = {
   readonly agentGlance?: (job: CallJob) => CallStatus;
-  readonly kernel?: KernelRoot | null;
+  readonly kernel?: TuiKernelView | null;
+  readonly getKernel?: () => TuiKernelView | null;
   /**
    * Text behind a blob the document names, such as a file mutation's prior. `peek` has to be
    * reactive: a cell reaction that peeked re-runs when the text lands, and the cell repaints.
@@ -566,12 +568,13 @@ export function createPaintController(
       writer.flush();
     },
     syncSpine(nextTurns, pendingSteers = []) {
+      const getKernel = opts.getKernel ?? (() => opts.kernel ?? null);
       syncSpineInto(
         tape as ChildHost,
         turns,
         nextTurns,
         opts.agentGlance,
-        opts.kernel,
+        getKernel,
         pendingSteers,
         opts.cancelAsked,
         opts.blobs,
@@ -613,7 +616,8 @@ export function createPaintController(
               if (base == null) return { status: "", model: parentModel };
               return { status: base.status, model: (base.model ?? "").trim() || parentModel };
             };
-      syncSpineInto(preview as ChildHost, previewTurns, nextTurns, glance, opts.kernel, [], undefined, opts.blobs);
+      const getKernel = opts.getKernel ?? (() => opts.kernel ?? null);
+      syncSpineInto(preview as ChildHost, previewTurns, nextTurns, glance, getKernel, [], undefined, opts.blobs);
     },
     [Symbol.dispose]() {
       writer.dispose();
@@ -670,10 +674,11 @@ function syncTurn(
   turn: SessionTurn,
   pendingSteers: readonly SessionAdmission[],
   agentGlance?: (job: CallJob) => CallStatus,
-  kernel?: KernelRoot | null,
+  getKernel?: () => TuiKernelView | null,
   cancelAsked = false,
   blobs?: BlobPeek,
 ): void {
+  const kernel = getKernel?.() ?? null;
   const sig = [
     trackTurn(turn),
     cancelAsked,
@@ -732,17 +737,17 @@ function syncTurn(
       if (chunk.tapeHidden) continue;
       if (askCut.skipTool(chunk)) continue;
       livingTools.add(chunk);
-      wanted.push(retainWorkCell(handle, handle.tools, chunk, false, agentGlance, cutOff, kernel, false, blobs));
+      wanted.push(retainWorkCell(handle, handle.tools, chunk, false, agentGlance, cutOff, getKernel, false, blobs));
       pushLeftoverJudgeCompletions(handle, chunk, livingCompletions, wanted, cutOff);
     } else if (chunk instanceof ProgrammaticJob) {
       if (askCut.skipScheme()) continue;
       livingSchemes.add(chunk);
-      wanted.push(retainWorkCell(handle, handle.schemes, chunk, false, agentGlance, cutOff, kernel, false, blobs));
+      wanted.push(retainWorkCell(handle, handle.schemes, chunk, false, agentGlance, cutOff, getKernel, false, blobs));
       for (const inner of chunk.toolCalls) {
         if (inner.tapeHidden) continue;
         if (askCut.skipTool(inner)) continue;
         livingTools.add(inner);
-        wanted.push(retainWorkCell(handle, handle.tools, inner, true, agentGlance, cutOff, kernel, true, blobs));
+        wanted.push(retainWorkCell(handle, handle.tools, inner, true, agentGlance, cutOff, getKernel, true, blobs));
         pushLeftoverJudgeCompletions(handle, inner, livingCompletions, wanted, cutOff);
       }
     }
@@ -842,7 +847,7 @@ function workCellSig(
   work: ToolCallJob | ProgrammaticJob,
   indent: boolean,
   nested: boolean,
-  kernel: KernelRoot | null | undefined,
+  kernel: TuiKernelView | null | undefined,
   glance: CallStatus,
   cutOff: boolean,
   blobs?: BlobPeek,
@@ -913,7 +918,7 @@ function retainWorkCell<T extends ToolCallJob | ProgrammaticJob>(
   indent: boolean,
   agentGlance?: (job: CallJob) => CallStatus,
   cutOff = false,
-  kernel?: KernelRoot | null,
+  getKernel?: () => TuiKernelView | null,
   nested = false,
   blobs?: BlobPeek,
 ): WorkCellPaintInstance {
@@ -934,18 +939,19 @@ function retainWorkCell<T extends ToolCallJob | ProgrammaticJob>(
       nested,
       judge: false,
       glance: agentGlance,
-      kernel,
+      getKernel,
       blobs,
     };
     const apply = (): void => {
       const nextGlance = work instanceof CallJob ? (created.glance?.(work) ?? {}) : {};
+      const nextKernel = created.getKernel?.() ?? created.kernel ?? null;
       applyWorkCellFromSig(
         handle,
         node,
         work,
         created.indent,
         created.nested,
-        created.kernel,
+        nextKernel,
         nextGlance,
         created.cutOff,
         created.blobs,
@@ -954,15 +960,8 @@ function retainWorkCell<T extends ToolCallJob | ProgrammaticJob>(
     created.dispose = reaction(
       () => {
         const nextGlance = work instanceof CallJob ? (created.glance?.(work) ?? {}) : {};
-        return workCellSig(
-          work,
-          created.indent,
-          created.nested,
-          created.kernel,
-          nextGlance,
-          created.cutOff,
-          created.blobs,
-        );
+        const nextKernel = created.getKernel?.() ?? created.kernel ?? null;
+        return workCellSig(work, created.indent, created.nested, nextKernel, nextGlance, created.cutOff, created.blobs);
       },
       () => apply(),
       {
@@ -977,9 +976,9 @@ function retainWorkCell<T extends ToolCallJob | ProgrammaticJob>(
   existing.nested = nested;
   existing.cutOff = cutOff;
   existing.glance = agentGlance;
-  existing.kernel = kernel;
+  existing.getKernel = getKernel;
   existing.blobs = blobs;
-  applyWorkCellFromSig(handle, node, work, indent, nested, kernel, glance, cutOff, blobs);
+  applyWorkCellFromSig(handle, node, work, indent, nested, getKernel?.() ?? null, glance, cutOff, blobs);
   return node;
 }
 
@@ -989,7 +988,7 @@ function applyWorkCellFromSig(
   work: ToolCallJob | ProgrammaticJob,
   indent: boolean,
   nested: boolean,
-  kernel: KernelRoot | null | undefined,
+  kernel: TuiKernelView | null | undefined,
   glance: CallStatus,
   cutOff: boolean,
   blobs?: BlobPeek,
@@ -997,7 +996,7 @@ function applyWorkCellFromSig(
   const sig = workCellSig(work, indent, nested, kernel, glance, cutOff, blobs);
   if (node.name !== "" && sameSig(handle.cellSig.get(work), sig)) return;
   handle.cellSig.set(work, sig);
-  const face = workCellFace(work, work.toolCallId, indent, true, glance, kernel, blobs);
+  const face = workCellFace(work, work.toolCallId, indent, true, glance, asKernelRootForText(kernel), blobs);
   applyWorkCell(
     node,
     cutOff && face.state === "live" ? { ...face, state: "fail" } : face,
@@ -1225,7 +1224,7 @@ function syncSpineInto(
   handles: DefaultedMap<SessionTurn, TurnHandle>,
   nextTurns: readonly SessionTurn[],
   agentGlance?: (job: CallJob) => CallStatus,
-  kernel?: KernelRoot | null,
+  getKernel?: () => TuiKernelView | null,
   pendingSteers: readonly SessionAdmission[] = [],
   cancelAsked?: (turn: SessionTurn) => boolean,
   blobs?: BlobPeek,
@@ -1241,7 +1240,7 @@ function syncSpineInto(
       turn,
       turn === head ? pendingSteers : [],
       agentGlance,
-      kernel,
+      getKernel,
       cancelAsked?.(turn) === true,
       blobs,
     );

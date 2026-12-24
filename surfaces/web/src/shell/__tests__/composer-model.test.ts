@@ -31,9 +31,10 @@ class ModelDial {
   attachedSessionId: string | null = "s-alpha";
   link: unknown = null;
   requestedTarget: { kind: "kernel" } = { kind: "kernel" };
-  project = null;
-  projects = new Map();
+  projectView = null;
+  projectViewFor = () => null;
   projectRows = { list: [] as unknown[] };
+  kernelConnected = true;
   readonly runtime = {
     turns: {
       start: (params: unknown) => state.request("runtime.turns.start", params),
@@ -68,22 +69,42 @@ class ModelDial {
     submit: (params: unknown) => state.request("flow.submit", params),
     cancel: (params: unknown) => state.request("flow.cancel", params),
   };
-  kernel: { root: { approvalAskThrottleMs: number; connections: Record<string, Face> } } = {
-    root: { approvalAskThrottleMs: 0, connections: {} },
+  kernelView: {
+    approvalAskThrottleMs: number;
+    connections: Record<string, Face>;
+    botsRoster: Record<string, string>;
+    defaultPermissionMode: string;
+    kvs: Record<string, string>;
+    drivers: Record<string, unknown>;
+    projectPaths: string[];
+    commands: Record<string, unknown>;
+  } = {
+    approvalAskThrottleMs: 0,
+    connections: {},
+    botsRoster: {},
+    defaultPermissionMode: "manual",
+    kvs: {},
+    drivers: {},
+    projectPaths: [],
+    commands: {},
   };
   session: SessionFace | null = null;
   readonly look = vi.fn();
 
   constructor() {
-    this.kernel = {
-      root: {
-        approvalAskThrottleMs: 0,
-        connections: {
-          chatgpt: face("chatgpt", ["gpt-6.1-sol", "gpt-6-sol"]),
-          grok: face("grok", ["grok-4.7"]),
-          web: face("web-keyless", ["unused"], ["web-search"]),
-        },
+    this.kernelView = {
+      approvalAskThrottleMs: 0,
+      connections: {
+        chatgpt: face("chatgpt", ["gpt-6.1-sol", "gpt-6-sol"]),
+        grok: face("grok", ["grok-4.7"]),
+        web: face("web-keyless", ["unused"], ["web-search"]),
       },
+      botsRoster: {},
+      defaultPermissionMode: "auto",
+      kvs: {},
+      drivers: {},
+      projectPaths: [],
+      commands: {},
     };
     this.session = {
       root: {
@@ -99,7 +120,7 @@ class ModelDial {
       attaching: observable,
       attachedSessionId: observable,
       link: observable.ref,
-      kernel: observable,
+      kernelView: observable,
       session: observable.ref,
     });
   }
@@ -303,7 +324,7 @@ describe("composer model choice", () => {
     await act(async () => {
       runInAction(() => {
         // Connected, but nothing lists models yet: the model is named, not offered.
-        dial().kernel.root.connections = { chatgpt: face("chatgpt", []) };
+        dial().kernelView.connections = { chatgpt: face("chatgpt", []) };
       });
     });
     expect(container.querySelector(".model-trigger")).toBeNull();

@@ -9,8 +9,8 @@ import {
 import { ReasoningEffortControl } from "@inhuman.tools/harness-ui";
 import { observer } from "mobx-react-lite";
 
-import type { ModelChoice, ModelWire } from "./model-choice.js";
 import { useDial } from "../client/context.js";
+import type { ModelChoice, ModelWire } from "./model-choice.js";
 
 /**
  * The session's reasoning effort override, as a word under the model picker.
@@ -54,7 +54,7 @@ export const ReasoningEffortPicker = observer(function ReasoningEffortPickerView
 
   const session = dial.session;
   const sessionId = dial.attachedSessionId;
-  const kernelConnected = dial.kernel != null && dial.link == null;
+  const kernelConnected = dial.kernelConnected && dial.link == null;
   const canPersist = onStage == null && (session != null ? sessionId != null : kernelConnected);
   const setEffort = (chosen: ReasoningEffort | ""): void => {
     if (onStage != null) {

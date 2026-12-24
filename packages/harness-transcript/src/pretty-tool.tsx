@@ -1,9 +1,18 @@
 import { Fragment, type ReactNode } from "react";
-import type { KernelRoot, ToolCallJob } from "@inhuman.tools/harness-model";
+import type { ToolCallJob } from "@inhuman.tools/harness-model";
 import { catalogIndex, lookupCatalogTool, renderMustache, renderTool, splitIdentity } from "@inhuman.tools/pretty-mcp";
 
 import type { ToolCallDescriptor, ToolCallPresentation } from "./context.js";
 import type { ToolBody } from "./tool-receipt.js";
+
+/** Minimal kernel interface needed to look up plugin tool formatting templates. */
+export interface PrettyToolKernelSource {
+  pluginTool(
+    wireName: string,
+  ):
+    | { readonly question?: string | null; readonly effect?: string | null; readonly caption?: string | null }
+    | undefined;
+}
 
 const TOOLKIT_SERVER_ID = "harness-toolkit";
 
@@ -153,7 +162,7 @@ function pluginBag(args: Record<string, unknown>, snap: ToolCallJob["outcomeSnap
 function formatPluginTool(
   call: ToolCallDescriptor,
   args: Record<string, unknown>,
-  kernel: KernelRoot,
+  kernel: PrettyToolKernelSource,
 ): ToolCallPresentation | null {
   const spec = kernel.pluginTool(call.name);
   if (spec == null || (spec.question == null && spec.effect == null)) return null;
@@ -176,10 +185,10 @@ function formatPluginTool(
   };
 }
 
-/** Formats a generic transcript tool call using `KernelRoot.pluginTool` and `@inhuman.tools/pretty-mcp`. */
+/** Formats a generic transcript tool call using `pluginTool` templates and `@inhuman.tools/pretty-mcp`. */
 export function formatPrettyToolCall(
   call: ToolCallDescriptor,
-  options?: { readonly kernel?: KernelRoot | null },
+  options?: { readonly kernel?: PrettyToolKernelSource | null },
 ): ToolCallPresentation | null {
   if (!call.genericBody) return null;
   const args = prepareArgs(call);
@@ -244,7 +253,7 @@ export function formatPrettyToolCall(
 
 /** Creates a {@link TranscriptHost.formatToolCall} handler backed by `@inhuman.tools/pretty-mcp`. */
 export function createPrettyToolCallFormatter(
-  getKernel?: () => KernelRoot | null,
+  getKernel?: () => PrettyToolKernelSource | null,
 ): (call: ToolCallDescriptor) => ToolCallPresentation | null {
   return (call) => formatPrettyToolCall(call, { kernel: getKernel?.() ?? null });
 }

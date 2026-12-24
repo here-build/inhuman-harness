@@ -1,5 +1,5 @@
-import type { KernelRoot, SessionActivity, SessionRoot } from "@inhuman.tools/harness-model";
-import { classifierRoute, configuredCompletionModel } from "@inhuman.tools/harness-model/shared";
+import type { SessionActivity, SessionRoot } from "@inhuman.tools/harness-model";
+import { classifierRoute } from "@inhuman.tools/harness-model/shared";
 import type { SessionStatusBlockProps } from "@inhuman.tools/harness-ui/blocks/session-status-block";
 
 export { naturalName, projectNames } from "@inhuman.tools/harness-ui";
@@ -8,6 +8,18 @@ export { naturalName, projectNames } from "@inhuman.tools/harness-ui";
 export interface WireNameSource {
   readonly name?: string;
   readonly live?: object | null;
+}
+
+/** Minimal connection fields needed to resolve an auto-mode classifier model. */
+export interface AutoModeConnectionSource {
+  readonly configuration: Readonly<Record<string, unknown>>;
+  readonly live: Readonly<Record<string, unknown>>;
+}
+
+/** Minimal kernel fields needed by {@link autoModeProblem} and {@link projectSessionStatus}. */
+export interface AutoModeKernelSource {
+  readonly kvs: Readonly<Record<string, string>>;
+  readonly connections: Readonly<Record<string, AutoModeConnectionSource | undefined>>;
 }
 
 const ACTIVITY_LABELS: Readonly<Record<Exclude<SessionActivity["kind"], "stopped">, string>> = {
@@ -83,10 +95,30 @@ function activityLabel(kind: SessionActivity["kind"], copy?: SessionStatusCopy):
   }
 }
 
+function completionModelFor(
+  connectionId: string,
+  sessionKvs: Readonly<Record<string, string>>,
+  kernelKvs: Readonly<Record<string, string>>,
+  spec: AutoModeConnectionSource | undefined,
+): string {
+  if (spec == null) return "";
+  const configured = typeof spec.configuration.model === "string" ? spec.configuration.model.trim() : "";
+  if (configured !== "") return configured;
+  const activeConnection = (sessionKvs.connection || kernelKvs.connection || "").trim();
+  if (connectionId === activeConnection) {
+    const activeModel = (sessionKvs.model || kernelKvs.model || "").trim();
+    if (activeModel !== "") return activeModel;
+  }
+  const models = spec.live.models;
+  if (!Array.isArray(models)) return "";
+  const hit = models.find((id): id is string => typeof id === "string" && id.trim() !== "");
+  return hit?.trim() ?? "";
+}
+
 /** Returns an auto-approval diagnostic string when the configured classifier connection failed. */
 export function autoModeProblem(
   session: SessionRoot | undefined,
-  kernel: KernelRoot | undefined,
+  kernel: AutoModeKernelSource | undefined,
   copy?: SessionStatusCopy,
 ): string | null {
   if (kernel == null || session?.autoModeProblems == null || Object.keys(session.autoModeProblems).length === 0) {
@@ -94,7 +126,7 @@ export function autoModeProblem(
   }
   const wire = classifierRoute(session.kvs, {
     fallback: kernel.kvs,
-    configuredModel: (id) => configuredCompletionModel(id, session.kvs, kernel.kvs, kernel.connections[id]),
+    configuredModel: (id) => completionModelFor(id, session.kvs, kernel.kvs, kernel.connections[id]),
   });
   const problem = session.autoModeProblems[wire.key];
   const prefix =
@@ -106,7 +138,7 @@ export function autoModeProblem(
 /** Projects a session root's live activity and retry counters into {@link SessionStatusBlockProps}. */
 export function projectSessionStatus(
   root: SessionRoot | null,
-  kernel: KernelRoot | undefined,
+  kernel: AutoModeKernelSource | undefined,
   copy?: SessionStatusCopy,
 ): SessionStatusBlockProps | null {
   if (root == null) return null;

@@ -5,7 +5,12 @@ import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 
 import { dumpSkipped, fail, installProcessLog, mute, note, openLog, step } from "@inhuman.tools/harness-diagnostics";
-import { clampChars, occupiedSessionIds, SESSION_TITLE_MAX_CHARS } from "@inhuman.tools/harness-model";
+import {
+  clampChars,
+  occupiedSessionIds,
+  SESSION_TITLE_MAX_CHARS,
+  type UnseatedConversationOverview,
+} from "@inhuman.tools/harness-model";
 import { Client } from "@inhuman.tools/harness-sdk";
 import {
   clearTermContinue,
@@ -20,6 +25,7 @@ import {
   type Streams,
 } from "@inhuman.tools/harness-sdk/launch";
 import { daemonLogPath } from "@inhuman.tools/harness-sdk/paths";
+import { when } from "mobx";
 
 import { tuiReplaceBoot, type HostToWorker, type WorkerToHost } from "./channel.js";
 import { startRustPresent, type RustPresent } from "./rust-present.js";
@@ -80,7 +86,7 @@ export async function attachTui(args: {
     const flags = args.agent ?? {};
     const needKernel = args.continueLast === true || hasCliAgentFlags(flags);
     if (needKernel) {
-      await using handle = await Client.kernel(kernel);
+      await using handle = await Client.kernel(kernel, { projectionOnlyScope: true });
       if (hasCliAgentFlags(flags)) {
         const resolved = await resolveCliAgent(handle, flags);
         if (!resolved.ok) {
@@ -90,10 +96,24 @@ export async function attachTui(args: {
         agent = resolved.agent;
       }
       if (args.continueLast === true) {
+        const plane = handle.plane;
+        const kernelView = handle.kernelView;
+        if (plane !== null && kernelView !== null) {
+          await waitUntil(() => plane.activeSessions.synced && plane.recentSessions.synced, 2_000);
+        }
+        const sessions: Record<string, UnseatedConversationOverview | undefined> = {};
+        if (kernelView !== null) {
+          for (const [id, row] of Object.entries(kernelView.sessionsById)) {
+            sessions[id] = {
+              lastMessageAt: row.lastActiveAtMs,
+              ...(row.parentSessionId !== null && row.parentSessionId !== "" ? { oneShot: true } : {}),
+            };
+          }
+        }
         const picked = await pickContinueSession({
           key: termSessionKey(process.env),
           termContinue: await readTermContinue(kernel),
-          sessions: handle.doc.root.sessions,
+          sessions,
           occupied: occupiedSessionIds(handle.doc.awareness),
           sessionExists: (id) => Client.sessionExists(kernel, id),
         });
@@ -336,6 +356,22 @@ function spawnTuiWorker(boot: WorkerBoot, streams: Streams): Worker {
     streams.stderr.write(chunk);
   });
   return worker;
+}
+
+function waitUntil(predicate: () => boolean, timeoutMs: number): Promise<void> {
+  if (predicate()) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    let done = false;
+    const finish = (): void => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      dispose();
+      resolve();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    const dispose = when(predicate, finish);
+  });
 }
 
 function waitWorkerExit(worker: Worker): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {

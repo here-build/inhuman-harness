@@ -8,11 +8,9 @@
  * Local overlay surfaces (`surfaceNotice`, `surfaceConfirm`, `surfaceInput`,
  * `surfaceOpenUrl`) bake `surface/resolve` leaves resolved inside the TUI.
  */
-import type { ConnectionSpec, DriverSpec } from "@inhuman.tools/expectations";
 import type { ConnectionRow } from "@inhuman.tools/harness-contract";
 import {
   formatReasoningEffortLabel,
-  type KernelRoot,
   REASONING_EFFORTS,
   type ReasoningEffort,
   reasoningEffortOf,
@@ -28,8 +26,46 @@ export const SURFACE_RESOLVE_OP = "surface/resolve";
 export type UiHealth = "ok" | "degraded" | "failed";
 export type PluginReadCall = (plugin: string, action: string, input?: Record<string, unknown>) => unknown;
 
+export type UiDriverLike = {
+  readonly name: string;
+  readonly description?: string;
+  readonly abilityClaim: readonly string[];
+  readonly multiplicity?: string;
+  readonly offers: readonly unknown[];
+};
+
+export type UiConnectionLike = {
+  readonly id: string;
+  readonly name: string;
+  readonly driver?: UiDriverLike | null;
+  readonly readyState?: string | null;
+  readonly error: string;
+  readonly issue?: string | false;
+  readonly configuration: unknown;
+  readonly live: unknown;
+};
+
+export type UiPluginLike = {
+  readonly id?: string;
+  readonly pluginName: string;
+  readonly sourceNpm: string;
+  readonly sourceVersion: string;
+  readonly description: string;
+  readonly enabled: boolean;
+  readonly foreground: boolean;
+  readonly problem?: string | null;
+};
+
+export type UiKernelLike = {
+  readonly drivers: Readonly<Record<string, UiDriverLike>>;
+  readonly connections: Readonly<Record<string, UiConnectionLike>>;
+  readonly plugins?: Readonly<Record<string, UiPluginLike>>;
+  readonly kvs: Readonly<Record<string, string | undefined>>;
+  readonly lastUsedConnectionModel: Readonly<Record<string, string | undefined>>;
+};
+
 export type UiEvalConfig = {
-  readonly kernel?: KernelRoot;
+  readonly kernel?: UiKernelLike;
   readonly session?: SessionRoot;
   readonly connectionRows?: readonly ConnectionRow[];
   readonly invokePlugin?: PluginReadCall;
@@ -314,11 +350,11 @@ function text(x: unknown): string {
   return typeof x === "string" ? x : "";
 }
 
-function liveOf(c: ConnectionSpec): Record<string, unknown> {
+function liveOf(c: UiConnectionLike): Record<string, unknown> {
   return asDict(c.live);
 }
 
-function driverCan(d: DriverSpec | null | undefined): readonly string[] {
+function driverCan(d: UiDriverLike | null | undefined): readonly string[] {
   return d ? asList(d.abilityClaim).filter((item): item is string => typeof item === "string") : [];
 }
 
@@ -338,7 +374,7 @@ function rowMapOf(rows?: readonly ConnectionRow[]): ReadonlyMap<string, Connecti
   return map;
 }
 
-function modelsOf(c: ConnectionSpec, row?: ConnectionRow): readonly string[] {
+function modelsOf(c: UiConnectionLike, row?: ConnectionRow): readonly string[] {
   if (row !== undefined) {
     const parsed = parseJsonValue(row.modelsJson);
     if (Array.isArray(parsed)) return parsed.filter((item): item is string => typeof item === "string");
@@ -346,7 +382,7 @@ function modelsOf(c: ConnectionSpec, row?: ConnectionRow): readonly string[] {
   return asList(liveOf(c).models).filter((item): item is string => typeof item === "string");
 }
 
-function modelCapabilitiesOf(c: ConnectionSpec, row?: ConnectionRow): Record<string, unknown> {
+function modelCapabilitiesOf(c: UiConnectionLike, row?: ConnectionRow): Record<string, unknown> {
   if (row !== undefined) {
     const parsed = parseJsonValue(row.modelCapabilitiesJson);
     if (parsed !== undefined && typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
@@ -537,26 +573,26 @@ function identityPresent(live: Record<string, unknown>): boolean {
   return text(id.displayName) !== "" || text(id.email) !== "" || text(id.plan) !== "";
 }
 
-function connectionUrl(c: ConnectionSpec): string {
+function connectionUrl(c: UiConnectionLike): string {
   const cfg = asDict(c.configuration);
   return text(cfg.baseUrl);
 }
 
-function connectionTitle(c: ConnectionSpec): string {
+function connectionTitle(c: UiConnectionLike): string {
   const live = text(liveOf(c).catalogName);
   if (live !== "") return live;
   return c.name && c.name !== "" ? c.name : c.id;
 }
 
-function needsAuth(c: ConnectionSpec, row?: ConnectionRow): boolean {
+function needsAuth(c: UiConnectionLike, row?: ConnectionRow): boolean {
   return row?.status === "needs-auth" || text(liveOf(c).auth) === "needs-auth";
 }
 
-function connectionFailed(c: ConnectionSpec, row?: ConnectionRow): boolean {
+function connectionFailed(c: UiConnectionLike, row?: ConnectionRow): boolean {
   return row?.status === "failed" || c.issue === "failed";
 }
 
-function connectionError(c: ConnectionSpec, row?: ConnectionRow): string {
+function connectionError(c: UiConnectionLike, row?: ConnectionRow): string {
   const rowErr = text(row?.error).trim();
   if (rowErr !== "") return rowErr;
   const modelsErr = text(row?.modelsError).trim();
@@ -568,7 +604,7 @@ function authLine(s: string): boolean {
   return /(?<!\d)(?:401|403)(?!\d)/.test(s);
 }
 
-function lastUsedModel(c: ConnectionSpec, kernel: KernelRoot, session?: SessionRoot): string {
+function lastUsedModel(c: UiConnectionLike, kernel: UiKernelLike, session?: SessionRoot): string {
   if (session?.lastUsedConnectionModel[c.id] !== undefined) {
     return session.lastUsedConnectionModel[c.id]!;
   }
@@ -576,7 +612,7 @@ function lastUsedModel(c: ConnectionSpec, kernel: KernelRoot, session?: SessionR
 }
 
 export function connectChoices(
-  kernel: KernelRoot,
+  kernel: UiKernelLike,
   session?: SessionRoot,
   connectionRows?: readonly ConnectionRow[],
 ): readonly UiNode[] {
@@ -584,9 +620,9 @@ export function connectChoices(
   const promptDrivers = Object.values(kernel.drivers).filter((d) => d.abilityClaim.includes("completion"));
   const connections = Object.values(kernel.connections);
   const usedConnections = connections.filter((c) => driverCan(c.driver).includes("completion"));
-  const usedDrivers = new Set(usedConnections.map((c) => c.driver).filter((d): d is DriverSpec => Boolean(d)));
+  const usedDrivers = new Set(usedConnections.map((c) => c.driver).filter((d): d is UiDriverLike => Boolean(d)));
 
-  const connectionNode = (c: ConnectionSpec): UiNode => {
+  const connectionNode = (c: UiConnectionLike): UiNode => {
     const row = rowsById.get(c.id);
     const err = connectionError(c, row);
     const live = liveOf(c);
@@ -640,17 +676,17 @@ export function connectChoices(
 
   const offerUrl = (o: Record<string, unknown>): string => text(asDict(o.settings).baseUrl);
 
-  const offerMatchesConnection = (o: Record<string, unknown>, c: ConnectionSpec): boolean => {
+  const offerMatchesConnection = (o: Record<string, unknown>, c: UiConnectionLike): boolean => {
     const oname = text(o.name);
     const ourl = offerUrl(o);
     if (ourl === "") return false;
     return (oname !== "" && oname === c.name) || ourl === connectionUrl(c);
   };
 
-  const offerAdopted = (d: DriverSpec, o: Record<string, unknown>, wires: readonly ConnectionSpec[]): boolean =>
+  const offerAdopted = (d: UiDriverLike, o: Record<string, unknown>, wires: readonly UiConnectionLike[]): boolean =>
     wires.some((c) => c.driver?.name === d.name && offerMatchesConnection(o, c));
 
-  const offerNode = (d: DriverSpec, o: Record<string, unknown>): UiNode => {
+  const offerNode = (d: UiDriverLike, o: Record<string, unknown>): UiNode => {
     const name = text(o.name);
     const description = text(o.description);
     if (offerAdoptable(o)) {
@@ -671,7 +707,7 @@ export function connectChoices(
     return uiChoice({ name, description });
   };
 
-  const driverOffers = (d: DriverSpec): readonly Record<string, unknown>[] => [...d.offers].map((o) => asDict(o));
+  const driverOffers = (d: UiDriverLike): readonly Record<string, unknown>[] => [...d.offers].map((o) => asDict(o));
 
   const offerRows = promptDrivers.flatMap((d) =>
     driverOffers(d)
@@ -681,7 +717,7 @@ export function connectChoices(
 
   const unusedDrivers = promptDrivers.filter((d) => !usedDrivers.has(d) && driverOffers(d).length === 0);
 
-  const unusedDriverNode = (d: DriverSpec): UiNode => {
+  const unusedDriverNode = (d: UiDriverLike): UiNode => {
     const name = d.name || "";
     const description = d.description || "";
     if ((d.multiplicity || "") === "add-by-default") {
@@ -702,7 +738,7 @@ export function connectChoices(
 }
 
 export function buildConnectSurface(
-  kernel: KernelRoot,
+  kernel: UiKernelLike,
   session?: SessionRoot,
   connectionRows?: readonly ConnectionRow[],
 ): UiNode {
@@ -710,7 +746,7 @@ export function buildConnectSurface(
 }
 
 export function modelChoices(
-  kernel: KernelRoot,
+  kernel: UiKernelLike,
   session?: SessionRoot,
   connectionRows?: readonly ConnectionRow[],
 ): readonly UiNode[] {
@@ -733,7 +769,7 @@ export function modelChoices(
 }
 
 export function buildModelSurface(
-  kernel: KernelRoot,
+  kernel: UiKernelLike,
   session?: SessionRoot,
   connectionRows?: readonly ConnectionRow[],
 ): UiNode {
@@ -744,7 +780,7 @@ export function buildModelSurface(
 }
 
 export function effortChoices(
-  kernel: KernelRoot,
+  kernel: UiKernelLike,
   session?: SessionRoot,
   connectionRows?: readonly ConnectionRow[],
 ): readonly UiNode[] {
@@ -805,7 +841,7 @@ export function effortChoices(
 }
 
 export function buildEffortSurface(
-  kernel: KernelRoot,
+  kernel: UiKernelLike,
   session?: SessionRoot,
   connectionRows?: readonly ConnectionRow[],
 ): UiNode {
@@ -821,7 +857,7 @@ export function buildEffortSurface(
 }
 
 export function mcpConnectionChoices(
-  kernel: KernelRoot,
+  kernel: UiKernelLike,
   session?: SessionRoot,
   connectionRows?: readonly ConnectionRow[],
 ): readonly UiNode[] {
@@ -884,7 +920,7 @@ export function mcpConnectionChoices(
 }
 
 export function buildMcpSurface(
-  kernel: KernelRoot,
+  kernel: UiKernelLike,
   session?: SessionRoot,
   connectionRows?: readonly ConnectionRow[],
 ): UiNode {
@@ -933,12 +969,12 @@ export const DEFAULT_PLUGIN_CATALOG = [
   },
 ] as const;
 
-export function pluginChoices(kernel: KernelRoot): readonly UiNode[] {
+export function pluginChoices(kernel: UiKernelLike): readonly UiNode[] {
   const installed = Object.values(kernel.plugins ?? {});
   const installedNames = new Set<string>();
   const installedNpm = new Set<string>();
   const rows: UiNode[] = installed.map((plugin) => {
-    const name = plugin.pluginName.trim() !== "" ? plugin.pluginName.trim() : plugin.id;
+    const name = plugin.pluginName.trim() !== "" ? plugin.pluginName.trim() : (plugin.id ?? "");
     installedNames.add(name);
     if (plugin.sourceNpm.trim() !== "") installedNpm.add(plugin.sourceNpm.trim());
     const seed = DEFAULT_PLUGIN_CATALOG.find((item) => item.pluginName === name || item.npmName === plugin.sourceNpm);
@@ -1001,7 +1037,7 @@ export function pluginChoices(kernel: KernelRoot): readonly UiNode[] {
   return rows;
 }
 
-export function buildPluginsSurface(kernel: KernelRoot): UiNode {
+export function buildPluginsSurface(kernel: UiKernelLike): UiNode {
   const installRow = uiChoice({
     name: "Install plugin",
     description: "Install an npm package, path, or file: URL",

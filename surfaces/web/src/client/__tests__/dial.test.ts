@@ -1,5 +1,5 @@
 import type { ShapeDeltaFrame, ShapeSubscribeFrame } from "@inhuman.tools/harness-contract";
-import { computed, isObservableProp, observable, reaction, runInAction } from "mobx";
+import { computed, isObservableProp, reaction } from "mobx";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { Dial } from "../dial.js";
@@ -16,6 +16,8 @@ type FakeConnection = {
   readonly roomname: string;
   readonly doc: FakeDoc;
   readonly params: Record<string, string>;
+  readonly options: { readonly subscribeRoomNodes?: boolean };
+  readonly awareness: Record<string, unknown>;
   shouldConnect: boolean;
   wsconnected: boolean;
   subscribeLane: ReturnType<typeof vi.fn>;
@@ -30,8 +32,13 @@ type FakeConnection = {
 const peer = vi.hoisted(() => {
   const connections: FakeConnection[] = [];
 
+  let deferNextKernelConnect: (() => void) | null = null;
+  let onKernelDeferred: ((release: () => void) => void) | null = null;
+
   class FakeRoomConnection {
     readonly params: Record<string, string>;
+    readonly options: { readonly subscribeRoomNodes?: boolean };
+    readonly awareness: Record<string, unknown> = {};
     ws = null;
     shouldConnect = true;
     wsconnected = true;
@@ -47,9 +54,20 @@ const peer = vi.hoisted(() => {
       _origin: string,
       readonly roomname: string,
       readonly doc: FakeDoc,
-      options: { params?: Record<string, string> } = {},
+      options: { params?: Record<string, string>; subscribeRoomNodes?: boolean } = {},
     ) {
       this.params = options.params ?? {};
+      this.options = options;
+      if (roomname === "kernel" && onKernelDeferred !== null) {
+        const notify = onKernelDeferred;
+        onKernelDeferred = null;
+        this.wsconnected = false;
+        deferNextKernelConnect = () => {
+          this.wsconnected = true;
+          this.emit("status", { status: "connected" });
+        };
+        notify(deferNextKernelConnect);
+      }
       connections.push(this);
     }
     on(event: string, listener: (...args: unknown[]) => void): void {
@@ -74,6 +92,7 @@ const peer = vi.hoisted(() => {
       guid: opts?.guid ?? "mock-doc-guid",
       revision: 0,
       clientID: 1,
+      awareness: {},
       get isDestroyed() {
         return isDestroyed;
       },
@@ -93,31 +112,22 @@ const peer = vi.hoisted(() => {
       agent: { spec: { recipeScope: "project" } },
     })),
     connections,
-    /** The kernel's glance rows. By default it lists every session a test opens. */
-    kernelSessions: new Proxy({}, { get: () => ({}) }) as Record<string, unknown>,
     publish: vi.fn(),
     publishSeat: vi.fn(),
     createDoc: vi.fn(createDoc),
     RoomConnection: FakeRoomConnection,
+    deferKernelConnect(cb: (release: () => void) => void) {
+      onKernelDeferred = cb;
+    },
+    clearDeferredKernelConnect() {
+      onKernelDeferred = null;
+      deferNextKernelConnect = null;
+    },
   };
 });
 
 vi.mock("@inhuman.tools/harness-peer", () => ({
   KERNEL_DOC_GUID: "harness:kernel",
-  KernelDocument: {
-    connect: vi.fn(() => ({ awareness: {}, root: { projects: {}, sessions: peer.kernelSessions } })),
-    fromSnapshot: vi.fn((snap: { root?: { nodes?: Record<string, unknown> } }) => ({
-      awareness: {},
-      root: { projects: { "/cached-project": "" }, sessions: {}, snap },
-      destroy: vi.fn(),
-    })),
-  },
-  ProjectDocument: {
-    connect: vi.fn(() => {
-      const opened = [...peer.connections].reverse().find((conn) => conn.roomname === "project");
-      return { root: { path: opened?.params.path ?? "" } };
-    }),
-  },
   SessionDocument: {
     connect: vi.fn((_doc: FakeDoc) => {
       const opened = [...peer.connections].reverse().find((conn) => conn.roomname === "session");
@@ -161,22 +171,56 @@ const target = (sessionId: string, path = "/workspace") => ({
   sessionId,
 });
 
+function sessionSummary(sessionId: string, workspacePath = "/workspace") {
+  return {
+    sessionId,
+    kernelId: "local",
+    projectId: workspacePath,
+    title: `Title ${sessionId}`,
+    workspacePath,
+    mode: "assistant" as const,
+    permissionMode: "manual",
+    running: false,
+    headTurnId: "t-1",
+    parentSessionId: null,
+    parentCallId: null,
+    depth: 0,
+    revision: 1,
+    createdAtMs: 10,
+    lastActiveAtMs: 20,
+    archivedAtMs: null,
+  };
+}
+
+function seedRecentSessions(dial: Dial, ids: readonly string[]) {
+  const kernelConnection = peer.connections.find((conn) => conn.roomname === "kernel")!;
+  const recentSub = laneSubCall(kernelConnection, "recent_sessions");
+  recentSub.handler({
+    kind: "shape/delta",
+    subscriptionId: recentSub.frame.subscriptionId,
+    offset: 1,
+    reset: true,
+    upserts: ids.map((id) => sessionSummary(id)),
+    deletes: [],
+  });
+  expect(dial.recentSessions.list.length).toBe(ids.length);
+}
+
 async function attachedDial() {
   const dial = new Dial("ws://localhost");
   await dial.follow(target("old"));
-  expect(dial.project).not.toBeNull();
   expect(dial.session).not.toBeNull();
   expect(dial.attachedSessionId).toBe("old");
   expect(dial.attaching).toBe(false);
+  expect(peer.connections.filter((conn) => conn.roomname === "project")).toEqual([]);
   return dial;
 }
 
 function published(dial: Dial) {
-  return { project: dial.project, session: dial.session, target: dial.target };
+  return { session: dial.session, target: dial.target };
 }
 
 function expectRetained(dial: Dial, old: ReturnType<typeof published>) {
-  expect(dial.project).toBe(old.project);
   expect(dial.session).toBe(old.session);
   expect(dial.target).toBe(old.target);
   expect(dial.attachedSessionId).toBeNull();
@@ -216,15 +260,14 @@ function expectAlive(connections: typeof peer.connections) {
   }
 }
 
-describe("Dial HTTP v2 client, contour detection, and Electric lanes", () => {
+describe("Dial HTTP v2 client, contour detection, and readonly projections", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     peer.connections.length = 0;
     peer.waitForSync.mockReset().mockResolvedValue(undefined);
-    peer.kernelSessions = new Proxy({}, { get: () => ({}) });
   });
 
-  it("subscribes to kernel Electric lanes over WS without WS RPC ports and routes HTTP oRPC + assets under relay prefix", async () => {
+  it("connects kernel room with subscribeRoomNodes: false (no waitForSync), subscribes lanes, and routes HTTP oRPC + assets under relay prefix", async () => {
     const requests: Array<{ url: string; method: string; auth: string | null }> = [];
     const customFetch = vi.fn(async (req: Request) => {
       requests.push({ url: req.url, method: req.method, auth: req.headers.get("authorization") });
@@ -250,6 +293,8 @@ describe("Dial HTTP v2 client, contour detection, and Electric lanes", () => {
     await dial.follow({ kind: "kernel" });
     const kernelConnection = peer.connections.find((conn) => conn.roomname === "kernel")!;
     expect(kernelConnection).toBeDefined();
+    expect(kernelConnection.options.subscribeRoomNodes).toBe(false);
+    expect(peer.waitForSync).not.toHaveBeenCalled();
     expect(kernelConnection.subscribeLane.mock.calls.map((c) => (c[0] as { lane: string }).lane)).toEqual([
       "kernel_meta",
       "projects",
@@ -280,6 +325,148 @@ describe("Dial HTTP v2 client, contour detection, and Electric lanes", () => {
     );
   });
 
+  it("never opens project WebSocket rooms and reactively reflects kernelView and projectView deltas", async () => {
+    const dial = new Dial("ws://localhost", { snapshotStore: null });
+    await dial.follow({ kind: "project", path: "/p1" });
+    expect(peer.connections.map((conn) => conn.roomname)).toEqual(["kernel"]);
+    expect(dial.projectView).toBeNull();
+
+    const kernelConnection = peer.connections.find((conn) => conn.roomname === "kernel")!;
+    const metaSub = laneSubCall(kernelConnection, "kernel_meta");
+    const projectsSub = laneSubCall(kernelConnection, "projects");
+    const connectionsSub = laneSubCall(kernelConnection, "connections");
+    const activeSub = laneSubCall(kernelConnection, "active_sessions");
+    const recentSub = laneSubCall(kernelConnection, "recent_sessions");
+
+    metaSub.handler({
+      kind: "shape/delta",
+      subscriptionId: metaSub.frame.subscriptionId,
+      offset: 1,
+      reset: true,
+      upserts: [
+        {
+          id: "local",
+          kernelId: "local",
+          defaultModel: "gpt-6.1-sol",
+          permissionMode: "auto",
+          enabledPluginsJson: "[]",
+          kvsJson: JSON.stringify({ model: "gpt-6.1-sol", connection: "chatgpt" }),
+          remoteStatusJson: "",
+          policyWarningsJson: "[]",
+          projectionJson: JSON.stringify({
+            approvalAskThrottleMs: 750,
+            botsRoster: { scribe: "bot-1" },
+            drivers: {
+              chatgpt: { name: "chatgpt", abilityClaim: ["completion"], offers: [] },
+            },
+            connections: {
+              chatgpt: {
+                id: "chatgpt",
+                driverName: "chatgpt",
+                name: "ChatGPT",
+                readyState: "ready",
+                configuration: {},
+                live: { models: ["gpt-6.1-sol"] },
+              },
+            },
+          }),
+          updatedAtMs: 1,
+        },
+      ],
+      deletes: [],
+    });
+
+    projectsSub.handler({
+      kind: "shape/delta",
+      subscriptionId: projectsSub.frame.subscriptionId,
+      offset: 1,
+      reset: true,
+      upserts: [
+        {
+          projectId: "proj-1",
+          kernelId: "local",
+          title: "P1",
+          kind: "local",
+          workspacePath: "/p1",
+          defaultPermissionMode: "yolo",
+          authorizationJson: "",
+          repoAuthorizationJson: "",
+          policyWarningsJson: "[]",
+          kvsJson: JSON.stringify({ model: "grok-4.7" }),
+          lastUsedModelJson: "{}",
+          enabledPluginsJson: "[]",
+          pluginConfigsJson: "{}",
+          botsRosterJson: JSON.stringify({ helper: "bot-2" }),
+          trusted: true,
+          contentHash: null,
+          revision: 1,
+          updatedAtMs: 1,
+        },
+      ],
+      deletes: [],
+    });
+
+    connectionsSub.handler({
+      kind: "shape/delta",
+      subscriptionId: connectionsSub.frame.subscriptionId,
+      offset: 1,
+      reset: true,
+      upserts: [
+        {
+          id: "local\u0000grok",
+          kernelId: "local",
+          connectionId: "grok",
+          name: "Grok",
+          driver: "grok",
+          abilityClaimJson: "[]",
+          enabled: true,
+          status: "ready",
+          toolCount: 0,
+          error: "",
+          settingsJson: "{}",
+          modelsJson: JSON.stringify(["grok-4.7"]),
+          modelCapabilitiesJson: "{}",
+          modelsError: "",
+          updatedAtMs: 2,
+        },
+      ],
+      deletes: [],
+    });
+
+    activeSub.handler({
+      kind: "shape/delta",
+      subscriptionId: activeSub.frame.subscriptionId,
+      offset: 1,
+      reset: true,
+      upserts: [{ ...sessionSummary("s-live", "/p1"), running: true }],
+      deletes: [],
+    });
+
+    recentSub.handler({
+      kind: "shape/delta",
+      subscriptionId: recentSub.frame.subscriptionId,
+      offset: 1,
+      reset: true,
+      upserts: [sessionSummary("s-old", "/p1")],
+      deletes: [],
+    });
+
+    expect(dial.kernelView.defaultPermissionMode).toBe("auto");
+    expect(dial.kernelView.approvalAskThrottleMs).toBe(750);
+    expect(dial.kernelView.botsRoster).toEqual({ scribe: "bot-1" });
+    expect(dial.kernelView.connections.chatgpt?.driver?.name).toBe("chatgpt");
+    expect(dial.kernelView.connections.grok?.live.models).toEqual(["grok-4.7"]);
+    expect(dial.kernelView.projectPaths).toEqual(["/p1"]);
+    expect(dial.projectView?.projectId).toBe("proj-1");
+    expect(dial.projectView?.defaultPermissionMode).toBe("yolo");
+    expect(dial.projectView?.kvs).toEqual({ model: "grok-4.7" });
+    expect(dial.projectView?.botsRoster).toEqual({ helper: "bot-2" });
+    expect(dial.projectView?.sessions.map((row) => row.sessionId).sort()).toEqual(["s-live", "s-old"]);
+
+    await dial.follow(target("s-live", "/p1"));
+    expect(peer.connections.map((conn) => conn.roomname)).toEqual(["kernel", "session"]);
+  });
+
   it("attaches local plane on local contour and drops it on server contour or kernel_meta server marker", async () => {
     const localDial = new Dial("ws://127.0.0.1:4000");
     expect(localDial.contour).toBe("local");
@@ -307,6 +494,7 @@ describe("Dial HTTP v2 client, contour detection, and Electric lanes", () => {
           kvsJson: "{}",
           remoteStatusJson: JSON.stringify({ contour: "server" }),
           policyWarningsJson: "[]",
+          projectionJson: "{}",
           updatedAtMs: 1,
         },
       ],
@@ -339,19 +527,19 @@ describe("Dial HTTP v2 client, contour detection, and Electric lanes", () => {
   it("publishes a kernel seat for the attached session and clears it on non-session routes", async () => {
     const dial = new Dial("ws://localhost");
     await dial.follow({ kind: "kernel" });
-    expect(peer.publishSeat).toHaveBeenLastCalledWith(dial.kernel?.awareness, null);
+    expect(peer.publishSeat).toHaveBeenLastCalledWith(dial.awareness, null);
 
     await dial.follow(target("s1"));
-    expect(peer.publishSeat).toHaveBeenLastCalledWith(dial.kernel?.awareness, "s1");
+    expect(peer.publishSeat).toHaveBeenLastCalledWith(dial.awareness, "s1");
 
     // Failed route transition keeps the existing session and does not clear its seat.
     peer.waitForSync.mockRejectedValueOnce(new Error("session: sync timeout"));
     await dial.follow(target("broken"));
     expect(dial.session).not.toBeNull();
-    expect(peer.publishSeat).toHaveBeenLastCalledWith(dial.kernel?.awareness, "s1");
+    expect(peer.publishSeat).toHaveBeenLastCalledWith(dial.awareness, "s1");
 
     await dial.follow({ kind: "project", path: "/workspace" });
-    expect(peer.publishSeat).toHaveBeenLastCalledWith(dial.kernel?.awareness, null);
+    expect(peer.publishSeat).toHaveBeenLastCalledWith(dial.awareness, null);
   });
 });
 
@@ -361,12 +549,11 @@ describe("Dial attachment safety", () => {
     peer.connections.length = 0;
     peer.waitForSync.mockReset().mockResolvedValue(undefined);
     peer.sessionRoot.mockReset().mockImplementation((id = "s1") => projectRoot("/workspace", id));
-    peer.kernelSessions = new Proxy({}, { get: () => ({}) });
   });
 
   it("exposes observable progress and requested/committed targets", async () => {
     const dial = new Dial("ws://localhost");
-    for (const key of ["attaching", "target", "requestedTarget"]) {
+    for (const key of ["attaching", "target", "requestedTarget", "kernelConnected"]) {
       expect(isObservableProp(dial, key)).toBe(true);
     }
     expect(dial.target).toEqual({ kind: "kernel" });
@@ -395,10 +582,9 @@ describe("Dial attachment safety", () => {
     }
   });
 
-  it("retains the actual project and session but clears attachedSessionId synchronously during transition", async () => {
+  it("retains the session during transition and clears attachedSessionId synchronously", async () => {
     const dial = await attachedDial();
     const old = published(dial);
-    const projectConnection = peer.connections.find((conn) => conn.roomname === "project")!;
     const sync = holdNextSync();
 
     const following = dial.follow(target("new"));
@@ -414,15 +600,14 @@ describe("Dial attachment safety", () => {
     expect(dial.attaching).toBe(false);
     expect(dial.session).not.toBe(old.session);
     expect(dial.attachedSessionId).toBe("new");
-    expect(dial.project).toBe(old.project);
-    expectAlive([projectConnection]);
-    expect(peer.connections.filter((conn) => conn.roomname === "project")).toHaveLength(1);
+    expect(peer.connections.filter((conn) => conn.roomname === "project")).toEqual([]);
     expect(dial.link).toBeNull();
   });
 
   it("retains content after rejection and retries the requested target", async () => {
     const dial = await attachedDial();
     const old = published(dial);
+    seedRecentSessions(dial, ["unavailable"]);
     const sync = holdNextSync();
     const next = target("unavailable");
     const following = dial.follow(next);
@@ -451,34 +636,7 @@ describe("Dial attachment safety", () => {
     expect(dial.attaching).toBe(false);
   });
 
-  it("does not publish a loose project session until its project attaches, and cleans both on failure", async () => {
-    const dial = await attachedDial();
-    const old = published(dial);
-    const oldConnections = [...peer.connections];
-    peer.sessionRoot.mockReturnValueOnce(projectRoot("/other", "other"));
-    peer.waitForSync.mockResolvedValueOnce(undefined);
-    const projectSync = holdNextSync();
-    const following = dial.follow({ kind: "session", sessionId: "other" });
-    await projectSync.started;
-    const failedProject = latestConnection();
-    const stagedSession = peer.connections.find((conn) => conn.params.sessionId === "other")!;
-    expect(failedProject.params).toEqual({ path: "/other" });
-    expectRetained(dial, old);
-    expect(dial.attaching).toBe(true);
-    expectAlive(oldConnections);
-    projectSync.reject(new Error("project unavailable"));
-    await following;
-    expectRetained(dial, old);
-    expect(dial.attaching).toBe(false);
-    expect(dial.link).not.toBeNull();
-    expectAlive(oldConnections);
-    for (const conn of [failedProject, stagedSession]) {
-      expect(peer.destroyRoomConnection).toHaveBeenCalledWith(conn);
-      expect(conn.doc.isDestroyed).toBe(true);
-    }
-  });
-
-  it.each(["global", "empty path"])("commits a loose %s session with no unrelated project", async (scope) => {
+  it.each(["global", "empty path"])("commits a loose %s session with no project room", async (scope) => {
     const dial = await attachedDial();
     peer.sessionRoot.mockReturnValueOnce({
       uuid: "loose",
@@ -489,9 +647,9 @@ describe("Dial attachment safety", () => {
     const next = { kind: "session" as const, sessionId: "loose" };
     await dial.follow(next);
     expect(dial.target).toBe(next);
-    expect(dial.project).toBeNull();
     expect(dial.session).not.toBeNull();
     expect(dial.attachedSessionId).toBe("loose");
+    expect(peer.connections.filter((conn) => conn.roomname === "project")).toEqual([]);
   });
 
   it.each(["resolve", "reject"] as const)(
@@ -524,39 +682,10 @@ describe("Dial attachment safety", () => {
     },
   );
 
-  it.each(["resolve", "reject"] as const)(
-    "a stale staged project %s cannot publish or drop the newer committed rooms",
-    async (outcome) => {
-      const dial = await attachedDial();
-      peer.sessionRoot.mockReturnValueOnce(projectRoot("/other", "older"));
-      peer.waitForSync.mockResolvedValueOnce(undefined);
-      const olderSync = holdNextSync();
-      const older = dial.follow(target("older", "/other"));
-      await olderSync.started;
-      const stagedConnections = peer.connections.slice(-2);
-      await dial.follow(target("newer"));
-      const current = published(dial);
-      const currentSessionId = dial.attachedSessionId;
-      const currentConnections = peer.connections.filter(
-        (conn) => conn.params.sessionId === "newer" || conn.params.path === "/workspace",
-      );
-      if (outcome === "resolve") olderSync.resolve();
-      else olderSync.reject(new Error("stale project failed"));
-      await older;
-      expect(published(dial)).toEqual(current);
-      expect(dial.attachedSessionId).toBe(currentSessionId);
-      expect(dial.attaching).toBe(false);
-      expect(dial.link).toBeNull();
-      expectAlive(currentConnections);
-      for (const conn of stagedConnections) expect(conn.doc.isDestroyed).toBe(true);
-    },
-  );
-
-  it("publishes target, project, session, attachedSessionId and completion in one reaction", async () => {
+  it("publishes target, session, attachedSessionId and completion in one reaction", async () => {
     const dial = await attachedDial();
     const old = published(dial);
     peer.sessionRoot.mockReturnValueOnce(projectRoot("/other", "other"));
-    peer.waitForSync.mockResolvedValueOnce(undefined);
     const sync = holdNextSync();
     const snapshots: unknown[] = [];
     const stop = reaction(
@@ -575,8 +704,6 @@ describe("Dial attachment safety", () => {
         { ...published(dial), sessionId: "other", link: null, attaching: false },
       ]);
       expect(dial.target).toBe(next);
-      expect(dial.project).not.toBe(old.project);
-      expect(dial.project).not.toBeNull();
       expect(dial.session).not.toBe(old.session);
       expect(dial.attachedSessionId).toBe("other");
     } finally {
@@ -584,13 +711,11 @@ describe("Dial attachment safety", () => {
     }
   });
 
-  it("reattaches fresh rooms when switching away and back, without WS create parameters", async () => {
+  it("reattaches fresh session rooms when switching away and back, without opening project rooms", async () => {
     const dial = await attachedDial();
     const old = published(dial);
     const oldSession = peer.connections.find((conn) => conn.roomname === "session")!;
     await dial.follow({ kind: "kernel" });
-    expect(dial.project).toBeNull();
-    expect([...dial.projects.keys()]).toEqual(["/workspace"]);
     expect(dial.session).toBeNull();
     expect(oldSession.doc.isDestroyed).toBe(true);
     const sync = holdNextSync();
@@ -600,10 +725,9 @@ describe("Dial attachment safety", () => {
     expect(dial.attaching).toBe(true);
     sync.resolve();
     await following;
-    expect(dial.project).toBe(old.project);
     expect(dial.session).not.toBe(old.session);
     expectAlive(peer.connections.slice(-1));
-    expect(peer.waitForSync).toHaveBeenCalledTimes(4);
+    expect(peer.connections.filter((conn) => conn.roomname === "project")).toEqual([]);
   });
 
   it.each(["other project", "global", "empty path"])(
@@ -661,33 +785,6 @@ describe("Dial attachment safety", () => {
     expectRetained(dial, old);
     expect(dial.link).toEqual({ kind: "cancelled" });
     expect(peer.destroyRoomConnection).toHaveBeenCalledExactlyOnceWith(pending);
-  });
-
-  it("aborts the staged session and pending project without touching committed rooms", async () => {
-    const dial = await attachedDial();
-    const old = published(dial);
-    const oldConnections = [...peer.connections];
-    peer.sessionRoot.mockReturnValueOnce(projectRoot("/other"));
-    peer.waitForSync.mockResolvedValueOnce(undefined);
-    const sync = holdNextSync();
-    const controller = new AbortController();
-    const following = dial.follow(target("cancelled", "/other"), controller.signal);
-    await sync.started;
-    const staged = peer.connections.slice(-2);
-    controller.abort();
-    for (const conn of staged) {
-      expect(conn.doc.isDestroyed).toBe(true);
-      expect(peer.destroyRoomConnection).toHaveBeenCalledWith(conn);
-    }
-    await following;
-    expectRetained(dial, old);
-    expectAlive(oldConnections);
-    expect(dial.attaching).toBe(false);
-    sync.resolve();
-    await Promise.resolve();
-    expectRetained(dial, old);
-    expect(dial.link).toEqual({ kind: "cancelled" });
-    expect(peer.destroyRoomConnection).toHaveBeenCalledTimes(2);
   });
 
   it.each(["pending", "committed"])("aborting an old attempt cannot change a newer %s attachment", async (stage) => {
@@ -756,47 +853,7 @@ describe("Dial attachment safety", () => {
     expect(dial.link).toBe(link);
   });
 
-  it("does not greedily open every known project room and bounds held projects via LRU", async () => {
-    const { KernelDocument } = await import("@inhuman.tools/harness-peer");
-    vi.mocked(KernelDocument.connect).mockReturnValueOnce({
-      awareness: {},
-      root: { projects: { "/p1": "", "/p2": "", "/p3": "", "/p4": "" }, sessions: {} },
-    } as never);
-    const dial = new Dial("ws://localhost");
-    await dial.follow({ kind: "kernel" });
-    expect([...dial.projects.keys()]).toEqual([]);
-    expect(peer.connections.filter((conn) => conn.roomname === "project")).toEqual([]);
-
-    await dial.follow({ kind: "project", path: "/p1" });
-    expect([...dial.projects.keys()]).toEqual(["/p1"]);
-
-    await dial.follow({ kind: "project", path: "/p2" });
-    expect([...dial.projects.keys()].sort()).toEqual(["/p1", "/p2"]);
-
-    // Visiting a 3rd distinct project keeps only the active project + 1 LRU predecessor.
-    await dial.follow({ kind: "project", path: "/p3" });
-    expect([...dial.projects.keys()].sort()).toEqual(["/p2", "/p3"]);
-    const p1Conn = peer.connections.find((conn) => conn.roomname === "project" && conn.params.path === "/p1")!;
-    expect(peer.destroyRoomConnection).toHaveBeenCalledWith(p1Conn);
-  });
-
-  it("ignores unrelated project map updates on kernel without spawning O(N) project rooms", async () => {
-    const { KernelDocument } = await import("@inhuman.tools/harness-peer");
-    const projects = observable.object<Record<string, string>>({ "/workspace": "" });
-    vi.mocked(KernelDocument.connect).mockReturnValueOnce({
-      awareness: {},
-      root: { projects, sessions: peer.kernelSessions },
-    } as never);
-    const dial = new Dial("ws://localhost");
-    await dial.follow({ kind: "kernel" });
-    runInAction(() => {
-      projects["/another"] = "";
-    });
-    expect([...dial.projects.keys()]).toEqual([]);
-  });
-
   it("creates sessions over HTTP runtime.sessions.create before opening WS /session without path param", async () => {
-    peer.kernelSessions = {};
     const customFetch = vi.fn(async () => Response.json({ sessionId: "http-minted" }));
     const dial = new Dial("ws://localhost", { fetch: customFetch });
     const created = await dial.createSession({ scope: { kind: "project", projectId: "proj-1" } });
@@ -811,27 +868,25 @@ describe("Dial attachment safety", () => {
 
   it("keeps a cold kernel when a listed session does not open, and waits longer for it", async () => {
     const dial = new Dial("ws://localhost");
-    peer.waitForSync.mockResolvedValueOnce(undefined);
+    await dial.follow({ kind: "kernel" });
+    seedRecentSessions(dial, ["listed"]);
     peer.waitForSync.mockRejectedValueOnce(new Error("session: websocket error"));
     await dial.follow(target("listed"));
-    expect(dial.kernel).not.toBeNull();
+    expect(dial.kernelConnected).toBe(true);
     expect(dial.link).toEqual({ kind: "unanswered" });
     expect(peer.waitForSync).toHaveBeenCalledWith(expect.anything(), "session", 60_000);
   });
 
   it("says a session is missing only once the kernel has answered and does not list it", async () => {
-    peer.kernelSessions = {};
     const dial = new Dial("ws://localhost");
-    peer.waitForSync.mockResolvedValueOnce(undefined);
     peer.waitForSync.mockRejectedValueOnce(new Error("session: websocket error"));
     await dial.follow(target("gone"));
     expect(dial.link).toEqual({ kind: "missing", sessionId: "gone" });
-    expect(dial.kernel).not.toBeNull();
+    expect(dial.kernelConnected).toBe(true);
     expect(peer.waitForSync).toHaveBeenCalledWith(expect.anything(), "session", 8_000);
   });
 
   it("calls a refused session the kernel does not list missing, and a slow sync unanswered", async () => {
-    peer.kernelSessions = {};
     const dial = await attachedDial();
     peer.waitForSync.mockRejectedValueOnce(new Error("session: websocket error"));
     await dial.follow(target("gone"));
@@ -1144,54 +1199,57 @@ describe("Dial attachment safety", () => {
     }
   });
 
-  it("hydrates cold start from SnapshotStore before WS sync completes, then persists live updates", async () => {
+  it("hydrates cold start from readonly lanes in SnapshotStore before WS connect completes, ignoring legacy kernelDoc", async () => {
     const store = new MemorySnapshotStore();
     await store.set("dial:v1:ws://localhost", {
-      kernelDoc: { version: 1, rootId: "root", revision: 1, nodes: {} } as never,
-      recentSessions: [
+      kernelDoc: { version: 1, rootId: "root", revision: 1, nodes: {} },
+      kernelMeta: [
         {
-          sessionId: "s-cached",
+          id: "local",
           kernelId: "local",
-          projectId: "/cached-project",
-          title: "Cached Session",
-          workspacePath: "/cached-project",
-          mode: "assistant",
-          permissionMode: "manual",
-          running: true,
-          headTurnId: "t-1",
-          parentSessionId: null,
-          parentCallId: null,
-          depth: 0,
-          revision: 1,
-          createdAtMs: 10,
-          lastActiveAtMs: 20,
-          archivedAtMs: null,
+          defaultModel: "gpt-6.1-sol",
+          permissionMode: "auto",
+          enabledPluginsJson: "[]",
+          kvsJson: "{}",
+          remoteStatusJson: "",
+          policyWarningsJson: "[]",
+          projectionJson: JSON.stringify({ approvalAskThrottleMs: 400 }),
+          updatedAtMs: 50,
         },
       ],
+      recentSessions: [sessionSummary("s-cached", "/cached-project")],
       savedAtMs: 50,
     });
 
-    const sync = holdNextSync();
-    const dial = new Dial("ws://localhost", { snapshotStore: store });
-    const pendingFollow = dial.follow({ kind: "kernel" });
-    await sync.started;
-    await vi.waitFor(() => expect(dial.hydratedFromCache).toBe(true));
-    expect(dial.recentSessions.list.map((row) => row.sessionId)).toEqual(["s-cached"]);
-    expect(dial.kernel).not.toBeNull();
+    let connectKernel!: () => void;
+    peer.deferKernelConnect((release) => {
+      connectKernel = release;
+    });
 
-    const cachedKernel = dial.kernel as unknown as { destroy: ReturnType<typeof vi.fn> };
-    sync.resolve();
-    await pendingFollow;
-    expect(dial.hydratedFromCache).toBe(false);
-    expect(cachedKernel.destroy).toHaveBeenCalledTimes(1);
+    try {
+      const dial = new Dial("ws://localhost", { snapshotStore: store });
+      const pendingFollow = dial.follow({ kind: "kernel" });
+      await vi.waitFor(() => expect(dial.hydratedFromCache).toBe(true));
+      expect(dial.recentSessions.list.map((row) => row.sessionId)).toEqual(["s-cached"]);
+      expect(dial.kernelConnected).toBe(true);
+      expect(dial.kernelView.approvalAskThrottleMs).toBe(400);
 
-    await vi.waitFor(
-      async () => {
-        const persisted = await store.get("dial:v1:ws://localhost");
-        expect(persisted?.savedAtMs).toBeGreaterThan(50);
-      },
-      { timeout: 1_500 },
-    );
+      connectKernel();
+      await pendingFollow;
+      expect(dial.hydratedFromCache).toBe(false);
+      expect(dial.kernelConnected).toBe(true);
+
+      await vi.waitFor(
+        async () => {
+          const persisted = await store.get("dial:v1:ws://localhost");
+          expect(persisted?.savedAtMs).toBeGreaterThan(50);
+          expect(persisted?.kernelDoc).toBeUndefined();
+        },
+        { timeout: 1_500 },
+      );
+    } finally {
+      peer.clearDeferredKernelConnect();
+    }
   });
 
   it("subscribes to session ui_slots lane, rewinds atomically, unsubscribes on switch/detach, and dispatches UI actions", async () => {
@@ -1298,21 +1356,21 @@ describe("Dial attachment safety", () => {
       reset: true,
       upserts: [
         {
-          id: "s2:session_header:info",
+          id: "s2:statusline_left:mode",
           kernelId: "k1",
           sessionId: "s2",
-          slotId: "session_header",
-          ownerId: "info",
+          slotId: "statusline_left",
+          ownerId: "mode",
           revision: 1,
-          nodeJson: JSON.stringify({ type: "badge", label: "S2" }),
-          updatedAtMs: 200,
+          nodeJson: JSON.stringify({ type: "badge", label: "Auto" }),
+          updatedAtMs: 101,
         },
       ],
       deletes: [],
     });
-    expect(dial.uiSlots.map((row) => row.id)).toEqual(["s2:session_header:info"]);
+    expect(dial.uiSlots.map((row) => row.id)).toEqual(["s2:statusline_left:mode"]);
 
-    // Returning to kernel unsubscribes and clears uiSlots.
+    // Detaching back to kernel unsubscribes from s2 and clears uiSlots.
     await dial.follow({ kind: "kernel" });
     expect(s2Ui.unsub).toHaveBeenCalledTimes(1);
     expect(dial.uiSlots).toEqual([]);

@@ -14,7 +14,7 @@ const state = vi.hoisted(() => ({
   dial: {
     link: null as { kind: string } | null,
     attaching: false,
-    kernel: { root: { sessions: {} } } as object | null,
+    kernel: { root: { sessions: {}, projects: {} } } as object | null,
     project: null as object | null,
     session: null as object | null,
     follow: () => undefined,
@@ -38,7 +38,7 @@ function renderCells(cells: readonly TapeCell[]): string {
 describe("Tape", () => {
   beforeEach(() => {
     state.dial.link = null;
-    state.dial.kernel = { root: { sessions: {} } };
+    state.dial.kernel = { root: { sessions: {}, projects: {} } };
     state.dial.project = null;
     state.dial.session = null;
     state.dial.requestedTarget = { kind: "kernel" };

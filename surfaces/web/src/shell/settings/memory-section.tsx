@@ -139,9 +139,9 @@ function ModelSlotField({
 /** Live-apply settings panel for Decision model, Memory embeddings, Summary model, and local/auxiliary weights. */
 export const MemorySettings = observer(function MemorySettingsView() {
   const { dial, ready, flowPort, notice, setNotice, success, run, reconnect, flow } = useConnectionRun();
-  const kvs = dial.kernel?.root.kvs as Record<string, string | undefined> | undefined;
-  const drivers = dial.kernel?.root.drivers as Record<string, unknown> | undefined;
-  const supportsLocalMl = Boolean(drivers && "local-ml" in drivers);
+  const kvs = dial.kernelView.kvs;
+  const drivers = dial.kernelView.drivers;
+  const supportsLocalMl = "local-ml" in drivers;
 
   const [draft, setDraft] = useState<AuxiliaryDraft>(() => readAuxiliaryDraft(kvs));
   const [quickRole, setQuickRole] = useState<"" | "decision-local" | "embedding-local" | "api">("");
@@ -248,16 +248,14 @@ export const MemorySettings = observer(function MemorySettingsView() {
   const resolveCreatedModel = (connectionId: string, fallbackModel: string): string => {
     const trimmed = fallbackModel.trim();
     if (trimmed !== "") return trimmed;
-    const spec = dial.kernel?.root.connections?.[connectionId] as
-      | { configuration?: { model?: unknown }; live?: { decisionModels?: unknown; models?: unknown } }
-      | undefined;
-    if (typeof spec?.configuration?.model === "string" && spec.configuration.model.trim() !== "") {
+    const spec = dial.kernelView.connections[connectionId];
+    if (typeof spec?.configuration.model === "string" && spec.configuration.model.trim() !== "") {
       return spec.configuration.model.trim();
     }
-    const decisionModels = Array.isArray(spec?.live?.decisionModels) ? spec.live.decisionModels : [];
+    const decisionModels = Array.isArray(spec?.live.decisionModels) ? spec.live.decisionModels : [];
     const firstDecision = decisionModels.find((m): m is string => typeof m === "string" && m.trim() !== "");
     if (firstDecision !== undefined) return firstDecision.trim();
-    const liveModels = Array.isArray(spec?.live?.models) ? spec.live.models : [];
+    const liveModels = Array.isArray(spec?.live.models) ? spec.live.models : [];
     const firstLive = liveModels.find((m): m is string => typeof m === "string" && m.trim() !== "");
     return firstLive !== undefined ? firstLive.trim() : "";
   };
@@ -446,7 +444,10 @@ export const MemorySettings = observer(function MemorySettingsView() {
             />
           </div>
           {selectedDecisionLive !== undefined ? (
-            <div className="flex flex-wrap items-center gap-2 text-xs text-muted" data-testid="decision-protocol-status">
+            <div
+              className="flex flex-wrap items-center gap-2 text-xs text-muted"
+              data-testid="decision-protocol-status"
+            >
               <span className="model-badge">
                 {selectedDecisionLive.native
                   ? `Native ${formatDecisionProtocolLabel(selectedDecisionLive.protocol)}`

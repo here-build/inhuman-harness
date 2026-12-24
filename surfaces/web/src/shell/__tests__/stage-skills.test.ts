@@ -41,28 +41,17 @@ const dial = {
   link: null,
   createSession,
   runtime: { policy: { setMode } },
-  projects: new Map<
-    string,
-    {
-      readonly root: {
-        readonly projectId?: string;
-        readonly path?: string;
-        readonly commands?: Record<string, unknown>;
-      };
-    }
-  >(),
-  project: null,
+  projectViewFor: () => null,
   projectRows: { list: [] as { projectId: string; workspacePath: string }[] },
   scmResources: observable({ list: [] as ScmResourceRow[] }),
-  kernel: {
-    root: observable({
-      connections: {},
-      drivers: {},
-      kvs: {},
-      commands: {} as Record<string, unknown>,
-      defaultPermissionMode: "manual",
-    }),
-  },
+  kernelConnected: true,
+  kernelView: observable({
+    connections: {},
+    drivers: {},
+    kvs: {},
+    commands: {} as Record<string, unknown>,
+    defaultPermissionMode: "manual",
+  }),
 };
 dialHolder.current = dial;
 
@@ -100,8 +89,7 @@ describe("stage skill slash menu", () => {
     navigate.mockClear();
     resetNewSessions();
     runInAction(() => {
-      dial.kernel.root.commands = { undo: { name: "undo" } };
-      dial.projects.clear();
+      dial.kernelView.commands = { undo: { name: "undo" } };
       dial.scmResources.list = [
         makeSkillRow({
           id: "alpha-undo",

@@ -18,6 +18,7 @@ import {
   type McpGrantDraft,
   type McpServerOption,
 } from "../bot-mcp.js";
+import { resolveProjectId, skillsFromScm } from "../project-skills.js";
 import {
   asText,
   botsOf,
@@ -32,7 +33,6 @@ import {
   splitList,
   type BotFace,
 } from "./shared.js";
-import { resolveProjectId, skillsFromScm } from "../project-skills.js";
 
 const COMMON_TOOLS = ["read_file", "write_file", "edit_file", "grep", "glob", "list_dir", "shell"] as const;
 
@@ -56,11 +56,11 @@ export const Bots = observer(function BotsView() {
     setSaved(false);
     setEditing(draft);
   };
-  const home = Object.entries(botsOf(dial.kernel?.root)).map(([name, bot]) => ({ name, bot, scope: "home" as const }));
+  const home = Object.entries(botsOf(dial.kernelView)).map(([name, bot]) => ({ name, bot, scope: "home" as const }));
   const projectBots =
     project == null
       ? []
-      : Object.entries(botsOf(dial.projects.get(project)?.root ?? dial.project?.root)).map(([name, bot]) => ({
+      : Object.entries(botsOf(dial.projectViewFor(project))).map(([name, bot]) => ({
           name,
           bot,
           scope: "project" as const,

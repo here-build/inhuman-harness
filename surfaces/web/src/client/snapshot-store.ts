@@ -7,11 +7,11 @@ import type {
   SessionSummaryRow,
   StoredGrantRow,
 } from "@inhuman.tools/harness-contract";
-import type { SerializedDocument } from "@inhuman.tools/model";
 import { createStore, del, get, set } from "idb-keyval";
 
 export type DialCacheSnapshot = {
-  readonly kernelDoc?: SerializedDocument;
+  /** Retained optional field to tolerate legacy IndexedDB records created before Wave 2A. */
+  readonly kernelDoc?: unknown;
   readonly kernelMeta?: readonly KernelRow[];
   readonly projects?: readonly ProjectRow[];
   readonly connections?: readonly ConnectionRow[];

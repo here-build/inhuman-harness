@@ -6,7 +6,7 @@
  * `askPaintHead` — a mutate Diff stays the pin until its result is a tape row,
  * not merely until `approved`.
  */
-import { type BlobPeek, type KernelRoot, ProgrammaticJob, ToolCallJob } from "@inhuman.tools/harness-model";
+import { type BlobPeek, ProgrammaticJob, ToolCallJob } from "@inhuman.tools/harness-model";
 import {
   compactOmitsTool,
   mutateSuggestionReceipt,
@@ -15,6 +15,7 @@ import {
   type WorkCellFace,
 } from "@inhuman.tools/harness-sdk/text";
 
+import { asKernelRootForText, type TuiKernelView } from "./lanes.js";
 import type { WorkReceiptKind } from "./paint-types.js";
 
 // The face layer lives in `work-text.ts` of `@inhuman.tools/harness-sdk/text` (no quickdraw).
@@ -103,10 +104,10 @@ export function askPinWorthPainting(face: WorkCellFace): boolean {
 
 export function askPinFace(
   work: ToolCallJob | ProgrammaticJob,
-  kernel?: KernelRoot | null,
+  kernel?: TuiKernelView | null,
   blobs?: BlobPeek,
 ): WorkCellFace {
-  const face = workCellFace(work, `ask:${work.toolCallId}`, false, false, "", kernel, blobs);
+  const face = workCellFace(work, `ask:${work.toolCallId}`, false, false, "", asKernelRootForText(kernel), blobs);
   if (!(work instanceof ToolCallJob)) return face;
   const suggestion = mutateSuggestionReceipt(work, blobs);
   if (suggestion.kind === "none") return face;

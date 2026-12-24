@@ -14,33 +14,23 @@ export type SkillEntry = {
 type ScmSkillDial = {
   readonly scmResources?: { readonly list: readonly ScmResourceRow[] };
   readonly projectRows?: { readonly list: readonly ProjectRow[] };
-  readonly project?: {
-    readonly root: { readonly projectId?: string; readonly path?: string; readonly commands?: Record<string, unknown> };
+  readonly kernelView?: {
+    readonly commands: Readonly<Record<string, unknown>>;
+  };
+  projectViewFor?(pathOrId: string): {
+    readonly projectId: string;
+    readonly commands: Readonly<Record<string, unknown>>;
   } | null;
-  readonly projects?: ReadonlyMap<
-    string,
-    {
-      readonly root: {
-        readonly projectId?: string;
-        readonly path?: string;
-        readonly commands?: Record<string, unknown>;
-      };
-    }
-  >;
-  readonly kernel?: { readonly root: { readonly commands?: Record<string, unknown> } } | null;
 };
 
-/** Resolve canonical `projectId` for a workspace path from Electric `projects` or open ProjectDocuments. */
+/** Resolve canonical `projectId` for a workspace path from Electric `projects` or `kernelView`. */
 export function resolveProjectId(dial: ScmSkillDial, projectPath: string | null | undefined): string | null {
   const path = (projectPath ?? "").trim();
   if (path === "") return null;
   const match = dial.projectRows?.list.find((row) => row.workspacePath === path || row.projectId === path);
   if (match != null && match.projectId !== "") return match.projectId;
-  if (dial.project?.root.path === path && (dial.project.root.projectId ?? "") !== "") {
-    return dial.project.root.projectId!;
-  }
-  const held = dial.projects?.get(path)?.root.projectId;
-  if (held != null && held !== "") return held;
+  const viewId = dial.projectViewFor?.(path)?.projectId;
+  if (viewId != null && viewId !== "") return viewId;
   return null;
 }
 
@@ -80,9 +70,9 @@ export function skillsFromScm(dial: ScmSkillDial, projectPath: string | null): S
     }
   }
 
-  const reserved = new Set<string>(Object.keys(dial.kernel?.root.commands ?? {}));
-  const heldProject = path === "" ? null : dial.project?.root.path === path ? dial.project : dial.projects?.get(path);
-  for (const cmd of Object.keys(heldProject?.root.commands ?? {})) reserved.add(cmd);
+  const reserved = new Set<string>(Object.keys(dial.kernelView?.commands ?? {}));
+  const heldProject = path === "" ? null : (dial.projectViewFor?.(path) ?? null);
+  for (const cmd of Object.keys(heldProject?.commands ?? {})) reserved.add(cmd);
 
   const ordered = [...projectSkills, ...homeSkills];
   const seenName = new Set<string>();

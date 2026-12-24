@@ -1,7 +1,7 @@
-import type { SessionOverview, SessionRoot } from "@inhuman.tools/harness-model";
+import type { SessionRoot } from "@inhuman.tools/harness-model";
 import { readListParts, type ReadPart } from "@inhuman.tools/harness-ui/blocks/read-line";
 
-import type { TranscriptHost } from "./context.js";
+import type { TranscriptHost, TranscriptSessionGlance } from "./context.js";
 import { agentSpans, modelSpans, stickyBeats } from "./tape-beats.js";
 import { turnOutline } from "./tape-live.js";
 import { turnsOldestFirst, type LookItem, type LookVerb } from "./tape-read.js";
@@ -37,9 +37,11 @@ export function sessionBeats(root: SessionRoot) {
 }
 
 /** The kernel's glance of a session, when it lists one. */
-export function glanceOf(host: Pick<TranscriptHost, "kernel">, sessionId: string): SessionOverview | null {
-  const sessions = host.kernel?.root.sessions;
-  return sessions != null && Object.hasOwn(sessions, sessionId) ? sessions[sessionId] : null;
+export function glanceOf(host: Pick<TranscriptHost, "kernel">, sessionId: string): TranscriptSessionGlance | null {
+  const root = host.kernel?.root;
+  if (root == null) return null;
+  const sessions = root.sessions ?? root.sessionsById;
+  return sessions != null && Object.hasOwn(sessions, sessionId) ? (sessions[sessionId] ?? null) : null;
 }
 
 export const LOOK_VERB: Readonly<Record<LookVerb, string>> = {

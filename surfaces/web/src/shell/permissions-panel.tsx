@@ -27,6 +27,7 @@ import { ToggleButton, ToggleButtonGroup } from "@inhuman.tools/harness-ui/primi
 import { Disclosure, DisclosurePanel, FieldButton } from "@inhuman.tools/harness-ui/primitives/navigation";
 import { observer } from "mobx-react-lite";
 
+import { useDial } from "../client/context.js";
 import {
   clusterOf,
   explain,
@@ -38,7 +39,6 @@ import {
 } from "./permissions-view.js";
 import { resolveProjectId } from "./project-skills.js";
 import { Group, Notice, runControl } from "./settings/shared.js";
-import { useDial } from "../client/context.js";
 
 type EditScope = "global" | "project";
 
@@ -84,7 +84,7 @@ function validMode(value: unknown): AuthMode {
 /** Master permissions control room: Global & Project policies, explicit current-session overrides, grants, and Explain. */
 export const PermissionsPanel = observer(function PermissionsPanelView() {
   const dial = useDial();
-  const kernel = dial.kernel;
+  const kernelView = dial.kernelView;
   const root = dial.session?.root;
   const sessionId = dial.attachedSessionId;
   const [notice, setNotice] = useState("");
@@ -96,24 +96,19 @@ export const PermissionsPanel = observer(function PermissionsPanelView() {
   const noticeId = useId();
   const [lines, setLines] = useState<ExplainLines | null>(null);
 
-  const activeProjectPath = root?.path ?? dial.project?.root.path ?? "";
+  const activeProjectPath = root?.path ?? dial.projectView?.path ?? "";
   const [scope, setScope] = useState<EditScope>(activeProjectPath !== "" ? "project" : "global");
   useEffect(() => {
     if (activeProjectPath === "" && scope === "project") setScope("global");
   }, [activeProjectPath, scope]);
 
-  if (kernel == null) return <p className="text-sm text-subtle">The daemon is not connected.</p>;
+  if (!dial.kernelConnected) return <p className="text-sm text-subtle">The daemon is not connected.</p>;
 
   const disabledWrites = dial.link != null;
   const ready = !disabledWrites;
   const effectiveScope: EditScope = activeProjectPath !== "" && scope === "project" ? "project" : "global";
 
-  const heldProject =
-    activeProjectPath === ""
-      ? null
-      : dial.project?.root.path === activeProjectPath
-        ? dial.project.root
-        : (dial.projects.get(activeProjectPath)?.root ?? null);
+  const heldProject = activeProjectPath === "" ? null : dial.projectViewFor(activeProjectPath);
   const projectRow =
     activeProjectPath === ""
       ? null
@@ -121,7 +116,7 @@ export const PermissionsPanel = observer(function PermissionsPanelView() {
           (row) => row.workspacePath === activeProjectPath || row.projectId === activeProjectPath,
         ) ?? null);
 
-  const globalMode = validMode(kernel.root.defaultPermissionMode);
+  const globalMode = validMode(kernelView.defaultPermissionMode);
   const projectPinnedMode = heldProject?.defaultPermissionMode ?? "";
   const projectEffectiveMode: AuthMode =
     projectPinnedMode === "manual" || projectPinnedMode === "auto" || projectPinnedMode === "yolo"
@@ -131,9 +126,9 @@ export const PermissionsPanel = observer(function PermissionsPanelView() {
 
   const sessionMode = validMode(root?.permissionMode ?? root?.standingPermissionMode ?? projectEffectiveMode);
   const judgeProblem =
-    scopedMode === "auto" || (sessionId != null && sessionMode === "auto") ? autoModeProblem(root, kernel.root) : null;
+    scopedMode === "auto" || (sessionId != null && sessionMode === "auto") ? autoModeProblem(root, kernelView) : null;
 
-  const userAuthText = kernel.root.authorizationJson ?? "";
+  const userAuthText = kernelView.authorizationJson;
   const projectOverlayText =
     heldProject?.authorizationJson ??
     (projectRow as { readonly authorizationJson?: string } | null)?.authorizationJson ??

@@ -26,9 +26,9 @@ class PictureDial {
   link: unknown = null;
   readonly look = vi.fn();
   readonly createSession = createSession;
-  readonly projects = new Map();
   readonly projectRows = { list: [] as unknown[] };
-  project = null;
+  projectView = null;
+  projectViewFor = () => null;
   requestedTarget: { kind: "project"; path: string } = { kind: "project", path: "/work/pictures" };
   readonly runtime = {
     turns: {
@@ -62,16 +62,17 @@ class PictureDial {
     submit: vi.fn(),
     cancel: vi.fn(),
   };
-  kernel = {
-    root: {
-      approvalAskThrottleMs: 0,
-      connections: {},
-      drivers: {},
-      bots: {},
-      kvs: {},
-      defaultPermissionMode: "manual",
-      sessions: {},
-    },
+  kernelConnected = true;
+  kernelView = {
+    approvalAskThrottleMs: 0,
+    connections: {},
+    drivers: {},
+    bots: {},
+    botsRoster: {},
+    kvs: {},
+    defaultPermissionMode: "manual",
+    projectPaths: [] as string[],
+    commands: {},
   };
   session: {
     root: {
@@ -109,7 +110,7 @@ class PictureDial {
       attaching: observable,
       attachedSessionId: observable,
       link: observable.ref,
-      kernel: observable,
+      kernelView: observable,
       session: observable.ref,
       requestedTarget: observable.ref,
     });

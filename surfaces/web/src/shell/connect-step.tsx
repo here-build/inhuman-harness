@@ -10,7 +10,7 @@ import {
 export type { ConnectFlowPort, ConnectInitialFlow, ConnectStepStart, ModelPickerPort } from "@inhuman.tools/harness-ui";
 
 export type FlowCapableDial = {
-  readonly kernel: unknown;
+  readonly kernelConnected: boolean;
   readonly link: unknown;
   readonly control: Pick<HarnessClient["control"], "connections">;
   readonly flow: Pick<HarnessClient["flow"], "submit" | "cancel">;
@@ -18,7 +18,7 @@ export type FlowCapableDial = {
 
 /** Adapts an HTTP oRPC v2 Dial into the {@link ConnectFlowPort} required by `harness-ui` connection blocks. */
 export function createConnectFlowPort(dial: FlowCapableDial): ConnectFlowPort | null {
-  if (dial.kernel == null || dial.link != null) return null;
+  if (!dial.kernelConnected || dial.link != null) return null;
   return {
     startCreate: (start) =>
       dial.control.connections.create({

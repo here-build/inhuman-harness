@@ -5,6 +5,7 @@ import type { SessionSettingsPatch } from "@inhuman.tools/rpc-core/schemas";
 import { useRouter } from "@tanstack/react-router";
 import { observer } from "mobx-react-lite";
 
+import { useDial } from "../client/context.js";
 import { createModelPickerPort } from "./connect-step.js";
 import { cloneDraftPicture } from "./draft-slot.js";
 import { LinkNotice } from "./link-notice.js";
@@ -23,7 +24,6 @@ import { sessionHref } from "./path.js";
 import { PermissionMode } from "./permission-mode.js";
 import { resolveProjectId, useProjectSkills } from "./project-skills.js";
 import { ReasoningEffortPicker } from "./reasoning-effort.js";
-import { useDial } from "../client/context.js";
 
 /**
  * The project page before a session exists. The field, model, and permission
@@ -46,13 +46,13 @@ export const StageComposer = observer(function StageComposerView({ path }: { rea
     [stage],
   );
   const [focusTick, setFocusTick] = useState(0);
-  const held = dial.project?.root.path === path ? dial.project.root : dial.projects.get(path)?.root;
-  const seeded = mintedModel(dial.kernel?.root.kvs, held?.kvs);
+  const held = dial.projectViewFor(path);
+  const seeded = mintedModel(dial.kernelView.kvs, held?.kvs);
   const shown = stage.model ?? seeded;
-  const wires = completionWires(dial.kernel?.root.connections);
-  const seedEffort = mintedReasoningEffort(dial.kernel?.root.kvs, held?.kvs);
+  const wires = completionWires(dial.kernelView.connections);
+  const seedEffort = mintedReasoningEffort(dial.kernelView.kvs, held?.kvs);
   const seedPermission = sessionMintPermissionMode(
-    dial.kernel?.root.defaultPermissionMode ?? "",
+    dial.kernelView.defaultPermissionMode,
     held?.defaultPermissionMode ?? "",
   );
   const blocked = dial.link != null;
@@ -156,8 +156,8 @@ export const StageComposer = observer(function StageComposerView({ path }: { rea
 
   return (
     <StageComposerBlock
-      hidden={dial.kernel == null}
-      topNotices={dial.kernel == null ? null : <LinkNotice />}
+      hidden={!dial.kernelConnected}
+      topNotices={dial.kernelConnected ? <LinkNotice /> : null}
       notice={stage.status}
       fieldRef={fieldRef}
       pillRef={pillRef}

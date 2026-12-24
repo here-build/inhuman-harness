@@ -3,9 +3,9 @@ import { LinkNoticeBlock } from "@inhuman.tools/harness-ui/blocks/link-notice-bl
 import { useRouter } from "@tanstack/react-router";
 import { observer } from "mobx-react-lite";
 
-import { looseSessionHref, projectHref, projectNames, sessionHref } from "./path.js";
 import { useDial } from "../client/context.js";
 import type { Link } from "../client/dial.js";
+import { looseSessionHref, projectHref, projectNames, sessionHref } from "./path.js";
 
 /**
  * The line to the daemon, in one sentence and at most one action. A state the
@@ -117,7 +117,7 @@ function needs(
           onAction: go(looseSessionHref(link.sessionId)),
         };
       }
-      const name = projectNames(Object.keys(dial.kernel?.root.projects ?? {})).get(link.path) ?? link.path;
+      const name = projectNames(dial.kernelView.projectPaths).get(link.path) ?? link.path;
       return {
         text: (
           <>

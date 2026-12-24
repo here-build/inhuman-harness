@@ -22,19 +22,21 @@ class ApprovalDial {
   attachedSessionId: string | null = null;
   link = null;
   readonly look = vi.fn();
-  project = null;
-  projects = new Map();
+  projectView = null;
+  projectViewFor = () => null;
   projectRows = { list: [] as unknown[] };
   requestedTarget = { kind: "kernel" } as const;
-  kernel = {
-    root: {
-      approvalAskThrottleMs: 1000,
-      connections: {},
-      drivers: {},
-      bots: {},
-      kvs: {},
-      defaultPermissionMode: "manual",
-    },
+  kernelConnected = true;
+  kernelView = {
+    approvalAskThrottleMs: 1000,
+    connections: {},
+    drivers: {},
+    bots: {},
+    botsRoster: {},
+    kvs: {},
+    defaultPermissionMode: "manual",
+    projectPaths: [] as string[],
+    commands: {},
   };
   readonly runtime = {
     approvals: {

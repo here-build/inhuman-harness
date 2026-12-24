@@ -141,29 +141,31 @@ export function isRecord(value: unknown): value is { readonly [key: string]: unk
 }
 
 export function isDaemonReady(dial: ReturnType<typeof useDial>): boolean {
-  return dial.kernel != null && dial.link == null;
+  return dial.kernelConnected && dial.link == null;
 }
 
-export function connectionsOf(dial: ReturnType<typeof useDial>): Record<string, Conn> {
-  return (dial.kernel?.root.connections ?? {}) as Record<string, Conn>;
+export function connectionsOf(dial: ReturnType<typeof useDial>): Readonly<Record<string, Conn>> {
+  return dial.kernelView.connections as Readonly<Record<string, Conn>>;
 }
 
 export function listedConnections(dial: ReturnType<typeof useDial>): (readonly [string, Conn])[] {
   return Object.entries(connectionsOf(dial)).filter(([id]) => !id.startsWith("__"));
 }
 
-export function pluginsOf(dial: ReturnType<typeof useDial>): Record<string, PluginFace> {
-  return (dial.kernel?.root.plugins ?? {}) as Record<string, PluginFace>;
+export function pluginsOf(dial: ReturnType<typeof useDial>): Readonly<Record<string, PluginFace>> {
+  return dial.kernelView.plugins as Readonly<Record<string, PluginFace>>;
 }
 
-export function botsOf(root: { readonly bots?: Record<string, BotFace> } | null | undefined): Record<string, BotFace> {
-  return root?.bots ?? {};
+export function botsOf(
+  view: { readonly bots?: Readonly<Record<string, BotFace>> } | null | undefined,
+): Readonly<Record<string, BotFace>> {
+  return view?.bots ?? {};
 }
 
 export function openProject(dial: ReturnType<typeof useDial>): string | null {
   const target = dial.requestedTarget;
   if (target.kind === "project" || target.kind === "project-session") return target.path;
-  return dial.project?.root.path ?? null;
+  return dial.projectView?.path ?? null;
 }
 
 export function isMcp(spec: Conn): boolean {

@@ -19,9 +19,9 @@ import {
 } from "@inhuman.tools/harness-ui";
 import { observer } from "mobx-react-lite";
 
+import { useDial } from "../client/context.js";
 import { clusterOf, layersFrom } from "./permissions-view.js";
 import { resolveProjectId } from "./project-skills.js";
-import { useDial } from "../client/context.js";
 
 type Mode = PermissionModeValue;
 export type OverrideScope = PermissionOverrideScope;
@@ -73,18 +73,21 @@ export const PermissionMode = observer(function PermissionModeView({
 
   const mode = onStage == null ? modeOf(dial) : (staged ?? seed ?? "manual");
   const problem =
-    mode === "auto" ? autoModeProblem(onStage == null ? dial.session?.root : undefined, dial.kernel?.root) : null;
+    mode === "auto"
+      ? autoModeProblem(
+          onStage == null ? dial.session?.root : undefined,
+          dial.kernelConnected ? dial.kernelView : undefined,
+        )
+      : null;
   const sessionId = dial.attachedSessionId;
   const sessionPath = dial.session?.root.path ?? "";
   const canWrite =
-    onStage == null && dial.link == null && (dial.session != null ? sessionId != null : dial.kernel != null);
+    onStage == null && dial.link == null && (dial.session != null ? sessionId != null : dial.kernelConnected);
   const showAdjust = onStage == null && dial.session != null && sessionId != null;
 
   const projectOverlay =
     (sessionPath !== ""
-      ? ((dial.project?.root.path === sessionPath
-          ? dial.project.root.authorizationJson
-          : dial.projects.get(sessionPath)?.root.authorizationJson) ??
+      ? (dial.projectViewFor(sessionPath)?.authorizationJson ??
         dial.projectRows?.list.find((row) => row.workspacePath === sessionPath || row.projectId === sessionPath)
           ?.authorizationJson)
       : undefined) ?? "";
@@ -101,7 +104,7 @@ export const PermissionMode = observer(function PermissionModeView({
       void dial.runtime.policy.setMode({ sessionId, mode: policy }).catch(() => undefined);
       return;
     }
-    if (dial.kernel != null) {
+    if (dial.kernelConnected) {
       void dial.control.kernel.patchConfig({ defaultPermissionMode: policy }).catch(() => undefined);
     }
   };
@@ -225,6 +228,6 @@ export function overridesOf(root: AuthRoot | undefined, mode: Mode, projectOverl
 
 function modeOf(dial: ReturnType<typeof useDial>): Mode {
   const session = dial.session?.root;
-  const value = session?.permissionMode ?? session?.standingPermissionMode ?? dial.kernel?.root.defaultPermissionMode;
+  const value = session?.permissionMode ?? session?.standingPermissionMode ?? dial.kernelView.defaultPermissionMode;
   return value === "manual" || value === "auto" || value === "yolo" ? value : "auto";
 }

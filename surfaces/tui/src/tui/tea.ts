@@ -4,7 +4,7 @@
  *
  * Omnibox winner lives in omnibox-seat.ts, CHANGE ONLY.
  */
-import type { ConnectionSpec, DriverSpec } from "@inhuman.tools/expectations";
+import type { RevalidationDemandSubject } from "@inhuman.tools/expectations";
 import { DisposableClass } from "@inhuman.tools/harness-commons";
 import { projectScopeId } from "@inhuman.tools/harness-contract";
 import { fail, step, trace } from "@inhuman.tools/harness-diagnostics";
@@ -12,7 +12,6 @@ import {
   type BlobPeek,
   CLASS_IDS,
   type ClassId,
-  type KernelRoot,
   type PermissionMode,
   CallJob,
   AgentMessageJob,
@@ -117,7 +116,15 @@ import {
   type SubmitCommand,
   type SubmitPart,
 } from "./input-primitives.js";
-import { grantsForSession, openTuiLanes, skillsFromScmRows, type TuiLanes } from "./lanes.js";
+import {
+  asKernelRootForText,
+  grantsForSession,
+  openTuiLanes,
+  skillsFromScmRows,
+  type TuiKernelView,
+  type TuiLanes,
+  type TuiProjectView,
+} from "./lanes.js";
 import { projectStatuslineLeftSlot, projectTurnProgressSlot } from "./ui-slot-text.js";
 import {
   EMPTY_OMNIBOX,
@@ -176,9 +183,35 @@ export type TeaDeps = {
   readonly replaceSession?: (opts: { path: string; draft?: string; sessionId?: string }) => void;
 };
 
+type ConnectionLike = {
+  readonly id: string;
+  readonly name: string;
+  readonly driver?: DriverLike | null;
+  readonly readyState?: string | null;
+  readonly error: string;
+  readonly configuration: unknown;
+  readonly live: Readonly<Record<string, unknown>>;
+};
+
+type DriverLike = {
+  readonly name: string;
+  readonly abilityClaim: readonly string[];
+};
+
+type DemandSubjectLike = ConnectionLike | DriverLike;
+
+/**
+ * `revalidation-demand.ts` duck-types both `ConnectionSpec`/`DriverSpec` and
+ * `ResolvedKernelConnectionView`/`KernelDriverView` at runtime, though its TS
+ * signature still names the MST classes.
+ */
+function asDemandSubject(subject: DemandSubjectLike): RevalidationDemandSubject {
+  return subject as unknown as RevalidationDemandSubject;
+}
+
 export function bootComposerDraft(
   draft: string | undefined,
-  connections: Iterable<ConnectionSpec>,
+  connections: Iterable<{ readonly driver?: { readonly abilityClaim: readonly string[] } | null }>,
 ): string | undefined {
   if (draft != null && draft !== "") return draft;
   for (const spec of connections) {
@@ -255,8 +288,32 @@ export class Tea extends DisposableClass {
   readonly #resident?: (on: boolean) => void;
   readonly #replaceSession?: (opts: { path: string; draft?: string; sessionId?: string }) => void;
 
+  /**
+   * Live projection view over kernel state. Falls back to `client.kernelRoot`
+   * only in legacy offline unit tests where `projectionOnlyScope` is false and
+   * `kernel_meta` has not synced.
+   */
+  get #kernel(): TuiKernelView {
+    if (this.client.projectionOnlyScope || this.#lanes.kernelMeta.synced) {
+      return this.#lanes.kernelView;
+    }
+    return this.client.kernelRoot;
+  }
+
+  /**
+   * Live projection view over the active project. Falls back to
+   * `client.projectRoot` only in legacy offline unit tests where
+   * `projectionOnlyScope` is false and `kernel_meta` has not synced.
+   */
+  get #project(): TuiProjectView | null {
+    if (this.client.projectionOnlyScope || this.#lanes.kernelMeta.synced) {
+      return this.#lanes.projectView();
+    }
+    return this.client.projectRoot;
+  }
+
   get #superKey() {
-    return parseSuperKey(this.client.kernelRoot.superKey);
+    return parseSuperKey(this.#kernel.superKey);
   }
 
   constructor(
@@ -299,13 +356,15 @@ export class Tea extends DisposableClass {
       want: (sha256) => blobCache.want(sha256),
     };
     this.#paint = createPaintController((message) => this.post([message]), "paint", {
-      agentGlance: (job) => agentTapeGlance(job, this.client.kernelRoot, this.client.sessionRoot.kvs.model),
-      kernel: this.client.kernelRoot,
+      agentGlance: (job) => agentTapeGlance(job, this.#kernel, this.client.sessionRoot.kvs.model),
+      getKernel: () => this.#kernel,
       cancelAsked: (turn) => this.#cancelAsked.has(turn),
       blobs: this.#blobs,
     });
-    this.client.setComputedAttention(() => this.#attentionSubjects);
-    this.client.setComputedAttentionFocus(() => this.#activeConnection ?? null);
+    this.client.setComputedAttention(() => this.#attentionSubjects.map(asDemandSubject));
+    this.client.setComputedAttentionFocus(() =>
+      this.#activeConnection == null ? null : asDemandSubject(this.#activeConnection),
+    );
     this.#disposers.push(
       reaction(
         () => sessionDisplayTitle(this.client.sessionRoot),
@@ -338,12 +397,13 @@ export class Tea extends DisposableClass {
         { fireImmediately: true },
       ),
       reaction(
-        () => [
-          this.client.sessionRoot.path,
-          this.client.sessionRoot.statuslineLeft,
-          projectStatuslineLeftSlot(this.#lanes.uiSlots.by("slotId", "statusline_left")),
-          projectTurnProgressSlot(this.#lanes.uiSlots.by("slotId", "turn_progress")),
-        ] as const,
+        () =>
+          [
+            this.client.sessionRoot.path,
+            this.client.sessionRoot.statuslineLeft,
+            projectStatuslineLeftSlot(this.#lanes.uiSlots.by("slotId", "statusline_left")),
+            projectTurnProgressSlot(this.#lanes.uiSlots.by("slotId", "turn_progress")),
+          ] as const,
         ([path, fallbackLeft, slotLeft, turnProgress]) => {
           const parts = cwdParts(path);
           const rawLeft = slotLeft ?? fallbackLeft;
@@ -796,7 +856,7 @@ export class Tea extends DisposableClass {
   #paintTrackSpine(): unknown {
     const tip = resolvedTip(this.client.sessionRoot.head, this.client.sessionRoot.tip);
     return [
-      this.client.kernelRoot.hideFloorTools,
+      this.#kernel.hideFloorTools,
       this.#trackSpine(this.#paintSpineTurns()),
       this.client.sessionRoot.steerQueue.map((row) => [row, row.text]),
       tip?.uuid ?? "",
@@ -807,7 +867,7 @@ export class Tea extends DisposableClass {
   #previewPaintTrack(): unknown {
     return [
       this.#agentsPreview,
-      this.client.kernelRoot.hideFloorTools,
+      this.#kernel.hideFloorTools,
       this.#peekDoc?.root.kvs.model ?? "",
       this.#trackSpine(this.#previewSpineTurns()),
     ];
@@ -932,7 +992,7 @@ export class Tea extends DisposableClass {
     const model = nonempty(this.client.sessionRoot.kvs.model);
     const asked = coverAskAnnotation(leaf, {
       model,
-      kernel: this.client.kernelRoot,
+      kernel: asKernelRootForText(this.#kernel),
       agentSpec: this.#coverAskAgentSpec,
     });
     const mcpDeny = leaf instanceof MCPToolJob && mcpReadFloorDenies(leaf.serverToolName);
@@ -963,7 +1023,7 @@ export class Tea extends DisposableClass {
                   },
                 }),
             annotation: askAnnotation(leaf, asked, widen, ack ?? undefined),
-            ...askStack(leaf, this.rows, this.client.kernelRoot.bots),
+            ...askStack(leaf, this.rows, this.#kernel.bots),
           };
     return {
       draft: EMPTY_OMNIBOX.draft,
@@ -1005,7 +1065,7 @@ export class Tea extends DisposableClass {
     contextLimit: number;
   } {
     const glowAt =
-      parseCompactTrigger(this.client.kernelRoot.contextGlowRemaining) ??
+      parseCompactTrigger(this.#kernel.contextGlowRemaining) ??
       parseCompactTrigger(DEFAULT_CONTEXT_GLOW_REMAINING) ??
       0.75;
     const liveModel = nonempty(this.client.sessionRoot.kvs.model);
@@ -1020,7 +1080,7 @@ export class Tea extends DisposableClass {
       const switched = liveModel !== "" && head.contextModel !== liveModel;
       const limit = switched ? catalogLimit || head.contextLimit : head.contextLimit;
       return {
-        progress: head.contextRemainingProgress(this.client.kernelRoot.compactTriggers.soft, limit) ?? 0,
+        progress: head.contextRemainingProgress(this.#kernel.compactTriggers.soft, limit) ?? 0,
         progressGlowAt: glowAt,
         contextUsed: head.contextUsed,
         contextLimit: limit,
@@ -1073,7 +1133,7 @@ export class Tea extends DisposableClass {
     const turn = host?.approvalHead == null ? this.#askHome.findRunningTurn() : host;
     const head = turn == null ? null : askPaintHead(turn);
     if (head instanceof ToolCallJob) {
-      const face = askPinFace(head, this.client.kernelRoot, this.#blobs);
+      const face = askPinFace(head, this.#kernel, this.#blobs);
       return askPinWorthPainting(face) ? face : null;
     }
     return null;
@@ -1096,7 +1156,7 @@ export class Tea extends DisposableClass {
       cancel: () => this.#processing && this.client.sessionRoot.findRunningTurn() != null,
       catalog: () => {
         const connectionId = (this.client.sessionRoot.kvs.connection ?? "").trim();
-        const spec = connectionId === "" ? undefined : this.client.kernelRoot.connections[connectionId];
+        const spec = connectionId === "" ? undefined : this.#kernel.connections[connectionId];
         const models = spec == null ? [] : Array.isArray(spec.live.models) ? spec.live.models : [];
         return { connectionId, readyState: spec?.readyState ?? null, modelCount: models.length };
       },
@@ -1114,7 +1174,8 @@ export class Tea extends DisposableClass {
   @computed
   get #commands(): readonly ComposerCommand[] {
     const byVerb = new Map<string, ComposerCommand>();
-    for (const spec of Object.values(this.client.kernelRoot.commands)) {
+    const commands = this.#kernel.commands;
+    for (const spec of Object.values(commands)) {
       if (spec.verb === "" || isHostVerb(spec.verb)) continue;
       byVerb.set(spec.verb, {
         name: spec.verb,
@@ -1122,7 +1183,7 @@ export class Tea extends DisposableClass {
         aliases: spec.aliases,
       });
     }
-    const compact = this.client.kernelRoot.commands.compact;
+    const compact = commands.compact;
     byVerb.set("compact", {
       name: "compact",
       description:
@@ -1131,7 +1192,7 @@ export class Tea extends DisposableClass {
           : "Compact conversation context",
       aliases: compact?.aliases,
     });
-    const rename = this.client.kernelRoot.commands.rename;
+    const rename = commands.rename;
     byVerb.set("rename", {
       name: "rename",
       description:
@@ -1140,20 +1201,20 @@ export class Tea extends DisposableClass {
           : "Set or clear the session title",
       aliases: rename?.aliases,
     });
-    const minted = this.client.kernelRoot.commands.new;
+    const minted = commands.new;
     byVerb.set("new", {
       name: "new",
       description:
         minted?.description !== undefined && minted.description !== "" ? minted.description : "Mint a new session",
       aliases: minted?.aliases,
     });
-    const quit = this.client.kernelRoot.commands.quit;
+    const quit = commands.quit;
     byVerb.set("quit", {
       name: "quit",
       description: quit?.description !== undefined && quit.description !== "" ? quit.description : "Leave the TUI",
       aliases: quit?.aliases,
     });
-    const agentic = this.client.kernelRoot.commands.agentic;
+    const agentic = commands.agentic;
     byVerb.set("agentic", {
       name: "agentic",
       description:
@@ -1162,7 +1223,7 @@ export class Tea extends DisposableClass {
           : "Keep the session running without a client",
       aliases: agentic?.aliases,
     });
-    const background = this.client.kernelRoot.commands.background;
+    const background = commands.background;
     byVerb.set("background", {
       name: "background",
       description:
@@ -1171,7 +1232,7 @@ export class Tea extends DisposableClass {
           : "Keep the session running and leave the TUI",
       aliases: background?.aliases,
     });
-    const rewind = this.client.kernelRoot.commands.rewind;
+    const rewind = commands.rewind;
     byVerb.set("rewind", {
       name: "rewind",
       description:
@@ -1180,7 +1241,7 @@ export class Tea extends DisposableClass {
           : "Rewind conversation one step; files stay",
       aliases: rewind?.aliases ?? ["undo"],
     });
-    const permissions = this.client.kernelRoot.commands.permissions;
+    const permissions = commands.permissions;
     byVerb.set("permissions", {
       name: "permissions",
       description:
@@ -1189,7 +1250,7 @@ export class Tea extends DisposableClass {
           : "Mode, grants, acknowledgements; explain a call",
       aliases: permissions?.aliases,
     });
-    const cmdSkills = this.client.kernelRoot.commands.skills;
+    const cmdSkills = commands.skills;
     byVerb.set("skills", {
       name: "skills",
       description:
@@ -1198,7 +1259,7 @@ export class Tea extends DisposableClass {
           : "List, write, or remove home/project skills",
       aliases: cmdSkills?.aliases,
     });
-    const cmdBots = this.client.kernelRoot.commands.bots;
+    const cmdBots = commands.bots;
     byVerb.set("bots", {
       name: "bots",
       description:
@@ -1229,7 +1290,7 @@ export class Tea extends DisposableClass {
   }
 
   #skillVerb(verb: string): boolean {
-    if (isHostVerb(verb) || this.client.kernelRoot.commands[verb] !== undefined) return false;
+    if (isHostVerb(verb) || this.#kernel.commands[verb] !== undefined) return false;
     return this.client.sessionRoot.skills.some((skill) => skillMatchesVerb(skill, verb));
   }
 
@@ -1245,7 +1306,7 @@ export class Tea extends DisposableClass {
     const verb = slashVerb(this.draft.draft);
     if (verb === null) return false;
     if (isHostVerb(verb)) return true;
-    if (this.client.kernelRoot.commands[verb] !== undefined) return true;
+    if (this.#kernel.commands[verb] !== undefined) return true;
     return this.#skillVerb(verb);
   }
 
@@ -1388,7 +1449,7 @@ export class Tea extends DisposableClass {
     if (this.#callback !== undefined) return this.#callback.surface;
     const verb = slashVerb(this.draft.draft);
     if (verb === null) return undefined;
-    const body = this.client.kernelRoot.commands[verb]?.body;
+    const body = this.#kernel.commands[verb]?.body;
     if (body === undefined || body === "") return undefined;
     const surface = evalUiSurface(body, this.#commandConfig());
     if (verb === "model") this.#noteModelEval(surface);
@@ -1396,7 +1457,7 @@ export class Tea extends DisposableClass {
   }
 
   #noteModelEval(surface: unknown): void {
-    const kernel = this.client.kernelRoot;
+    const kernel = this.#kernel;
     const session = this.client.sessionRoot;
     const connections = Object.values(kernel.connections).map((spec) => {
       const models = Array.isArray(spec.live.models) ? spec.live.models.map(String) : [];
@@ -1414,7 +1475,7 @@ export class Tea extends DisposableClass {
 
   #commandConfig(extra: Partial<UiEvalConfig> = {}): UiEvalConfig {
     return {
-      kernel: this.client.kernelRoot,
+      kernel: this.#kernel,
       session: this.client.sessionRoot,
       ...(this.#lanes.connections.synced ? { connectionRows: this.#lanes.connections.list } : {}),
       invokePlugin: (plugin: string, pluginAction: string, input?: Record<string, unknown>) =>
@@ -1695,8 +1756,8 @@ export class Tea extends DisposableClass {
   }
 
   #projectId(): string {
-    const fromRoot = nonempty(this.client.projectRoot.projectId);
-    if (fromRoot !== "") return fromRoot;
+    const fromView = nonempty(this.#project?.projectId);
+    if (fromView !== "") return fromView;
     const path = nonempty(this.client.sessionRoot.path);
     if (path === "") return "";
     const fromLane = this.#lanes.projects.list.find((row) => row.workspacePath === path)?.projectId;
@@ -2054,7 +2115,7 @@ export class Tea extends DisposableClass {
       } else {
         const combined = [
           ...parseGrantRows(root.grantsJson),
-          ...parseGrantRows(this.client.kernelRoot.grantsJson),
+          ...(this.client.projectionOnlyScope ? [] : parseGrantRows(this.client.kernelRoot.grantsJson)),
         ].filter((row) => row.expiresAtMs === null || row.expiresAtMs > nowMs);
         grants = combined.filter((row) => row.kind !== "ack");
         acks = combined.filter((row) => row.kind === "ack");
@@ -2327,14 +2388,14 @@ export class Tea extends DisposableClass {
   async #browseBots(project: string): Promise<void> {
     for (;;) {
       const items = [
-        ...Object.values(this.client.kernelRoot.bots).map((spec) => ({
+        ...Object.entries(this.#kernel.bots).map(([key, spec]) => ({
           scope: "home" as const,
-          name: spec.name !== "" ? spec.name : spec.id,
+          name: spec.name !== "" ? spec.name : "id" in spec && typeof spec.id === "string" ? spec.id : key,
           description: spec.description,
         })),
-        ...Object.values(this.client.projectRoot.bots).map((spec) => ({
+        ...Object.entries(this.#project?.bots ?? {}).map(([key, spec]) => ({
           scope: "project" as const,
-          name: spec.name !== "" ? spec.name : spec.id,
+          name: spec.name !== "" ? spec.name : "id" in spec && typeof spec.id === "string" ? spec.id : key,
           description: spec.description,
         })),
       ].filter((item) => item.name !== "");
@@ -2396,9 +2457,9 @@ export class Tea extends DisposableClass {
   }
 
   @computed
-  get #activeConnection(): ConnectionSpec | undefined {
+  get #activeConnection(): ConnectionLike | undefined {
     const connectionId = (this.client.sessionRoot.kvs.connection ?? "").trim();
-    return connectionId === "" ? undefined : this.client.kernelRoot.connections[connectionId];
+    return connectionId === "" ? undefined : this.#kernel.connections[connectionId];
   }
 
   /** Top-right omnibox annotation: failed head, else the selected wire's sticky error. */
@@ -2435,7 +2496,7 @@ export class Tea extends DisposableClass {
   #pluginAnnotation(): ComposerErrorAnnotation | undefined {
     const session = nonempty(this.client.sessionRoot.pluginProblem);
     if (session !== "") return { level: "warning", message: session };
-    for (const plugin of Object.values(this.client.kernelRoot.plugins ?? {})) {
+    for (const plugin of Object.values(this.#kernel.plugins ?? {})) {
       const problem = plugin.enabled ? nonempty(plugin.problem) : "";
       if (problem !== "") return { level: "warning", message: `${plugin.pluginName}: ${problem}` };
     }
@@ -2489,7 +2550,7 @@ export class Tea extends DisposableClass {
       this.#coverConfirmLive = false;
     } else {
       if (this.#coverThrottle.episodeFrom === null) {
-        const throttleMs = Math.max(0, this.client.kernelRoot.approvalAskThrottleMs);
+        const throttleMs = Math.max(0, this.#kernel.approvalAskThrottleMs);
         this.#coverThrottle = {
           episodeFrom: pendingLeafId,
           armedUntil: this.draft.draft.trim() !== "" && throttleMs > 0 ? now + throttleMs : 0,
@@ -2995,8 +3056,8 @@ export class Tea extends DisposableClass {
 
   #persistExcludedTool(leaf: MCPToolJob): void {
     const existing = existingExcludedTools(
-      this.#lanes.connections.get(leaf.connectionKey)?.settingsJson,
-      this.client.kernelRoot.connections[leaf.connectionKey]?.configuration,
+      this.#lanes.kernelView.connectionsById[leaf.connectionKey]?.settingsJson,
+      this.#kernel.connections[leaf.connectionKey]?.configuration,
     );
     const excludedTools = existing.includes(leaf.serverToolName) ? existing : [...existing, leaf.serverToolName];
     void this.client.control.connections.patch({ connectionId: leaf.connectionKey, excludedTools }).catch((error) => {
@@ -3273,7 +3334,7 @@ export class Tea extends DisposableClass {
       const nl = draft.indexOf("\n");
       const first = nl === -1 ? draft : draft.slice(0, nl);
       const rest = nl === -1 ? "" : draft.slice(nl);
-      const lead = first.match(/^\s*/)?.[0] ?? "";
+      const lead = /^\s*/.exec(first)?.[0] ?? "";
       const after = first.slice(lead.length);
       if (!after.startsWith("/")) {
         Object.assign(this.draft, { draft, cursor: draft.length, mark: null });
@@ -3295,7 +3356,7 @@ export class Tea extends DisposableClass {
     const draft = this.draft.draft;
     const nl = draft.indexOf("\n");
     const rest = nl === -1 ? "" : draft.slice(nl);
-    const lead = (nl === -1 ? draft : draft.slice(0, nl)).match(/^\s*/)?.[0] ?? "";
+    const lead = /^\s*/.exec(nl === -1 ? draft : draft.slice(0, nl))?.[0] ?? "";
     const nextFirst = `${lead}/${verb} ${node.name}`;
     Object.assign(this.draft, {
       draft: `${nextFirst}${rest}`,
@@ -3309,14 +3370,14 @@ export class Tea extends DisposableClass {
    * whose adopt doors it lists (so a driver can keep its offers fresh).
    */
   @computed
-  get #attentionSubjects(): readonly (ConnectionSpec | DriverSpec)[] {
+  get #attentionSubjects(): readonly DemandSubjectLike[] {
     const rows = this.#pickerRows;
     if (rows === undefined) return [];
-    const { connections, drivers } = this.client.kernelRoot;
-    const out = new Set<ConnectionSpec | DriverSpec>();
+    const { connections, drivers } = this.#kernel;
+    const out = new Set<DemandSubjectLike>();
     for (const node of rows) {
       for (const leaf of node.action) {
-        let spec: ConnectionSpec | DriverSpec | undefined;
+        let spec: DemandSubjectLike | undefined;
         if (leaf.op === "sessions.patchSettings" && typeof leaf.params.connectionId === "string") {
           spec = connections[leaf.params.connectionId];
         } else if (
@@ -3770,7 +3831,7 @@ export function askAnnotation(
   return parts.length === 0 ? undefined : parts.join(" · ");
 }
 
-function catalogContextLimit(connection: ConnectionSpec | undefined, model: string | undefined): number {
+function catalogContextLimit(connection: ConnectionLike | undefined, model: string | undefined): number {
   const windows = connection?.live?.windows;
   if (typeof windows !== "object" || windows === null) return 0;
   const id = (model ?? "").trim();
@@ -3778,7 +3839,7 @@ function catalogContextLimit(connection: ConnectionSpec | undefined, model: stri
   return typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? raw : 0;
 }
 
-function quotaWindowsOf(connection: ConnectionSpec | undefined): ChromeQuotaWindow[] | undefined {
+function quotaWindowsOf(connection: ConnectionLike | undefined): ChromeQuotaWindow[] | undefined {
   const account = connection?.live?.account;
   if (typeof account !== "object" || account === null) return undefined;
   const detail = (account as { balanceDetail?: unknown }).balanceDetail;
@@ -3815,10 +3876,15 @@ function askLeafId(leaf: ApprovableJob | null): string | null {
 
 function agentTapeGlance(
   job: CallJob,
-  kernel: KernelRoot,
+  kernel: TuiKernelView,
   parentModel: string | undefined,
 ): { readonly status: string; readonly model: string } {
   const id = job.workerSessionId.trim();
+  if ("sessionsById" in kernel) {
+    const row = id === "" ? undefined : kernel.sessionsById[id];
+    const live = !job.completed || row?.running === true;
+    return { status: live ? "active" : "", model: parentModel?.trim() ?? "" };
+  }
   const glance = id === "" ? undefined : kernel.sessions[id];
   const recap = (glance?.status ?? "").replaceAll(/\s+/g, " ").trim();
   const live = !job.completed || glance?.midMotion === true;

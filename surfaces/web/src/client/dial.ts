@@ -20,8 +20,6 @@ import {
   destroyRoomConnection,
   detachLocalPresence,
   KERNEL_DOC_GUID,
-  KernelDocument,
-  ProjectDocument,
   publishKernelSeat,
   publishRevalidationDemand,
   RoomConnection,
@@ -31,23 +29,25 @@ import {
   type Doc,
 } from "@inhuman.tools/harness-peer";
 import type { AttachmentAssetPort, VisualAssetPort } from "@inhuman.tools/harness-ui";
+import type { ReactiveAwareness } from "@inhuman.tools/model";
 import { localContract, type LocalContract } from "@inhuman.tools/rpc-local";
 import {
   createReadonlyPlane,
+  KernelProjectionView,
   LiveShape,
+  ProjectProjectionView,
   type ReadonlyHarnessPlane,
   type ReadonlyTableProjection,
   type ShapeTransport,
   type UiSlotIndexName,
 } from "@inhuman.tools/scope-plane";
-import { autorun, observable, runInAction } from "mobx";
+import { autorun, computed, observable, runInAction } from "mobx";
 
 import type { RouteTarget } from "../shell/path.js";
 import { appLocation, type AppLocation } from "./location.js";
 import { bindRelayFrames, isRefusal, linkForClose, startPing } from "./remote.js";
 import { createBrowserSnapshotStore, type DialCacheSnapshot, type SnapshotStore } from "./snapshot-store.js";
 
-const MAX_HELD_PROJECTS = 2;
 const DEFAULT_PEEK_TTL_MS = 5 * 60_000;
 const SNAPSHOT_PERSIST_DEBOUNCE_MS = 500;
 
@@ -98,7 +98,7 @@ class LinkError extends Error {
   }
 }
 
-/** `waitForSync` names a timeout in its own words; anything else failed before a socket answered. */
+/** `waitForSync` and `waitForConnected` name timeouts with `"sync timeout"`; anything else failed before a socket answered. */
 function attachLink(error: unknown): Link {
   if (error instanceof LinkError) return error.link;
   return error instanceof Error && error.message.includes("sync timeout")
@@ -106,9 +106,57 @@ function attachLink(error: unknown): Link {
     : { kind: "unreachable" };
 }
 
+function extractWsErrorDetail(event: unknown): string {
+  if (event instanceof Error) return event.message;
+  if (event != null && typeof event === "object") {
+    if ("error" in event && event.error instanceof Error) return event.error.message;
+    if ("message" in event && typeof event.message === "string") return event.message;
+  }
+  return "";
+}
+
+function waitForConnected(connection: RoomConnection, room: string, timeoutMs?: number): Promise<void> {
+  if (connection.wsconnected) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (error?: Error): void => {
+      if (timer !== undefined) clearTimeout(timer);
+      connection.off("status", onStatus);
+      connection.off("closed", onClosed);
+      connection.off("connection-error", onError);
+      if (error === undefined) resolve();
+      else reject(error);
+    };
+    if (timeoutMs != null && timeoutMs > 0) {
+      timer = setTimeout(() => {
+        const ws = connection.ws;
+        finish(
+          new Error(
+            `${room}: sync timeout connected=${String(connection.wsconnected)} state=${String(ws?.readyState ?? "none")}`,
+          ),
+        );
+      }, timeoutMs);
+    }
+    const onStatus = (event: { readonly status?: string } | undefined): void => {
+      if (event?.status === "connected" || connection.wsconnected) finish();
+    };
+    const onClosed = (): void => finish(new Error(`${room}: closed before connect`));
+    const onError = (event?: unknown): void => {
+      const detail = extractWsErrorDetail(event);
+      if (/\b401\b/.test(detail)) {
+        finish(new Error(`${room}: unauthorized (HTTP 401; check daemon.token)`));
+        return;
+      }
+      finish(new Error(detail !== "" ? `${room}: websocket error (${detail})` : `${room}: websocket error`));
+    };
+    connection.on("status", onStatus);
+    connection.on("closed", onClosed);
+    connection.on("connection-error", onError);
+  });
+}
+
 type Staged = {
   rooms: Map<string, Held>;
-  projects: Map<string, ProjectDocument>;
   sessions: Map<string, SessionDocument>;
 };
 
@@ -209,10 +257,7 @@ class DialShapeTransport implements ShapeTransport {
 }
 
 export class Dial extends DisposableClass {
-  @observable.ref accessor kernel: KernelDocument | null = null;
-  /** Active + recently visited project rooms (bounded LRU). */
-  @observable.shallow accessor projects = new Map<string, ProjectDocument>();
-  @observable.ref accessor project: ProjectDocument | null = null;
+  @observable accessor kernelConnected = false;
   @observable.ref accessor session: SessionDocument | null = null;
   @observable.ref accessor target: RouteTarget = { kind: "kernel" };
   @observable.ref accessor requestedTarget: RouteTarget = { kind: "kernel" };
@@ -229,6 +274,7 @@ export class Dial extends DisposableClass {
     },
   });
 
+  readonly kernelView: KernelProjectionView = new KernelProjectionView(this.#plane);
   readonly kernelMeta = this.#plane.kernelMeta;
   readonly projectRows = this.#plane.projects;
   readonly connectionRows = this.#plane.connections;
@@ -250,12 +296,10 @@ export class Dial extends DisposableClass {
   readonly #localCandidate: PlaneClient<LocalContract> | null;
   readonly #createdSessions = new Set<string>();
   readonly #snapshotStore: SnapshotStore | null;
-  #cachedKernelDoc: KernelDocument | null = null;
+  #kernelAwareness: ReactiveAwareness<Record<string, unknown>> | null = null;
   #persistTimer: ReturnType<typeof setTimeout> | null = null;
-  #projectLru: string[] = [];
   readonly #peeks = new Set<() => void>();
   readonly #rooms = new Map<string, Held>();
-  readonly #projects = new Map<string, ProjectDocument>();
   readonly #sessions = new Map<string, SessionDocument>();
   #stopKeepAlive: (() => void) | null = null;
   #uiSlotsSessionId: string | null = null;
@@ -308,6 +352,27 @@ export class Dial extends DisposableClass {
       void this.grants.synced;
       void this.scmResources.synced;
     });
+  }
+
+  /** Live awareness channel on the `"kernel"` room for seats and revalidation demand. */
+  get awareness(): ReactiveAwareness<Record<string, unknown>> | null {
+    return this.#kernelAwareness;
+  }
+
+  /** Read-only projection view for the committed project route or active session's project. */
+  @computed
+  get projectView(): ProjectProjectionView | null {
+    const target = this.target;
+    if (target.kind === "project" || target.kind === "project-session") {
+      return this.kernelView.projectFor(target.path);
+    }
+    const sessionPath = this.session?.root.agent.spec.recipeScope === "global" ? "" : (this.session?.root.path ?? "");
+    return sessionPath === "" ? null : this.kernelView.projectFor(sessionPath);
+  }
+
+  /** Read-only projection view for any project by workspace path or canonical `projectId`. */
+  projectViewFor(pathOrId: string): ProjectProjectionView | null {
+    return this.kernelView.projectFor(pathOrId);
   }
 
   /** Effective deployment contour detected from options, relay location, or `kernel_meta`. */
@@ -467,8 +532,8 @@ export class Dial extends DisposableClass {
    * servers) only while someone looks. An empty look clears both.
    */
   look(connections: readonly string[], drivers: readonly string[] = []): void {
-    if (this.kernel == null) return;
-    publishRevalidationDemand(this.kernel.awareness, [
+    if (this.#kernelAwareness == null) return;
+    publishRevalidationDemand(this.#kernelAwareness, [
       ...connections.map((id) => ({ kind: "connection", id }) as const),
       ...drivers.map((name) => ({ kind: "driver", name }) as const),
     ]);
@@ -523,29 +588,20 @@ export class Dial extends DisposableClass {
     this.#stopKeepAlive?.();
     this.#stopKeepAlive = null;
     this.#uiSlotsSessionId = null;
+    this.#kernelAwareness = null;
     this.#transport.setSession(null, null);
     this.#transport.detachKernel();
     for (const room of this.#rooms.values()) this.#destroyRoom(room);
     this.#rooms.clear();
-    this.#projects.clear();
     this.#sessions.clear();
     this.#createdSessions.clear();
-    this.#projectLru = [];
-    if (this.#cachedKernelDoc !== null) {
-      this.#cachedKernelDoc.destroy();
-      this.#cachedKernelDoc = null;
-    }
     runInAction(() => {
-      this.projects.clear();
       this.#plane.dispose();
       this.#uiSlotsShape.dispose();
-      this.kernel = null;
-      this.project = null;
+      this.kernelConnected = false;
       this.session = null;
       this.hydratedFromCache = false;
     });
-    this.#lastPersistedKernelDoc = undefined;
-    this.#lastPersistedKernelRevision = -1;
   }
 
   protected override dispose(): void {
@@ -557,7 +613,7 @@ export class Dial extends DisposableClass {
     let cancelled = false;
     const stale = (): boolean => cancelled || generation !== this.#generation;
     // Only rooms owned by this attempt live here; stale attempts cannot drop committed rooms.
-    const staged: Staged = { rooms: new Map(), projects: new Map(), sessions: new Map() };
+    const staged: Staged = { rooms: new Map(), sessions: new Map() };
     const cancel = (): void => {
       cancelled = true;
       for (const room of staged.rooms.values()) this.#destroyRoom(room);
@@ -573,28 +629,21 @@ export class Dial extends DisposableClass {
       this.attaching = true;
       this.link = null;
     });
-    if (this.kernel == null && !this.#rooms.has("kernel") && this.#snapshotStore != null) {
+    if (!this.kernelConnected && !this.#rooms.has("kernel") && this.#snapshotStore != null) {
       void this.#hydrateFromCache(generation);
     }
     signal?.addEventListener("abort", cancel, { once: true });
     try {
       if (signal?.aborted) cancel();
       if (stale()) return;
-      const kernel = await this.#kernel(staged, stale, signal);
-      if (stale() || kernel == null) return;
-      // Publish the kernel before the session room. A cold load used to hold it
-      // until the session synced, so a refused session wiped the rail and was
-      // reported missing before the kernel's own list could be consulted.
-      this.#publishKernel(staged, kernel);
-      let project: ProjectDocument | null = null;
-      let projectPath = "";
+      const awareness = await this.#kernel(staged, stale, signal);
+      if (stale() || awareness == null) return;
+      // Publish the kernel transport before opening the session room so a refused
+      // session never wipes the rail or blocks checking whether the kernel lists it.
+      this.#publishKernel(staged, awareness);
       let session: SessionDocument | null = null;
       const keep = new Set<string>();
-      if (target.kind === "project") {
-        project = await this.#project(target.path, staged, stale, signal);
-        projectPath = target.path;
-        keep.add(`project:${target.path}`);
-      } else if (target.kind !== "kernel") {
+      if (target.kind === "session" || target.kind === "project-session") {
         const opened = await this.#openSession(
           target.kind === "project-session" ? target.path : null,
           target.sessionId,
@@ -603,36 +652,27 @@ export class Dial extends DisposableClass {
           signal,
         );
         if (opened == null) return;
-        project = opened.project;
-        projectPath = opened.projectPath;
-        session = opened.session;
+        session = opened;
         keep.add(`session:${target.sessionId}`);
-        if (opened.projectPath !== "") keep.add(`project:${opened.projectPath}`);
       }
       if (stale()) return;
       runInAction(() => {
-        if (projectPath !== "") this.#touchProjectLru(projectPath);
-        for (const path of staged.projects.keys()) this.#touchProjectLru(path);
         this.#dropExcept(keep);
         for (const [key, room] of staged.rooms) this.#rooms.set(key, room);
-        for (const [path, projectDoc] of staged.projects) {
-          this.#projects.set(path, projectDoc);
-          this.projects.set(path, projectDoc);
-        }
         for (const [id, held] of staged.sessions) this.#sessions.set(id, held);
         staged.rooms.clear();
-        this.kernel = kernel;
-        if (project != null && projectPath !== "") this.#holdProject(projectPath, project);
+        this.kernelConnected = true;
         this.target = target;
-        this.project = project;
         this.session = session;
         this.#setUiSlotsSession(
           session != null && (target.kind === "session" || target.kind === "project-session") ? target.sessionId : null,
         );
-        publishKernelSeat(
-          kernel.awareness,
-          target.kind === "session" || target.kind === "project-session" ? target.sessionId : null,
-        );
+        if (this.#kernelAwareness != null) {
+          publishKernelSeat(
+            this.#kernelAwareness,
+            target.kind === "session" || target.kind === "project-session" ? target.sessionId : null,
+          );
+        }
         this.link = null;
         this.attaching = false;
       });
@@ -648,37 +688,24 @@ export class Dial extends DisposableClass {
     }
   }
 
-  async #kernel(staged: Staged, stale: () => boolean, signal?: AbortSignal): Promise<KernelDocument | null> {
-    if (this.kernel != null && this.#rooms.has("kernel")) return this.kernel;
+  async #kernel(
+    staged: Staged,
+    stale: () => boolean,
+    signal?: AbortSignal,
+  ): Promise<ReactiveAwareness<Record<string, unknown>> | null> {
+    if (this.#rooms.has("kernel") && this.#kernelAwareness != null) return this.#kernelAwareness;
     const roomDoc = createDoc({ guid: KERNEL_DOC_GUID });
-    const room = await this.#connect("kernel", {}, roomDoc, stale, signal);
+    const room = await this.#connect("kernel", {}, roomDoc, stale, signal, 8_000, { subscribeRoomNodes: false });
     if (room == null) return null;
     staged.rooms.set("kernel", room);
-    const doc = KernelDocument.connect(room.doc, { readOnly: true });
-    const stopAwareness = bindRoomAwareness(doc.awareness, room.connection);
+    const awareness = room.connection.awareness as ReactiveAwareness<Record<string, unknown>>;
+    const stopAwareness = bindRoomAwareness(awareness, room.connection);
     const transport = room.connection.asShapeTransport();
     room.stop = () => {
       this.#transport.detachKernel(transport);
       stopAwareness();
     };
-    return doc;
-  }
-
-  async #project(
-    path: string,
-    staged: Staged,
-    stale: () => boolean,
-    signal?: AbortSignal,
-  ): Promise<ProjectDocument | null> {
-    const cached = this.#projects.get(path);
-    if (cached != null) return cached;
-    const roomDoc = createDoc();
-    const room = await this.#connect("project", { path }, roomDoc, stale, signal);
-    if (room == null) return null;
-    staged.rooms.set(`project:${path}`, room);
-    const doc = ProjectDocument.connect(room.doc, { readOnly: true });
-    staged.projects.set(path, doc);
-    return doc;
+    return awareness;
   }
 
   async #openSession(
@@ -687,12 +714,11 @@ export class Dial extends DisposableClass {
     staged: Staged,
     stale: () => boolean,
     signal?: AbortSignal,
-  ): Promise<{ project: ProjectDocument | null; projectPath: string; session: SessionDocument } | null> {
+  ): Promise<SessionDocument | null> {
     let doc = this.#sessions.get(sessionId);
     if (doc == null) {
       const roomDoc = createDoc({ guid: `harness:session:${sessionId}` });
       const listed =
-        Boolean(this.kernel?.root.sessions[sessionId]) ||
         this.activeSessions.has(sessionId) ||
         this.recentSessions.has(sessionId) ||
         this.#createdSessions.has(sessionId);
@@ -702,7 +728,7 @@ export class Dial extends DisposableClass {
           if (stale()) throw error;
           const link = attachLink(error);
           if (link.kind !== "unreachable") throw error;
-          // The kernel has answered. Missing means its list does not have this id.
+          // The kernel has answered. Missing means its lanes do not list this id.
           if (!listed) throw new LinkError({ kind: "missing", sessionId });
           throw new LinkError({ kind: "unanswered" });
         },
@@ -718,9 +744,7 @@ export class Dial extends DisposableClass {
     if (path != null && (projectPath === "" || path !== projectPath)) {
       throw new LinkError({ kind: "elsewhere", sessionId, path: projectPath });
     }
-    const project = projectPath === "" ? null : await this.#project(projectPath, staged, stale, signal);
-    if (stale()) return null;
-    return { project, projectPath, session: doc };
+    return doc;
   }
 
   /**
@@ -734,14 +758,17 @@ export class Dial extends DisposableClass {
     stale: () => boolean,
     signal?: AbortSignal,
     timeoutMs = 8_000,
+    options: { readonly subscribeRoomNodes?: boolean } = {},
   ): Promise<Held | null> {
     if (stale()) {
       doc.destroy();
       return null;
     }
     const remote = this.where.remote;
+    const subscribeRoomNodes = options.subscribeRoomNodes !== false;
     const connection = new RoomConnection(this.origin, roomName, doc, {
       params: { ...params },
+      ...(subscribeRoomNodes ? {} : { subscribeRoomNodes: false }),
       ...(remote ? { WebSocketPolyfill: ChunkedWebSocket as unknown as typeof WebSocket, shouldReconnect } : {}),
     });
     detachLocalPresence(connection);
@@ -779,10 +806,13 @@ export class Dial extends DisposableClass {
     signal?.addEventListener("abort", cancel, { once: true });
     try {
       if (signal?.aborted) cancel();
-      await Promise.race([waitForSync(connection, roomName, timeoutMs), aborted]);
+      const ready = subscribeRoomNodes
+        ? waitForSync(connection, roomName, timeoutMs)
+        : waitForConnected(connection, roomName, timeoutMs);
+      await Promise.race([ready, aborted]);
     } catch (error) {
       destroy();
-      // The relay said why the socket never synced.
+      // The relay said why the socket never synced or connected.
       const said = seen.closed;
       const link = said == null ? null : linkForClose(said.code, said.reason, false);
       throw link == null ? error : new LinkError(link);
@@ -828,38 +858,24 @@ export class Dial extends DisposableClass {
     room.doc.destroy();
   }
 
-  /** Move a staged kernel into the live dial so a later session failure cannot drop it. */
-  #publishKernel(staged: Staged, kernel: KernelDocument): void {
+  /** Move a staged kernel room into the live dial so a later session failure cannot drop it. */
+  #publishKernel(staged: Staged, awareness: ReactiveAwareness<Record<string, unknown>>): void {
     const room = staged.rooms.get("kernel");
     if (room != null && !this.#rooms.has("kernel")) {
       staged.rooms.delete("kernel");
       this.#rooms.set("kernel", room);
     }
+    this.#kernelAwareness = awareness;
     const liveKernelRoom = this.#rooms.get("kernel");
     if (liveKernelRoom != null) {
       this.#transport.attachKernel(liveKernelRoom.connection.asShapeTransport());
     }
-    if (this.kernel === kernel) return;
-    const staleCached = this.#cachedKernelDoc;
-    this.#cachedKernelDoc = null;
+    if (this.kernelConnected && !this.hydratedFromCache) return;
     runInAction(() => {
-      this.kernel = kernel;
+      this.kernelConnected = true;
       this.hydratedFromCache = false;
     });
-    if (staleCached != null && staleCached !== kernel) staleCached.destroy();
     this.#schedulePersistSnapshot();
-  }
-
-  #holdProject(path: string, projectDoc: ProjectDocument): void {
-    this.#touchProjectLru(path);
-    if (this.projects.has(path)) return;
-    this.#projects.set(path, projectDoc);
-    this.projects.set(path, projectDoc);
-  }
-
-  #touchProjectLru(path: string): void {
-    if (path === "") return;
-    this.#projectLru = [path, ...this.#projectLru.filter((item) => item !== path)];
   }
 
   get #snapshotKey(): string {
@@ -871,25 +887,7 @@ export class Dial extends DisposableClass {
     if (store == null) return;
     const snap = await store.get(this.#snapshotKey);
     if (snap == null || generation !== this.#generation || this.#rooms.has("kernel")) return;
-    let cachedKernel: KernelDocument | null = null;
-    if (snap.kernelDoc != null && typeof KernelDocument.fromSnapshot === "function") {
-      try {
-        cachedKernel = KernelDocument.fromSnapshot(snap.kernelDoc);
-      } catch {
-        cachedKernel = null;
-      }
-    }
-    if (generation !== this.#generation || this.#rooms.has("kernel")) {
-      cachedKernel?.destroy();
-      return;
-    }
     runInAction(() => {
-      if (cachedKernel != null && this.kernel == null) {
-        this.#cachedKernelDoc = cachedKernel;
-        this.kernel = cachedKernel;
-      } else {
-        cachedKernel?.destroy();
-      }
       const seedIfUnsynced = (
         lane: UpdateLaneName,
         projection: { readonly synced: boolean },
@@ -907,14 +905,17 @@ export class Dial extends DisposableClass {
       seedIfUnsynced("pending_approvals", this.pendingApprovals, snap.pendingApprovals);
       seedIfUnsynced("grants", this.grants, snap.grants);
       seedIfUnsynced("scm_resources", this.scmResources, snap.scmResources);
-      if (this.kernel != null || snap.activeSessions != null || snap.recentSessions != null) {
+      if (
+        snap.kernelMeta != null ||
+        snap.projects != null ||
+        snap.activeSessions != null ||
+        snap.recentSessions != null
+      ) {
+        this.kernelConnected = true;
         this.hydratedFromCache = true;
       }
     });
   }
-
-  #lastPersistedKernelDoc: DialCacheSnapshot["kernelDoc"] = undefined;
-  #lastPersistedKernelRevision = -1;
 
   #schedulePersistSnapshot(): void {
     if (this.#snapshotStore == null || !this.#rooms.has("kernel")) return;
@@ -923,17 +924,7 @@ export class Dial extends DisposableClass {
       this.#persistTimer = null;
       const store = this.#snapshotStore;
       if (store == null || !this.#rooms.has("kernel")) return;
-      const kernel = this.kernel;
-      let kernelDoc: DialCacheSnapshot["kernelDoc"] = undefined;
-      if (kernel != null && typeof kernel.toSnapshot === "function") {
-        if (kernel.revision !== this.#lastPersistedKernelRevision || this.#lastPersistedKernelDoc === undefined) {
-          this.#lastPersistedKernelDoc = kernel.toSnapshot();
-          this.#lastPersistedKernelRevision = kernel.revision;
-        }
-        kernelDoc = this.#lastPersistedKernelDoc;
-      }
       const snapshot: DialCacheSnapshot = {
-        ...(kernelDoc === undefined ? {} : { kernelDoc }),
         kernelMeta: this.kernelMeta.list,
         projects: this.projectRows.list,
         connections: this.connectionRows.list,
@@ -962,19 +953,8 @@ export class Dial extends DisposableClass {
   }
 
   #dropExcept(keys: ReadonlySet<string>): void {
-    const keepProjects = new Set<string>(this.#projectLru.slice(0, MAX_HELD_PROJECTS));
     for (const [key, room] of this.#rooms) {
       if (key === "kernel" || keys.has(key)) continue;
-      if (key.startsWith("project:")) {
-        const path = key.slice("project:".length);
-        if (keepProjects.has(path)) continue;
-        this.#destroyRoom(room);
-        this.#rooms.delete(key);
-        this.#projects.delete(path);
-        this.projects.delete(path);
-        this.#projectLru = this.#projectLru.filter((item) => item !== path);
-        continue;
-      }
       this.#destroyRoom(room);
       this.#rooms.delete(key);
       if (key.startsWith("session:")) this.#sessions.delete(key.slice("session:".length));

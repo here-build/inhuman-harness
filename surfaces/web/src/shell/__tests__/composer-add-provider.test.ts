@@ -57,15 +57,19 @@ class ConnectedDial {
     sessions: { patchSettings: vi.fn() },
     approvals: { decide: vi.fn() },
   };
-  readonly project = null;
-  readonly projects = new Map();
+  readonly projectView = null;
+  readonly projectViewFor = () => null;
   readonly projectRows = { list: [] as unknown[] };
-  kernel = {
-    root: {
-      approvalAskThrottleMs: 0,
-      drivers: {} as Record<string, unknown>,
-      connections: { chatgpt: face("chatgpt", "ChatGPT", ["gpt-6.1-sol"]) } as Record<string, Face>,
-    },
+  kernelConnected = true;
+  kernelView = {
+    approvalAskThrottleMs: 0,
+    drivers: {} as Record<string, unknown>,
+    connections: { chatgpt: face("chatgpt", "ChatGPT", ["gpt-6.1-sol"]) } as Record<string, Face>,
+    botsRoster: {} as Record<string, string>,
+    defaultPermissionMode: "manual",
+    kvs: {} as Record<string, string>,
+    projectPaths: [] as string[],
+    commands: {} as Record<string, unknown>,
   };
   session: {
     root: {
@@ -95,7 +99,7 @@ class ConnectedDial {
       attaching: observable,
       attachedSessionId: observable,
       link: observable.ref,
-      kernel: observable,
+      kernelView: observable,
       session: observable.ref,
     });
   }
@@ -166,7 +170,7 @@ afterEach(() => {
 describe("unauthorized provider recovery in the model picker", () => {
   it("keeps a 401 account visible without username, hides cached models, and offers sign-in and delete", async () => {
     runInAction(() => {
-      dial().kernel.root.connections.chatgpt = {
+      dial().kernelView.connections.chatgpt = {
         ...face("chatgpt", "ChatGPT", ["stale-model"]),
         live: { models: ["stale-model"], auth: "needs-auth", identity: { displayName: "Ada" } },
       };
@@ -206,8 +210,8 @@ describe("unauthorized provider recovery in the model picker", () => {
 
   it("can find an unauthorized provider by provider name and delete it, with retry on failure", async () => {
     runInAction(() => {
-      dial().kernel.root.connections.grok = face("grok", "Grok", ["grok-4.7"]);
-      dial().kernel.root.connections.chatgpt = {
+      dial().kernelView.connections.grok = face("grok", "Grok", ["grok-4.7"]);
+      dial().kernelView.connections.chatgpt = {
         ...face("chatgpt", "ChatGPT", []),
         readyState: "failed",
         error: "models probe HTTP 401",
@@ -237,7 +241,7 @@ describe("unauthorized provider recovery in the model picker", () => {
     expect(confirmRemove.disabled).toBe(false);
     dial().connectionsDelete.mockImplementation(async () => {
       runInAction(() => {
-        delete dial().kernel.root.connections.chatgpt;
+        delete dial().kernelView.connections.chatgpt;
       });
       return { deleted: true };
     });
@@ -250,7 +254,7 @@ describe("unauthorized provider recovery in the model picker", () => {
 
   it("keeps recovery available if sign-in finishes before the refreshed catalog arrives", async () => {
     runInAction(() => {
-      dial().kernel.root.connections.chatgpt = {
+      dial().kernelView.connections.chatgpt = {
         ...face("chatgpt", "ChatGPT", []),
         live: { models: [], auth: "needs-auth" },
       };
@@ -269,7 +273,7 @@ describe("unauthorized provider recovery in the model picker", () => {
     expect(option("ChatGPT").textContent).toContain("Please sign in again.");
     await act(async () => {
       runInAction(() => {
-        dial().kernel.root.connections.chatgpt = face("chatgpt", "ChatGPT", ["new-model"]);
+        dial().kernelView.connections.chatgpt = face("chatgpt", "ChatGPT", ["new-model"]);
       });
     });
     expect(container.textContent).not.toContain("Loading its models");

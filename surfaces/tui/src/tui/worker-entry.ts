@@ -3,6 +3,7 @@ import { parentPort, workerData } from "node:worker_threads";
 import { fail, installProcessLog, note, step } from "@inhuman.tools/harness-diagnostics";
 import { Client } from "@inhuman.tools/harness-sdk";
 import { applyResolvedAgent, stampTermContinue } from "@inhuman.tools/harness-sdk/launch";
+import { when } from "mobx";
 
 import { tuiBootGeometry, tuiWorkerReplay, type HostToWorker } from "./channel.js";
 import { SPINNER_PHASE } from "./spinner-phase.js";
@@ -44,8 +45,8 @@ try {
   phase(SPINNER_PHASE.openingSession);
   const client =
     boot.sessionId !== undefined && boot.restore === true
-      ? await Client.restore(boot.kernel, boot.sessionId)
-      : await Client.start(boot.kernel, boot.path, phase);
+      ? await Client.restore(boot.kernel, boot.sessionId, undefined, { projectionOnlyScope: true })
+      : await Client.start(boot.kernel, boot.path, phase, { projectionOnlyScope: true });
   if ((boot.connection ?? "") !== "" || (boot.model ?? "") !== "") phase(SPINNER_PHASE.applyingModel);
   await applyResolvedAgent(client, {
     connection: boot.connection ?? "",
@@ -54,7 +55,33 @@ try {
   await stampTermContinue(boot.kernel, process.env, client.sessionRoot);
   const { cols, rows } = tuiBootGeometry(boot, pending);
   step(`worker tea ${client.sessionId} ${cols}x${rows}`);
-  const draft = bootComposerDraft(boot.draft, Object.values(client.kernelRoot.connections));
+  const kernelView = client.kernelView;
+  if (
+    kernelView !== null &&
+    !kernelView.synced &&
+    !Object.values(kernelView.connections).some((spec) => spec.driver?.abilityClaim.includes("completion") === true)
+  ) {
+    await new Promise<void>((resolve) => {
+      let done = false;
+      const finish = (): void => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        dispose();
+        resolve();
+      };
+      const timer = setTimeout(finish, 500);
+      const dispose = when(
+        () =>
+          kernelView.synced ||
+          Object.values(kernelView.connections).some(
+            (spec) => spec.driver?.abilityClaim.includes("completion") === true,
+          ),
+        finish,
+      );
+    });
+  }
+  const draft = bootComposerDraft(boot.draft, Object.values(kernelView?.connections ?? {}));
   const tea = new Tea(
     client,
     (batch) => {

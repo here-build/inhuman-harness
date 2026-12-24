@@ -8,9 +8,9 @@ import {
 } from "@inhuman.tools/harness-ui";
 import { observer } from "mobx-react-lite";
 
+import { useDial } from "../client/context.js";
 import { createConnectFlowPort } from "./connect-step.js";
 import { LinkNotice } from "./link-notice.js";
-import { useDial } from "../client/context.js";
 
 function collectExistingProviderModels(
   connections: Readonly<Record<string, unknown>> | undefined,
@@ -25,7 +25,8 @@ function collectExistingProviderModels(
       configuration?: { model?: unknown };
       live?: { models?: unknown; decisionModels?: unknown };
     };
-    if (!spec.driver?.abilityClaim?.includes("completion") && !spec.driver?.abilityClaim?.includes("decision")) continue;
+    if (!spec.driver?.abilityClaim?.includes("completion") && !spec.driver?.abilityClaim?.includes("decision"))
+      continue;
     const connectionName = (spec.name ?? connectionId).trim() || connectionId;
     const decisionModels = Array.isArray(spec.live?.decisionModels)
       ? spec.live.decisionModels.filter((m): m is string => typeof m === "string" && m.trim() !== "")
@@ -34,7 +35,10 @@ function collectExistingProviderModels(
       ? spec.live.models.filter((m): m is string => typeof m === "string" && m.trim() !== "")
       : [];
     const fallbackModel = typeof spec.configuration?.model === "string" ? spec.configuration.model.trim() : "";
-    const combined = [...decisionModels, ...(liveModels.length > 0 ? liveModels : fallbackModel !== "" ? [fallbackModel] : [])];
+    const combined = [
+      ...decisionModels,
+      ...(liveModels.length > 0 ? liveModels : fallbackModel !== "" ? [fallbackModel] : []),
+    ];
     const models = [...new Set(combined)];
     for (const model of models) {
       out.push({ connectionId, connectionName, model });
@@ -46,26 +50,16 @@ function collectExistingProviderModels(
 /** MobX wrapper binding kernel drivers, 3-stage onboarding state, and ConnectFlowPort into SplashBlock / AuxiliaryOnboardingBlock. */
 export const Splash = observer(function SplashView() {
   const dial = useDial();
-  const root = dial.kernel?.root as
-    | {
-        drivers?: Record<string, unknown>;
-        connections?: Record<string, unknown>;
-        kvs?: Record<string, string | undefined>;
-      }
-    | undefined;
+  const view = dial.kernelView;
+  const stage = !dial.kernelConnected ? "completion" : resolveOnboardingStage(view.connections, view.kvs, view.drivers);
 
-  const stage =
-    dial.kernel == null
-      ? "completion"
-      : resolveOnboardingStage(root?.connections as never, root?.kvs, root?.drivers as never);
-
-  const rows = providerRows(root?.drivers as never, root?.connections as never);
+  const rows = dial.kernelConnected ? providerRows(view.drivers, view.connections) : [];
   const port = createConnectFlowPort(dial);
   const onDriversFocus = useCallback((drivers: readonly string[]) => dial.look([], drivers), [dial]);
 
   if (stage === "decision" || stage === "embedding") {
-    const supportsLocalMl = Boolean(root?.drivers && "local-ml" in root.drivers);
-    const existingModels = collectExistingProviderModels(root?.connections);
+    const supportsLocalMl = "local-ml" in view.drivers;
+    const existingModels = collectExistingProviderModels(view.connections);
 
     return (
       <AuxiliaryOnboardingBlock
@@ -95,11 +89,11 @@ export const Splash = observer(function SplashView() {
           if (res.status === "cancelled") {
             return { status: "cancelled" };
           }
-          const createdSpec = root?.connections?.[res.result.connectionId] as
-            { configuration?: { model?: unknown } } | undefined;
+          const createdSpec = view.connections[res.result.connectionId];
+          const cfgModel = (createdSpec?.configuration as { readonly model?: unknown } | undefined)?.model;
           const resolvedModel =
-            typeof createdSpec?.configuration?.model === "string"
-              ? createdSpec.configuration.model
+            typeof cfgModel === "string"
+              ? cfgModel
               : typeof input.settings.model === "string"
                 ? input.settings.model
                 : undefined;
@@ -110,9 +104,9 @@ export const Splash = observer(function SplashView() {
           };
         }}
         onSaveDecision={async ({ connectionId, model }) => {
-          const spec = root?.connections?.[connectionId] as { configuration?: { model?: unknown } } | undefined;
-          const syncedModel =
-            typeof spec?.configuration?.model === "string" ? spec.configuration.model.trim() : "";
+          const spec = view.connections[connectionId];
+          const cfgModel = (spec?.configuration as { readonly model?: unknown } | undefined)?.model;
+          const syncedModel = typeof cfgModel === "string" ? cfgModel.trim() : "";
           const resolved = model.trim() === "" || model.trim() === connectionId ? syncedModel || model : model;
           await dial.control.kernel.patchConfig({
             decisionConnectionId: connectionId,
@@ -130,11 +124,9 @@ export const Splash = observer(function SplashView() {
               auxiliaryOnboardingDone: true,
             });
           } else {
-            const spec = root?.connections?.[selection.connectionId] as
-              | { configuration?: { model?: unknown } }
-              | undefined;
-            const syncedModel =
-              typeof spec?.configuration?.model === "string" ? spec.configuration.model.trim() : "";
+            const spec = view.connections[selection.connectionId];
+            const cfgModel = (spec?.configuration as { readonly model?: unknown } | undefined)?.model;
+            const syncedModel = typeof cfgModel === "string" ? cfgModel.trim() : "";
             const resolved =
               selection.model.trim() === "" || selection.model.trim() === selection.connectionId
                 ? syncedModel || selection.model

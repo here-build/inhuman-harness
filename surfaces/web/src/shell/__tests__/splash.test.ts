@@ -50,8 +50,8 @@ class SplashDial {
   readonly flowCancel = vi.fn<(_input: unknown) => Promise<unknown>>(async () => ({ cancelled: true }));
   readonly kernelPatchConfig = vi.fn<(_input: Record<string, unknown>) => Promise<unknown>>(async (input) => {
     runInAction(() => {
-      if (this.kernel == null) return;
-      const kvs = (this.kernel.root.kvs ??= {});
+      if (!this.kernelConnected) return;
+      const kvs = this.kernelView.kvs;
       if (typeof input.decisionConnectionId === "string") kvs.decisionConnection = input.decisionConnectionId;
       if (typeof input.decisionModel === "string") kvs.decisionModel = input.decisionModel;
       if (typeof input.embeddingMode === "string") kvs.embeddingMode = input.embeddingMode;
@@ -73,14 +73,15 @@ class SplashDial {
     submit: this.flowSubmit,
     cancel: this.flowCancel,
   };
-  kernel: {
-    root: {
-      drivers: Record<string, unknown>;
-      connections: Record<string, unknown>;
-      kvs?: Record<string, string | undefined>;
-    };
-  } | null = observable({
-    root: { drivers: drivers() as Record<string, unknown>, connections: {}, kvs: {} },
+  kernelConnected = true;
+  kernelView: {
+    drivers: Record<string, unknown>;
+    connections: Record<string, unknown>;
+    kvs: Record<string, string | undefined>;
+  } = observable({
+    drivers: drivers() as Record<string, unknown>,
+    connections: {},
+    kvs: {},
   });
   readonly look = vi.fn();
 
@@ -88,7 +89,7 @@ class SplashDial {
     makeObservable(this, {
       attaching: observable,
       link: observable.ref,
-      kernel: observable.ref,
+      kernelConnected: observable,
     });
   }
 }
@@ -192,7 +193,7 @@ describe("first-run splash", () => {
 
     await act(async () => {
       runInAction(() => {
-        dial().kernel!.root.drivers = drivers([
+        dial().kernelView.drivers = drivers([
           offer("Ollama", "http://127.0.0.1:11434/v1", true, "Local OpenAI-compat :11434"),
         ]);
       });
@@ -282,7 +283,7 @@ describe("first-run splash", () => {
     await act(async () => {
       runInAction(() => {
         dial().link = null;
-        dial().kernel = null;
+        dial().kernelConnected = false;
       });
     });
     expect(container.querySelector("button.tile")).toBeNull();
@@ -306,7 +307,7 @@ describe("first-run splash", () => {
 
   it("advances through Stage 2 (required Decision model) and Stage 3 (optional Embedding model) when auxiliary drivers are present", async () => {
     runInAction(() => {
-      dial().kernel!.root.drivers = {
+      dial().kernelView.drivers = {
         ...drivers(),
         "local-ml": { name: "local-ml", description: "Local HF", abilityClaim: ["embedding", "decision"], offers: [] },
         "auxiliary-api": {
@@ -316,14 +317,15 @@ describe("first-run splash", () => {
           offers: [],
         },
       };
-      dial().kernel!.root.connections = {
+      dial().kernelView.connections = {
         openrouter: {
           name: "OpenRouter",
           driver: { name: "openrouter", abilityClaim: ["completion"] },
+          configuration: {},
           live: { models: ["google/gemini-2.5-flash-lite", "anthropic/claude-sonnet-4.5"] },
         },
       };
-      dial().kernel!.root.kvs = {};
+      dial().kernelView.kvs = {};
     });
 
     await render();

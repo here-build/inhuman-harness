@@ -1,9 +1,13 @@
 import { renameSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
 
-import { ConnectionSpec, DriverSpec } from "@inhuman.tools/expectations";
-import { prompt } from "@inhuman.tools/harness-commons";
-import type { ShapeDeltaFrame, UiSlotRow } from "@inhuman.tools/harness-contract";
+import type {
+  ConnectionRow,
+  KernelStateRow,
+  ProjectRow,
+  ShapeDeltaFrame,
+  UiSlotRow,
+} from "@inhuman.tools/harness-contract";
 import {
   CompletionExpectation,
   CompletionJob,
@@ -16,6 +20,8 @@ import {
   STATUSLINE_NOTE_SEP,
 } from "@inhuman.tools/harness-model";
 import { Client, type HarnessRpc, type PlaneClient } from "@inhuman.tools/harness-sdk";
+import type { ShapeTransport } from "@inhuman.tools/harness-sdk/readonly";
+import { prompt } from "@inhuman.tools/harness-commons";
 import { localContract, type LocalContract } from "@inhuman.tools/rpc-local";
 import { runInAction } from "mobx";
 
@@ -84,16 +90,6 @@ function seedDocuments(): { kernelDoc: KernelDocument; projectDoc: ProjectDocume
   const sessionDoc = SessionDocument.create(sessionId, projectPath);
 
   runInAction(() => {
-    const driver = new DriverSpec({ name: "openai", abilityClaim: ["completion"] });
-    kernelDoc.root.drivers.openai = driver;
-    const connection = new ConnectionSpec({
-      id: "openai-1",
-      name: "OpenAI",
-      driver,
-    });
-    connection.live = { models: [model] };
-    kernelDoc.root.connections["openai-1"] = connection;
-
     sessionDoc.root.kvs.connection = "openai-1";
     sessionDoc.root.kvs.model = model;
     sessionDoc.root.statuslineLeft = `main${STATUSLINE_NOTE_SEP}ready`;
@@ -117,6 +113,80 @@ function seedDocuments(): { kernelDoc: KernelDocument; projectDoc: ProjectDocume
   });
 
   return { kernelDoc, projectDoc, sessionDoc };
+}
+
+function seedKernelLanes(): {
+  readonly kernelMeta: KernelStateRow;
+  readonly project: ProjectRow;
+  readonly connection: ConnectionRow;
+} {
+  return {
+    kernelMeta: {
+      id: "local",
+      kernelId: "local",
+      defaultModel: model,
+      permissionMode: "manual",
+      enabledPluginsJson: "[]",
+      kvsJson: "{}",
+      remoteStatusJson: "{}",
+      policyWarningsJson: "[]",
+      projectionJson: JSON.stringify({
+        drivers: {
+          openai: {
+            name: "openai",
+            abilityClaim: ["completion"],
+          },
+        },
+        connections: {
+          "openai-1": {
+            id: "openai-1",
+            driverName: "openai",
+            name: "OpenAI",
+            readyState: "ready",
+            live: { models: [model] },
+          },
+        },
+      }),
+      updatedAtMs: 1_000,
+    },
+    project: {
+      projectId: "pilot-project",
+      kernelId: "local",
+      title: "Demo App",
+      kind: "local",
+      workspacePath: projectPath,
+      defaultPermissionMode: "manual",
+      authorizationJson: "",
+      repoAuthorizationJson: "",
+      policyWarningsJson: "[]",
+      kvsJson: "{}",
+      lastUsedModelJson: "{}",
+      enabledPluginsJson: "[]",
+      pluginConfigsJson: "{}",
+      botsRosterJson: "{}",
+      trusted: true,
+      contentHash: null,
+      revision: 1,
+      updatedAtMs: 1_000,
+    },
+    connection: {
+      id: "openai-1",
+      kernelId: "local",
+      connectionId: "openai-1",
+      name: "OpenAI",
+      driver: "openai",
+      abilityClaimJson: JSON.stringify(["completion"]),
+      enabled: true,
+      status: "ready",
+      toolCount: 0,
+      error: "",
+      settingsJson: "{}",
+      modelsJson: JSON.stringify([model]),
+      modelCapabilitiesJson: "{}",
+      modelsError: "",
+      updatedAtMs: 1_000,
+    },
+  };
 }
 
 function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
@@ -143,15 +213,52 @@ function writeControlFile(target: string | undefined, payload: Record<string, un
 }
 
 const { kernelDoc, projectDoc, sessionDoc } = seedDocuments();
+const initialLanes = seedKernelLanes();
 const laneCallbacks = new Map<string, (delta: ShapeDeltaFrame) => void>();
+const initialSnapshots = new Map<string, Record<string, unknown>[]>([
+  ["kernel_meta", [initialLanes.kernelMeta]],
+  ["projects", [initialLanes.project]],
+  ["connections", [initialLanes.connection]],
+  ["active_sessions", []],
+  ["recent_sessions", []],
+  ["grants", []],
+  ["scm_resources", []],
+  ["pending_approvals", []],
+]);
+const subscribeLane = (
+  request: { lane: string; subscriptionId?: string },
+  onDelta?: (delta: ShapeDeltaFrame) => void,
+) => {
+  if (onDelta !== undefined) {
+    laneCallbacks.set(request.lane, onDelta);
+    const seed = initialSnapshots.get(request.lane);
+    if (seed !== undefined) {
+      queueMicrotask(() => {
+        onDelta({
+          kind: "shape/delta",
+          subscriptionId: request.subscriptionId ?? `pilot-${request.lane}`,
+          offset: 1,
+          reset: true,
+          upserts: seed,
+          deletes: [],
+        });
+      });
+    }
+  }
+  return () => undefined;
+};
 const sessionProvider = {
   on: () => undefined,
   off: () => undefined,
-  subscribeLane: (request: { lane: string }, onDelta?: (delta: ShapeDeltaFrame) => void) => {
-    if (onDelta !== undefined) laneCallbacks.set(request.lane, onDelta);
-    return () => undefined;
-  },
+  subscribeLane,
+  asShapeTransport: (): ShapeTransport => ({ subscribe: subscribeLane }),
 } as unknown as Client["sessionProvider"];
+const kernelProvider = {
+  on: () => undefined,
+  off: () => undefined,
+  subscribeLane,
+  asShapeTransport: (): ShapeTransport => ({ subscribe: subscribeLane }),
+} as unknown as Client["kernelProvider"];
 const client = new Client(
   "/tmp/pilot-kernel",
   projectPath,
@@ -160,9 +267,10 @@ const client = new Client(
   projectDoc,
   sessionDoc,
   sessionProvider,
-  null,
+  kernelProvider,
   null,
   createStubRpc(),
+  { projectionOnlyScope: true },
 );
 
 function emitUiSlotsDelta(delta: ShapeDeltaFrame): void {

@@ -17,12 +17,11 @@ import {
   ToolCallJob,
   TurnNotificationChunk,
   UPDATE_METADATA_TOOL_NAME,
-  type SessionOverview,
   type UserAttachmentIdentity,
   type UserVisualIdentity,
 } from "@inhuman.tools/harness-model";
 
-import type { ToolCallDescriptor } from "./context.js";
+import type { ToolCallDescriptor, TranscriptSessionGlance } from "./context.js";
 import { displayPath } from "./read-line.js";
 import { schemeProgramUnwrap, schemeSideChannelOnly } from "./scheme-unwrap.js";
 import { reduceSession, type FileFact, type SessionEvent } from "./session-reducer.js";
@@ -316,7 +315,9 @@ export function projectUserTurn(turn: SessionTurn, projectPath: string, blobs?: 
       if (
         (chunk.toolCalls.length > 0 || chunk.declaredFacts.length > 0) &&
         nested.length === 0 &&
-        chunk.toolCalls.every((tool) => tool.name === CONTEXT_NEED_TOOL_NAME || tool.name === CONTEXT_RECALL_TOOL_NAME) &&
+        chunk.toolCalls.every(
+          (tool) => tool.name === CONTEXT_NEED_TOOL_NAME || tool.name === CONTEXT_RECALL_TOOL_NAME,
+        ) &&
         chunk.declaredFacts.every((fact) => fact.type === "context-need")
       ) {
         return;
@@ -490,9 +491,7 @@ function resolveRecallRef(currentTurn: SessionTurn, rawRef: string): ResolvedRec
     }
     if (!ref.startsWith("job:")) return { kind: "unknown" };
     const isLog = ref.endsWith("#log");
-    const prefix = ref
-      .slice("job:".length)
-      .replace(/#(?:args|log)$/, "");
+    const prefix = ref.slice("job:".length).replace(/#(?:args|log)$/, "");
     if (prefix.length < MIN_RECALL_PREFIX) return { kind: "unknown" };
     const hits: Array<{ readonly turn: SessionTurn; readonly job: ToolCallJob | ProgrammaticJob }> = [];
     for (const candidate of turns) {
@@ -881,7 +880,11 @@ export interface MemoryFaceCopy {
 }
 
 /** Right-lane projection of a `tingle`/`offload` call: live progress while running, concise result once settled. */
-export function memoryFace(cell: MemoryCell, glance: SessionOverview | null, copy: MemoryFaceCopy = {}): MemoryFace {
+export function memoryFace(
+  cell: MemoryCell,
+  glance: TranscriptSessionGlance | null,
+  copy: MemoryFaceCopy = {},
+): MemoryFace {
   const asking =
     cell.outcome === "live" &&
     glance != null &&
@@ -924,13 +927,13 @@ export function memoryFace(cell: MemoryCell, glance: SessionOverview | null, cop
   const description =
     state === "asking"
       ? glance?.unfinished === "question"
-        ? glance.questionLine.trim() || copy.askingQuestionStatus || "has a question"
-        : glance?.askLine.trim() || copy.askingApprovalStatus || "awaiting approval"
-      : (glance?.status.trim() ?? "");
+        ? glance.questionLine?.trim() || copy.askingQuestionStatus || "has a question"
+        : glance?.askLine?.trim() || copy.askingApprovalStatus || "awaiting approval"
+      : (glance?.status?.trim() ?? "");
   return {
     heading,
     prompt: cell.prompt,
-    title: glance?.title.trim() ?? "",
+    title: glance?.title?.trim() ?? "",
     description,
     state,
   };
@@ -1000,7 +1003,11 @@ export interface AgentFaceCopy {
 }
 
 /** The note: who, on which model, doing what, and how it is going. The live half is the kernel's glance of the worker. */
-export function agentFace(cell: AgentCell, glance: SessionOverview | null, copy: AgentFaceCopy = {}): AgentFace {
+export function agentFace(
+  cell: AgentCell,
+  glance: TranscriptSessionGlance | null,
+  copy: AgentFaceCopy = {},
+): AgentFace {
   const asking =
     cell.outcome === "live" &&
     glance != null &&
@@ -1010,19 +1017,19 @@ export function agentFace(cell: AgentCell, glance: SessionOverview | null, copy:
   const status =
     state === "asking"
       ? glance?.unfinished === "question"
-        ? glance.questionLine.trim() || copy.askingQuestionStatus || "has a question"
-        : glance?.askLine.trim() || copy.askingApprovalStatus || "awaiting approval"
+        ? glance.questionLine?.trim() || copy.askingQuestionStatus || "has a question"
+        : glance?.askLine?.trim() || copy.askingApprovalStatus || "awaiting approval"
       : state === "live"
-        ? glance?.status.trim() || copy.workingStatus || "Working"
+        ? glance?.status?.trim() || copy.workingStatus || "Working"
         : state === "cancelled"
           ? copy.cancelledStatus || "Cancelled"
           : state === "failed"
             ? copy.failedStatus || "Failed"
             : copy.completedStatus || "Completed";
   return {
-    name: cell.spec || glance?.specName.trim() || copy.defaultName || "agent",
-    model: glance?.model.trim() ?? "",
-    task: glance?.title.trim() || cell.message,
+    name: cell.spec || glance?.specName?.trim() || copy.defaultName || "agent",
+    model: glance?.model?.trim() ?? "",
+    task: glance?.title?.trim() || cell.message,
     status,
     state,
   };

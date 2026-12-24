@@ -2,14 +2,19 @@
 
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import type { ProjectRow, SessionSummaryRow } from "@inhuman.tools/harness-contract";
+import { SessionDocument } from "@inhuman.tools/harness-model";
 import {
-  KernelDocument,
-  KernelRoot,
-  ProjectDocument,
-  SessionDocument,
-  SessionOverview,
-} from "@inhuman.tools/harness-model";
-import { observable, runInAction } from "mobx";
+  KernelProjectionView,
+  LiveShape,
+  type ActiveSessionIndexName,
+  type GrantIndexName,
+  type PendingApprovalIndexName,
+  type ProjectIndexName,
+  type RecentSessionIndexName,
+  type ScmResourceIndexName,
+} from "@inhuman.tools/scope-plane";
+import { runInAction } from "mobx";
 import { userEvent, within } from "storybook/test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -23,6 +28,173 @@ vi.mock("../../client/context.js", () => ({ useDial: () => state.dial }));
 
 let container: HTMLDivElement;
 let root: Root;
+
+function makeProjectRow(path: string, botsRoster: Record<string, string> = {}): ProjectRow {
+  return {
+    projectId: path,
+    kernelId: "local",
+    title: "",
+    kind: "local",
+    workspacePath: path,
+    defaultPermissionMode: "manual",
+    authorizationJson: "",
+    repoAuthorizationJson: "",
+    policyWarningsJson: "[]",
+    kvsJson: "{}",
+    lastUsedModelJson: "{}",
+    enabledPluginsJson: "[]",
+    pluginConfigsJson: "{}",
+    botsRosterJson: JSON.stringify(botsRoster),
+    trusted: true,
+    contentHash: null,
+    revision: 1,
+    updatedAtMs: 0,
+  };
+}
+
+function makeSessionRow(
+  sessionId: string,
+  path: string,
+  overrides: Partial<SessionSummaryRow> = {},
+): SessionSummaryRow {
+  return {
+    sessionId,
+    kernelId: "local",
+    projectId: path,
+    title: "",
+    workspacePath: path,
+    mode: "assistant",
+    permissionMode: "manual",
+    running: false,
+    headTurnId: null,
+    parentSessionId: null,
+    parentCallId: null,
+    depth: 0,
+    revision: 1,
+    createdAtMs: 0,
+    lastActiveAtMs: 0,
+    archivedAtMs: null,
+    ...overrides,
+  };
+}
+
+function makeTestDial(paths: readonly string[], sessions: readonly SessionSummaryRow[] = []) {
+  const kernelMeta = new LiveShape<string, any>((row) => row.id);
+  const projectRows = new LiveShape<string, ProjectRow, ProjectRow, ProjectIndexName>((row) => row.projectId, {
+    indexes: { workspacePath: (row) => row.workspacePath, kind: (row) => row.kind },
+  });
+  const connections = new LiveShape<string, any>((row) => row.id);
+  const activeSessions = new LiveShape<string, SessionSummaryRow, SessionSummaryRow, ActiveSessionIndexName>(
+    (row) => row.sessionId,
+    {
+      indexes: {
+        projectId: (row) => row.projectId,
+        workspacePath: (row) => row.workspacePath,
+        parentSessionId: (row) => row.parentSessionId,
+      },
+    },
+  );
+  const recentSessions = new LiveShape<string, SessionSummaryRow, SessionSummaryRow, RecentSessionIndexName>(
+    (row) => row.sessionId,
+    {
+      indexes: {
+        projectId: (row) => row.projectId,
+        workspacePath: (row) => row.workspacePath,
+      },
+    },
+  );
+  const pendingApprovals = new LiveShape<string, any, any, PendingApprovalIndexName>((row) => row.approvalId, {
+    indexes: { sessionId: (row) => row.sessionId },
+  });
+  const grants = new LiveShape<string, any, any, GrantIndexName>((row) => row.id, {
+    indexes: { scope: (row) => row.scope, sessionId: (row) => row.sessionId, kind: (row) => row.kind },
+  });
+  const scmResources = new LiveShape<string, any, any, ScmResourceIndexName>((row) => row.id, {
+    indexes: { kind: (row) => row.kind, scope: (row) => row.scope, scopeId: (row) => row.scopeId },
+  });
+
+  kernelMeta.applyDelta({
+    kind: "shape/delta",
+    subscriptionId: kernelMeta.subscriptionId,
+    offset: 1,
+    reset: true,
+    upserts: [
+      {
+        id: "local",
+        kernelId: "local",
+        defaultModel: "",
+        permissionMode: "manual",
+        enabledPluginsJson: "[]",
+        kvsJson: "{}",
+        remoteStatusJson: "",
+        policyWarningsJson: "[]",
+        projectionJson: "{}",
+        updatedAtMs: 0,
+      },
+    ],
+    deletes: [],
+  });
+  projectRows.applyDelta({
+    kind: "shape/delta",
+    subscriptionId: projectRows.subscriptionId,
+    offset: 1,
+    reset: true,
+    upserts: paths.map((p) => makeProjectRow(p)),
+    deletes: [],
+  });
+  recentSessions.applyDelta({
+    kind: "shape/delta",
+    subscriptionId: recentSessions.subscriptionId,
+    offset: 1,
+    reset: true,
+    upserts: [...sessions],
+    deletes: [],
+  });
+
+  const kernelView = new KernelProjectionView({
+    kernelMeta: kernelMeta.asReadonly(),
+    projects: projectRows.asReadonly(),
+    connections: connections.asReadonly(),
+    activeSessions: activeSessions.asReadonly(),
+    recentSessions: recentSessions.asReadonly(),
+    pendingApprovals: pendingApprovals.asReadonly(),
+    grants: grants.asReadonly(),
+    scmResources: scmResources.asReadonly(),
+  });
+
+  return {
+    kernelConnected: true,
+    kernelView,
+    projectRows: projectRows.asReadonly(),
+    activeSessions: activeSessions.asReadonly(),
+    recentSessions: recentSessions.asReadonly(),
+    pendingApprovals: pendingApprovals.asReadonly(),
+    projectViewFor: (pathOrId: string) => kernelView.projectFor(pathOrId),
+    session: null as SessionDocument | null,
+    link: null,
+    requestedTarget: { kind: "kernel" },
+    setProjects(nextPaths: readonly string[]) {
+      projectRows.applyDelta({
+        kind: "shape/delta",
+        subscriptionId: projectRows.subscriptionId,
+        offset: 2,
+        reset: true,
+        upserts: nextPaths.map((p) => makeProjectRow(p)),
+        deletes: [],
+      });
+    },
+    upsertSessions(rows: readonly SessionSummaryRow[], deletes: readonly string[] = []) {
+      recentSessions.applyDelta({
+        kind: "shape/delta",
+        subscriptionId: recentSessions.subscriptionId,
+        offset: 2,
+        reset: false,
+        upserts: [...rows],
+        deletes: [...deletes],
+      });
+    },
+  };
+}
 
 beforeEach(() => {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -45,20 +217,14 @@ async function type(field: HTMLInputElement, value: string) {
 }
 
 function railWorld() {
-  const sessions = Object.fromEntries(
-    Array.from({ length: 9 }, (_, index) => [
-      `s${index}`,
-      { title: index === 0 ? "Autumn campaign launch" : `Session ${index}`, status: "", lastMessageAt: index },
-    ]),
+  const sessions = Array.from({ length: 9 }, (_, index) =>
+    makeSessionRow(`s${index}`, "/work", {
+      title: index === 0 ? "Autumn campaign launch" : `Session ${index}`,
+      lastActiveAtMs: index,
+      headTurnId: `t${index}`,
+    }),
   );
-  const project = { root: { path: "/work", sessions, botsRoster: {} } };
-  state.dial = {
-    kernel: { root: { projects: { "/work": {} }, sessions, botsRoster: {} } },
-    projects: new Map([["/work", project]]),
-    project,
-    session: null,
-    link: null,
-  };
+  state.dial = makeTestDial(["/work"], sessions);
 }
 
 async function renderRail(kind: "overview" | "project", go = vi.fn(), onMint = vi.fn()) {
@@ -81,29 +247,33 @@ describe("session navigation migration", () => {
     ["overview", true],
     ["project", true],
   ] as const)("updates the selected %s row title without remounting (attached: %s)", async (kind, attached) => {
-    const overview = new SessionOverview({ title: "Original title", lastMessageAt: Date.now() });
-    const kernel = KernelDocument.create(new KernelRoot({ projects: { "/work": "" }, sessions: { s0: overview } }));
-    const project = ProjectDocument.create("/work");
+    const dial = makeTestDial(
+      ["/work"],
+      [makeSessionRow("s0", "/work", { title: "Original title", lastActiveAtMs: Date.now() })],
+    );
     const session = attached ? SessionDocument.create("s0", "/work") : null;
-    runInAction(() => {
-      project.root.sessions.s0 = "";
-      if (session != null) session.root.manualTitle = "Original title";
-    });
-    state.dial = { kernel, projects: new Map([["/work", project]]), project, session, link: null };
+    if (session != null) {
+      runInAction(() => {
+        session.root.manualTitle = "Original title";
+      });
+    }
+    dial.session = session;
+    state.dial = dial;
     try {
       await renderRail(kind);
       expect(container.querySelector("a")?.textContent).toContain("Original title");
       await act(async () => {
         runInAction(() => {
           if (session != null) session.root.manualTitle = "Updated title";
-          else overview.title = "Updated title";
+          else
+            dial.upsertSessions([
+              makeSessionRow("s0", "/work", { title: "Updated title", lastActiveAtMs: Date.now() }),
+            ]);
         });
       });
       expect(container.querySelector("a")?.textContent).toContain("Updated title");
     } finally {
       await act(async () => root.unmount());
-      kernel.destroy();
-      project.destroy();
       session?.destroy();
     }
   });
@@ -111,36 +281,25 @@ describe("session navigation migration", () => {
   it.each(["overview", "project"] as const)(
     "adds and removes %s sessions live before metadata arrives",
     async (kind) => {
-      const kernel = KernelDocument.create(new KernelRoot({ projects: { "/work": "" } }));
-      const project = ProjectDocument.create("/work");
-      const overview = new SessionOverview();
-      state.dial = { kernel, projects: new Map([["/work", project]]), project, session: null, link: null };
+      const dial = makeTestDial(["/work"]);
+      state.dial = dial;
       try {
         await renderRail(kind);
         expect(container.querySelectorAll("a")).toHaveLength(0);
         await act(async () => {
-          runInAction(() => {
-            project.root.sessions.new = "";
-            kernel.root.sessions.new = overview;
-          });
+          dial.upsertSessions([makeSessionRow("new", "/work")]);
         });
         expect(container.querySelectorAll("a")).toHaveLength(0);
         await act(async () => {
-          runInAction(() => {
-            overview.lastPrompt = "First message";
-          });
+          dial.upsertSessions([makeSessionRow("new", "/work", { title: "First message", headTurnId: "t1" })]);
         });
         expect(container.querySelector("a")?.textContent).toContain("First message");
         await act(async () => {
-          runInAction(() => {
-            delete project.root.sessions.new;
-          });
+          dial.upsertSessions([], ["new"]);
         });
         expect(container.querySelectorAll("a")).toHaveLength(0);
       } finally {
         await act(async () => root.unmount());
-        kernel.destroy();
-        project.destroy();
       }
     },
   );
@@ -252,13 +411,7 @@ describe("project tabs and menu", () => {
     user = userEvent.setup({ document });
     writeText = vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined);
     vi.spyOn(navigator.clipboard, "writeText").mockImplementation(writeText);
-    const project = { root: { path, sessions: { s1: {} }, botsRoster: {} } };
-    state.dial = {
-      kernel: { root: { projects: { [path]: {} }, sessions: {}, botsRoster: {} } },
-      projects: new Map([[path, project]]),
-      project,
-      session: null,
-    };
+    state.dial = makeTestDial([path], [makeSessionRow("s1", path, { title: "Session 1", headTurnId: "t1" })]);
   });
 
   afterEach(() => {
@@ -330,14 +483,9 @@ describe("project tabs and menu", () => {
     });
     expect(within(container).queryByRole("button", { name: "Add" })).toBeNull();
 
-    const projects = observable.object<Record<string, string>>({ [path]: "" });
+    const liveDial = makeTestDial([path]);
     const emptyPath = "/work/empty-project";
-    state.dial = {
-      kernel: { root: { projects, sessions: {}, botsRoster: {} } },
-      projects: new Map([[path, { root: { path, sessions: {}, botsRoster: {} } }]]),
-      project: null,
-      session: null,
-    };
+    state.dial = liveDial;
     await act(async () => {
       root.render(
         createElement(ProjectTabs, {
@@ -353,9 +501,7 @@ describe("project tabs and menu", () => {
     expect(within(container).getByRole<HTMLButtonElement>("button", { name: "Add" }).disabled).toBe(true);
     expect(within(container).queryByRole("link", { name: "empty-project" })).toBeNull();
     await act(async () => {
-      runInAction(() => {
-        projects[emptyPath] = "";
-      });
+      liveDial.setProjects([path, emptyPath]);
     });
     expect(within(container).getByRole("link", { name: "empty-project" }).getAttribute("href")).toBe(
       projectHref(emptyPath),

@@ -4,6 +4,7 @@ import { DropdownSelect } from "@inhuman.tools/harness-ui/primitives/anchored";
 import { Button } from "@inhuman.tools/harness-ui/primitives/button";
 import { observer } from "mobx-react-lite";
 
+import { ConnectStep } from "../connect-step.js";
 import {
   ConnectionRow,
   connectionsOf,
@@ -22,7 +23,6 @@ import {
   useLiveToggle,
   type Conn,
 } from "./shared.js";
-import { ConnectStep } from "../connect-step.js";
 
 /** Kernel KV keys the daemon's web pick reads (server/drivers/web-search/types.ts). */
 const SEARCH_PIN = "web-search-connection";
@@ -47,7 +47,7 @@ export const Web = observer(function WebView() {
     readonly driver: string;
     readonly flow: ConnectInitialFlow;
   } | null>(null);
-  const kvs = dial.kernel?.root.kvs ?? {};
+  const kvs = dial.kernelView.kvs;
   const rows = listedConnections(dial);
   const webRows = rows.filter(([, spec]) => isWeb(spec));
   const keyed = webRows.filter(([id, spec]) => isWebOnly(spec) && id !== KEYLESS_ID && id !== NOUS_ID);
@@ -74,7 +74,7 @@ export const Web = observer(function WebView() {
   const searchOthers = webRows.filter(
     ([id, spec]) => id !== KEYLESS_ID && spec.driver?.abilityClaim?.includes("web-search"),
   );
-  const drivers = (dial.kernel?.root.drivers ?? {}) as Record<string, DriverFace | undefined>;
+  const drivers = dial.kernelView.drivers as Readonly<Record<string, DriverFace | undefined>>;
   const adoptedDrivers = new Set(Object.values(connectionsOf(dial)).map((spec) => spec.driver?.name ?? ""));
   const addable = Object.entries(drivers)
     .map(([key, driver]) => ({ key, driver, name: shownName(driver?.name, key) }))
