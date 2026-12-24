@@ -1444,6 +1444,9 @@ importers:
       '@inhuman.tools/harness-peer':
         specifier: workspace:^
         version: link:../harness-peer
+      '@inhuman.tools/harness-protocols':
+        specifier: workspace:^
+        version: link:../harness-protocols
       '@inhuman.tools/harness-provider-sdk':
         specifier: workspace:^
         version: link:../harness-provider-sdk
@@ -2340,6 +2343,9 @@ importers:
       '@inhuman.tools/harness-model':
         specifier: workspace:^
         version: link:../harness-model
+      '@inhuman.tools/harness-protocols':
+        specifier: workspace:^
+        version: link:../harness-protocols
       '@inhuman.tools/harness-sdk':
         specifier: workspace:^
         version: link:../harness-sdk

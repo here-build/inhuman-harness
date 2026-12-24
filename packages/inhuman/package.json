@@ -52,6 +52,7 @@
     "@inhuman.tools/harness-contract": "workspace:^",
     "@inhuman.tools/harness-diagnostics": "workspace:^",
     "@inhuman.tools/harness-model": "workspace:^",
+    "@inhuman.tools/harness-protocols": "workspace:^",
     "@inhuman.tools/harness-sdk": "workspace:^",
     "@inhuman.tools/harness-tui": "workspace:^",
     "@inhuman.tools/harness-web-app": "workspace:^",

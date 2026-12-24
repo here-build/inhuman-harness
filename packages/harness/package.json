@@ -69,6 +69,7 @@
     "@inhuman.tools/harness-diagnostics": "workspace:^",
     "@inhuman.tools/harness-model": "workspace:^",
     "@inhuman.tools/harness-peer": "workspace:^",
+    "@inhuman.tools/harness-protocols": "workspace:^",
     "@inhuman.tools/harness-provider-sdk": "workspace:^",
     "@inhuman.tools/harness-scheme": "workspace:^",
     "@inhuman.tools/harness-sdk": "workspace:^",

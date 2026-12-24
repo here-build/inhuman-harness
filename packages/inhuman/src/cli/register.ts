@@ -7,6 +7,7 @@ import { createRequire } from "node:module";
 
 import { Builtins, Cli, Command, Option } from "clipanion";
 
+import { AcpCommand } from "./acp-command.js";
 import { BlobsCommand, BlobsGetCommand, BlobsVacuumCommand } from "./blobs-command.js";
 import { CompleteCommand, CompletionCommand } from "./completion-command.js";
 import { ShellContext, type Streams } from "./context.js";
@@ -60,6 +61,7 @@ const NAMED = new Set([
   "login",
   "logout",
   "remote",
+  "acp",
   "-h",
   "--help",
   "-v",
@@ -179,6 +181,7 @@ const COMMANDS = [
   LogoutCommand,
   RemoteCommand,
   RemoteStatusCommand,
+  AcpCommand,
 ];
 
 export function makeCli(): Cli<ShellContext> {

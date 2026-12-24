@@ -13,6 +13,7 @@ import { runWithEgressPolicy, type EgressPolicy } from "#harness/providers/ssrf.
 
 import { KernelDaemon } from "./daemon/kernel/KernelDaemon.js";
 import { type KernelLease, MultiKernelRegistry } from "./multi-kernel-registry.js";
+import { handleUhpRequest } from "./rpc/uhp-routes.js";
 import type { PlaneHost } from "./transport/plane-host.js";
 import { classifyPublicUpgrade, UPGRADE_NOT_FOUND, UPGRADE_ROUTE_FAILED } from "./transport/routes.js";
 import { originAllowed } from "./web-app-routes.js";
@@ -166,6 +167,28 @@ export function createPortableHarnessServer(options: PortableHarnessServerOption
         },
       });
       return response ?? c.json({ error: "not found" }, 404);
+    },
+  );
+
+  authedApp.all(
+    "/uhp/v1/*",
+    bodyLimit({
+      maxSize: MAX_RPC_BODY_BYTES,
+      onError: (c) => c.json({ error: "request body exceeds limit" }, 413),
+    }),
+    async (c) => {
+      const { principal, lease } = c.env;
+      return await handleUhpRequest(lease.kernel, c.req.raw, {
+        requestId: randomUUID(),
+        contour: "server",
+        remote: true,
+        principal: {
+          tenantId: principal.tenantId,
+          kernelId: principal.kernelId,
+          role: principal.role,
+          ...(principal.subjectId === undefined ? {} : { subjectId: principal.subjectId }),
+        },
+      });
     },
   );
 

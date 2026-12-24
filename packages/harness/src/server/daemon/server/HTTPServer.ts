@@ -12,6 +12,7 @@ import { bodyLimit } from "hono/body-limit";
 import { WebSocketServer } from "ws";
 
 import type { HarnessDaemon } from "./HarnessDaemon.js";
+import { handleUhpRequest } from "../../rpc/uhp-routes.js";
 import type { PlaneHost } from "../../transport/plane-host.js";
 import { classifyPublicUpgrade, UPGRADE_NOT_FOUND, UPGRADE_ROUTE_FAILED } from "../../transport/routes.js";
 import { errnoCode } from "../../util/errno.js";
@@ -59,6 +60,28 @@ function createUpgradeHttpServer(
       principal: { tenantId: "local", kernelId: kernel.kernelId, role: "operator" },
     });
     return response ?? c.json({ error: "not found" }, 404);
+  });
+  app.use(
+    "/uhp/v1/*",
+    bodyLimit({
+      maxSize: MAX_RPC_BODY_BYTES,
+      onError: (c) => c.json({ error: "request body exceeds limit" }, 413),
+    }),
+  );
+  app.all("/uhp/v1/*", async (c) => {
+    const presented = bearerTokenOf(c.req.header("authorization"));
+    const isLocal = isLocalBearer(presented);
+    const isRemote = !isLocal && isRemoteBearer(presented);
+    if (!isLocal && !isRemote) {
+      return c.json({ defined: true, code: "UNAUTHORIZED", status: 401, message: "Unauthorized" }, 401);
+    }
+    const kernel = await getKernel();
+    return await handleUhpRequest(kernel, c.req.raw, {
+      requestId: randomUUID(),
+      contour: "local",
+      remote: isRemote,
+      principal: { tenantId: "local", kernelId: kernel.kernelId, role: "operator" },
+    });
   });
   app.on(["GET", "HEAD"], "/assets/*", async (c) => {
     const presented = bearerTokenOf(c.req.header("authorization"));
@@ -241,8 +264,12 @@ export class HTTPServer extends AsyncDisposableClass {
     await new Promise<void>((resolve) => {
       for (const client of this.wss.clients) client.terminate();
       this.wss.close(() => {
-        if (this.server.listening) this.server.close(() => resolve());
-        else resolve();
+        if (this.server.listening) {
+          this.server.close(() => resolve());
+          this.server.closeAllConnections?.();
+        } else {
+          resolve();
+        }
       });
     });
   }
