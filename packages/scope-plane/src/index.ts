@@ -88,4 +88,11 @@ export {
   type ScmResourceIndexName,
   type UiSlotIndexName,
 } from "./readonly-plane.js";
+export {
+  KernelProjectionView,
+  ProjectProjectionView,
+  type KernelProjectionViewSources,
+  type ProjectProjectionViewSources,
+  type ResolvedKernelConnectionView,
+} from "./harness-views.js";
 export type { AsyncSecretsStoreBackend, EncryptedSecretRecord, SecretsStoreBackend } from "./secrets.js";

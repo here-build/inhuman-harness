@@ -1,6 +1,7 @@
 export * from "@inhuman.tools/rpc-core";
 export * from "@inhuman.tools/rpc-control";
 export * from "@inhuman.tools/rpc-runtime";
+export * from "./schema/kernel-projection.js";
 export * from "./schema/keys.js";
 export * from "./schema/lanes.js";
 export * from "./schema/patches.js";

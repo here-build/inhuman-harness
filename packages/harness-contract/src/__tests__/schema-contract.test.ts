@@ -21,6 +21,8 @@ import {
   grantsLaneParamsSchema,
   HARNESS_POSTGRES_DDL,
   kernelMetaLaneParamsSchema,
+  kernelProjectionSchema,
+  parseKernelProjection,
   pendingApprovalsLaneParamsSchema,
   planeWireFrameSchema,
   presenceFrameSchema,
@@ -126,7 +128,7 @@ describe("schema and wire contract", () => {
 
   it("keeps drizzle-kit Postgres migrations in sync with Drizzle tables/views", async () => {
     const pgSnapshot = JSON.parse(
-      readFileSync(join(packageRoot, "drizzle/pg/meta/0004_snapshot.json"), "utf8"),
+      readFileSync(join(packageRoot, "drizzle/pg/meta/0005_snapshot.json"), "utf8"),
     ) as Parameters<typeof generateMigration>[0];
     const pendingPg = await generateMigration(
       pgSnapshot,
@@ -134,6 +136,7 @@ describe("schema and wire contract", () => {
     );
     const pgMig3 = readFileSync(join(packageRoot, "drizzle/pg/0003_cqrs_rpc_v2.sql"), "utf8");
     const pgMig4 = readFileSync(join(packageRoot, "drizzle/pg/0004_ui_slots.sql"), "utf8");
+    const pgMig5 = readFileSync(join(packageRoot, "drizzle/pg/0005_kernel_state_projection.sql"), "utf8");
 
     expect({
       pendingPg,
@@ -146,10 +149,164 @@ describe("schema and wire contract", () => {
         pgMig4.includes('CREATE INDEX IF NOT EXISTS "idx_ui_slots_kernel_session"') &&
         pgMig4.includes('CREATE INDEX IF NOT EXISTS "idx_ui_slots_session_slot"') &&
         pgMig4.includes('ALTER TABLE "ui_slots" REPLICA IDENTITY FULL;'),
+      pgMig5CoversProjectionJson: pgMig5.includes(
+        'ALTER TABLE "kernel_state" ADD COLUMN IF NOT EXISTS "projection_json" text DEFAULT \'{}\' NOT NULL;',
+      ),
     }).toEqual({
       pendingPg: [],
       pgMig3CoversReplicaAndViews: true,
       pgMig4CoversUiSlots: true,
+      pgMig5CoversProjectionJson: true,
+    });
+  });
+
+  it("parses kernel_state.projection_json safely with defaults on empty or malformed payloads", () => {
+    const defaults = kernelProjectionSchema.parse({});
+    expect(parseKernelProjection(undefined)).toEqual(defaults);
+    expect(parseKernelProjection(null)).toEqual(defaults);
+    expect(parseKernelProjection("")).toEqual(defaults);
+    expect(parseKernelProjection("   ")).toEqual(defaults);
+    expect(parseKernelProjection("{not json")).toEqual(defaults);
+    expect(parseKernelProjection("[]")).toEqual(defaults);
+    expect(parseKernelProjection(JSON.stringify({ approvalAskThrottleMs: -5 }))).toEqual(defaults);
+
+    const parsed = parseKernelProjection(
+      JSON.stringify({
+        superKey: "cmd",
+        hideFloorTools: true,
+        compactTriggers: { soft: "60%", hard: "85%" },
+        approvalAskThrottleMs: 250,
+        drivers: { openai: { name: "openai", abilityClaim: ["chat"] } },
+        connections: { main: { id: "main", driverName: "openai", name: "Main" } },
+        plugins: { todo: { name: "todo", enabled: true, problem: null, sourceVersion: "1.0.0" } },
+        pluginTools: { todo__add: { name: "todo__add", caption: "Add todo" } },
+        commands: { commit: { verb: "commit", description: "Commit changes", body: "Run commit" } },
+        bots: { reviewer: { name: "reviewer", tools: ["read"], keepAlive: true } },
+        agentCalls: { c1: { callId: "c1", callerSessionId: "s1", workerSessionId: "s2" } },
+        projectBots: { "proj-1": { helper: { name: "helper" } } },
+        projectCommands: { "proj-1": { deploy: { verb: "deploy" } } },
+      }),
+    );
+    expect(parsed).toEqual({
+      ...defaults,
+      superKey: "cmd",
+      hideFloorTools: true,
+      compactTriggers: { soft: "60%", hard: "85%" },
+      approvalAskThrottleMs: 250,
+      drivers: {
+        openai: {
+          name: "openai",
+          description: "",
+          importPath: "",
+          abilityClaim: ["chat"],
+          multiplicity: "add-as-secondary",
+          readyState: null,
+          error: "",
+          offers: [],
+          live: {},
+        },
+      },
+      connections: {
+        main: {
+          id: "main",
+          driverName: "openai",
+          name: "Main",
+          annotation: "",
+          readyState: null,
+          error: "",
+          configuration: {},
+          live: {},
+        },
+      },
+      plugins: {
+        todo: {
+          pluginName: "todo",
+          description: "",
+          sourceNpm: "",
+          sourceVersion: "1.0.0",
+          rootPath: "",
+          enabled: true,
+          foreground: true,
+          hasForegroundBot: false,
+          modules: [],
+          installedAt: 0,
+          problem: null,
+        },
+      },
+      pluginTools: {
+        todo__add: {
+          name: "todo__add",
+          question: null,
+          effect: null,
+          caption: "Add todo",
+        },
+      },
+      commands: {
+        commit: {
+          verb: "commit",
+          description: "Commit changes",
+          aliases: [],
+          source: "",
+          body: "Run commit",
+        },
+      },
+      bots: {
+        reviewer: {
+          name: "reviewer",
+          description: "",
+          recipeScope: "session",
+          keepAlive: true,
+          instructions: "",
+          tools: ["read"],
+          invokes: [],
+          reasoningEffort: null,
+          skills: [],
+          modelPreferences: [],
+          behaviorJson: null,
+          mcpJson: "",
+          error: null,
+        },
+      },
+      agentCalls: {
+        c1: {
+          callId: "c1",
+          callerSessionId: "s1",
+          workerSessionId: "s2",
+          spec: "",
+          oneShot: false,
+          completed: false,
+        },
+      },
+      projectBots: {
+        "proj-1": {
+          helper: {
+            name: "helper",
+            description: "",
+            recipeScope: "session",
+            keepAlive: false,
+            instructions: "",
+            tools: [],
+            invokes: [],
+            reasoningEffort: null,
+            skills: [],
+            modelPreferences: [],
+            behaviorJson: null,
+            mcpJson: "",
+            error: null,
+          },
+        },
+      },
+      projectCommands: {
+        "proj-1": {
+          deploy: {
+            verb: "deploy",
+            description: "",
+            aliases: [],
+            source: "",
+            body: "",
+          },
+        },
+      },
     });
   });
 

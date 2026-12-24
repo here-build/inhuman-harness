@@ -38,6 +38,7 @@ export function createHarnessPgTables(schemaName = "public") {
       kvsJson: text("kvs_json").notNull().default("{}"),
       remoteStatusJson: text("remote_status_json").notNull().default("{}"),
       policyWarningsJson: text("policy_warnings_json").notNull().default("[]"),
+      projectionJson: text("projection_json").notNull().default("{}"),
       updatedAtMs: bigint("updated_at_ms", { mode: "number" }).notNull(),
     },
     (t) => [index("idx_kernel_state_kernel").on(t.kernelId)],

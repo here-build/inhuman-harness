@@ -685,7 +685,8 @@ const V2_13_TABLE_BASELINE_TAGS = new Set([
   "0002_projects_unique_and_views",
   "0003_cqrs_rpc_v2",
 ]);
-const CURRENT_DDL_BASELINE_TAGS = new Set([...V2_13_TABLE_BASELINE_TAGS, "0004_ui_slots"]);
+const V3_14_TABLE_BASELINE_TAGS = new Set([...V2_13_TABLE_BASELINE_TAGS, "0004_ui_slots"]);
+const CURRENT_DDL_BASELINE_TAGS = new Set([...V3_14_TABLE_BASELINE_TAGS, "0005_kernel_state_projection"]);
 
 export class PostgresKvStore extends AsyncDisposableClass implements HarnessKvStore {
   readonly #driver: PgDriverPort;
@@ -809,8 +810,23 @@ export class PostgresKvStore extends AsyncDisposableClass implements HarnessKvSt
               created_at bigint
             )`,
           );
+          const hasProjectionJson =
+            existingTables.has("ui_slots") &&
+            (
+              await tx.query<{ readonly exists: boolean }>(
+                `SELECT EXISTS (
+                   SELECT 1 FROM information_schema.columns
+                   WHERE table_schema = $1
+                     AND table_name = 'kernel_state'
+                     AND column_name = 'projection_json'
+                 ) AS exists`,
+                [this.#schema],
+              )
+            ).rows[0]?.exists === true;
           const baselineTags = existingTables.has("ui_slots")
-            ? CURRENT_DDL_BASELINE_TAGS
+            ? hasProjectionJson
+              ? CURRENT_DDL_BASELINE_TAGS
+              : V3_14_TABLE_BASELINE_TAGS
             : existingTables.has("pending_approvals")
               ? V2_13_TABLE_BASELINE_TAGS
               : LEGACY_BASELINE_TAGS;

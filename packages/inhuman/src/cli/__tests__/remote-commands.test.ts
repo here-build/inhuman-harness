@@ -95,6 +95,7 @@ function fakeKernelMetaHandle(status: unknown): Pick<KernelHandle, "subscribeLan
     kvsJson: "{}",
     remoteStatusJson: JSON.stringify(status),
     policyWarningsJson: "[]",
+    projectionJson: "{}",
     updatedAtMs: 1,
   };
   return {

@@ -106,6 +106,7 @@ export function runHarnessKvComplianceSuite(
             kvsJson: "{}",
             remoteStatusJson: "{}",
             policyWarningsJson: "[]",
+            projectionJson: "{}",
             updatedAtMs: 100,
           },
           "kernel_state",

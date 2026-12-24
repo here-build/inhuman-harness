@@ -29,6 +29,11 @@
       "types": "./dist/readonly-plane.d.ts",
       "import": "./dist/readonly-plane.js",
       "default": "./dist/readonly-plane.js"
+    },
+    "./harness-views": {
+      "types": "./dist/harness-views.d.ts",
+      "import": "./dist/harness-views.js",
+      "default": "./dist/harness-views.js"
     }
   },
   "files": [

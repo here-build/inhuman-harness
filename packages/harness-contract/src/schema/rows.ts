@@ -9,6 +9,7 @@ export type KernelStateRow = {
   kvsJson: string;
   remoteStatusJson: string;
   policyWarningsJson: string;
+  projectionJson: string;
   updatedAtMs: number;
 };
 
@@ -21,6 +22,7 @@ export type KernelStateRowInsert = {
   kvsJson?: string | undefined;
   remoteStatusJson?: string | undefined;
   policyWarningsJson?: string | undefined;
+  projectionJson?: string | undefined;
   updatedAtMs: number;
 };
 

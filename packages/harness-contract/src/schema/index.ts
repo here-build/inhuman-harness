@@ -1,3 +1,4 @@
+export * from "./kernel-projection.js";
 export * from "./keys.js";
 export * from "./lanes.js";
 export * from "./patches.js";

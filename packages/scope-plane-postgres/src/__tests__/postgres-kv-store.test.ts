@@ -230,7 +230,7 @@ describe("PostgresKvStore bootstrap & ElectricSQL REPLICA IDENTITY FULL", () => 
       }).toEqual({
         tables: [...HARNESS_TABLE_NAMES].sort(),
         nonFullReplica: [],
-        migrationCount: 5,
+        migrationCount: 6,
         survivingProject: {
           projectId: "proj-legacy-0000",
           title: "Pre-v2 Project",
@@ -264,7 +264,7 @@ describe("PostgresKvStore bootstrap & ElectricSQL REPLICA IDENTITY FULL", () => 
       const migRes = await sharedPool.query<{ readonly id: number }>(
         `SELECT id FROM "${schema}"."__drizzle_migrations" ORDER BY id`,
       );
-      expect(migRes.rows.length).toBe(5);
+      expect(migRes.rows.length).toBe(6);
 
       // Subsequent reads/writes work seamlessly against the adopted schema.
       await store.set("projects", {
@@ -273,6 +273,47 @@ describe("PostgresKvStore bootstrap & ElectricSQL REPLICA IDENTITY FULL", () => 
         updatedAtMs: 1_700_000_000_000,
       });
       expect((await store.get("projects", "proj-legacy"))?.title).toBe("Legacy Adopted");
+    } finally {
+      await store.close();
+      await sharedPool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+    }
+  });
+
+  it("migrates an existing 14-table pre-0005 schema lacking kernel_state.projection_json", async () => {
+    const schema = `pre0005_test_${randomUUID().replaceAll("-", "_")}`;
+    const store = new PostgresKvStore(pgPoolDriver(sharedPool), { schema });
+    try {
+      const client = await sharedPool.connect();
+      try {
+        await client.query(`CREATE SCHEMA "${schema}"`);
+        await client.query(`SET search_path TO "${schema}"`);
+        for (const stmt of HARNESS_POSTGRES_DDL) {
+          await client.query(stmt);
+        }
+        await client.query(`ALTER TABLE "${schema}"."kernel_state" DROP COLUMN "projection_json"`);
+        await client.query(
+          `INSERT INTO "${schema}"."kernel_state" (id, kernel_id, default_model, updated_at_ms)
+           VALUES ($1, $2, $3, $4)`,
+          ["local", "local", "gpt-5", 1_700_000_000_000],
+        );
+      } finally {
+        client.release();
+      }
+
+      await store.bootstrap();
+      const migRes = await sharedPool.query<{ readonly id: number }>(
+        `SELECT id FROM "${schema}"."__drizzle_migrations" ORDER BY id`,
+      );
+      const row = await store.get("kernel_state", "local");
+      expect({
+        migrationCount: migRes.rows.length,
+        defaultModel: row?.defaultModel,
+        projectionJson: row?.projectionJson,
+      }).toEqual({
+        migrationCount: 6,
+        defaultModel: "gpt-5",
+        projectionJson: "{}",
+      });
     } finally {
       await store.close();
       await sharedPool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
@@ -367,7 +408,7 @@ describe("PostgresKvStore bootstrap & ElectricSQL REPLICA IDENTITY FULL", () => 
         migrationCount: migRes.rows.length,
         secretKid: (await secrets[1]!.getRecord("t1", "k1", "c1"))?.kid,
       }).toEqual({
-        migrationCount: 5,
+        migrationCount: 6,
         secretKid: "k1",
       });
     } finally {

@@ -222,7 +222,7 @@ describe("PGlite driver, migrations, views, secrets, concurrency & SIGKILL durab
       const migCount = await sharedMemoryDriver.query<{ readonly id: number }>(
         `SELECT id FROM "${legacyIso.schema}"."__drizzle_migrations" ORDER BY id`,
       );
-      expect(migCount.rows).toHaveLength(5);
+      expect(migCount.rows).toHaveLength(6);
     } finally {
       await store.close();
       await legacyStore.close();
