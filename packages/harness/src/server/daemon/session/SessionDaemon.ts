@@ -1207,6 +1207,7 @@ export class SessionDaemon extends PlaneHost {
     const onOwnershipAbort = (): void => {
       const raw = ownershipSignal.reason;
       const reason: ParkReason = raw === "replaced" || raw === "destroyed" ? raw : "ownership_lost";
+      this.kernel.dropReservation(this.sessionId);
       this.coreFsm.park(reason);
     };
     ownershipSignal.addEventListener("abort", onOwnershipAbort, { once: true });
@@ -1637,9 +1638,6 @@ export class SessionDaemon extends PlaneHost {
     this.kernel.dropReservation(this.sessionId);
     this.coreFsm.park("host_park");
     const honor = this.orchestrator.park();
-    if (!this.orchestrator.holdingEval) {
-      this.sessionRuntime.park();
-    }
     const keep = this.kernel.graphEligibleSessionIds();
     const workers: SessionDaemon[] = [];
     for (const id of namedWorkerIds(this.root)) {

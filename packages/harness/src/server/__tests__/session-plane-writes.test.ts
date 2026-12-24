@@ -43,9 +43,11 @@ describe("session plane writes", () => {
 
       await when(() => client.sessionRoot.head?.approvalHead != null, { timeout: SYNC_MS });
       const replica = client.sessionRoot.head!.approvalHead!;
-      replica.humanApprove = true;
+      expect(() => {
+        replica.humanApprove = true;
+      }).toThrow(/read-only/i);
 
-      // Client replica edits do not replicate back to the daemon; RPC on an unrelated id is a no-op barrier.
+      // Client replica is read-only and never replicates back to the daemon; RPC on an unrelated id is a no-op barrier.
       const barrier = await client.decideApproval({ approvalId: "nonexistent-approval", decision: "allow" });
       expect({ barrier, approve: leaf.humanApprove }).toEqual({
         barrier: { settled: false, reason: "not-pending" },

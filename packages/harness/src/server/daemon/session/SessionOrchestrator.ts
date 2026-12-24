@@ -384,21 +384,14 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
         }
       }),
     );
-    // Detached call/callback jobs (e.g. placed on a `reducerExited` turn or directly on `session.root.work`)
-    // have no active TurnIterator/RoundPipeline owner, so dispatch them explicitly here.
+    // Detached tool/call/program jobs (e.g. placed directly on a `reducerExited` turn, on
+    // `turn.children` outside `queue`/`doneWork`, or on `session.root.work`) have no active
+    // TurnIterator/RoundPipeline owner, so dispatch them explicitly here.
     this.#bag.add(
       autorun(() => {
         if (!this.activated || this.#closed || !this.canApplyResults) return;
         for (const job of this.#reachableJobs) {
-          if (!(
-            job instanceof BotCallJob ||
-            job instanceof AgentCallJob ||
-            job instanceof AgentCallbackJob ||
-            job instanceof AgentNotifyJob ||
-            job instanceof AgentMessageJob
-          )) {
-            continue;
-          }
+          if (!(job instanceof ToolCallJob || job instanceof ProgrammaticJob)) continue;
           if (job.completed || job.cancelled) continue;
           if (
             this.#startedJobs.has(job) ||
@@ -410,7 +403,13 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
           }
           const parent = job.parent;
           if (parent instanceof ProgrammaticJob) continue;
-          if (parent instanceof SessionTurn && !parent.reducerExited && !parent.completed && !parent.cancelled) {
+          if (
+            parent instanceof SessionTurn &&
+            (parent.queue.includes(job) || parent.doneWork.includes(job)) &&
+            !parent.reducerExited &&
+            !parent.completed &&
+            !parent.cancelled
+          ) {
             continue;
           }
           void this.executeJob(job, this.sessionDaemon.sessionRuntime.signal);
@@ -661,15 +660,15 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
       scopes.get(this.session.root).release(job);
     };
     try {
-      // Speculatively classify read-only policy floor while overlapping deps settle so
-      // `reconcileGrants()` sees non-mutating dependents without surfacing approval prompts
-      // for mutating dependents that may be tainted once their predecessor settles.
+      // Speculatively classify policy floor while overlapping deps settle (bounded by
+      // `scope.cap = speculativePolicyProcessingTools`). Execution still waits on `settleDeps`,
+      // lane tainting suppresses approval/intent/body post-deps, and human approval stays
+      // serialized via `SequenceJob.approvalHead`.
       if (
         job instanceof ToolCallJob &&
         job.orchestrationResult === null &&
         ctx !== undefined &&
         ctx.deps.length > 0 &&
-        (ctx.claim === null || ctx.claim.readOnly) &&
         ctx.isTainted() === null &&
         this.#canSpeculatePolicy(job)
       ) {
@@ -694,6 +693,19 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
         releaseSpeculated();
         this.#settleLaneTainted(job, taintedAfterDeps);
         return "settled";
+      }
+
+      // Re-evaluate speculated path-based floor verdicts after overlapping deps settle so
+      // a predecessor (e.g. shell creating a symlink to a protected file) cannot leave a stale allow.
+      if (
+        speculated &&
+        job instanceof ToolCallJob &&
+        (job.authCluster === "read" || job.authCluster === "write") &&
+        job.policyResult !== null &&
+        job.policyResult !== "block" &&
+        job.humanApprove === null
+      ) {
+        job.stampPolicy(null, null, null);
       }
 
       // Refresh `writeFileAdmitSnap` strictly AFTER `await settleDeps(deps)` so
@@ -763,7 +775,9 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
 
       if (!this.canApplyResults || signal.aborted) return "aborted";
       if (job.completed || job.cancelled || job.orchestrationResult !== true) return "settled";
-      if (this.#bodyStarted.has(job)) return "settled";
+      if (this.#bodyStarted.has(job)) {
+        return waitUntil(() => joinReleased(job, this.sessionDaemon.kernel.catalog), signal);
+      }
 
       const taintedBeforeBody = ctx?.isTainted() ?? null;
       if (taintedBeforeBody !== null) {
@@ -778,7 +792,15 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
       })();
       const execAc = new AbortController();
       this.#jobAbort.set(job, execAc);
-      const bodySignal = AbortSignal.any([signal, execAc.signal]);
+      // Park must not abort an already-dispatched MCP call or held eval job while waiting for settlement.
+      const onOuterBodyAbort = () => {
+        if (isParkAbort(signal) && job instanceof MCPToolJob && mcpJobOnWire(job)) return;
+        if (isParkAbort(signal) && liveEvalWork(this.session.root).has(job)) return;
+        execAc.abort(signal.reason);
+      };
+      signal.addEventListener("abort", onOuterBodyAbort, { once: true });
+      if (signal.aborted) onOuterBodyAbort();
+      const bodySignal = execAc.signal;
       const sealOnReturn =
         job instanceof AgentCallbackJob || job instanceof AgentNotifyJob || job instanceof AgentMessageJob;
       let crashed = false;
@@ -791,6 +813,7 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
         action(() => this.#recordCrash(job, "body", error))();
         crashed = true;
       } finally {
+        signal.removeEventListener("abort", onOuterBodyAbort);
         action(() => {
           if (this.canApplyResults && (sealOnReturn || crashed) && !job.completed && !job.cancelled) {
             job.markComplete();
@@ -2000,22 +2023,6 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
 
   async #driveCompletion(req: CompleteRequest): Promise<CompleteResult> {
     if (!this.canApplyResults) throw new SessionOwnershipError();
-    const owner = req.round.parent;
-    if (owner instanceof CompletionJob) {
-      if (owner.orchestrationResult == null) {
-        runInAction(() => {
-          owner.orchestrationResult = true;
-        });
-      }
-      const intent = await this.#gateIntent(owner, req.signal ?? new AbortController().signal);
-      if (!this.canApplyResults) throw new SessionOwnershipError();
-      if (!intent.dispatch) {
-        if (intent.persistFailed && req.round.outcome == null) {
-          req.round.fail("crash", INTENT_NOT_PERSISTED, "null");
-        }
-        throw new Error(intent.persistFailed ? INTENT_NOT_PERSISTED : "completion cancelled");
-      }
-    }
     const stopRetrySettings = reaction(
       () => ({
         maxMs: this.kernel.root.retryMaxMs,
@@ -2031,24 +2038,42 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
       },
       { fireImmediately: true, equals: comparer.structural },
     );
-    const started = Date.now();
-    const id = req.round.uuid;
-    trace(
-      "harness:complete",
-      `start ${id} connection=${req.connectionId} model=${req.model} isolated=${req.round.completionMode === "isolated"}`,
-    );
-    this.originCompletions.add(req.round);
     try {
-      const result = await internedComplete(this, req);
-      trace("harness:complete", `done ${id} ms=${Date.now() - started} chars=${result.text.length}`);
-      return result;
-    } catch (error) {
+      const owner = req.round.parent;
+      if (owner instanceof CompletionJob) {
+        if (owner.orchestrationResult == null) {
+          runInAction(() => {
+            owner.orchestrationResult = true;
+          });
+        }
+        const intent = await this.#gateIntent(owner, req.signal ?? new AbortController().signal);
+        if (!this.canApplyResults) throw new SessionOwnershipError();
+        if (!intent.dispatch) {
+          if (intent.persistFailed && req.round.outcome == null) {
+            req.round.fail("crash", INTENT_NOT_PERSISTED, "null");
+          }
+          throw new Error(intent.persistFailed ? INTENT_NOT_PERSISTED : "completion cancelled");
+        }
+      }
+      const started = Date.now();
+      const id = req.round.uuid;
       trace(
         "harness:complete",
-        `fail ${id} ms=${Date.now() - started} ${error instanceof Error ? error.message : String(error)}`,
+        `start ${id} connection=${req.connectionId} model=${req.model} isolated=${req.round.completionMode === "isolated"}`,
       );
-      if (error instanceof ConnectionMiss) this.originCompletions.delete(req.round);
-      throw error;
+      this.originCompletions.add(req.round);
+      try {
+        const result = await internedComplete(this, req);
+        trace("harness:complete", `done ${id} ms=${Date.now() - started} chars=${result.text.length}`);
+        return result;
+      } catch (error) {
+        trace(
+          "harness:complete",
+          `fail ${id} ms=${Date.now() - started} ${error instanceof Error ? error.message : String(error)}`,
+        );
+        if (error instanceof ConnectionMiss) this.originCompletions.delete(req.round);
+        throw error;
+      }
     } finally {
       stopRetrySettings();
     }

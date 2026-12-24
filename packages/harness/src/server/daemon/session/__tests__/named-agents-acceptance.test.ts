@@ -838,10 +838,9 @@ describe("named-agents §12 fixture", { timeout: 40_000 }, () => {
       },
       { timeout: TIMEOUT },
     );
-    freshKernel[Symbol.dispose]();
-    await Promise.resolve();
+    await freshKernel[Symbol.asyncDispose]();
     const restored = new KernelDaemon(freshSystem);
-    onTestFinished(() => restored[Symbol.dispose]());
+    onTestFinished(() => restored[Symbol.asyncDispose]());
     await restored.ready;
     expect(restored.doc.root.botsRoster.global).toBe(id);
     expect(restored.sessionDoc(id)?.root.head?.prompt).toBe("resume me");

@@ -2,10 +2,11 @@
  * write_file overwrite gate and admit snapshot. Effect bodies stay
  * outside this package; this is the door the guard still sees.
  */
+import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import path from "node:path";
 
-import { FileMutateToolJob, type SessionRoot } from "@inhuman.tools/harness-model";
+import { FileMutateToolJob, parseStoredBlob, type SessionRoot } from "@inhuman.tools/harness-model";
 import { parseJsonRecord } from "@inhuman.tools/harness-model/json-record";
 import type { WorkspaceEnvPort } from "@inhuman.tools/plugin-sdk";
 
@@ -116,13 +117,25 @@ export function refreshWriteAdmitSnap(job: FileMutateToolJob, session: SessionRo
   const snap = writeFileAdmitSnap(fileRoot, argsJson, workspaceEnv);
   if (snap.existed !== null) job.existed = snap.existed;
   if (snap.priorContent !== null) {
-    const ext = externalizePrior(snap.priorContent);
-    if ("priorBlobJson" in ext) {
-      job.priorContent = null;
-      job.priorBlobJson = ext.priorBlobJson;
-    } else {
-      job.priorContent = ext.priorContent;
-      job.priorBlobJson = null;
+    const unchangedInline = job.priorBlobJson === null && job.priorContent === snap.priorContent;
+    let unchangedBlob = false;
+    if (job.priorBlobJson !== null) {
+      const existing = parseStoredBlob(job.priorBlobJson);
+      if (existing !== null) {
+        const bytes = Buffer.from(snap.priorContent, "utf8");
+        unchangedBlob =
+          existing.bytes === bytes.byteLength && existing.sha256 === createHash("sha256").update(bytes).digest("hex");
+      }
+    }
+    if (!unchangedInline && !unchangedBlob) {
+      const ext = externalizePrior(snap.priorContent);
+      if ("priorBlobJson" in ext) {
+        job.priorContent = null;
+        job.priorBlobJson = ext.priorBlobJson;
+      } else {
+        job.priorContent = ext.priorContent;
+        job.priorBlobJson = null;
+      }
     }
     if (job.name === "edit_file") {
       const parsed = parseJsonRecord(argsJson);
@@ -130,7 +143,7 @@ export function refreshWriteAdmitSnap(job: FileMutateToolJob, session: SessionRo
       const line = lineStartOfSpan(snap.priorContent, oldString);
       job.priorLineStart = line;
     }
-  } else if (snap.existed === false) {
+  } else if (snap.existed !== null) {
     job.priorContent = null;
     job.priorBlobJson = null;
     job.priorLineStart = null;
