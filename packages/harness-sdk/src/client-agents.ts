@@ -3,16 +3,67 @@
  * Reads the session overview + this tape + the three bots rosters. Does not intern the
  * worker document.
  */
+import type { SessionSummaryRow } from "@inhuman.tools/harness-contract/schema";
 import { recordString } from "@inhuman.tools/harness-model/json-record";
 import {
   sessionLifecyclePhaseOf,
   type SessionLifecyclePhase,
   type SessionOverview,
 } from "@inhuman.tools/harness-model/kernel";
-import { AgentCallJob, BotCallJob, CallJob } from "@inhuman.tools/harness-model/session";
+import { AgentCallJob, BotCallJob, CallJob, type SessionUnfinished } from "@inhuman.tools/harness-model/session";
 import { computed } from "mobx";
 
 import type { Client } from "./client.js";
+
+export type SessionOverviewLike = {
+  readonly sessionId: string;
+  readonly title: string;
+  readonly lastMessageAt: number | null;
+  readonly recipeScope: string;
+  readonly specName: string;
+  readonly resident: boolean;
+  readonly keepAlive: boolean;
+  readonly oneShot: boolean;
+  readonly model: string;
+  readonly status: string;
+  readonly midMotion: boolean;
+  readonly openTurn: boolean;
+  readonly openToolCount: number;
+  readonly periodArmed: boolean;
+  readonly openCallbackCount: number;
+  readonly asking: boolean;
+  readonly unfinished: SessionUnfinished;
+  readonly lastPrompt: string;
+  readonly askLine: string;
+  readonly questionLine: string;
+};
+
+/** Adapt a readonly `SessionSummaryRow` lane record into the overview shape consumed by `ClientAgent` and drawer projections. */
+export function sessionSummaryToOverviewLike(row: SessionSummaryRow | null | undefined): SessionOverviewLike | null {
+  if (row == null) return null;
+  return {
+    sessionId: row.sessionId,
+    title: row.title,
+    lastMessageAt: row.lastActiveAtMs,
+    recipeScope: "",
+    specName: "",
+    resident: false,
+    keepAlive: false,
+    oneShot: false,
+    model: "",
+    status: "",
+    midMotion: row.running,
+    openTurn: row.running,
+    openToolCount: 0,
+    periodArmed: false,
+    openCallbackCount: 0,
+    asking: false,
+    unfinished: row.running ? "turn" : "",
+    lastPrompt: "",
+    askLine: "",
+    questionLine: "",
+  };
+}
 
 export type AgentScope = "one-shot" | "session" | "project" | "global";
 export type AgentRosterScope = Exclude<AgentScope, "one-shot">;
@@ -36,7 +87,10 @@ export class ClientAgent {
   ) {}
 
   @computed
-  get overview(): SessionOverview | null {
+  get overview(): SessionOverview | SessionOverviewLike | null {
+    if (this.client.kernelView !== null) {
+      return sessionSummaryToOverviewLike(this.client.kernelView.sessionsById[this.sessionId]);
+    }
     return this.client.kernelRoot.sessions[this.sessionId] ?? null;
   }
 

@@ -1,11 +1,14 @@
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { UiSlotRow } from "@inhuman.tools/harness-contract/schema";
-import type { HarnessRpc } from "@inhuman.tools/harness-sdk";
+import { Client, type HarnessRpc } from "@inhuman.tools/harness-sdk";
 import {
   createLocalShapeTransport,
   createReadonlyHarnessClient,
+  KernelProjectionView,
   reconcileProjection,
   type ShapeTransport,
 } from "@inhuman.tools/harness-sdk/readonly";
@@ -14,6 +17,7 @@ import { autorun, computed, when } from "mobx";
 import { describe, expect, it, onTestFinished } from "vitest";
 
 import { KernelDaemon } from "../daemon/kernel/KernelDaemon.js";
+import { HarnessDaemon } from "../daemon/server/HarnessDaemon.js";
 import { HostRuntimePluginCatalog } from "../host-plugin-catalog.js";
 import { MemorySecretsVault } from "../secrets.js";
 import { createKernelTestClients } from "./rpc-test-helper.js";
@@ -225,5 +229,160 @@ describe("ReadonlyHarnessClient end-to-end against PGlite KernelDaemon", () => {
     expect(subscribedLanes).not.toContain("session_nodes");
     expect(subscribedLanes).toContain("projects");
     expect(subscribedLanes).toContain("ui_slots");
+  }, 30_000);
+
+  it("streams live kernel_state.projectionJson through KernelProjectionView and reacts to oRPC v2 mutations without scope_nodes", async () => {
+    const db = await createSharedPgliteKvStore("readonly_proj_kernel_meta");
+    const hostCatalog = await new HostRuntimePluginCatalog({
+      includeSeedPackages: false,
+      bundledPlugins: [{ npmName: "@inhuman.tools/plugin-goal", rootPath: GOAL_ROOT }],
+    }).warm();
+    const kernel = new KernelDaemon({
+      contour: "server",
+      kernelId: "k-meta-e2e",
+      db,
+      ownsDb: false,
+      secrets: new MemorySecretsVault(),
+      ...hostCatalog.kernelOptions(),
+    });
+    await kernel.ready;
+
+    const testRpc = makeHarnessRpc(kernel);
+    onTestFinished(async () => {
+      testRpc.dispose();
+      await kernel[Symbol.asyncDispose]();
+      await db.close();
+    });
+
+    const subscribedLanes: string[] = [];
+    const baseTransport = createLocalShapeTransport(kernel.laneHub);
+    const transport: ShapeTransport = {
+      subscribe(frame, onDelta) {
+        subscribedLanes.push(frame.lane);
+        return baseTransport.subscribe(frame, onDelta);
+      },
+    };
+
+    using client = createReadonlyHarnessClient({
+      transport,
+      rpc: testRpc.rpc,
+      kernelId: kernel.kernelId,
+      graceMs: 0,
+    });
+    const kernelView = new KernelProjectionView(client.plane);
+
+    const stopKernelMeta = autorun(() => {
+      void kernelView.compactTriggers;
+      void kernelView.superKey;
+      void kernelView.drivers;
+      void kernelView.connections;
+      void kernelView.plugins;
+      void kernelView.commands;
+      void kernelView.bots;
+      void kernelView.botsRoster;
+      void kernelView.authorizationJson;
+      void kernelView.agentCalls;
+    });
+    onTestFinished(stopKernelMeta);
+
+    await when(() => kernelView.synced, { timeout: TIMEOUT });
+    expect(kernelView.compactTriggers).toEqual({ soft: "80%", hard: "90%" });
+    expect(kernelView.superKey).toBe("ctrl");
+    expect(typeof kernelView.drivers).toBe("object");
+    expect(typeof kernelView.connections).toBe("object");
+    expect(typeof kernelView.plugins).toBe("object");
+    expect(typeof kernelView.commands).toBe("object");
+    expect(typeof kernelView.bots).toBe("object");
+    expect(kernelView.botsRoster).toEqual({});
+    expect(kernelView.agentCalls).toEqual({});
+
+    // Mutate kernel config via oRPC v2 and confirm reactive update in KernelProjectionView.
+    await client.control.kernel.patchConfig({
+      superKey: "cmd",
+      compactTriggers: { soft: "65%", hard: "85%" },
+      authorization: { auto: { preset: "full" } },
+    });
+    await when(
+      () =>
+        kernelView.superKey === "cmd" &&
+        kernelView.compactTriggers.soft === "65%" &&
+        kernelView.compactTriggers.hard === "85%" &&
+        kernelView.authorizationJson.includes('"preset":"full"'),
+      { timeout: TIMEOUT },
+    );
+
+    // Upsert a home bot via oRPC v2 and confirm KernelProjectionView.bots updates reactively.
+    await client.control.bots.upsert({
+      name: "helper",
+      description: "Helper bot",
+      instructions: "Be concise.",
+    });
+    await when(() => kernelView.bots.helper?.description === "Helper bot", { timeout: TIMEOUT });
+    expect(kernelView.bots.helper?.instructions).toContain("Be concise.");
+
+    // Create a virtual project, hydrate its daemon via session create, and upsert a project bot.
+    await client.control.projects.create({
+      projectId: "proj-meta",
+      kind: "virtual",
+      workspacePath: "/virtual/proj-meta",
+      title: "Meta Project",
+    });
+    await client.runtime.sessions.create({
+      sessionId: "s-proj-meta",
+      scope: { kind: "project", projectId: "proj-meta" },
+    });
+    await when(() => kernelView.projectFor("proj-meta") !== null, { timeout: TIMEOUT });
+
+    await client.control.projects.bots.upsert({
+      projectId: "proj-meta",
+      name: "reviewer",
+      description: "Project reviewer",
+      instructions: "Check types.",
+    });
+    await when(() => kernelView.projectFor("proj-meta")?.bots.reviewer?.description === "Project reviewer", {
+      timeout: TIMEOUT,
+    });
+    expect(kernelView.projectFor("/virtual/proj-meta")?.bots.reviewer?.instructions).toContain("Check types.");
+
+    stopKernelMeta();
+    expect(subscribedLanes).toContain("kernel_meta");
+    expect(subscribedLanes).not.toContain("scope_nodes");
+    expect(subscribedLanes).not.toContain("session_nodes");
+  }, 30_000);
+
+  it("connects Client.start(..., { projectionOnlyScope: true }) to a live HarnessDaemon without a project room", async () => {
+    const kernelDir = realpathSync(mkdtempSync(join(tmpdir(), "harness-proj-only-k-")));
+    const workspaceDir = realpathSync(mkdtempSync(join(tmpdir(), "harness-proj-only-w-")));
+    const daemon = new HarnessDaemon(kernelDir);
+    await daemon.listen();
+    onTestFinished(async () => {
+      await daemon[Symbol.asyncDispose]();
+      rmSync(kernelDir, { recursive: true, force: true });
+      rmSync(workspaceDir, { recursive: true, force: true });
+    });
+
+    await using client = await Client.start(kernelDir, workspaceDir, undefined, { projectionOnlyScope: true });
+    expect(client.projectionOnlyScope).toBe(true);
+    expect(client.projectProvider).toBeNull();
+    expect(client.plane).not.toBeNull();
+    expect(client.kernelView).not.toBeNull();
+
+    await when(
+      () =>
+        client.kernelView?.synced === true && client.projectView !== null && client.projectView.path === workspaceDir,
+      { timeout: TIMEOUT },
+    );
+
+    await client.control.kernel.patchConfig({
+      superKey: "cmd",
+      compactTriggers: { soft: "70%", hard: "92%" },
+    });
+    await when(
+      () =>
+        client.kernelView?.superKey === "cmd" &&
+        client.kernelView.compactTriggers.soft === "70%" &&
+        client.kernelView.compactTriggers.hard === "92%",
+      { timeout: TIMEOUT },
+    );
   }, 30_000);
 });

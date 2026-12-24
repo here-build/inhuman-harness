@@ -74,11 +74,51 @@ export function authorizedUnixWebSocket(socketPath: string, onHttpStatus?: (stat
 export type OpenUnixRoomOptions = {
   /** Default true. Restore / probe must be false so a 404 does not retry. */
   readonly reconnect?: boolean;
-  /** Caps `waitForSync`. Unset + reconnect has no cap; unset + no reconnect is 60s. */
+  /** Caps `waitForSync` (or WS open when `subscribeRoomNodes: false`). Unset + reconnect has no cap; unset + no reconnect is 60s. */
   readonly syncTimeoutMs?: number;
   /** Optional explicit bearer token; defaults to reading `<root>/daemon.token`. */
   readonly token?: string;
+  /** Default true. False skips subscribing to room node lanes while keeping awareness and explicit lanes live. */
+  readonly subscribeRoomNodes?: boolean;
 };
+
+function waitForConnected(connection: RoomConnection, room: string, timeoutMs?: number): Promise<void> {
+  if (connection.wsconnected) return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const cleanup = (): void => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      connection.off("status", onStatus);
+      connection.off("closed", onClosed);
+    };
+    const onStatus = (event: { readonly status: string }): void => {
+      if (settled || event.status !== "connected") return;
+      settled = true;
+      cleanup();
+      resolve();
+    };
+    const onClosed = (): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error(`${room}: connection closed before connecting`));
+    };
+    if (timeoutMs !== undefined) {
+      timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new Error(`${room}: connect timeout`));
+      }, timeoutMs);
+    }
+    connection.on("status", onStatus);
+    connection.on("closed", onClosed);
+  });
+}
 
 function validateUnixRoomTarget(room: UnixRoomName, params: Record<string, string>): void {
   switch (room) {
@@ -123,6 +163,7 @@ export async function openUnixRoom(
   const earlyReject = new Promise<never>((_resolve, reject) => {
     rejectEarly = reject;
   });
+  const subscribeRoomNodes = options?.subscribeRoomNodes !== false;
   const connection = new RoomConnection(`ws+unix://${socketPath}:`, room, doc, {
     WebSocketPolyfill: authorizedUnixWebSocket(
       socketPath,
@@ -135,12 +176,16 @@ export async function openUnixRoom(
     ) as unknown as typeof globalThis.WebSocket,
     params,
     shouldReconnect: reconnect ? undefined : () => false,
+    ...(options?.subscribeRoomNodes === undefined ? {} : { subscribeRoomNodes: options.subscribeRoomNodes }),
   });
   detachLocalPresence(connection);
-  if (connection.synced) return connection;
+  if (subscribeRoomNodes ? connection.synced : connection.wsconnected) return connection;
   try {
     const syncTimeoutMs = options?.syncTimeoutMs ?? (reconnect ? undefined : 60_000);
-    await Promise.race([waitForSync(connection, room, syncTimeoutMs), earlyReject]);
+    const readyPromise = subscribeRoomNodes
+      ? waitForSync(connection, room, syncTimeoutMs)
+      : waitForConnected(connection, room, syncTimeoutMs);
+    await Promise.race([readyPromise, earlyReject]);
   } catch (error) {
     destroyRoomConnection(connection);
     if (httpStatus === 404 || error instanceof RoomNotFound) {

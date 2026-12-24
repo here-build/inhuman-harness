@@ -59,7 +59,14 @@ import {
 import { createRpcClient, type RpcClientOptions } from "@inhuman.tools/rpc-core/client";
 import { createUnixSocketFetch } from "@inhuman.tools/rpc-core/node";
 import { runtimeContract, type RuntimeContract } from "@inhuman.tools/rpc-runtime";
-import { LiveShape } from "@inhuman.tools/scope-plane";
+import {
+  createReadonlyPlane,
+  KernelProjectionView,
+  LiveShape,
+  ProjectProjectionView,
+  type ReadonlyHarnessPlane,
+  type ShapeTransport,
+} from "@inhuman.tools/scope-plane";
 import { comparer, computed, type IComputedValue, type IReactionDisposer, reaction } from "mobx";
 
 import { ClientAgent, type AgentRosterRow, type AgentRosterScope } from "./client-agents.js";
@@ -104,6 +111,9 @@ export type KernelRpc = HarnessRpc & AsyncDisposable;
 export type KernelHandle = KernelRpc & {
   readonly doc: KernelDocument;
   readonly provider: RoomConnection;
+  readonly projectionOnlyScope: boolean;
+  readonly plane: ReadonlyHarnessPlane | null;
+  readonly kernelView: KernelProjectionView | null;
   subscribeLane<L extends UpdateLaneName>(
     request: LaneSubscribeRequest<L>,
     onDelta?: (delta: ShapeDeltaFrame) => void,
@@ -116,6 +126,8 @@ export type ClientStartOptions = {
   readonly title?: string;
   readonly settings?: SessionSettingsPatch;
   readonly token?: string;
+  /** When true, skips `scope_nodes` subscriptions and the `project` WebSocket room, reading kernel/project state via `KernelProjectionView` / `ProjectProjectionView`. */
+  readonly projectionOnlyScope?: boolean;
 };
 
 type RuntimeInputs = InferContractRouterInputs<RuntimeContract>;
@@ -283,6 +295,7 @@ export class Client extends AsyncDisposableClass {
       title: options?.title,
       settings: options?.settings,
       token: options?.token,
+      projectionOnlyScope: options?.projectionOnlyScope,
     });
   }
 
@@ -291,7 +304,7 @@ export class Client extends AsyncDisposableClass {
     projectPath: string,
     sessionId: string,
     phase?: (label: string) => void,
-    options?: { readonly token?: string },
+    options?: { readonly token?: string; readonly projectionOnlyScope?: boolean },
   ): Promise<Client> {
     return Client.#attach({
       kernelPath,
@@ -300,6 +313,7 @@ export class Client extends AsyncDisposableClass {
       connect: true,
       phase,
       token: options?.token,
+      projectionOnlyScope: options?.projectionOnlyScope,
     });
   }
 
@@ -307,7 +321,7 @@ export class Client extends AsyncDisposableClass {
     kernelPath: string,
     sessionId: string,
     phase?: (label: string) => void,
-    options?: { readonly token?: string },
+    options?: { readonly token?: string; readonly projectionOnlyScope?: boolean },
   ): Promise<Client> {
     return Client.#attach({
       kernelPath,
@@ -315,6 +329,7 @@ export class Client extends AsyncDisposableClass {
       restore: true,
       phase,
       token: options?.token,
+      projectionOnlyScope: options?.projectionOnlyScope,
     });
   }
 
@@ -337,15 +352,26 @@ export class Client extends AsyncDisposableClass {
       readonly syncTimeoutMs?: number;
       readonly awarenessWaitMs?: number;
       readonly token?: string;
+      readonly projectionOnlyScope?: boolean;
     },
   ): Promise<KernelHandle> {
     step(`client kernel ${kernelPath}`);
     const kernel = await realpath(kernelPath);
     const socketPath = daemonSocketPath(kernel);
     const rpc = createUnixRpc(socketPath, opts?.token === undefined ? undefined : { token: opts.token });
+    const projectionOnlyScope = opts?.projectionOnlyScope === true;
     const providers: RoomConnection[] = [];
     const awarenessStops: Array<() => void> = [];
     try {
+      const openOpts: OpenUnixRoomOptions | undefined =
+        opts == null
+          ? undefined
+          : {
+              reconnect: opts.reconnect,
+              syncTimeoutMs: opts.syncTimeoutMs,
+              token: opts.token,
+              ...(projectionOnlyScope ? { subscribeRoomNodes: false } : {}),
+            };
       const doc = await Client.#open(
         socketPath,
         "kernel",
@@ -354,23 +380,23 @@ export class Client extends AsyncDisposableClass {
         (container) => KernelDocument.connect(container),
         providers,
         awarenessStops,
-        opts == null
-          ? undefined
-          : {
-              reconnect: opts.reconnect,
-              syncTimeoutMs: opts.syncTimeoutMs,
-              token: opts.token,
-            },
+        openOpts,
         opts?.awarenessWaitMs,
       );
       const provider = providers.at(-1);
       if (provider == null) throw new Error("client kernel: no provider");
+      const plane = projectionOnlyScope ? createReadonlyPlane(provider.asShapeTransport()) : null;
+      const kernelView = plane !== null ? new KernelProjectionView(plane) : null;
       return {
         ...rpc,
         doc,
         provider,
+        projectionOnlyScope,
+        plane,
+        kernelView,
         subscribeLane: (request, onDelta) => provider.subscribeLane(request, onDelta),
         async [Symbol.asyncDispose](): Promise<void> {
+          plane?.dispose();
           for (const stop of awarenessStops.splice(0)) stop();
           for (const item of providers.splice(0)) destroyRoomConnection(item);
           doc.destroy();
@@ -414,10 +440,12 @@ export class Client extends AsyncDisposableClass {
     readonly title?: string;
     readonly settings?: SessionSettingsPatch;
     readonly token?: string;
+    readonly projectionOnlyScope?: boolean;
     readonly phase?: (label: string) => void;
   }): Promise<Client> {
     const restore = opts.restore === true;
     const connect = opts.connect === true;
+    const projectionOnlyScope = opts.projectionOnlyScope === true;
     step(`client ${restore ? "restore" : connect ? "connect" : "start"} ${opts.kernelPath}`);
     const kernel = await realpath(opts.kernelPath);
     const socketPath = daemonSocketPath(kernel);
@@ -486,6 +514,9 @@ export class Client extends AsyncDisposableClass {
       const sessionProvider = providers.at(-1) ?? null;
 
       const tokenOpts: OpenUnixRoomOptions | undefined = opts.token === undefined ? undefined : { token: opts.token };
+      const kernelOpts: OpenUnixRoomOptions | undefined = projectionOnlyScope
+        ? { ...tokenOpts, subscribeRoomNodes: false }
+        : tokenOpts;
 
       opts.phase?.("syncing the kernel...");
       const kernelDoc = await Client.#open(
@@ -496,24 +527,31 @@ export class Client extends AsyncDisposableClass {
         (container) => KernelDocument.connect(container),
         providers,
         awarenessStops,
-        tokenOpts,
+        kernelOpts,
         undefined,
         () => opts.phase?.("reading kernel occupancy..."),
       );
       const kernelProvider = providers.at(-1) ?? null;
 
-      opts.phase?.("syncing the project...");
-      const projectDoc = await Client.#open(
-        socketPath,
-        "project",
-        { path: project },
-        ProjectDocument.create(project),
-        (container) => ProjectDocument.connect(container),
-        providers,
-        awarenessStops,
-        tokenOpts,
-      );
-      const projectProvider = providers.at(-1) ?? null;
+      let projectDoc: ProjectDocument;
+      let projectProvider: RoomConnection | null;
+      if (projectionOnlyScope) {
+        projectDoc = ProjectDocument.create(project);
+        projectProvider = null;
+      } else {
+        opts.phase?.("syncing the project...");
+        projectDoc = await Client.#open(
+          socketPath,
+          "project",
+          { path: project },
+          ProjectDocument.create(project),
+          (container) => ProjectDocument.connect(container),
+          providers,
+          awarenessStops,
+          tokenOpts,
+        );
+        projectProvider = providers.at(-1) ?? null;
+      }
 
       const client = new Client(
         kernel,
@@ -526,6 +564,7 @@ export class Client extends AsyncDisposableClass {
         kernelProvider,
         projectProvider,
         rpc,
+        { projectionOnlyScope },
       );
       client.#providers.push(...providers);
       client.#awarenessStops.push(...awarenessStops);
@@ -589,6 +628,9 @@ export class Client extends AsyncDisposableClass {
   readonly control: PlaneClient<ControlContract>;
   readonly flow: PlaneClient<FlowContract>;
   readonly pendingApprovals: LiveShape<string, PendingApprovalRow>;
+  readonly projectionOnlyScope: boolean;
+  readonly plane: ReadonlyHarnessPlane | null;
+  readonly kernelView: KernelProjectionView | null;
 
   constructor(
     readonly kernelPath: string,
@@ -601,12 +643,17 @@ export class Client extends AsyncDisposableClass {
     readonly kernelProvider: RoomConnection | null = null,
     readonly projectProvider: RoomConnection | null = null,
     rpc?: HarnessRpc,
+    options?: { readonly projectionOnlyScope?: boolean },
   ) {
     super();
     this.#rpc = rpc ?? createUnixRpc(daemonSocketPath(kernelPath));
     this.runtime = this.#rpc.runtime;
     this.control = this.#rpc.control;
     this.flow = this.#rpc.flow;
+    this.projectionOnlyScope = options?.projectionOnlyScope === true;
+    this.plane =
+      this.projectionOnlyScope && this.kernelProvider !== null ? createReadonlyPlane(this.#asShapeTransport()) : null;
+    this.kernelView = this.plane !== null ? new KernelProjectionView(this.plane) : null;
     this.#sessionLost = sessionProvider === null;
     if (sessionProvider !== null) {
       this.#onSessionClosed = () => {
@@ -639,6 +686,11 @@ export class Client extends AsyncDisposableClass {
     );
 
     publishKernelSeat(this.kernelDoc.awareness, sessionId);
+  }
+
+  @computed
+  get projectView(): ProjectProjectionView | null {
+    return this.kernelView?.projectFor(this.projectPath) ?? null;
   }
 
   get kernelRoot(): KernelRoot {
@@ -687,9 +739,22 @@ export class Client extends AsyncDisposableClass {
     return provider.subscribeLane(request, onDelta);
   }
 
-  #providerForLane<L extends UpdateLaneName>(request: LaneSubscribeRequest<L>): RoomConnection | null {
+  #asShapeTransport(): ShapeTransport {
+    return {
+      subscribe: (frame, onDelta) => {
+        const provider = this.#providerForLane(frame);
+        if (provider === null) return () => undefined;
+        return provider.asShapeTransport().subscribe(frame, onDelta);
+      },
+    };
+  }
+
+  #providerForLane(request: {
+    readonly lane: UpdateLaneName;
+    readonly params?: Readonly<Record<string, unknown>>;
+  }): RoomConnection | null {
     const lane: UpdateLaneName = request.lane;
-    const params = request.params as Record<string, unknown> | undefined;
+    const params = request.params;
     switch (lane) {
       case "session_nodes":
       case "child_sessions":
@@ -850,7 +915,7 @@ export class Client extends AsyncDisposableClass {
     this.#askDeskStop = reaction(
       () => {
         if (!delegatesPermissionMode(worker)) return null;
-        const deskId = permissionDeskSessionId(worker, this.kernelRoot);
+        const deskId = permissionDeskSessionId(worker, this.kernelView ?? this.kernelRoot);
         if (deskId !== "" && deskId !== this.sessionId) return null;
         return deskPermissionSnap(this.sessionRoot);
       },
@@ -908,6 +973,13 @@ export class Client extends AsyncDisposableClass {
 
   @computed.struct
   get botsRoster(): readonly AgentRosterRow[] {
+    if (this.kernelView !== null) {
+      return [
+        ...rosterRows("session", this.sessionRoot.botsRoster),
+        ...rosterRows("project", this.projectView?.botsRoster ?? {}),
+        ...rosterRows("global", this.kernelView.botsRoster),
+      ];
+    }
     return [
       ...rosterRows("session", this.sessionRoot.botsRoster),
       ...rosterRows("project", this.projectRoot.botsRoster),
@@ -1026,6 +1098,7 @@ export class Client extends AsyncDisposableClass {
       this.sessionProvider.off("closed", this.#onSessionClosed);
     }
     this.pendingApprovals.dispose();
+    this.plane?.dispose();
     this.releasePeek();
     this.releaseAsk();
     this.#askDeskStop?.();
@@ -1080,7 +1153,7 @@ function turnCallJobs(turn: SessionTurn): readonly CallJob[] {
   return box.get();
 }
 
-function rosterRows(scope: AgentRosterScope, record: Record<string, string>): AgentRosterRow[] {
+function rosterRows(scope: AgentRosterScope, record: Readonly<Record<string, string>>): AgentRosterRow[] {
   const out: AgentRosterRow[] = [];
   for (const [name, sessionId] of Object.entries(record)) {
     const id = sessionId.trim();

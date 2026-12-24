@@ -11,16 +11,33 @@ import type { HarnessRpc } from "./client.js";
 export {
   createLocalShapeTransport,
   createReadonlyPlane,
+  KernelProjectionView,
   LiveShape,
+  ProjectProjectionView,
   reconcileProjection,
+  type KernelProjectionViewSources,
+  type ProjectProjectionViewSources,
   type ReadonlyHarnessPlane,
   type ReadonlyPlaneOptions,
   type ReadonlyTableProjection,
   type ReconcileHandle,
   type ReconcileHandlers,
   type ReconcileOptions,
+  type ResolvedKernelConnectionView,
   type ShapeTransport,
 } from "@inhuman.tools/scope-plane";
+
+export type {
+  KernelAgentCallView,
+  KernelBotView,
+  KernelCommandView,
+  KernelCompactTriggers,
+  KernelConnectionView,
+  KernelDriverView,
+  KernelPluginToolView,
+  KernelPluginView,
+  KernelProjection,
+} from "@inhuman.tools/harness-contract/schema";
 
 export interface ReadonlyHarnessClientOptions extends ReadonlyPlaneOptions {
   readonly transport: ShapeTransport;

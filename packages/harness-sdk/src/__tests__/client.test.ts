@@ -4,7 +4,13 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { KERNEL_SCOPE_ID, projectScopeId, type PendingApprovalRowInsert } from "@inhuman.tools/harness-contract/schema";
+import {
+  KERNEL_SCOPE_ID,
+  projectScopeId,
+  type KernelStateRowInsert,
+  type PendingApprovalRowInsert,
+  type ProjectRowInsert,
+} from "@inhuman.tools/harness-contract/schema";
 import { KernelDocument, ProjectDocument } from "@inhuman.tools/harness-model/kernel";
 import { SessionDocument } from "@inhuman.tools/harness-model/session";
 import { decodePlaneFrame, encodePlaneFrame, encodePresenceState } from "@inhuman.tools/harness-peer";
@@ -276,13 +282,16 @@ describe("Client HTTP oRPC v2 + pure WS rooms", () => {
 
     const blobBytes = new TextEncoder().encode("blob-body");
     const wss = new WebSocketServer({ noServer: true });
-    wss.on("connection", (ws) => {
+    const shapeFrames: Array<{ url: string; lane: string }> = [];
+    wss.on("connection", (ws, req) => {
       const clientId = randomUUID();
+      const reqUrl = req.url ?? "/";
       ws.on("message", (raw) => {
         const frame = decodePlaneFrame(typeof raw === "string" ? raw : raw.toString());
         if (frame === null) return;
         switch (frame.kind) {
           case "shape/subscribe":
+            shapeFrames.push({ url: reqUrl, lane: frame.lane });
             shapeSource.subscribe(
               frame,
               (delta) => {
@@ -541,5 +550,73 @@ describe("Client HTTP oRPC v2 + pure WS rooms", () => {
 
     await started[Symbol.asyncDispose]();
     expect(started.lost).toBe(true);
+
+    // 9. projectionOnlyScope: true skips project room and sends zero scope_nodes subscriptions on kernel room.
+    const projId = projects.get(projectPath)!;
+    const kernelStateRow: KernelStateRowInsert = {
+      id: "local",
+      kernelId: "local",
+      defaultModel: "gpt-5",
+      permissionMode: "auto",
+      projectionJson: JSON.stringify({
+        superKey: "cmd",
+        compactTriggers: { soft: "70%", hard: "90%" },
+        botsRoster: { helper: "w-helper" },
+      }),
+      updatedAtMs: Date.now(),
+    };
+    const projectRow: ProjectRowInsert = {
+      projectId: projId,
+      kernelId: "local",
+      title: "SDK Projection Project",
+      kind: "local",
+      workspacePath: projectPath,
+      botsRosterJson: JSON.stringify({ reviewer: "w-reviewer" }),
+      updatedAtMs: Date.now(),
+    };
+    await kv.batch((tx) => {
+      tx.set("kernel_state", normalizeHarnessRow("kernel_state", kernelStateRow));
+      tx.set("projects", normalizeHarnessRow("projects", projectRow));
+    });
+
+    events.length = 0;
+    shapeFrames.length = 0;
+    await using projClient = await Client.start(root, projectPath, undefined, { projectionOnlyScope: true });
+    expect(events).toEqual([
+      "http:runtime.sessions.create",
+      `ws:${harnessUpgradePath({ host: "session", sessionId: projClient.sessionId, path: projectPath })}`,
+      "ws:/kernel",
+    ]);
+    expect(projClient.projectionOnlyScope).toBe(true);
+    expect(projClient.projectProvider).toBeNull();
+    expect(projClient.plane).not.toBeNull();
+    expect(projClient.kernelView).not.toBeNull();
+    await when(
+      () =>
+        projClient.kernelView?.synced === true &&
+        projClient.kernelView.superKey === "cmd" &&
+        projClient.projectView?.title === "SDK Projection Project",
+      { timeout: 2_000 },
+    );
+    expect(projClient.kernelView?.compactTriggers).toEqual({ soft: "70%", hard: "90%" });
+    expect(projClient.projectView?.botsRoster).toEqual({ reviewer: "w-reviewer" });
+    expect(projClient.botsRoster).toEqual([
+      { scope: "project", name: "reviewer", sessionId: "w-reviewer" },
+      { scope: "global", name: "helper", sessionId: "w-helper" },
+    ]);
+    expect(shapeFrames.filter((entry) => entry.url === "/kernel" && entry.lane === "scope_nodes")).toEqual([]);
+    expect(shapeFrames.some((entry) => entry.url.startsWith("/session?") && entry.lane === "session_nodes")).toBe(true);
+
+    events.length = 0;
+    shapeFrames.length = 0;
+    await using projKernel = await Client.kernel(root, { projectionOnlyScope: true });
+    expect(events).toEqual(["ws:/kernel"]);
+    expect(projKernel.projectionOnlyScope).toBe(true);
+    expect(projKernel.plane).not.toBeNull();
+    expect(projKernel.kernelView).not.toBeNull();
+    await when(() => projKernel.kernelView?.synced === true && projKernel.kernelView.superKey === "cmd", {
+      timeout: 2_000,
+    });
+    expect(shapeFrames.filter((entry) => entry.lane === "scope_nodes")).toEqual([]);
   });
 });

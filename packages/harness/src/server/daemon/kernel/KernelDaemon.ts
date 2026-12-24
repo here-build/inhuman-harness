@@ -14,6 +14,14 @@ import {
   rowPairId,
   splitRowPairId,
   type ConnectionRow,
+  type KernelAgentCallView,
+  type KernelBotView,
+  type KernelCommandView,
+  type KernelConnectionView,
+  type KernelDriverView,
+  type KernelPluginToolView,
+  type KernelPluginView,
+  type KernelProjection,
   type KernelStateRow,
   type ProjectKind,
   type ProjectRow,
@@ -510,6 +518,7 @@ export class KernelDaemon extends PlaneHost {
   readonly #projectsCache = new Map<string, ProjectRow>();
   readonly #scmCache = new Map<string, ScmResourceRow>();
   #kernelStateCache: KernelStateRow | undefined;
+  #lastProjectCatalogDigest = "";
   readonly #sessionsCache = new Map<string, SessionRow>();
   readonly #sessionApprovalsDigest = new Map<string, string>();
   readonly #sessionGrantsDigest = new Map<string, string>();
@@ -3518,6 +3527,10 @@ export class KernelDaemon extends PlaneHost {
         kvsJson: JSON.stringify(next),
         remoteStatusJson: JSON.stringify(this.remoteStatus()),
         policyWarningsJson: JSON.stringify(this.#kernelPolicyWarnings()),
+        projectionJson:
+          this.doc != null
+            ? JSON.stringify(this.#buildKernelProjection(this.doc))
+            : (this.#kernelStateCache?.projectionJson ?? "{}"),
         updatedAtMs: Date.now(),
       };
       this.#kernelStateCache = nextState;
@@ -4168,6 +4181,204 @@ export class KernelDaemon extends PlaneHost {
     return layerErrors(this.doc.root.authorizationJson).map((error) => `user layer: ${error}`);
   }
 
+  #serializeCommandSpec(key: string, cmd: ProjectRoot["commands"][string]): KernelCommandView {
+    return {
+      verb: cmd.verb || key,
+      description: cmd.description,
+      aliases: [...cmd.aliases],
+      source: cmd.source,
+      body: cmd.body,
+    };
+  }
+
+  #serializeBotSpec(key: string, bot: ProjectRoot["bots"][string]): KernelBotView {
+    return {
+      name: bot.name || key,
+      description: bot.description,
+      recipeScope: bot.recipeScope,
+      keepAlive: bot.keepAlive,
+      instructions: typeof bot.instructions === "string" ? bot.instructions : String(bot.instructions ?? ""),
+      tools: [...bot.tools],
+      invokes: [...bot.invokes],
+      reasoningEffort: bot.reasoningEffort ?? null,
+      skills: [...bot.skills],
+      modelPreferences: [...bot.modelPreferences],
+      behaviorJson: bot.behaviorJson ?? null,
+      mcpJson: bot.mcpJson,
+      error: bot.error ?? null,
+    };
+  }
+
+  #buildProjectCatalogs(): {
+    readonly projectBots: Record<string, Record<string, KernelBotView>>;
+    readonly projectCommands: Record<string, Record<string, KernelCommandView>>;
+  } {
+    const projectBots: Record<string, Record<string, KernelBotView>> = {};
+    const projectCommands: Record<string, Record<string, KernelCommandView>> = {};
+    for (const [path, projectDoc] of this.#projectDocs) {
+      if (this.#globalHost !== undefined && path === this.#globalHost.path) continue;
+      if (projectDoc.isDestroyed) continue;
+      const root = projectDoc.root;
+      const key = root.projectId.trim() || this.getCachedProject(path)?.projectId || projectScopeId(path);
+      const botEntries = Object.entries(root.bots);
+      if (botEntries.length > 0) {
+        const bots: Record<string, KernelBotView> = {};
+        for (const [botKey, bot] of botEntries) {
+          bots[botKey] = this.#serializeBotSpec(botKey, bot);
+        }
+        projectBots[key] = bots;
+      }
+      const commandEntries = Object.entries(root.commands);
+      if (commandEntries.length > 0) {
+        const commands: Record<string, KernelCommandView> = {};
+        for (const [cmdKey, cmd] of commandEntries) {
+          commands[cmdKey] = this.#serializeCommandSpec(cmdKey, cmd);
+        }
+        projectCommands[key] = commands;
+      }
+    }
+    return { projectBots, projectCommands };
+  }
+
+  #buildKernelProjection(kernel: KernelDocument): KernelProjection {
+    const root = kernel.root;
+    const drivers: Record<string, KernelDriverView> = {};
+    for (const [key, driver] of Object.entries(root.drivers)) {
+      let offers: Record<string, unknown>[] = [];
+      try {
+        offers = driver.offers
+          .filter(
+            (entry): entry is Record<string, unknown> =>
+              typeof entry === "object" && entry !== null && !Array.isArray(entry),
+          )
+          .map((entry) => ({ ...entry }));
+      } catch {
+        offers = [];
+      }
+      drivers[key] = {
+        name: driver.name || key,
+        description: driver.description,
+        importPath: driver.importPath,
+        abilityClaim: [...driver.abilityClaim],
+        multiplicity: driver.multiplicity,
+        readyState: driver.readyState ?? null,
+        error: driver.error,
+        offers,
+        live: { ...driver.live },
+      };
+    }
+
+    const connections: Record<string, KernelConnectionView> = {};
+    for (const [key, conn] of Object.entries(root.connections)) {
+      connections[key] = {
+        id: conn.id || key,
+        driverName: conn.driver?.name ?? "",
+        name: conn.name,
+        annotation: conn.annotation,
+        readyState: conn.readyState ?? null,
+        error: conn.error,
+        configuration: { ...conn.configuration },
+        live: { ...conn.live },
+      };
+    }
+
+    const plugins: Record<string, KernelPluginView> = {};
+    for (const [key, plugin] of Object.entries(root.plugins)) {
+      plugins[key] = {
+        pluginName: plugin.pluginName || key,
+        description: plugin.description,
+        sourceNpm: plugin.sourceNpm,
+        sourceVersion: plugin.sourceVersion,
+        rootPath: plugin.rootPath,
+        enabled: plugin.enabled,
+        foreground: plugin.foreground,
+        hasForegroundBot: plugin.hasForegroundBot,
+        modules: [...plugin.modules],
+        installedAt: plugin.installedAt,
+        problem: plugin.problem ?? null,
+      };
+    }
+
+    const pluginTools: Record<string, KernelPluginToolView> = {};
+    for (const spec of Object.values(root.pluginSpecs)) {
+      for (const [wireName, tool] of Object.entries(spec.tools)) {
+        if (wireName === "" || Object.hasOwn(pluginTools, wireName)) continue;
+        pluginTools[wireName] = {
+          name: tool.name || wireName,
+          question: tool.question ?? null,
+          effect: tool.effect ?? null,
+          caption: tool.caption ?? null,
+        };
+      }
+    }
+
+    const commands: Record<string, KernelCommandView> = {};
+    for (const [key, cmd] of Object.entries(root.commands)) {
+      commands[key] = this.#serializeCommandSpec(key, cmd);
+    }
+
+    const bots: Record<string, KernelBotView> = {};
+    for (const [key, bot] of Object.entries(root.bots)) {
+      bots[key] = this.#serializeBotSpec(key, bot);
+    }
+
+    const agentCalls: Record<string, KernelAgentCallView> = {};
+    for (const [callId, rel] of Object.entries(root.agentCalls)) {
+      agentCalls[callId] = {
+        callId: rel.callId || callId,
+        callerSessionId: rel.callerSessionId,
+        workerSessionId: rel.workerSessionId,
+        spec: rel.spec,
+        oneShot: rel.oneShot,
+        completed: rel.completed,
+      };
+    }
+
+    const { projectBots, projectCommands } = this.#buildProjectCatalogs();
+    this.#lastProjectCatalogDigest = JSON.stringify({ projectBots, projectCommands });
+
+    return {
+      authorizationJson: root.authorizationJson,
+      compactStrategy: root.compactStrategy,
+      compactTriggers: {
+        soft: root.compactTriggers?.soft ?? DEFAULT_COMPACT_TRIGGERS.soft,
+        hard: root.compactTriggers?.hard ?? DEFAULT_COMPACT_TRIGGERS.hard,
+      },
+      compactKeepTurns: root.compactKeepTurns,
+      autoModeClassifier: root.autoModeClassifier,
+      contextGlowRemaining: root.contextGlowRemaining,
+      approvalAskThrottleMs: root.approvalAskThrottleMs,
+      speculativePolicyProcessingTools: root.speculativePolicyProcessingTools,
+      shellTailBytes: root.shellTailBytes,
+      statusline: root.statusline,
+      statuslineRefresh: root.statuslineRefresh,
+      superKey: root.superKey,
+      hideFloorTools: root.hideFloorTools,
+      reActLoopIntentDetectedEnabled: root.reActLoopIntentDetectedTrigger?.enabled ?? true,
+      retryMaxAttempts: root.retryMaxAttempts,
+      retryBackgroundMaxAttempts: root.retryBackgroundMaxAttempts,
+      modelsUsage: { ...root.modelsUsage },
+      lastUsedConnectionModel: { ...root.lastUsedConnectionModel },
+      botsRoster: { ...root.botsRoster },
+      drivers,
+      connections,
+      plugins,
+      pluginTools,
+      commands,
+      bots,
+      agentCalls,
+      projectBots,
+      projectCommands,
+    };
+  }
+
+  #syncProjectCatalogIfChanged(): void {
+    if (this.doc == null || this.doc.isDestroyed) return;
+    const digest = JSON.stringify(this.#buildProjectCatalogs());
+    if (digest === this.#lastProjectCatalogDigest) return;
+    this.#syncKernelStateToDb(this.doc);
+  }
+
   #buildKernelStateRow(kernel: KernelDocument): KernelStateRow {
     const root = kernel.root;
     return {
@@ -4179,6 +4390,7 @@ export class KernelDaemon extends PlaneHost {
       kvsJson: JSON.stringify(root.kvs),
       remoteStatusJson: JSON.stringify(this.remoteStatus()),
       policyWarningsJson: JSON.stringify(this.#kernelPolicyWarnings()),
+      projectionJson: JSON.stringify(this.#buildKernelProjection(kernel)),
       updatedAtMs: Date.now(),
     };
   }
@@ -4524,7 +4736,7 @@ export class KernelDaemon extends PlaneHost {
     const isGlobalHost = options?.globalHost === true || (this.#globalHost != null && path === this.#globalHost.path);
     const held = this.#projectDocs.get(path);
     if (held !== undefined) {
-      this.#bindScopeFlush(scopeId, held);
+      this.#bindScopeFlush(scopeId, held, () => this.#syncProjectCatalogIfChanged());
       return { doc: held, existing: true };
     }
     let storedRow: ProjectRow | undefined;
@@ -4558,7 +4770,7 @@ export class KernelDaemon extends PlaneHost {
       if (!isGlobalHost && storedRow === undefined) {
         await this.#flushScope(scopeId, restored, { force: true });
       }
-      this.#bindScopeFlush(scopeId, restored);
+      this.#bindScopeFlush(scopeId, restored, () => this.#syncProjectCatalogIfChanged());
       return { doc: restored, existing: true };
     }
     const boot = ProjectDocument.create(path);
@@ -4573,7 +4785,7 @@ export class KernelDaemon extends PlaneHost {
     }
     this.#projectDocs.set(path, boot);
     await this.#flushScope(scopeId, boot, { force: true });
-    this.#bindScopeFlush(scopeId, boot);
+    this.#bindScopeFlush(scopeId, boot, () => this.#syncProjectCatalogIfChanged());
     return { doc: boot, existing: false };
   }
 

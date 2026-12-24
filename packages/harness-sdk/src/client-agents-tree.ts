@@ -29,7 +29,7 @@ import {
 } from "@inhuman.tools/harness-model/session";
 import { comparer, computed, type IComputedValue } from "mobx";
 
-import { ClientAgent, type AgentTempo } from "./client-agents.js";
+import { ClientAgent, sessionSummaryToOverviewLike, type AgentTempo } from "./client-agents.js";
 import type { Client } from "./client.js";
 
 /** Ceiling for this-project conversations in the drawer. Not a visible-row target. */
@@ -290,11 +290,18 @@ export function flattenAgentDrawer(proj: AgentDrawerProjection): readonly AgentD
 export function projectRecentSessions(client: Client): readonly AgentDrawerSession[] {
   const occupied = occupiedSessionIds(client.kernelDoc.awareness);
   const rows: AgentDrawerSession[] = [];
-  for (const id of Object.keys(client.projectRoot.sessions)) {
+  const sessionIds =
+    client.kernelView !== null
+      ? (client.projectView?.sessions.map((row) => row.sessionId) ?? [])
+      : Object.keys(client.projectRoot.sessions);
+  for (const id of sessionIds) {
     const sessionId = id.trim();
     if (sessionId === "") continue;
-    const glance = client.kernelRoot.sessions[sessionId];
-    if (!isConversationOverview(glance)) continue;
+    const glance =
+      client.kernelView !== null
+        ? sessionSummaryToOverviewLike(client.kernelView.sessionsById[sessionId])
+        : client.kernelRoot.sessions[sessionId];
+    if (glance == null || !isConversationOverview(glance)) continue;
     const title = fieldText(glance.title);
     const status = fieldText(glance.status);
     const current = sessionId === client.sessionId;
@@ -491,7 +498,7 @@ function kernelChildren(client: Client, callerSessionId: string, path: ReadonlyS
   const nextPath = new Set(path);
   nextPath.add(callerSessionId);
   const out: AgentDrawerCall[] = [];
-  const bag = client.kernelRoot.agentCalls;
+  const bag = client.kernelView !== null ? client.kernelView.agentCalls : client.kernelRoot.agentCalls;
   for (const id of Object.keys(bag).sort()) {
     const rel = bag[id];
     if (rel == null || rel.callerSessionId !== callerSessionId) continue;
@@ -505,7 +512,7 @@ function kernelChildren(client: Client, callerSessionId: string, path: ReadonlyS
 function projectRelation(
   client: Client,
   id: string,
-  rel: KernelAgentRelation,
+  rel: Pick<KernelAgentRelation, "workerSessionId" | "spec" | "oneShot" | "completed">,
   path: ReadonlySet<string>,
 ): AgentDrawerCall | null {
   const worker = rel.workerSessionId.trim();
@@ -606,7 +613,11 @@ function isCollaborator(client: Client, agent: ClientAgent): boolean {
   if (!agent.interacted) return false;
   if (agent.oneShot) return false;
   if (agent.keepAlive) return true;
-  return isConversationOverview(agent.overview) && agent.sessionId in client.projectRoot.sessions;
+  const inProject =
+    client.kernelView !== null
+      ? (client.projectView?.sessions.some((row) => row.sessionId === agent.sessionId) ?? false)
+      : agent.sessionId in client.projectRoot.sessions;
+  return isConversationOverview(agent.overview) && inProject;
 }
 
 function tapeTurns(client: Client): SessionTurn[] {
