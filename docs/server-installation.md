@@ -15,7 +15,7 @@ This guide describes how to deploy `@inhuman.tools/harness/server` as a **statel
 | --- | --- | --- |
 | Primary transport | UNIX domain socket + loopback HTTP/WS | Portable HTTP oRPC v2 (`/rpc/*`) + WebSocket LiveShape/Presence |
 | Kernel multiplicity | Single host kernel (`kernelId: "local"`) | Pooled in-memory kernels keyed by `kernelId`. While loaded in memory, one `kernelId` binds to one `tenantId` (the binding clears on eviction or registry disposal); one tenant may own many kernels |
-| Persistence backend | `@inhuman.tools/scope-plane-sqlite` (`better-sqlite3` when available, else `node:sqlite`) | `@inhuman.tools/scope-plane-postgres` (`pgPoolDriver` + PostgreSQL) |
+| Persistence backend | `@inhuman.tools/scope-plane-postgres/pglite` (embedded PGlite at `<kernelRoot>/pgdata`) | `@inhuman.tools/scope-plane-postgres` (`pgPoolDriver` + PostgreSQL) |
 | Reactive read plane | `CommitDiffShapeSource` (commit diffs over WebSocket) | `CommitDiffShapeSource` (active turn WS) + `@inhuman.tools/scope-plane-electric` (HTTP shapes via ElectricSQL) |
 | Filesystem watcher (`KernelReflector`) | Watches local user directory & `.scm` files | **Disabled**; Scheme policy and compaction resources live in `scm_resources` DB rows |
 | Local `FS` / `shell` plugins | Enabled by default | **Hard-blocked** (`SERVER_DISALLOWED_PLUGINS`: `@inhuman.tools/plugin-machine-runtime`, `@inhuman.tools/plugin-local-env`, `toolkit`, `shell`); `local.plugins.install` is absent on `"server"` |
@@ -33,8 +33,8 @@ All storage and replication layers are split behind two driver-agnostic contract
    - Mutating operations return a `CommitDiff` describing exact per-table upserts and deletes, decoupling runtime state from SQLite or PostgreSQL specifics.
    - Implementations:
      - **Server (stateless)**: `PostgresKvStore` in `@inhuman.tools/scope-plane-postgres`
-     - **Local CLI**: `SqliteKvStore` in `@inhuman.tools/scope-plane-sqlite` (uses optional `better-sqlite3` when installed, falling back to Node's built-in `node:sqlite` `DatabaseSync` with zero native addons required)
-     - **Unit & gateway tests**: `MemoryKvStore` in `@inhuman.tools/scope-plane`
+     - **Local CLI**: `PostgresKvStore` over embedded PGlite (`@inhuman.tools/scope-plane-postgres/pglite`, stored in `<kernelRoot>/pgdata`)
+     - **Unit & gateway tests**: `MemoryKvStore` in `@inhuman.tools/scope-plane` or `createSharedPgliteKvStore` in `@inhuman.tools/scope-plane-postgres/pglite`
    - Any custom adapter can be verified with `runHarnessKvComplianceSuite` from `@inhuman.tools/scope-plane/testing`.
 
 2. **Reactive Stream Contract (`ShapeSource` & `LiveShape`)**
@@ -76,11 +76,11 @@ Production deployments separate product transactional data, high-frequency agent
 
 ## 4. Packages & Runtime Prerequisites
 
-- **Node.js**: `>= 22.13.0` (`node:sqlite`, native `AsyncDisposable` / `Symbol.asyncDispose`, and `node:crypto`). Server deployments using `@inhuman.tools/harness/server` + `@inhuman.tools/scope-plane-postgres` do not require SQLite at runtime (though `@inhuman.tools/harness` currently includes `@inhuman.tools/plugin-offload-tingle` and `sharp` in its package dependencies).
+- **Node.js**: `>= 22.13.0` (native `AsyncDisposable` / `Symbol.asyncDispose`, and `node:crypto`). Server deployments using `@inhuman.tools/harness/server` + `@inhuman.tools/scope-plane-postgres` connect directly to PostgreSQL without requiring native SQLite addons.
 
 ### Server service dependencies
 
-- `@inhuman.tools/harness` (`@inhuman.tools/harness/server` exports `createPortableHarnessServer`, `MultiKernelRegistry`, `KernelDaemon`, `HostRuntimePluginCatalog`, `EncryptedSecretsVault`, `MemorySecretsBackend`, `MemorySecretsVault`, `SqliteSecretsBackend`, `SecretsAuthError`, `encodeCanonicalAad`, `S3BlobBucket`, `AsyncCachedBlobBucket`, `MemoryAsyncBlobBucket`, `BLOB_KEY_PREFIX`, `blobKeyOf`, `sha256OfBlobKey`, `SharpImageProcessor`, `defaultSharpImageProcessor`, `CommitDiffShapeSource`, `UpdateLaneHub`, `MemoryKvStore`, `DriverRegistry`, `isDriverRegistry`, `openDriverRegistry`, `SERVER_PROVIDERS`, `PRODUCT_PROVIDERS`, `providersForContour`, `isPolicyJudgePurpose`, `viewWire`, `toolsFor`, `chatContentText`, `completionCatalogOf`, `liveToolDescriptionOf`, `DEFAULT_CLIENT_KV_KEYS`, `createKernelHttpRpc`, `handleAssetRequest`). PostgreSQL adapters (`pgPoolDriver`, `PostgresKvStore`, `PostgresSecretsBackend`) live in `@inhuman.tools/scope-plane-postgres`, and `pg` is not a runtime dependency of `@inhuman.tools/harness`.
+- `@inhuman.tools/harness` (`@inhuman.tools/harness/server` exports `createPortableHarnessServer`, `MultiKernelRegistry`, `KernelDaemon`, `HostRuntimePluginCatalog`, `EncryptedSecretsVault`, `MemorySecretsBackend`, `MemorySecretsVault`, `PostgresSecretsBackend`, `SecretsAuthError`, `encodeCanonicalAad`, `S3BlobBucket`, `AsyncCachedBlobBucket`, `MemoryAsyncBlobBucket`, `BLOB_KEY_PREFIX`, `blobKeyOf`, `sha256OfBlobKey`, `SharpImageProcessor`, `defaultSharpImageProcessor`, `CommitDiffShapeSource`, `UpdateLaneHub`, `MemoryKvStore`, `DriverRegistry`, `isDriverRegistry`, `openDriverRegistry`, `SERVER_PROVIDERS`, `PRODUCT_PROVIDERS`, `providersForContour`, `isPolicyJudgePurpose`, `viewWire`, `toolsFor`, `chatContentText`, `completionCatalogOf`, `liveToolDescriptionOf`, `DEFAULT_CLIENT_KV_KEYS`, `createKernelHttpRpc`, `handleAssetRequest`). PostgreSQL adapters (`pgPoolDriver`, `PostgresKvStore`, `PostgresSecretsBackend`) live in `@inhuman.tools/scope-plane-postgres`, and `pg` is not a runtime dependency of `@inhuman.tools/harness`.
 - `@inhuman.tools/scope-plane` (`HarnessKvStore`, `ShapeSource`, `CommitDiffShapeSource`, `LiveShape`, `MemoryKvStore`)
 - `@inhuman.tools/scope-plane-postgres` (`pgPoolDriver`, `PostgresKvStore`, `PostgresSecretsBackend`)
 - `@inhuman.tools/scope-plane-electric` (when reading shapes directly from ElectricSQL in backend/worker processes)

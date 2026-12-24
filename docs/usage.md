@@ -4,7 +4,7 @@ inhuman is a local agent workspace. Your sessions belong to a background daemon 
 
 ## Start your first session
 
-You need **Node.js 22.13.0 or newer** (22.13+ for built-in `node:sqlite`) and **macOS or Linux**. You also need access to a supported model provider. The npm package includes the clients; building from source is not required.
+You need **Node.js 22.13.0 or newer** and **macOS or Linux**. You also need access to a supported model provider. The npm package includes the clients; building from source is not required.
 
 ```sh
 npx inhuman web
@@ -96,7 +96,7 @@ Replace the uppercase placeholders and example URL with the package or server's 
 
 ## Local storage
 
-The default kernel directory is `~/.harness`. It holds configuration, connection credentials, and saved documents under `documents/`, including session history. Preserve this directory if you want to keep your workspace history. Opening a project also creates a `.harness/sessions` directory inside it.
+The default kernel directory is `~/.harness`. It holds configuration, connection credentials, and embedded PostgreSQL (PGlite) state under `pgdata/` (with per-workspace memory databases under `memory/<prefix>/<id>/pgdata/`), including session history. Preserve this directory if you want to keep your workspace history. Opening a project also creates a `.harness/sessions` directory inside it.
 
 Useful diagnostic files in the kernel directory are:
 

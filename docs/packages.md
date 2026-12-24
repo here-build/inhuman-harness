@@ -70,7 +70,7 @@ when their documented interface fits your use case.
 | [chunked-websocket](../packages/chunked-websocket), [error-with-invariant](../packages/error-with-invariant) | WebSocket chunk transport and invariant error helper |
 | [qd platform packages](../packages) | `@inhuman.tools/qd-{darwin,linux}-{arm64,x64}`: prebuilt native renderer binaries produced by release CI |
 | [harness-relay](../packages/harness-relay) | Private Cloudflare remote-access relay |
-| [scope-plane](../packages/scope-plane), [scope-plane-sqlite](../packages/scope-plane-sqlite), [scope-plane-postgres](../packages/scope-plane-postgres), [scope-plane-electric](../packages/scope-plane-electric) | Canonical `HarnessKvStore`, SQLite (`better-sqlite3` / `node:sqlite`), PostgreSQL, and ElectricSQL storage/shape adapters |
+| [scope-plane](../packages/scope-plane), [scope-plane-postgres](../packages/scope-plane-postgres), [scope-plane-electric](../packages/scope-plane-electric) | Canonical `HarnessKvStore`, PostgreSQL / embedded PGlite (`@inhuman.tools/scope-plane-postgres/pglite`), and ElectricSQL storage/shape adapters |
 | [internal](../internal) | Private ESLint and TypeScript configuration packages |
 
 For source setup and checks, see [CONTRIBUTING.md](../CONTRIBUTING.md). For the

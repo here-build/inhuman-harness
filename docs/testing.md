@@ -24,4 +24,6 @@ Browser approvals use actual Chromium, the real application/components and compi
 
 Terminal approvals compare structural frames (bands, roles, content, draft, annotation and picker state). `RECORD_PRESENT=1` additionally writes the qd journey for visual review; recording never substitutes for snapshot comparison. The two existing expected failures for thought-clock presentation and the slash-click TODO remain visible in the present-visual suite.
 
+The `surfaces/tui` visual lane (`pnpm --filter @inhuman.tools/harness-tui test:visual`) also runs Playwright-style end-to-end PTY tests with `@microsoft/tui-test` against real `Tea` and the real `qd` binary (`src/tui/__visual__/tui-visual.test.ts`). It verifies rendered text, ANSI/truecolor cell styles, keyboard input, live `ui_slots` updates and rewind clears, terminal resize, clean alt-screen exit, and temporary PNG screenshot capture.
+
 Duplicate tests are seated with their implementation: diagnostics owns DEBUG gating; extensions owns persistent plugin state; Nous owns borrowed bootstrap and device-code OAuth. Public peer browser safety is checked by bundling the built public entry, rather than parsing import text. The UI barrel export inventory and same-prop forwarding tests were retired; interaction and accessibility tests import the public controls as consumers do.

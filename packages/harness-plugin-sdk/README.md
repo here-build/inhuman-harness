@@ -2,7 +2,7 @@
 
 Build validated JavaScript tools, actions, bots, and bundled MCP definitions for programmatic host integrations. Use Node.js 22 or newer, matching the CLI and repository baseline.
 
-For an installable plugin that works with the current CLI, start with the [hello plugin](https://github.com/here-build/inhuman-harness/blob/HEAD/examples/hello-plugin/README.md). User-installed CLI plugins (`inhuman install`) load Scheme tools through `extensions["tools.inhuman"].abi`; the CLI currently does **not** import third-party JavaScript modules from `plugins[].importPath` (programmatic `InhumanPlugin` exports are loaded via host/seed catalogs such as `HostRuntimePluginCatalog`). Installing a third-party package containing an `InhumanPlugin` export alone will not register its tools in the CLI.
+For an installable plugin that works with the current CLI, start with the [hello plugin](https://github.com/here-build/inhuman-harness/blob/HEAD/examples/hello-plugin/README.md). On the `"local"` contour, `KernelDaemon` wires `PackPluginCatalogHost` (`allowDynamicImport: true`) to dynamically load jailed `plugins[].importPath` ES modules alongside Scheme `abi` tools declared under `extensions["tools.inhuman"].abi`. On `"server"` contours, dynamic import is disabled (`allowDynamicImport: false`), and JavaScript `InhumanPlugin` exports come from host-registered `runtimePlugins` (for example, `HostRuntimePluginCatalog`).
 
 ## First SDK tool
 
@@ -158,4 +158,4 @@ validateSupportedVersion → normalizeDefinitions → resolveReferences → inst
 
 Also: `defineTool` / `defineAction`, brand guards, re-export of `z`. `envCapabilities` is optional (`@here.build/arrival` peer).
 
-The current daemon reads the `extensions["tools.inhuman"]` manifest surface, including Scheme `abi` programs. It does not automatically import SDK modules from `plugins[].importPath`. This package does not import the host or harness-sdk at runtime.
+On the `"local"` contour, `KernelDaemon` wires `PackPluginCatalogHost` (`allowDynamicImport: true`) to dynamically import jailed `plugins[].importPath` ES modules alongside `extensions["tools.inhuman"].abi` Scheme programs. On `"server"` contours, `allowDynamicImport` is `false` and `InhumanPlugin` modules are supplied through host-registered `runtimePlugins` (`HostRuntimePluginCatalog`). This package does not import the host or harness-sdk at runtime.
