@@ -273,7 +273,18 @@ async function approvePopover(scenario: string, hold: boolean) {
   ) {
     throw new Error(`Popover panel escapes viewport: ${JSON.stringify(box.toJSON())}`);
   }
-  if (panel.closest("dialog[open]") == null) throw new Error("Popover escaped the modal's non-inert subtree");
+  const modal = document.querySelector<HTMLElement>('dialog[open], [role="dialog"].gp-modal-dialog');
+  if (modal == null) throw new Error("Modal dialog is not open");
+  // React Aria ModalOverlay portals both dialog and popover into document.body
+  // with layered ariaHideOutside/inertness; verify the popover is neither inert
+  // nor aria-hidden and receives pointer hits above the modal scrim.
+  if (panel.closest("[inert]") != null || panel.closest('[aria-hidden="true"]') != null) {
+    throw new Error("Popover escaped into an inert or aria-hidden subtree");
+  }
+  const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+  if (hit == null || !panel.contains(hit)) {
+    throw new Error(`Popover is occluded by another layer: ${hit?.outerHTML ?? "null"}`);
+  }
 
   let toggledClosedOnSecondClick = false;
   if (nativePopover) {

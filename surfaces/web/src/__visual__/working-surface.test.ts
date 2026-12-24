@@ -117,14 +117,14 @@ afterAll(async () => {
   if (profile) rmSync(profile, { recursive: true, force: true });
 });
 
-async function renderedApproval(scene: string, narrow: boolean) {
+async function renderedApproval(scene: string, narrow: boolean, width = narrow ? 390 : 1280) {
   if (!session) throw new Error("Visual test browser session was not initialized");
   const { port, command } = session;
   const url = `http://127.0.0.1:${port}/visual-approval?scene=${scene}`;
 
   // CLI window-size has a 500px layout minimum; CDP sets the actual narrow viewport.
   await command("Emulation.setDeviceMetricsOverride", {
-    width: narrow ? 390 : 1280,
+    width,
     height: narrow ? 844 : 900,
     deviceScaleFactor: 1,
     mobile: false,
@@ -200,7 +200,8 @@ it.each([
 });
 
 it("renders auxiliary transcript popups in the top layer above the composer", async () => {
-  const approval = await renderedApproval("auxiliary-popup", false);
+  // Open-lane reasoning requires an 89rem+ row (18rem rail + 2rem edge air + 69rem tape = 1424px).
+  const approval = await renderedApproval("auxiliary-popup", false, 1440);
   if (approval.error) throw new Error(approval.error);
   expect(approval.frame).toEqual({ topLayer: true, hitPopupOverComposer: true });
 });
