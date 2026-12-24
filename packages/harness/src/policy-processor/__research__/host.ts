@@ -178,11 +178,6 @@ export function researchSetup(opts?: {
   const scope = scopes.get(root);
   scope.backoffMs = () => 60_000;
   const host = new ResearchOrchestrator(kernel, session);
-  host.registerExecutor(
-    ToolCallJob,
-    (job) => license(job, turn, root),
-    async () => {},
-  );
   host.activate();
   return {
     root,
@@ -190,6 +185,12 @@ export function researchSetup(opts?: {
     host,
     enqueue(job) {
       turn.enqueue(job);
+      void license(job, turn, root).then((ok) => {
+        if (job.completed || job.cancelled || job.orchestrationResult !== null) return;
+        job.orchestrationResult = ok;
+        if (ok) job.markStarted();
+        job.markComplete();
+      });
     },
     [Symbol.dispose]() {
       host[Symbol.dispose]();

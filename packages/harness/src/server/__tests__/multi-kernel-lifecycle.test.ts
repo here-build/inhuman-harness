@@ -4,7 +4,7 @@ import { KERNEL_SCOPE_ID, type ShapeDeltaFrame } from "@inhuman.tools/harness-co
 import { grantLabel, type GrantRow } from "@inhuman.tools/harness-model";
 import { readBlob, readVisual } from "@inhuman.tools/harness-provider-sdk";
 import { CommitDiffShapeSource, MemoryKvStore, UpdateLaneHub } from "@inhuman.tools/scope-plane";
-import { SqliteKvStore } from "@inhuman.tools/scope-plane-sqlite";
+import { createSharedPgliteKvStore } from "@inhuman.tools/scope-plane-postgres/pglite";
 import { runInAction } from "mobx";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
@@ -31,7 +31,7 @@ function makeGlobalCommandGrant(id: string, argv0: string): GrantRow {
 
 describe("MultiKernelRegistry & server-contour KernelDaemon", () => {
   it("isolates config, grants, kvs, secrets, virtual projects, sessions, and UpdateLaneHub deltas across tenants with zero FS", async () => {
-    const db = new SqliteKvStore(":memory:");
+    const db = await createSharedPgliteKvStore("mk_test");
     const laneHub = new UpdateLaneHub(db);
     const registry = new MultiKernelRegistry({ db, ownsDb: false, laneHub, ownsLaneHub: false });
     onTestFinished(async () => {
@@ -232,7 +232,7 @@ describe("MultiKernelRegistry & server-contour KernelDaemon", () => {
   });
 
   it("isolates AsyncLocalStorage blob/visual contexts, DbStateStore logs, and per-kernel blob vacuuming", async () => {
-    const db = new SqliteKvStore(":memory:");
+    const db = await createSharedPgliteKvStore("mk_test");
     const bucketA = new MemoryBlobBucket();
     const bucketB = new MemoryBlobBucket();
     const registry = new MultiKernelRegistry({
@@ -348,7 +348,7 @@ describe("MultiKernelRegistry & server-contour KernelDaemon", () => {
   });
 
   it("handles idle eviction, TTL auto-eviction, coalesced acquire-during-evict, and cold re-hydration from shared DB", async () => {
-    const db = new SqliteKvStore(":memory:");
+    const db = await createSharedPgliteKvStore("mk_test");
     const laneHub = new UpdateLaneHub(db);
     const registry = new MultiKernelRegistry({
       db,
@@ -443,7 +443,7 @@ describe("MultiKernelRegistry & server-contour KernelDaemon", () => {
   });
 
   it("cascades Symbol.asyncDispose idempotently and respects ownsDb", async () => {
-    const sharedDb = new SqliteKvStore(":memory:");
+    const sharedDb = await createSharedPgliteKvStore("mk_dispose");
     const regNoOwn = new MultiKernelRegistry({ db: sharedDb, ownsDb: false });
     const lease1 = await regNoOwn.acquire("t-1");
     const kernel1 = lease1.kernel;

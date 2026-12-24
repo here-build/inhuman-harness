@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { callDeclaredTool, Dict, dispatchBoundary, loadProgram, NoteLog } from "../index.js";
-import { Proc, type Registry, type Val } from "../value.js";
+import { callDeclaredTool, Dict, dispatchBoundary, loadProgram, NoteLog, Proc, type Registry, type Val } from "../index.js";
 import { modelCatalog } from "./model-catalog.js";
 
 async function load(

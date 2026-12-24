@@ -459,10 +459,10 @@ export {
   type EncryptedSecretRecord,
   encodeCanonicalAad,
   type EncryptedSecretsVaultOptions,
+  PostgresSecretsBackend,
   SecretsAuthError,
   MemorySecretsBackend,
   type SecretsKeyRing,
-  SqliteSecretsBackend,
   type SecretsStoreBackend,
 } from "./secrets-encrypted.js";
 
@@ -498,9 +498,9 @@ export * from "../auxiliary-models/index.js";
 export {
   createGitFreshnessProbe,
   InMemoryUniversalStore,
-  memoryDbPath,
+  memoryDataDir,
   PostgresUniversalStore,
-  SqliteUniversalStore,
+  resolveMemoryDataDir,
   workspaceId as memoryWorkspaceId,
   type MemoryNoteRow,
   type MemorySearchCard,
@@ -509,6 +509,8 @@ export {
   type PgExecutorPort,
   type UniversalMemoryStore,
 } from "@inhuman.tools/plugin-offload-tingle";
+
+export { openPgliteDriver } from "@inhuman.tools/scope-plane-postgres/pglite";
 
 export {
   type HarnessKvStore,

@@ -1,6 +1,6 @@
 /**
- * Intent gate and K1 recovery against real on-disk HarnessDatabase SQLite storage.
- * Cold opens read only committed SQLite rows. Failed write is not dispatch.
+ * Intent gate and K1 recovery against real on-disk PGlite storage.
+ * Cold opens read only committed PostgreSQL rows. Failed write is not dispatch.
  */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -30,9 +30,10 @@ import {
   loadSessionNodesFromKv,
   loadSessionRuntimeMetaFromKv,
 } from "@inhuman.tools/scope-plane";
-import { SqliteKvStore } from "@inhuman.tools/scope-plane-sqlite";
+import { PostgresKvStore } from "@inhuman.tools/scope-plane-postgres";
+import { openPgliteDriver } from "@inhuman.tools/scope-plane-postgres/pglite";
 import { joinReleased, type CallsCatalog } from "@inhuman.tools/turn/agent-calls";
-import { afterEach, describe, expect, it, onTestFinished } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { KernelToolCatalog, type CatalogEntry } from "#harness/tool-catalog/index.js";
 
@@ -103,16 +104,20 @@ function closedTurn(
 
 async function bindSession(label: string) {
   const root = tempRoot(label);
-  const dbPath = join(root, "harness.db");
-  const db = new SqliteKvStore(dbPath);
+  const dbPath = join(root, "pgdata");
+  const db = new PostgresKvStore(openPgliteDriver(dbPath), { ownsDriver: true });
+  await db.bootstrap();
   const doc = SessionDocument.create(label, `/tmp/${label}`);
   let closed = false;
-  onTestFinished(async () => {
-    if (!doc.isDestroyed) doc.destroy();
+  const closeDb = async (): Promise<void> => {
     if (!closed) {
       closed = true;
       await db.close();
     }
+  };
+  onTestFinished(async () => {
+    if (!doc.isDestroyed) doc.destroy();
+    await closeDb();
   });
   await db.set("sessions", {
     sessionId: label,
@@ -133,12 +138,14 @@ async function bindSession(label: string) {
     doc.commitNodeDelta(delta);
   };
   await flush();
-  return { root, dbPath, db, sessionId: label, doc, flush };
+  return { root, dbPath, db, closeDb, sessionId: label, doc, flush };
 }
 
-/** Cold open from SQLite on disk, then recover: the rows a restart reads are the coverage. */
-async function restore(dbPath: string, sessionId: string, catalog?: CallsCatalog) {
-  const cold = new SqliteKvStore(dbPath);
+/** Cold open from PGlite on disk, then recover: the rows a restart reads are the coverage. */
+async function restore(dbPath: string, sessionId: string, closeWriter?: () => Promise<void>, catalog?: CallsCatalog) {
+  await closeWriter?.();
+  const cold = new PostgresKvStore(openPgliteDriver(dbPath), { ownsDriver: true });
+  await cold.bootstrap();
   onTestFinished(() => cold.close());
   const loaded = await loadSessionNodesFromKv(cold, sessionId);
   if (loaded === undefined) throw new Error(`open failed: not-found (${sessionId})`);
@@ -154,7 +161,7 @@ async function restore(dbPath: string, sessionId: string, catalog?: CallsCatalog
   return recoverSessionJobs(doc.root, { catalog });
 }
 
-describe("intent gate on real SQLite storage", () => {
+describe("intent gate on real PGlite storage", () => {
   it("intent/checkpoint roundtrip covers the flushed prefix", async () => {
     const { db, sessionId, doc, flush } = await bindSession("roundtrip");
     const job = new SystemToolJob({
@@ -190,9 +197,9 @@ describe("intent gate on real SQLite storage", () => {
       orchestrationResult: true,
     });
     doc.root.head = closedTurn(job);
-    db.setReadOnly(true);
+    const batchSpy = vi.spyOn(db, "batch").mockRejectedValue(new Error("database is read-only"));
     const gate = await persistJobIntent(flush, job);
-    db.setReadOnly(false);
+    batchSpy.mockRestore();
     const stored = (await loadSessionNodesFromKv(db, sessionId))?.rows ?? [];
     expect({
       gate,
@@ -210,7 +217,7 @@ describe("intent gate on real SQLite storage", () => {
   });
 
   it("a cold database handle sees the durable intent flush", async () => {
-    const { dbPath, sessionId, doc, flush } = await bindSession("loaded");
+    const { dbPath, closeDb, sessionId, doc, flush } = await bindSession("loaded");
     const job = new SystemToolJob({
       toolCallId: "c1",
       name: "read_file",
@@ -220,7 +227,9 @@ describe("intent gate on real SQLite storage", () => {
     doc.root.head = closedTurn(job);
     const gate = await persistJobIntent(flush, job);
     expect(gate.ok).toBe(true);
-    const cold = new SqliteKvStore(dbPath);
+    await closeDb();
+    const cold = new PostgresKvStore(openPgliteDriver(dbPath), { ownsDriver: true });
+    await cold.bootstrap();
     try {
       const loaded = await loadSessionNodesFromKv(cold, sessionId);
       expect({
@@ -233,9 +242,9 @@ describe("intent gate on real SQLite storage", () => {
   });
 });
 
-describe("job recovery from real on-disk SQLite rows", () => {
+describe("job recovery from real on-disk PGlite rows", () => {
   it("recovers an unsettled system tool as unknown-no-replay", async () => {
-    const { dbPath, sessionId, doc, flush } = await bindSession("unknown-sys");
+    const { dbPath, closeDb, sessionId, doc, flush } = await bindSession("unknown-sys");
     const job = new SystemToolJob({
       toolCallId: "c1",
       name: "read_file",
@@ -246,7 +255,7 @@ describe("job recovery from real on-disk SQLite rows", () => {
     const gate = await persistJobIntent(flush, job);
     expect(gate.ok).toBe(true);
 
-    const recovered = await restore(dbPath, sessionId);
+    const recovered = await restore(dbPath, sessionId, closeDb);
     const row = recovered.find((item) => item.kind === "harness:job:system-tool");
     expect({
       action: row?.action,
@@ -263,7 +272,7 @@ describe("job recovery from real on-disk SQLite rows", () => {
   });
 
   it("does not replay an unsettled file mutate from disk", async () => {
-    const { dbPath, sessionId, doc, flush } = await bindSession("unknown-write");
+    const { dbPath, closeDb, sessionId, doc, flush } = await bindSession("unknown-write");
     const job = new FileMutateToolJob({
       toolCallId: "w1",
       name: "write_file",
@@ -274,7 +283,7 @@ describe("job recovery from real on-disk SQLite rows", () => {
     const gated = await persistJobIntent(flush, job);
     expect(gated.ok).toBe(true);
 
-    const recovered = await restore(dbPath, sessionId);
+    const recovered = await restore(dbPath, sessionId, closeDb);
     const row = recovered.find((item) => item.kind === "harness:job:file-mutate");
     expect({
       action: row?.action,
@@ -288,7 +297,7 @@ describe("job recovery from real on-disk SQLite rows", () => {
   });
 
   it("treats dispatched MCP without a result as unknown", async () => {
-    const { dbPath, sessionId, doc, flush } = await bindSession("unknown-mcp");
+    const { dbPath, closeDb, sessionId, doc, flush } = await bindSession("unknown-mcp");
     const job = new MCPToolJob({
       toolCallId: "m1",
       name: "mcp__x__t",
@@ -304,7 +313,7 @@ describe("job recovery from real on-disk SQLite rows", () => {
     const gated = await persistJobIntent(flush, job);
     expect(gated.ok).toBe(true);
 
-    const recovered = await restore(dbPath, sessionId);
+    const recovered = await restore(dbPath, sessionId, closeDb);
     const row = recovered.find((item) => item.kind === "harness:job:mcp-tool");
     const mcp = row?.job instanceof MCPToolJob ? row.job : undefined;
     expect({
@@ -315,7 +324,7 @@ describe("job recovery from real on-disk SQLite rows", () => {
   });
 
   it("settles cancelRequested on a restored turn", async () => {
-    const { dbPath, sessionId, doc, flush } = await bindSession("cancel");
+    const { dbPath, closeDb, sessionId, doc, flush } = await bindSession("cancel");
     const job = new SystemToolJob({
       toolCallId: "c1",
       name: "read_file",
@@ -332,7 +341,7 @@ describe("job recovery from real on-disk SQLite rows", () => {
     const gated = await persistJobIntent(flush, job);
     expect(gated.ok).toBe(true);
 
-    const recovered = await restore(dbPath, sessionId);
+    const recovered = await restore(dbPath, sessionId, closeDb);
     const turnRow = recovered.find((item) => item.kind === "harness:session:turn");
     const leaf = recovered.find((item) => item.kind === "harness:job:system-tool");
     expect({
@@ -349,7 +358,7 @@ describe("job recovery from real on-disk SQLite rows", () => {
   });
 
   it("resume-queued context-need is not completed as unknown", async () => {
-    const { dbPath, sessionId, doc, flush } = await bindSession("need");
+    const { dbPath, closeDb, sessionId, doc, flush } = await bindSession("need");
     const job = new ContextNeedToolJob({
       triggersReactLoop: false,
       tapeHidden: true,
@@ -362,7 +371,7 @@ describe("job recovery from real on-disk SQLite rows", () => {
     expect(gated.ok).toBe(true);
     await flush();
 
-    const recovered = await restore(dbPath, sessionId);
+    const recovered = await restore(dbPath, sessionId, closeDb);
     const row = recovered.find((item) => item.kind === "harness:job:context-need");
     expect({
       action: row?.action,
@@ -378,7 +387,7 @@ describe("job recovery from real on-disk SQLite rows", () => {
   it.each([{ name: "child", CallType: AgentCallJob }])(
     "rejoins an owned $name invocation without adopting bot acceptance",
     async ({ name, CallType }) => {
-      const { dbPath, sessionId, doc, flush } = await bindSession(`${name}-rejoin`);
+      const { dbPath, closeDb, sessionId, doc, flush } = await bindSession(`${name}-rejoin`);
       const call = new CallType({
         name: "agent__ask",
         orchestrationResult: true,
@@ -389,7 +398,7 @@ describe("job recovery from real on-disk SQLite rows", () => {
       expect(gate.ok).toBe(true);
       await flush();
 
-      const recovered = await restore(dbPath, sessionId);
+      const recovered = await restore(dbPath, sessionId, closeDb);
       const row = recovered.find((item) => item.kind === "harness:job:child-agent-call");
       const child = row?.job instanceof AgentCallJob ? row.job : undefined;
       expect({ action: row?.action, worker: child?.workerSessionId, completed: child?.completed }).toEqual({
@@ -402,7 +411,7 @@ describe("job recovery from real on-disk SQLite rows", () => {
 
   it("a recovered BotCall resumes; its join waits on the re-run delivery, not on caller fields", async () => {
     const catalog = catalogOf([botCall("offload")]);
-    const { dbPath, sessionId, doc, flush } = await bindSession("accept");
+    const { dbPath, closeDb, sessionId, doc, flush } = await bindSession("accept");
     const call = new BotCallJob({
       name: "offload",
       background: true,
@@ -415,7 +424,7 @@ describe("job recovery from real on-disk SQLite rows", () => {
     const gated = await persistJobIntent(flush, call);
     expect(gated.ok).toBe(true);
 
-    const recovered = await restore(dbPath, sessionId, catalog);
+    const recovered = await restore(dbPath, sessionId, closeDb, catalog);
     const row = recovered.find((item) => item.kind === "harness:job:bot-call");
     const resumed = row?.job instanceof BotCallJob ? row.job : undefined;
     expect({
@@ -425,7 +434,7 @@ describe("job recovery from real on-disk SQLite rows", () => {
   });
 
   it("cancelRequested without catalog skips call-lifetime Calls", async () => {
-    const { dbPath, sessionId, doc, flush } = await bindSession("cancel-work");
+    const { dbPath, closeDb, sessionId, doc, flush } = await bindSession("cancel-work");
     const call = new BotCallJob({
       name: "offload",
       background: true,
@@ -442,7 +451,7 @@ describe("job recovery from real on-disk SQLite rows", () => {
     doc.root.head = turn;
     await flush();
 
-    const recovered = await restore(dbPath, sessionId);
+    const recovered = await restore(dbPath, sessionId, closeDb);
     const callRow = recovered.find((item) => item.kind === "harness:job:bot-call");
     expect({
       completed: callRow?.job.completed,
@@ -451,7 +460,7 @@ describe("job recovery from real on-disk SQLite rows", () => {
   });
 
   it("queued completion without intent is not auto-replayed after owner death once intended", async () => {
-    const { dbPath, sessionId, doc, flush } = await bindSession("completion");
+    const { dbPath, closeDb, sessionId, doc, flush } = await bindSession("completion");
     const job = new CompletionJob({
       expectation: new CompletionExpectation({ connectionId: "c" }),
       orchestrationResult: true,
@@ -460,7 +469,7 @@ describe("job recovery from real on-disk SQLite rows", () => {
     const gated = await persistJobIntent(flush, job);
     expect(gated.ok).toBe(true);
 
-    const recovered = await restore(dbPath, sessionId);
+    const recovered = await restore(dbPath, sessionId, closeDb);
     const row = recovered.find((item) => item.kind === "harness:job:completion");
     const completion = row?.job instanceof CompletionJob ? row.job : undefined;
     expect({

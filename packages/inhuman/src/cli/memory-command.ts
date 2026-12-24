@@ -1,6 +1,6 @@
 /**
  * `inhuman memory status | list | show | search | forget`: inspect and curate
- * canonical project memory stored in the universal SQLite store (`~/.harness/memory/<prefix>/<id>/memory.db`).
+ * canonical project memory stored in the universal PostgreSQL/PGlite store (`~/.harness/memory/<prefix>/<id>/pgdata`).
  */
 import { resolve } from "node:path";
 
@@ -10,6 +10,19 @@ import { KernelCommand } from "./context.js";
 
 async function loadMemoryRuntime() {
   return await import("@inhuman.tools/harness/server");
+}
+
+async function openWorkspaceMemoryStore(wsPath: string) {
+  const runtime = await loadMemoryRuntime();
+  const wsId = runtime.memoryWorkspaceId(wsPath);
+  const dataDir = runtime.memoryDataDir(wsPath);
+  const driver = runtime.openPgliteDriver(dataDir);
+  const store = new runtime.PostgresUniversalStore(driver, {
+    workspaceId: wsId,
+    closeExecutorOnClose: true,
+  });
+  await store.bootstrap();
+  return { runtime, wsId, dataDir, store };
 }
 
 abstract class WorkspaceMemoryCommand extends KernelCommand {
@@ -49,14 +62,10 @@ export class MemoryStatusCommand extends WorkspaceMemoryCommand {
   async execute(): Promise<number> {
     const wsPath = this.workspacePath();
     try {
-      const { memoryWorkspaceId, memoryDbPath, SqliteUniversalStore } = await loadMemoryRuntime();
-      const wsId = memoryWorkspaceId(wsPath);
-      const dbFile = memoryDbPath(wsPath);
-      const store = new SqliteUniversalStore(wsPath);
+      const { wsId, dataDir, store } = await openWorkspaceMemoryStore(wsPath);
       try {
-        await store.bootstrap();
         const status = await store.status();
-        const payload = { workspace: wsPath, workspaceId: wsId, dbPath: dbFile, ...status };
+        const payload = { workspace: wsPath, workspaceId: wsId, dbPath: dataDir, ...status };
         if (this.json) {
           this.context.stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
         } else {
@@ -64,7 +73,7 @@ export class MemoryStatusCommand extends WorkspaceMemoryCommand {
             `${[
               `Workspace:          ${wsPath}`,
               `Workspace ID:       ${wsId}`,
-              `Database:           ${dbFile}`,
+              `Database:           ${dataDir}`,
               `Active notes:       ${status.activeNotes}`,
               `Superseded notes:   ${status.supersededNotes}`,
               `Episodes:           ${status.episodes}`,
@@ -105,10 +114,8 @@ export class MemoryListCommand extends WorkspaceMemoryCommand {
       return 2;
     }
     try {
-      const { SqliteUniversalStore } = await loadMemoryRuntime();
-      const store = new SqliteUniversalStore(wsPath);
+      const { store } = await openWorkspaceMemoryStore(wsPath);
       try {
-        await store.bootstrap();
         const toc = await store.toc({ limit: parsedLimit });
         if (this.json) {
           this.context.stdout.write(`${JSON.stringify(toc, null, 2)}\n`);
@@ -152,10 +159,8 @@ export class MemoryShowCommand extends WorkspaceMemoryCommand {
       return 2;
     }
     try {
-      const { SqliteUniversalStore } = await loadMemoryRuntime();
-      const store = new SqliteUniversalStore(wsPath);
+      const { store } = await openWorkspaceMemoryStore(wsPath);
       try {
-        await store.bootstrap();
         const note = await store.readNote(targetId);
         if (note !== null) {
           if (this.json) {
@@ -232,14 +237,12 @@ export class MemorySearchCommand extends WorkspaceMemoryCommand {
       return 2;
     }
     try {
-      const { createGitFreshnessProbe, SqliteUniversalStore } = await loadMemoryRuntime();
-      const store = new SqliteUniversalStore(wsPath);
+      const { runtime, store } = await openWorkspaceMemoryStore(wsPath);
       try {
-        await store.bootstrap();
         const pack = await store.find({
           query: this.query,
           limit: parsedLimit,
-          freshnessProbe: createGitFreshnessProbe(wsPath),
+          freshnessProbe: runtime.createGitFreshnessProbe(wsPath),
         });
         if (this.json) {
           this.context.stdout.write(`${JSON.stringify(pack, null, 2)}\n`);
@@ -288,10 +291,8 @@ export class MemoryForgetCommand extends WorkspaceMemoryCommand {
       return 2;
     }
     try {
-      const { SqliteUniversalStore } = await loadMemoryRuntime();
-      const store = new SqliteUniversalStore(wsPath);
+      const { store } = await openWorkspaceMemoryStore(wsPath);
       try {
-        await store.bootstrap();
         const forgotten = await store.forgetNote(targetId);
         if (this.json) {
           this.context.stdout.write(`${JSON.stringify({ id: targetId, forgotten }, null, 2)}\n`);

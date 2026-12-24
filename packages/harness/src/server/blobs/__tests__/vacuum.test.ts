@@ -26,7 +26,7 @@ import {
   storedBlobJson,
 } from "@inhuman.tools/harness-model";
 import { insertSessionBlobInBatch } from "@inhuman.tools/scope-plane";
-import { SqliteKvStore } from "@inhuman.tools/scope-plane-sqlite";
+import { createSharedPgliteKvStore } from "@inhuman.tools/scope-plane-postgres/pglite";
 import { describe, expect, it } from "vitest";
 
 import { projectModelHistory } from "#harness/context/index.js";
@@ -445,7 +445,7 @@ describe("vacuumSession", () => {
     it("deletes unreferenced blob IDs from bucket without hydrating sessions", async () => {
       const tmpDir = mkdtempSync(join(tmpdir(), "harness-vacuum-db-"));
       try {
-        const db = new SqliteKvStore(join(tmpDir, "harness.db"));
+        const db = await createSharedPgliteKvStore("vacuum_db");
         const now = Date.now();
         await db.batch((tx) => {
           tx.set("sessions", {

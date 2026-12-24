@@ -1,0 +1,229 @@
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import type { UiSlotRow } from "@inhuman.tools/harness-contract/schema";
+import type { HarnessRpc } from "@inhuman.tools/harness-sdk";
+import {
+  createLocalShapeTransport,
+  createReadonlyHarnessClient,
+  reconcileProjection,
+  type ShapeTransport,
+} from "@inhuman.tools/harness-sdk/readonly";
+import { createSharedPgliteKvStore } from "@inhuman.tools/scope-plane-postgres/pglite";
+import { autorun, computed, when } from "mobx";
+import { describe, expect, it, onTestFinished } from "vitest";
+
+import { KernelDaemon } from "../daemon/kernel/KernelDaemon.js";
+import { HostRuntimePluginCatalog } from "../host-plugin-catalog.js";
+import { MemorySecretsVault } from "../secrets.js";
+import { createKernelTestClients } from "./rpc-test-helper.js";
+
+const TIMEOUT = 8_000;
+const PLUGINS_DIR = fileURLToPath(new URL("../../../../../plugins", import.meta.url));
+const TASKS_ROOT = join(PLUGINS_DIR, "inhuman-plugin-tasks");
+const GOAL_ROOT = join(PLUGINS_DIR, "inhuman-plugin-goal");
+
+function makeHarnessRpc(kernel: KernelDaemon): { readonly rpc: HarnessRpc; dispose(): void } {
+  const clients = createKernelTestClients(kernel, { contour: "server" });
+  const rpc: HarnessRpc = {
+    runtime: clients.runtime,
+    control: clients.control,
+    flow: clients.flow,
+    createPlaneClient: () => {
+      throw new Error("createPlaneClient is not used in readonly-projection-rpc.test.ts");
+    },
+    assetUrl: (sessionId, kind, id) =>
+      `http://harness.local/assets/sessions/${encodeURIComponent(sessionId)}/${kind}/${encodeURIComponent(id)}`,
+    fetchAsset: (sessionId, kind, id, init) =>
+      clients.fetchAsset(`/assets/sessions/${encodeURIComponent(sessionId)}/${kind}/${encodeURIComponent(id)}`, init),
+  };
+  return { rpc, dispose: () => clients.dispose() };
+}
+
+describe("ReadonlyHarnessClient end-to-end against PGlite KernelDaemon", () => {
+  it("projects Postgres -> readonly MobX -> computed/reconcileProjection -> oRPC -> Postgres without DocumentContainer or node lanes", async () => {
+    const db = await createSharedPgliteKvStore("readonly_proj_rpc");
+    const hostCatalog = await new HostRuntimePluginCatalog({
+      includeSeedPackages: false,
+      bundledPlugins: [
+        { npmName: "@inhuman.tools/plugin-tasks", rootPath: TASKS_ROOT },
+        { npmName: "@inhuman.tools/plugin-goal", rootPath: GOAL_ROOT },
+      ],
+    }).warm();
+    const kernel = new KernelDaemon({
+      contour: "server",
+      kernelId: "k-readonly-e2e",
+      db,
+      ownsDb: false,
+      secrets: new MemorySecretsVault(),
+      ...hostCatalog.kernelOptions(),
+    });
+    await kernel.ready;
+
+    const testRpc = makeHarnessRpc(kernel);
+    onTestFinished(async () => {
+      testRpc.dispose();
+      await kernel[Symbol.asyncDispose]();
+      await db.close();
+    });
+
+    const subscribedLanes: string[] = [];
+    const baseTransport = createLocalShapeTransport(kernel.laneHub);
+    const transport: ShapeTransport = {
+      subscribe(frame, onDelta) {
+        subscribedLanes.push(frame.lane);
+        return baseTransport.subscribe(frame, onDelta);
+      },
+    };
+
+    using client = createReadonlyHarnessClient({
+      transport,
+      rpc: testRpc.rpc,
+      kernelId: kernel.kernelId,
+      graceMs: 0,
+    });
+
+    // 1. Project creation via control RPC projects reactively into client.plane.projects.by("workspacePath", ...).
+    let wsAComputes = 0;
+    const wsAProjects = computed(() => {
+      wsAComputes += 1;
+      return client.plane.projects.by("workspacePath", "/virtual/ws-a").map((row) => ({
+        projectId: row.projectId,
+        title: row.title,
+      }));
+    });
+    const stopWsA = autorun(() => {
+      void wsAProjects.get();
+    });
+    onTestFinished(stopWsA);
+
+    await client.control.projects.create({
+      projectId: "proj-a",
+      kind: "virtual",
+      workspacePath: "/virtual/ws-a",
+      title: "Alpha Project",
+      enabledPlugins: ["tasks", "goal"],
+    });
+    await when(() => wsAProjects.get().some((row) => row.projectId === "proj-a"), { timeout: TIMEOUT });
+    expect(wsAProjects.get()).toEqual([{ projectId: "proj-a", title: "Alpha Project" }]);
+    const wsAComputesAfterCreate = wsAComputes;
+
+    // Creating an unrelated project must not trigger spurious recomputation of /virtual/ws-a.
+    await client.control.projects.create({
+      projectId: "proj-b",
+      kind: "virtual",
+      workspacePath: "/virtual/ws-b",
+      title: "Beta Project",
+    });
+    await when(() => client.plane.projects.by("workspacePath", "/virtual/ws-b").length === 1, { timeout: TIMEOUT });
+    expect(wsAComputes).toBe(wsAComputesAfterCreate);
+
+    // 2. Session creation + plugin_invoke actions via dispatchUiAction project into uiSlots reactively.
+    const sessionId = "s-readonly-e2e";
+    await client.runtime.sessions.create({
+      sessionId,
+      scope: { kind: "project", projectId: "proj-a" },
+    });
+
+    const events: string[] = [];
+    const reconcile = reconcileProjection(
+      () =>
+        new Map<string, UiSlotRow>(
+          client.plane
+            .uiSlots(sessionId)
+            .by("slotId", "turn_progress")
+            .map((r) => [r.id, r]),
+        ),
+      {
+        onAdd: (key, row) => events.push(`add:${key}:${row.revision}`),
+        onUpdate: (key, row) => events.push(`upd:${key}:${row.revision}`),
+        onRemove: (key) => events.push(`rem:${key}`),
+      },
+      { equals: (prev, next) => prev.revision === next.revision && prev.nodeJson === next.nodeJson },
+    );
+    onTestFinished(() => reconcile.dispose());
+
+    let statuslineComputes = 0;
+    const statuslineSlots = computed(() => {
+      statuslineComputes += 1;
+      return client.plane.uiSlots(sessionId).by("slotId", "statusline_left").length;
+    });
+    const stopStatusline = autorun(() => {
+      void statuslineSlots.get();
+    });
+    onTestFinished(stopStatusline);
+    const statuslineComputesInitial = statuslineComputes;
+
+    const turnProgress = () => client.plane.uiSlots(sessionId).by("slotId", "turn_progress");
+
+    await client.dispatchUiAction(sessionId, {
+      type: "plugin_invoke",
+      plugin: "goal",
+      action: "set",
+      args_json: JSON.stringify({ text: "Ship Wave 2A", loops: 3 }),
+    });
+    await when(() => turnProgress().some((row) => row.ownerId === "goal" && row.revision === 1), {
+      timeout: TIMEOUT,
+    });
+    const goalRow1 = turnProgress().find((row) => row.ownerId === "goal")!;
+    expect(JSON.parse(goalRow1.nodeJson)).toMatchObject({
+      type: "status_item",
+      label: "Goal",
+      status: "active",
+      detail: "3 loops left — Ship Wave 2A",
+    });
+
+    await client.dispatchUiAction(sessionId, {
+      type: "plugin_invoke",
+      plugin: "goal",
+      action: "tick",
+      args_json: "{}",
+    });
+    await when(() => turnProgress().some((row) => row.ownerId === "goal" && row.revision === 2), {
+      timeout: TIMEOUT,
+    });
+    const goalRow2 = turnProgress().find((row) => row.ownerId === "goal")!;
+    expect(JSON.parse(goalRow2.nodeJson)).toMatchObject({
+      detail: "2 loops left — Ship Wave 2A",
+    });
+
+    await client.dispatchUiAction(sessionId, {
+      type: "plugin_invoke",
+      plugin: "tasks",
+      action: "create",
+      args_json: JSON.stringify({
+        "task-id": "t-e2e",
+        program: '(lambda (stamp) (stamp #t "ok"))',
+        subject: "Verify readonly projection",
+      }),
+    });
+    await when(() => turnProgress().some((row) => row.ownerId === "tasks" && row.revision === 1), {
+      timeout: TIMEOUT,
+    });
+
+    await client.dispatchUiAction(sessionId, {
+      type: "plugin_invoke",
+      plugin: "goal",
+      action: "clear",
+    });
+    await when(() => !turnProgress().some((row) => row.ownerId === "goal"), { timeout: TIMEOUT });
+
+    // Unrelated slotId computed had zero spurious recomputations across all turn_progress churn.
+    expect(statuslineComputes).toBe(statuslineComputesInitial);
+    expect(events).toEqual([
+      `add:${sessionId}:turn_progress:goal:1`,
+      `upd:${sessionId}:turn_progress:goal:2`,
+      `add:${sessionId}:turn_progress:tasks:1`,
+      `rem:${sessionId}:turn_progress:goal`,
+    ]);
+
+    reconcile.dispose();
+    stopStatusline();
+    stopWsA();
+
+    expect(subscribedLanes).not.toContain("scope_nodes");
+    expect(subscribedLanes).not.toContain("session_nodes");
+    expect(subscribedLanes).toContain("projects");
+    expect(subscribedLanes).toContain("ui_slots");
+  }, 30_000);
+});

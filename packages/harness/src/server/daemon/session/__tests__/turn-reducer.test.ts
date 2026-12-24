@@ -13,6 +13,7 @@ import {
   ReACTChunk,
   tapeCompletion,
   responseCall,
+  roundFactsOfCompletion,
   SessionSystemPrompt,
   SessionTurn,
   MCPToolJob,
@@ -317,17 +318,26 @@ async function runLoopEnd(session: SessionDaemon, row: Row): Promise<{ got: unkn
   }
   if (row.metadata === true && (row.prose ?? "") === "") {
     got.description = root.turnDescription;
+    got.toolJobs = turn.work.filter((chunk) => chunk instanceof ToolCallJob).length;
     got.glance = {
       status: session.kernel.doc.root.sessions[session.sessionId]?.status,
       model: session.kernel.doc.root.sessions[session.sessionId]?.model,
     };
     want.description = "doing it";
+    want.toolJobs = 0;
     want.glance = { status: "doing it", model: "grok-4.6" };
   }
   if (row.mixed === true) {
     const jobs = turn.work.filter((chunk): chunk is ToolCallJob => chunk instanceof ToolCallJob);
     got.names = jobs.map((job) => job.name);
-    want.names = [CONTEXT_NEED_TOOL_NAME, "update_metadata", "list_dir"];
+    got.facts = roundFactsOfCompletion(comps[0]!);
+    got.contextNeed = turn.contextNeed;
+    want.names = ["list_dir"];
+    want.facts = {
+      metadata: { title: "List dir", description: "" },
+      contextNeed: { min_remaining_tokens: 10 },
+    };
+    want.contextNeed = { min_remaining_tokens: 10 };
   }
   return { got, want };
 }

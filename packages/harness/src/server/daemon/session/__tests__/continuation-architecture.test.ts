@@ -10,6 +10,7 @@ import {
   decideRound,
   ResponseCall,
   responseCall,
+  roundFactsOfCompletion,
   SessionDocument,
   SessionTurn,
   ToolCallJob,
@@ -315,12 +316,16 @@ test("all persisted response/decision/admission cuts recover once and remain sta
       phase,
       rounds: rounds(resumed).length,
       tools: toolJobs(resumed).map((job) => job.toolCallId),
+      facts: roundFactsOfCompletion(rounds(resumed)[0]!.expectation).metadata,
+      metadata: resumed.metadata,
       successor: boundaries(resumed)[0]?.decision?.nextRoundId,
       first: rounds(resumed)[0]?.expectation.outcome,
     }).toEqual({
       phase,
       rounds: 2,
-      tools: ["title", "effect"],
+      tools: ["effect"],
+      facts: { title: "Inspect", description: "" },
+      metadata: { title: "Inspect", description: "" },
       successor: rounds(resumed)[1]?.uuid,
       first: "successful",
     });
@@ -338,7 +343,14 @@ test("all persisted response/decision/admission cuts recover once and remain sta
         exited: final.reducerExited,
         rounds: rounds(final).map((job) => job.uuid),
         tools: toolJobs(final).map((job) => job.toolCallId),
-      }).toEqual({ phase, exited: true, rounds: identities, tools: ["title", "effect"] });
+        metadata: final.metadata,
+      }).toEqual({
+        phase,
+        exited: true,
+        rounds: identities,
+        tools: ["effect"],
+        metadata: { title: "Inspect", description: "" },
+      });
       expect(readFileSync(join(restarted.project.path, "effect.txt"), "utf8")).toBe("seed\nhit");
       stableImage = await captureCut(restarted);
     }

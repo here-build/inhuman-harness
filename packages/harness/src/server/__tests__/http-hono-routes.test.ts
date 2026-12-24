@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { daemonSocketPath, daemonTokenPath } from "@inhuman.tools/harness-sdk/paths";
-import { SqliteKvStore } from "@inhuman.tools/scope-plane-sqlite";
+import { createSharedPgliteKvStore } from "@inhuman.tools/scope-plane-postgres/pglite";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { WebSocket } from "ws";
 
@@ -58,8 +58,7 @@ describe("Hono HTTP server edges", () => {
       missing: { action: "refuse", status: 404, reason: "not found" },
     });
 
-    const dir = tempDir("hono-portable-edge-");
-    const db = new SqliteKvStore(join(dir, "harness.db"));
+    const db = await createSharedPgliteKvStore("hono_edge");
     const registry = new MultiKernelRegistry({ db, ownsDb: true, idleEvictMs: 0 });
 
     const lease = await registry.acquire("k1");

@@ -7,7 +7,12 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
 
-import { memoryWorkspaceId, SqliteUniversalStore } from "@inhuman.tools/harness/server";
+import {
+  memoryDataDir,
+  memoryWorkspaceId,
+  openPgliteDriver,
+  PostgresUniversalStore,
+} from "@inhuman.tools/harness/server";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { run } from "../../bin.js";
@@ -74,7 +79,10 @@ describe("inhuman memory CLI", () => {
     const wsId = memoryWorkspaceId(ws);
     cleanupMemoryIds.push(wsId);
 
-    const store = new SqliteUniversalStore(ws);
+    const store = new PostgresUniversalStore(openPgliteDriver(memoryDataDir(ws)), {
+      workspaceId: wsId,
+      closeExecutorOnClose: true,
+    });
     await store.bootstrap();
     const commitRow = await store.commit({
       requestId: "cli-req-1",

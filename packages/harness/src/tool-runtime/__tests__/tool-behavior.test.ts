@@ -4,13 +4,13 @@ import { expect, onTestFinished, test } from "vitest";
 import {
   AgentBehavior,
   BehaviorKernel,
+  Lambda,
   loadProgram,
   type ToolOutcome,
   Dict,
   toJS,
   type Val,
 } from "#harness/extensions/index.js";
-import { Lambda } from "#harness/extensions/value.js";
 import {
   guardHostTool,
   guardedCallOf,

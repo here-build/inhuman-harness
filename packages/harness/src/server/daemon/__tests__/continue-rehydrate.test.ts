@@ -18,7 +18,8 @@ import {
   loadScopeNodesFromKv,
   loadSessionNodesFromKv,
 } from "@inhuman.tools/scope-plane";
-import { SqliteKvStore } from "@inhuman.tools/scope-plane-sqlite";
+import { PostgresKvStore } from "@inhuman.tools/scope-plane-postgres";
+import { openPgliteDriver } from "@inhuman.tools/scope-plane-postgres/pglite";
 import { runInAction, when } from "mobx";
 import { describe, expect, it } from "vitest";
 
@@ -43,7 +44,8 @@ describe("continue rehydrate", () => {
       await daemon[Symbol.asyncDispose]();
     }
 
-    const db = new SqliteKvStore(join(kernel, "harness.db"));
+    const db = new PostgresKvStore(openPgliteDriver(join(kernel, "pgdata")), { ownsDriver: true });
+    await db.bootstrap();
     try {
       const loadedSession = await loadSessionNodesFromKv(db, sessionId);
       if (loadedSession === undefined) throw new Error("missing session rows");

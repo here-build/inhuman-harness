@@ -1,9 +1,9 @@
-import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, readdirSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { SessionTurn } from "@inhuman.tools/harness-model";
-import { SqliteKvStore } from "@inhuman.tools/scope-plane-sqlite";
+import { createSharedPgliteKvStore } from "@inhuman.tools/scope-plane-postgres/pglite";
 import { when } from "mobx";
 import { describe, expect, it, onTestFinished } from "vitest";
 
@@ -20,9 +20,8 @@ function tempDir(prefix: string): string {
 
 describe("Server contour DB-backed skills and bots (#02)", () => {
   it("persists skills and bots in scm_resources across real evict/rehydrate and isolates tenants without disk writes", async () => {
-    const dir = tempDir("server-scm-skills-bots-");
     const emptyHome = tempDir("server-scm-empty-home-");
-    const db = new SqliteKvStore(join(dir, "harness.db"));
+    const db = await createSharedPgliteKvStore("srv_scm");
     onTestFinished(() => db.close());
 
     const prevHome = process.env.INHUMAN_HOME;

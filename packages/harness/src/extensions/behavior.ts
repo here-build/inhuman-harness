@@ -1,301 +1,79 @@
 /**
- * Behavior is an Arrival capability, not a second interpreter.
+ * Behavior is an Arrival 0.14.6 capability executed on `RustExecSession`.
  *
- * Author-facing names are macros. Each expands to a contour native, and the
- * native `toJS`s handler lambdas outside a Rosetta region so the wrapper stays
- * detached after load. A JS callback passed into that wrapper is reverse
- * Rosetta. The live call context rides AsyncLocalStorage: a detached call
- * uses Arrival's constant run, which has no capability configuration.
+ * Every author-facing verb is a `symbol.native` function whose `inputRest`
+ * receives evaluated `SchemeValue`s directly (symbols, `AKeywordSymbol`s,
+ * dicts, schemas, closures). No `symbol.macro`, no `AsyncLocalStorage`, and
+ * no source-text slicing are needed. Each load/call binds its own `Ctx` by
+ * closure inside `createBehaviorCapability(ctx, collector)`.
  */
-import { AsyncLocalStorage } from "node:async_hooks";
-
-import {
-  EnvCapability,
-  ArrivalError,
-  exec,
-  isSchemeValue,
-  jsToScheme,
-  LexicalScope,
-  parse,
-  toJS as schemeToJs,
-  type SchemeValue,
-} from "@here.build/arrival";
+import { ArrivalError, EnvCapability, parse, RustExecSession, type SchemeValue } from "@here.build/arrival";
 import { schemaCapability } from "@here.build/arrival/capabilities/schema";
-import { CONSTANT_CTX } from "@here.build/arrival/host-internals";
-import { APair, AString, ASymbol, nil, schemeFalse, schemeTrue } from "@here.build/arrival/reflect-internals";
+import { APair, ASymbol, nil, schemeFalse, schemeTrue } from "@here.build/arrival/reflect-internals";
 import { isOptionalTag, stripOptionalSuffix, tagToJsonSchema } from "@here.build/arrival/schema-tag";
+import { SLOT_IDS, type SlotId } from "@inhuman.tools/harness-contract/schema";
 import { toolContinuationSchema } from "@inhuman.tools/plugin-sdk";
 
-import { jsToVal, plain, sliceForm, unwrapBehaviorError, valToScheme } from "./crossing.js";
+import {
+  asString,
+  BehaviorErrorBox,
+  behaviorPrelude,
+  bindingOf,
+  bindLambda,
+  configDict,
+  Dict,
+  emptyRegistry,
+  frameOf,
+  fromArrival,
+  hasForbiddenJsonParse,
+  installCapabilityFactory,
+  Lambda,
+  makeCtx,
+  openBehaviorSession,
+  plainOf,
+  Refusal,
+  SchemaV,
+  toArrivalPlain,
+  toArrivalScheme,
+  unwrapBehaviorError,
+  type Collector,
+  type Ctx,
+  type LoadOptions,
+  type MethodDecl,
+  type ProgramTemplate,
+  type Registry,
+  type ToolDecl,
+  type Val,
+} from "./behavior-session.js";
 import { ExamProgramError, PluginSurfaceError } from "./surface-error.js";
-import { Dict, Lambda, Refusal, SchemaV, asString, type Ctx, type Frame, type Val } from "./value.js";
 
-export const behaviorAls = new AsyncLocalStorage<Ctx>();
+const SLOT_ID_SET = new Set<string>(SLOT_IDS);
 
-const sourceText = new WeakMap<object, string>();
-
-export function stampForms(forms: readonly unknown[], text: string): void {
-  const seen = new WeakSet<object>();
-  const walk = (value: unknown): void => {
-    if (typeof value !== "object" || value === null || seen.has(value)) return;
-    seen.add(value);
-    sourceText.set(value, text);
-    if (value instanceof APair) {
-      walk(value.car);
-      walk(value.cdr);
-    }
-  };
-  for (const form of forms) walk(form);
-}
-
-export function behaviorPrelude(names: readonly string[]): string {
-  const lines = ["(define configuration (behavior/configuration))"];
-  for (const name of names) {
-    PluginSurfaceError.invariant(/^[\w!$%&*+./:<=>?^~-]+$/u.test(name), `unbound ${name}`);
-    lines.push(`(define (${name} . args) (behavior/env-call ${JSON.stringify(name)} args))`);
-  }
-  return lines.join("\n");
-}
-
-export const behaviorCapability = EnvCapability.define("behavior", {
-  /** Arrival s/* tagged lists. Input and output schemas are that vocabulary. */
-  deps: [schemaCapability],
-  symbols: (symbol, sz) => ({
-    "define/tool": symbol.macro`define/tool`((code) => expandTool(itemsOf(code))),
-    "define/reducer": symbol.macro`define/reducer`((code) => expandReducer(itemsOf(code))),
-    "define/method": symbol.macro`define/method`((code) => expandMethod(itemsOf(code))),
-    "hook/round": symbol.macro`hook/round`((code) => expandHook(itemsOf(code))),
-    "call/method": symbol.macro`call/method`((code) => expandCall(itemsOf(code))),
-    "self/notify": symbol.macro`self/notify`((code) => expandNotify(itemsOf(code))),
-    "exam/capture": symbol.macro`exam/capture`((code) =>
-      expandUnary("behavior/exam-capture", itemsOf(code), "exam/capture"),
-    ),
-    "exam/require-stamp": symbol.macro`exam/require-stamp`((code) =>
-      expandUnary("behavior/exam-require-stamp", itemsOf(code), "exam/require-stamp"),
-    ),
-    "exam/apply": symbol.macro`exam/apply`((code) => expandUnary("behavior/exam-apply", itemsOf(code), "exam/apply")),
-    "exam/require-verdict": symbol.macro`exam/require-verdict`((code) =>
-      expandUnary("behavior/exam-require-verdict", itemsOf(code), "exam/require-verdict"),
-    ),
-    "state/propose": symbol.macro`state/propose`((code) =>
-      expandUnary("behavior/propose", itemsOf(code), "state/propose"),
-    ),
-    refuse: symbol.macro`refuse`((code) => expandUnary("behavior/refuse", itemsOf(code), "refuse")),
-    "dict-put": symbol.macro`dict-put`((code) => {
-      const items = itemsOf(code);
-      PluginSurfaceError.invariant(items.length === 3, "dict-put");
-      return formCall("behavior/dict-put", items);
-    }),
-    "behavior/configuration": symbol.native`behavior/configuration`({ input: [], output: [sz.schemeValue] }, () =>
-      dataOf(registerCtx("configuration").config),
-    ),
-    "behavior/env-call": symbol.native`behavior/env-call`(
-      { input: [sz.schemeValue, sz.schemeValue], output: [sz.schemeValue] },
-      function (name: unknown, args: unknown) {
-        const ctx = liveCtx("environment");
-        const key = asString(jsToVal(plain(name)), "environment");
-        const proc = ctx.environment.get(key);
-        PluginSurfaceError.invariant(proc != null, `unbound ${key}`);
-        const list = jsToVal(plain(args));
-        const values = Array.isArray(list) ? list : [];
-        return dataOf(proc.call(values, new Map(), frameOf(ctx)));
-      },
-    ),
-    "behavior/register-tool": symbol.native`behavior/register-tool`(
-      {
-        input: Array.from({ length: 14 }, () => sz.schemeValue),
-        output: [sz.boolean],
-      },
-      function (...args: unknown[]) {
-        registerTool(args);
-        return schemeFalse;
-      },
-    ),
-    "behavior/register-hook": symbol.native`behavior/register-hook`(
-      {
-        input: Array.from({ length: 10 }, () => sz.schemeValue),
-        output: [sz.boolean],
-      },
-      function (...args: unknown[]) {
-        registerHook(args);
-        return schemeFalse;
-      },
-    ),
-    "behavior/register-reducer": symbol.native`behavior/register-reducer`(
-      {
-        input: Array.from({ length: 6 }, () => sz.schemeValue),
-        output: [sz.boolean],
-      },
-      function (...args: unknown[]) {
-        registerReducer(args);
-        return schemeFalse;
-      },
-    ),
-    "behavior/register-method": symbol.native`behavior/register-method`(
-      {
-        input: Array.from({ length: 7 }, () => sz.schemeValue),
-        output: [sz.boolean],
-      },
-      function (...args: unknown[]) {
-        registerMethod(args);
-        return schemeFalse;
-      },
-    ),
-    "behavior/exam-capture": symbol.native`behavior/exam-capture`(
-      { input: [sz.schemeValue], output: [sz.schemeValue] },
-      async function (program: unknown) {
-        const source = asString(jsToVal(plain(program)), "exam program");
-        return jsToScheme(this.runCtx, await captureExam(source));
-      },
-    ),
-    "behavior/exam-require-stamp": symbol.native`behavior/exam-require-stamp`(
-      { input: [sz.schemeValue], output: [sz.pipe(sz.schemeValue)], effectful: false },
-      function (program: unknown) {
-        const source = asString(jsToVal(plain(program)), "exam lambda");
-        requireExamStamp(source);
-        return jsToScheme(this.runCtx, source);
-      },
-    ),
-    "behavior/exam-call": symbol.native`behavior/exam-call`(
-      { input: [sz.schemeValue, sz.schemeValue], output: [sz.schemeValue] },
-      async function (name: unknown, args: unknown) {
-        const ctx = liveCtx("exam/call");
-        const key = typeof name === "string" ? name : asString(jsToVal(plain(name)), "exam binding");
-        const proc = ctx.registry.environment.get(key);
-        PluginSurfaceError.invariant(proc != null, `exam environment lacks ${key}`);
-        const list = jsToVal(plain(args));
-        const values = Array.isArray(list) ? list : [];
-        try {
-          const result = proc.call(values, new Map(), frameOf(ctx)) as Val | Promise<Val>;
-          return dataOf(await result);
-        } catch (error) {
-          throw new ExamPortFailure(error);
-        }
-      },
-    ),
-    "behavior/exam-apply": symbol.native`behavior/exam-apply`(
-      { input: [sz.schemeValue], output: [sz.schemeValue] },
-      async function (source: unknown) {
-        const text = asString(jsToVal(plain(source)), "exam lambda");
-        return dataOf(await applyExam(text, liveCtx("exam/apply")));
-      },
-    ),
-    "behavior/exam-require-verdict": symbol.native`behavior/exam-require-verdict`(
-      { input: [sz.schemeValue], output: [sz.pipe(sz.schemeValue)], effectful: false },
-      function (value: unknown) {
-        return dataOf(requireExamVerdict(jsToVal(plain(value))));
-      },
-    ),
-    "behavior/propose": symbol.native`behavior/propose`(
-      { input: [sz.schemeValue], output: [sz.boolean] },
-      function (action: unknown) {
-        const ctx = liveCtx("state/propose");
-        PluginSurfaceError.invariant(!(ctx.mode === "pure" || ctx.proposals == null), "reducer cannot propose");
-        ctx.proposals.push(jsToVal(plain(action)));
-        return schemeFalse;
-      },
-    ),
-    "behavior/refuse": symbol.native`behavior/refuse`(
-      { input: [sz.schemeValue], output: [sz.pipe(sz.schemeValue)], effectful: false },
-      function (message: unknown) {
-        return dataOf(new Refusal(asString(jsToVal(plain(message)), "refuse")));
-      },
-    ),
-    "behavior/call-method": symbol.native`behavior/call-method`(
-      {
-        input: [sz.schemeValue, sz.schemeValue, sz.schemeValue],
-        output: [sz.schemeValue],
-      },
-      async function (receiver: unknown, method: unknown, kwargs: unknown) {
-        const ctx = liveCtx("call/method");
-        PluginSurfaceError.invariant(!(ctx.mode === "pure" || ctx.onMethod == null), "no method destination");
-        const args = jsToVal(plain(kwargs));
-        PluginSurfaceError.invariant(args instanceof Dict, "call/method keywords");
-        return dataOf(
-          await ctx.onMethod(
-            nameOf(receiver, "receiver"),
-            nameOf(method, "method"),
-            new Map(Object.entries(args.entries)),
-          ),
-        );
-      },
-    ),
-    "behavior/notify": symbol.native`behavior/notify`(
-      {
-        input: [sz.schemeValue, sz.schemeValue, sz.schemeValue],
-        output: [sz.boolean],
-      },
-      function (count: unknown, first: unknown, second: unknown) {
-        notify(count, first, second);
-        return schemeFalse;
-      },
-    ),
-    "behavior/dict-put": symbol.native`behavior/dict-put`(
-      {
-        input: [sz.schemeValue, sz.schemeValue, sz.schemeValue],
-        output: [sz.pipe(sz.schemeValue)],
-        effectful: false,
-      },
-      function (base: unknown, key: unknown, value: unknown) {
-        const record = jsToVal(plain(base));
-        PluginSurfaceError.invariant(record instanceof Dict, "dict-put");
-        return dataOf(
-          new Dict({
-            ...record.entries,
-            [asString(jsToVal(plain(key)), "key")]: jsToVal(plain(value)),
-          }),
-        );
-      },
-    ),
-  }),
-});
-
-function registerCtx(what: string): Ctx {
-  const ctx = behaviorAls.getStore();
-  PluginSurfaceError.invariant(ctx?.mode === "register", `callback-time registration: ${what}`);
-  return ctx;
-}
-
-function liveCtx(what: string): Ctx {
-  const ctx = behaviorAls.getStore();
-  PluginSurfaceError.invariant(ctx != null, `${what} outside a behavior run`);
-  ctx.signal?.throwIfAborted();
-  return ctx;
-}
-
-function itemsOf(value: unknown): unknown[] {
-  const items: unknown[] = [];
-  let cursor: unknown = value;
-  while (cursor instanceof APair) {
-    items.push(cursor.car);
-    cursor = cursor.cdr;
-  }
-  PluginSurfaceError.invariant(cursor === nil, "improper list");
-  return items;
-}
-
-function keywordOf(value: unknown): string | null {
-  if (!(value instanceof ASymbol)) return null;
-  const name = value.__name__;
-  if (typeof name !== "string" || !name.startsWith(":")) return null;
-  return name.slice(1);
+function isKeywordValue(value: unknown): string | null {
+  if (value == null || typeof value !== "object") return null;
+  const rec = value as { kind?: unknown; __name__?: unknown };
+  if (rec.kind !== "symbol" || typeof rec.__name__ !== "string") return null;
+  return rec.__name__.startsWith(":") ? rec.__name__.slice(1) : null;
 }
 
 function splitKeywords(
-  forms: readonly unknown[],
-  allowed: readonly string[],
+  args: readonly unknown[],
+  allowed: readonly string[] | "any",
 ): { positional: unknown[]; kw: Map<string, unknown> } {
   const positional: unknown[] = [];
   const kw = new Map<string, unknown>();
-  for (let index = 0; index < forms.length; index += 1) {
-    const key = keywordOf(forms[index]);
+  for (let index = 0; index < args.length; index += 1) {
+    const key = isKeywordValue(args[index]);
     if (key == null) {
-      positional.push(forms[index]);
+      positional.push(args[index]);
       continue;
     }
-    PluginSurfaceError.invariant(allowed.includes(key), `unknown keyword :${key}`);
-    const value = forms[index + 1];
-    PluginSurfaceError.invariant(!(value == null || keywordOf(value) != null), `keyword :${key} needs a value`);
+    PluginSurfaceError.invariant(allowed === "any" || allowed.includes(key), `unknown keyword :${key}`);
+    const value = args[index + 1];
+    PluginSurfaceError.invariant(
+      value !== undefined && isKeywordValue(value) == null,
+      `keyword :${key} needs a value`,
+    );
     PluginSurfaceError.invariant(!kw.has(key), `duplicate keyword :${key}`);
     kw.set(key, value);
     index += 1;
@@ -303,149 +81,545 @@ function splitKeywords(
   return { positional, kw };
 }
 
-function formCall(head: string, args: readonly unknown[]): APair<SchemeValue, SchemeValue> {
-  let tail: SchemeValue = nil;
-  for (let index = args.length - 1; index >= 0; index -= 1) {
-    tail = new APair(args[index] as SchemeValue, tail);
-  }
-  return new APair(new ASymbol(head), tail);
+function registerCtx(ctx: Ctx, collector: Collector | null, what: string): boolean {
+  if (collector != null && collector.collectOnly && collector.loading) return false;
+  PluginSurfaceError.invariant(ctx.mode === "register", `callback-time registration: ${what}`);
+  return true;
 }
 
-function countForm(count: number): SchemeValue {
-  return jsToScheme(CONSTANT_CTX, count) as SchemeValue;
+function liveCtx(ctx: Ctx, what: string): Ctx {
+  PluginSurfaceError.invariant(ctx.mode !== "closed", `${what} outside a behavior run`);
+  ctx.signal?.throwIfAborted();
+  return ctx;
 }
 
-function formSource(form: unknown): string {
-  const text =
-    (typeof form === "object" && form !== null ? sourceText.get(form) : undefined) ??
-    behaviorAls.getStore()?.sourceText ??
-    "";
-  const offset = (form as { location?: { offset?: number } } | null)?.location?.offset;
-  if (text === "" || typeof offset !== "number") return "";
-  return sliceForm(text, offset);
+function recordSlot(
+  ctx: Ctx,
+  collector: Collector | null,
+  template: ProgramTemplate | null,
+  value: unknown,
+  what: string,
+): Lambda {
+  const fn = plainOf(value);
+  PluginSurfaceError.invariant(typeof fn === "function", `${what} must be a lambda`);
+  const callable = fn as (...args: unknown[]) => Promise<unknown>;
+  const slot =
+    collector != null
+      ? (() => {
+          collector.rawSlots.push(value as SchemeValue);
+          return collector.slots.push(callable) - 1;
+        })()
+      : -1;
+  if (template == null || slot < 0) return new Lambda(callable);
+  const defaultCall = async (...args: unknown[]): Promise<unknown> => {
+    const active =
+      bindingOf(lambda)?.currentCtx ??
+      makeCtx({
+        mode: "run",
+        agentId: ctx.agentId,
+        sourceText: ctx.sourceText,
+        file: ctx.file,
+        root: ctx.root,
+        read: ctx.read,
+        config: ctx.config,
+        registry: ctx.registry,
+        environment: ctx.environment,
+        onCrossing: ctx.onCrossing,
+      });
+    const handle = await openBehaviorSession(template, active, true);
+    try {
+      return toArrivalPlain(await handle.callSlot(slot, args.map(fromArrival)));
+    } finally {
+      handle.dispose();
+    }
+  };
+  const lambda: Lambda = new Lambda(defaultCall);
+  bindLambda(lambda, { template, slot, defaultCall, currentCtx: null });
+  return lambda;
 }
 
-function quotedSource(form: unknown): AString {
-  return new AString(formSource(form));
-}
-
-function expandTool(forms: readonly unknown[]): APair<SchemeValue, SchemeValue> {
-  registerCtx("define/tool");
-  const { positional, kw } = splitKeywords(forms, [
-    "description",
-    "expose",
-    "input",
-    "handler",
-    "class",
-    "reentrant-depth",
-    "triggers-react-loop",
-    "continuation",
-    "continuation-note",
-    "is-side-channel",
-    "representation",
-    "question",
-    "effect",
-    "caption",
-  ]);
-  PluginSurfaceError.invariant(positional.length === 1, "define/tool needs a name");
-  const handler = kw.get("handler");
-  PluginSurfaceError.invariant(handler != null, "define/tool requires :handler");
-  return formCall("behavior/register-tool", [
-    positional[0],
-    kw.get("description") ?? schemeFalse,
-    kw.get("expose") ?? schemeFalse,
-    kw.get("input") ?? schemeFalse,
-    handler,
-    kw.get("reentrant-depth") ?? schemeFalse,
-    quotedSource(handler),
-    kw.get("class") ?? schemeFalse,
-    kw.has("triggers-react-loop") ? formCall("list", [kw.get("triggers-react-loop")]) : schemeFalse,
-    kw.get("question") ?? schemeFalse,
-    kw.get("effect") ?? schemeFalse,
-    kw.get("caption") ?? schemeFalse,
-    kw.get("representation") ?? schemeFalse,
-    kw.get("is-side-channel") ?? schemeFalse,
-    kw.get("continuation") ?? schemeFalse,
-    kw.get("continuation-note") ?? schemeFalse,
-  ]);
-}
-
-function expandHook(forms: readonly unknown[]): APair<SchemeValue, SchemeValue> {
-  registerCtx("hook");
-  const { positional, kw } = splitKeywords(forms, ["pre", "post", "post-fail", "reentrant-depth"]);
-  PluginSurfaceError.invariant(
-    kw.get("pre") != null || kw.get("post") != null || kw.get("post-fail") != null,
-    "hook requires a position",
-  );
-  PluginSurfaceError.invariant(positional.length <= 1, "too many positional arguments");
-  const pre = kw.get("pre");
-  const post = kw.get("post");
-  const postFail = kw.get("post-fail");
-  return formCall("behavior/register-hook", [
-    new AString("round"),
-    positional[0] ?? formCall("list", []),
-    pre ?? schemeFalse,
-    pre == null ? schemeFalse : quotedSource(pre),
-    post ?? schemeFalse,
-    post == null ? schemeFalse : quotedSource(post),
-    postFail ?? schemeFalse,
-    postFail == null ? schemeFalse : quotedSource(postFail),
-    kw.get("reentrant-depth") ?? schemeFalse,
-  ]);
-}
-
-function expandReducer(forms: readonly unknown[]): APair<SchemeValue, SchemeValue> {
-  registerCtx("define/reducer");
-  const { positional, kw } = splitKeywords(forms, ["initial", "reduce", "host-only"]);
-  PluginSurfaceError.invariant(positional.length === 0, "define/reducer takes keywords");
-  const initial = kw.get("initial");
-  const reduce = kw.get("reduce");
-  PluginSurfaceError.invariant(!(initial == null || reduce == null), "reducer requires :initial and :reduce");
-  const hostOnly = kw.get("host-only");
-  return formCall("behavior/register-reducer", [
-    initial,
-    quotedSource(initial),
-    reduce,
-    quotedSource(reduce),
-    hostOnly ?? schemeFalse,
-    hostOnly == null ? schemeFalse : quotedSource(hostOnly),
-  ]);
-}
-
-function expandMethod(forms: readonly unknown[]): APair<SchemeValue, SchemeValue> {
-  registerCtx("define/method");
-  const { positional, kw } = splitKeywords(forms, ["kind", "input", "output", "handler", "reentrant-depth"]);
-  PluginSurfaceError.invariant(positional.length === 1, "define/method needs a name");
-  return formCall("behavior/register-method", [
-    positional[0],
-    kw.get("kind") ?? schemeFalse,
-    kw.get("input") ?? schemeFalse,
-    kw.get("output") ?? schemeFalse,
-    kw.get("handler") ?? schemeFalse,
-    kw.get("reentrant-depth") ?? schemeFalse,
-    kw.get("handler") == null ? schemeFalse : quotedSource(kw.get("handler")),
-  ]);
-}
-
-function expandCall(forms: readonly unknown[]): APair<SchemeValue, SchemeValue> {
-  const { positional, kw } = splitKeywords(
-    forms,
-    forms.flatMap((item) => {
-      const key = keywordOf(item);
-      return key == null ? [] : [key];
+function makeBehaviorCapability(
+  ctx: Ctx,
+  collector: Collector | null,
+  template: ProgramTemplate | null,
+): EnvCapability {
+  return EnvCapability.define("behavior", {
+    deps: [schemaCapability],
+    symbols: (symbol, sz) => ({
+      "define/tool": symbol.native`define/tool`(
+        { input: [], inputRest: sz.schemeValue, output: [sz.schemeValue] },
+        function (...args: unknown[]) {
+          const registering = registerCtx(ctx, collector, "define/tool");
+          const { positional, kw } = splitKeywords(args, [
+            "description",
+            "expose",
+            "input",
+            "handler",
+            "class",
+            "reentrant-depth",
+            "triggers-react-loop",
+            "continuation",
+            "continuation-note",
+            "is-side-channel",
+            "representation",
+            "question",
+            "effect",
+            "caption",
+          ]);
+          PluginSurfaceError.invariant(positional.length === 1, "define/tool needs a name");
+          const handler = kw.get("handler");
+          PluginSurfaceError.invariant(handler != null, "define/tool requires :handler");
+          const lambda = recordSlot(ctx, collector, template, handler, "define/tool handler");
+          if (registering) registerTool(ctx, positional[0], kw, lambda);
+          return schemeFalse;
+        },
+      ),
+      "hook/round": symbol.native`hook/round`(
+        { input: [], inputRest: sz.schemeValue, output: [sz.schemeValue] },
+        function (...args: unknown[]) {
+          const registering = registerCtx(ctx, collector, "hook");
+          const { positional, kw } = splitKeywords(args, ["pre", "post", "post-fail", "reentrant-depth"]);
+          const preRaw = kw.get("pre");
+          const postRaw = kw.get("post");
+          const failRaw = kw.get("post-fail");
+          PluginSurfaceError.invariant(
+            !missing(preRaw) || !missing(postRaw) || !missing(failRaw),
+            "hook requires a position",
+          );
+          PluginSurfaceError.invariant(positional.length <= 1, "too many positional arguments");
+          const pre = optionalLambda(ctx, collector, template, preRaw, ":pre");
+          const post = optionalLambda(ctx, collector, template, postRaw, ":post");
+          const postFail = optionalLambda(ctx, collector, template, failRaw, ":post-fail");
+          if (registering) {
+            ctx.registry.hooks.push({
+              point: "round",
+              matchers: positional[0] === undefined ? [] : stringList(positional[0], "matchers"),
+              pre,
+              post,
+              postFail,
+              reentrantDepth: depthOf(kw.get("reentrant-depth")),
+              declarationId: `hook:round:${ctx.registry.hooks.length}`,
+            });
+          }
+          return schemeFalse;
+        },
+      ),
+      "define/reducer": symbol.native`define/reducer`(
+        { input: [], inputRest: sz.schemeValue, output: [sz.schemeValue] },
+        function (...args: unknown[]) {
+          const registering = registerCtx(ctx, collector, "define/reducer");
+          const { positional, kw } = splitKeywords(args, ["initial", "reduce", "host-only"]);
+          PluginSurfaceError.invariant(positional.length === 0, "define/reducer takes keywords");
+          const initialRaw = kw.get("initial");
+          const reduceRaw = kw.get("reduce");
+          PluginSurfaceError.invariant(
+            initialRaw != null && reduceRaw != null,
+            "reducer requires :initial and :reduce",
+          );
+          if (registering) PluginSurfaceError.invariant(ctx.registry.reducer == null, "multiple reducers");
+          const initial = recordSlot(ctx, collector, template, initialRaw, ":initial");
+          const reduce = recordSlot(ctx, collector, template, reduceRaw, ":reduce");
+          const hostOnly = optionalLambda(ctx, collector, template, kw.get("host-only"), ":host-only");
+          if (registering) {
+            ctx.registry.reducer = { initial, reduce, hostOnly };
+          }
+          return schemeFalse;
+        },
+      ),
+      "define/method": symbol.native`define/method`(
+        { input: [], inputRest: sz.schemeValue, output: [sz.schemeValue] },
+        function (...args: unknown[]) {
+          const registering = registerCtx(ctx, collector, "define/method");
+          const { positional, kw } = splitKeywords(args, ["kind", "input", "output", "handler", "reentrant-depth"]);
+          PluginSurfaceError.invariant(positional.length === 1, "define/method needs a name");
+          const inputRaw = kw.get("input");
+          const outputRaw = kw.get("output");
+          const handlerRaw = kw.get("handler");
+          PluginSurfaceError.invariant(
+            !missing(inputRaw) && !missing(outputRaw) && !missing(handlerRaw),
+            "method requires :input, :output, and :handler",
+          );
+          const handler = recordSlot(ctx, collector, template, handlerRaw, "method handler");
+          if (registering) registerMethod(ctx, positional[0], kw, inputRaw, outputRaw, handler);
+          return schemeFalse;
+        },
+      ),
+      "define/ui-slot": symbol.native`define/ui-slot`(
+        { input: [], inputRest: sz.schemeValue, output: [sz.schemeValue] },
+        function (...args: unknown[]) {
+          const registering = registerCtx(ctx, collector, "define/ui-slot");
+          const { positional, kw } = splitKeywords(args, ["render", "handler"]);
+          PluginSurfaceError.invariant(
+            positional.length === 1 || positional.length === 2,
+            "define/ui-slot needs a slot id and handler",
+          );
+          const slotRaw = token(positional[0]);
+          PluginSurfaceError.invariant(
+            slotRaw != null && SLOT_ID_SET.has(slotRaw),
+            `unknown ui-slot ${String(slotRaw ?? "")}`,
+          );
+          const slotId = slotRaw as SlotId;
+          const positionalHandler = positional.length === 2 ? positional[1] : undefined;
+          const kwRender = kw.get("render");
+          const kwHandler = kw.get("handler");
+          PluginSurfaceError.invariant(
+            !(kwRender !== undefined && kwHandler !== undefined),
+            "define/ui-slot accepts :render or :handler, not both",
+          );
+          const keywordHandler = kwHandler ?? kwRender;
+          PluginSurfaceError.invariant(
+            !(positionalHandler !== undefined && keywordHandler !== undefined),
+            "define/ui-slot accepts a positional handler or keyword handler, not both",
+          );
+          const handlerRaw = positionalHandler ?? keywordHandler;
+          PluginSurfaceError.invariant(handlerRaw != null, "define/ui-slot requires a handler lambda");
+          const handler = recordSlot(ctx, collector, template, handlerRaw, "define/ui-slot handler");
+          if (registering) {
+            PluginSurfaceError.invariant(!ctx.registry.uiSlots.has(slotId), `duplicate ui-slot ${slotId}`);
+            ctx.registry.uiSlots.set(slotId, {
+              slot: slotId,
+              handler,
+              declarationId: `ui-slot:${slotId}`,
+            });
+          }
+          return schemeFalse;
+        },
+      ),
+      "behavior/slot": symbol.native`behavior/slot`(
+        { input: [sz.schemeValue], output: [sz.schemeValue] },
+        function (index: unknown) {
+          const slot = plainOf(index);
+          PluginSurfaceError.invariant(
+            collector != null && typeof slot === "number" && slot >= 0 && slot < collector.rawSlots.length,
+            "behavior handler slot missing",
+          );
+          return collector.rawSlots[slot]!;
+        },
+      ),
+      "behavior/arg": symbol.native`behavior/arg`(
+        { input: [sz.schemeValue], output: [sz.schemeValue] },
+        function (index: unknown) {
+          const i = plainOf(index);
+          PluginSurfaceError.invariant(
+            collector != null && typeof i === "number" && i >= 0 && i < collector.pendingArgs.length,
+            "behavior arg missing",
+          );
+          return toArrivalScheme(this.runCtx, collector.pendingArgs[i] ?? false);
+        },
+      ),
+      "behavior/proc-call": symbol.native`behavior/proc-call`(
+        { input: [sz.schemeValue, sz.schemeValue], output: [sz.schemeValue] },
+        async function (index: unknown, args: unknown) {
+          const i = plainOf(index);
+          PluginSurfaceError.invariant(
+            collector != null && typeof i === "number" && i >= 0 && i < collector.pendingProcs.length,
+            "behavior proc missing",
+          );
+          const proc = collector.pendingProcs[i]!;
+          const list = fromArrival(args);
+          const items = Array.isArray(list) ? list : [];
+          if (proc.hostFn != null) {
+            return toArrivalScheme(this.runCtx, fromArrival(await proc.hostFn(...items.map(toArrivalPlain))));
+          }
+          return toArrivalScheme(this.runCtx, await proc.call(items, new Map(), frameOf(ctx)));
+        },
+      ),
+      "behavior/configuration": symbol.native`behavior/configuration`(
+        { input: [], output: [sz.schemeValue] },
+        function () {
+          return toArrivalScheme(this.runCtx, ctx.config);
+        },
+      ),
+      "behavior/env-call": symbol.native`behavior/env-call`(
+        { input: [sz.schemeValue, sz.schemeValue], output: [sz.schemeValue] },
+        function (name: unknown, args: unknown) {
+          const active = liveCtx(ctx, "environment");
+          const key = asString(fromArrival(name), "environment");
+          const proc = active.environment.get(key);
+          PluginSurfaceError.invariant(proc != null, `unbound ${key}`);
+          const list = fromArrival(args);
+          return toArrivalScheme(this.runCtx, proc.call(Array.isArray(list) ? list : [], new Map(), frameOf(active)));
+        },
+      ),
+      "behavior/exam-call": symbol.native`behavior/exam-call`(
+        { input: [sz.schemeValue, sz.schemeValue], output: [sz.schemeValue] },
+        async function (name: unknown, args: unknown) {
+          const active = liveCtx(ctx, "exam/call");
+          const key = typeof name === "string" ? name : asString(fromArrival(name), "exam binding");
+          const proc = active.registry.environment.get(key);
+          PluginSurfaceError.invariant(proc != null, `exam environment lacks ${key}`);
+          const list = fromArrival(args);
+          try {
+            const result = proc.call(Array.isArray(list) ? list : [], new Map(), frameOf(active)) as Val | Promise<Val>;
+            return toArrivalScheme(this.runCtx, await result);
+          } catch (error) {
+            throw new ExamPortFailure(error);
+          }
+        },
+      ),
+      "exam/capture": symbol.native`exam/capture`(
+        { input: [sz.schemeValue], output: [sz.schemeValue] },
+        async function (program: unknown) {
+          const source = asString(fromArrival(program), "exam program");
+          try {
+            return toArrivalScheme(this.runCtx, await captureExam(source));
+          } catch (error) {
+            throw new BehaviorErrorBox(error);
+          }
+        },
+      ),
+      "exam/require-stamp": symbol.native`exam/require-stamp`(
+        { input: [sz.schemeValue], output: [sz.schemeValue] },
+        function (program: unknown) {
+          const source = asString(fromArrival(program), "exam lambda");
+          try {
+            requireExamStamp(source);
+            return toArrivalScheme(this.runCtx, source);
+          } catch (error) {
+            throw new BehaviorErrorBox(error);
+          }
+        },
+      ),
+      "exam/apply": symbol.native`exam/apply`(
+        { input: [sz.schemeValue], output: [sz.schemeValue] },
+        async function (source: unknown) {
+          const text = asString(fromArrival(source), "exam lambda");
+          try {
+            return toArrivalScheme(this.runCtx, await applyExam(text, liveCtx(ctx, "exam/apply")));
+          } catch (error) {
+            throw new BehaviorErrorBox(error);
+          }
+        },
+      ),
+      "exam/require-verdict": symbol.native`exam/require-verdict`(
+        { input: [sz.schemeValue], output: [sz.schemeValue] },
+        function (value: unknown) {
+          try {
+            return toArrivalScheme(this.runCtx, requireExamVerdict(fromArrival(value)));
+          } catch (error) {
+            throw new BehaviorErrorBox(error);
+          }
+        },
+      ),
+      "state/propose": symbol.native`state/propose`(
+        { input: [sz.schemeValue], output: [sz.schemeValue] },
+        function (action: unknown) {
+          const active = liveCtx(ctx, "state/propose");
+          PluginSurfaceError.invariant(active.mode !== "pure" && active.proposals != null, "reducer cannot propose");
+          active.proposals.push(fromArrival(action));
+          return schemeFalse;
+        },
+      ),
+      refuse: symbol.native`refuse`({ input: [sz.schemeValue], output: [sz.schemeValue] }, function (message: unknown) {
+        return toArrivalScheme(this.runCtx, new Refusal(asString(fromArrival(message), "refuse")));
+      }),
+      "call/method": symbol.native`call/method`(
+        { input: [], inputRest: sz.schemeValue, output: [sz.schemeValue] },
+        async function (...args: unknown[]) {
+          const active = liveCtx(ctx, "call/method");
+          PluginSurfaceError.invariant(active.mode !== "pure" && active.onMethod != null, "no method destination");
+          const { positional, kw } = splitKeywords(args, "any");
+          PluginSurfaceError.invariant(positional.length === 2, "call/method");
+          const kwargs = new Map<string, Val>();
+          for (const [key, value] of kw) kwargs.set(key, fromArrival(value));
+          return toArrivalScheme(
+            this.runCtx,
+            await active.onMethod(nameOf(positional[0], "receiver"), nameOf(positional[1], "method"), kwargs),
+          );
+        },
+      ),
+      "self/notify": symbol.native`self/notify`(
+        { input: [], inputRest: sz.schemeValue, output: [sz.schemeValue] },
+        function (...args: unknown[]) {
+          notify(liveCtx(ctx, "self/notify"), args);
+          return schemeFalse;
+        },
+      ),
+      "dict-put": symbol.native`dict-put`(
+        { input: [sz.schemeValue, sz.schemeValue, sz.schemeValue], output: [sz.schemeValue] },
+        function (base: unknown, key: unknown, value: unknown) {
+          const record = fromArrival(base);
+          PluginSurfaceError.invariant(record instanceof Dict, "dict-put");
+          return toArrivalScheme(
+            this.runCtx,
+            new Dict({ ...record.entries, [asString(fromArrival(key), "key")]: fromArrival(value) }),
+          );
+        },
+      ),
     }),
-  );
-  PluginSurfaceError.invariant(positional.length === 2, "call/method");
-  const dictArgs: unknown[] = [];
-  for (const [key, value] of kw) {
-    dictArgs.push(new ASymbol(`:${key}`), value);
-  }
-  return formCall("behavior/call-method", [positional[0], positional[1], formCall("dict", dictArgs)]);
+  });
 }
 
-function expandNotify(forms: readonly unknown[]): APair<SchemeValue, SchemeValue> {
-  PluginSurfaceError.invariant(forms.length === 1 || forms.length === 2, "self/notify");
-  return formCall("behavior/notify", [countForm(forms.length), forms[0], forms[1] ?? schemeFalse]);
+installCapabilityFactory((ctx, collector) => makeBehaviorCapability(ctx, collector, null));
+
+export async function loadProgram(opts: LoadOptions): Promise<Registry> {
+  const config = configDict(opts.config);
+  const registry = emptyRegistry(opts.agentId, opts.revision, config);
+  if (opts.environment != null) {
+    for (const [name, proc] of opts.environment) registry.environment.set(name, proc);
+  }
+  registry.loaded.set(opts.filename, opts.source);
+  const ctx = makeCtx({
+    mode: "register",
+    agentId: opts.agentId,
+    sourceText: opts.source,
+    file: opts.filename,
+    root: opts.root,
+    read: opts.read,
+    config,
+    registry,
+    environment: opts.environment,
+    onCrossing: opts.onCrossing,
+  });
+  const template: ProgramTemplate = {
+    source: opts.source,
+    filename: opts.filename,
+    environmentNames: [...registry.environment.keys()],
+  };
+  const collector: Collector = {
+    collectOnly: false,
+    loading: true,
+    slots: [],
+    rawSlots: [],
+    pendingArgs: [],
+    pendingProcs: [],
+  };
+  const cap = makeBehaviorCapability(ctx, collector, template);
+  const session = await RustExecSession.create({
+    capabilities: [cap],
+    onCrossing: opts.onCrossing,
+  });
+  try {
+    await session.exec(behaviorPrelude(template.environmentNames));
+    await session.exec(template.source);
+    collector.loading = false;
+  } finally {
+    ctx.mode = "closed";
+    session.dispose();
+  }
+  PluginSurfaceError.invariant(
+    opts.kind !== "state" ||
+      (!(registry.tools.size > 0 || registry.guards.length > 0 || registry.hooks.length > 0) &&
+        registry.reducer != null),
+    () =>
+      registry.tools.size > 0 || registry.guards.length > 0 || registry.hooks.length > 0
+        ? "state module cannot register tools, guards, or hooks"
+        : "state module requires one reducer",
+  );
+  PluginSurfaceError.invariant(!hasForbiddenJsonParse(opts.source), "JSON.parse is host schema repair, not a plugin");
+  return registry;
+}
+
+function registerTool(ctx: Ctx, name: unknown, kw: ReadonlyMap<string, unknown>, handler: Lambda): void {
+  const id = token(name);
+  PluginSurfaceError.invariant(id != null, "tool name must be a symbol");
+  const exposeRaw = kw.get("expose");
+  const exposeName = missing(exposeRaw) ? "procedure" : token(exposeRaw);
+  PluginSurfaceError.invariant(
+    exposeName === "procedure" || exposeName === "tool" || exposeName === "both",
+    ":expose must be procedure, tool, or both",
+  );
+  const descriptionRaw = kw.get("description");
+  const descriptionText = missing(descriptionRaw) ? "" : asString(fromArrival(descriptionRaw), "description");
+  const inputRaw = kw.get("input");
+  const schema = missing(inputRaw) ? null : schemaOfTag(plainOf(inputRaw), ":input");
+  PluginSurfaceError.invariant(
+    !((exposeName === "tool" || exposeName === "both") && (descriptionText.trim() === "" || schema == null)),
+    "exposed tool requires :description and :input",
+  );
+  PluginSurfaceError.invariant(!ctx.registry.tools.has(id), `duplicate tool ${id}`);
+  const toolClassRaw = kw.get("class");
+  const className = missing(toolClassRaw) ? "" : token(toolClassRaw);
+  PluginSurfaceError.invariant(className != null, ":class");
+  const legacyTrigger = kw.has("triggers-react-loop") ? booleanOf(kw.get("triggers-react-loop")) : true;
+  const continuationRaw = kw.get("continuation");
+  const noteRaw = kw.get("continuation-note");
+  const policy = toolContinuationSchema.safeParse({
+    kind: missing(continuationRaw) ? (legacyTrigger ? "observation" : "none") : token(continuationRaw),
+    ...(missing(noteRaw) ? {} : { note: plainOf(noteRaw) }),
+  });
+  PluginSurfaceError.invariant(
+    policy.success,
+    ":continuation must be observation, auxiliary, or none; only auxiliary accepts :continuation-note",
+  );
+  const decl: ToolDecl = {
+    name: id,
+    expose: exposeName,
+    description: descriptionText,
+    toolClass: className,
+    question: faceOf(kw.get("question")),
+    effect: faceOf(kw.get("effect")),
+    caption: faceOf(kw.get("caption")),
+    continuation: policy.data,
+    triggersReactLoop: policy.data.kind === "observation",
+    isSideChannel: sideChannelOf(kw.get("is-side-channel")),
+    representation: representationOf(kw.get("representation")),
+    input: schema,
+    handler,
+    reentrantDepth: depthOf(kw.get("reentrant-depth")),
+    declarationId: `tool:${id}`,
+  };
+  ctx.registry.tools.set(id, decl);
+}
+
+function registerMethod(
+  ctx: Ctx,
+  name: unknown,
+  kw: ReadonlyMap<string, unknown>,
+  inputRaw: unknown,
+  outputRaw: unknown,
+  handler: Lambda,
+): void {
+  const id = token(name);
+  PluginSurfaceError.invariant(id != null, "method name");
+  const kindName = token(kw.get("kind"));
+  PluginSurfaceError.invariant(
+    kindName === "query" || kindName === "mutation" || kindName === "command",
+    "method :kind must be query or mutation",
+  );
+  PluginSurfaceError.invariant(!ctx.registry.methods.has(id), `duplicate method ${id}`);
+  const decl: MethodDecl = {
+    name: id,
+    kind: kindName === "command" ? "mutation" : kindName,
+    input: schemaOfTag(plainOf(inputRaw), ":input"),
+    output: schemaOfTag(plainOf(outputRaw), ":output"),
+    handler,
+    reentrantDepth: depthOf(kw.get("reentrant-depth")),
+  };
+  ctx.registry.methods.set(id, decl);
+}
+
+function optionalLambda(
+  ctx: Ctx,
+  collector: Collector | null,
+  template: ProgramTemplate | null,
+  value: unknown,
+  what: string,
+): Lambda | null {
+  if (missing(value)) return null;
+  return recordSlot(ctx, collector, template, value, what);
+}
+
+function notify(ctx: Ctx, args: readonly unknown[]): void {
+  PluginSurfaceError.invariant(args.length === 1 || args.length === 2, "self/notify");
+  if (args.length === 1) {
+    const message = fromArrival(args[0]);
+    PluginSurfaceError.invariant(typeof message === "string", "self/notify message must be a string");
+    ctx.originAtoms.push(message);
+    ctx.notify?.("origin", message, ctx.boundary);
+    return;
+  }
+  const mode = token(args[0]);
+  const message = fromArrival(args[1]);
+  PluginSurfaceError.invariant(mode === "ambient" || mode === "activating", "self/notify mode");
+  PluginSurfaceError.invariant(ctx.notify != null, "no notification destination");
+  PluginSurfaceError.invariant(mode !== "activating" || ctx.boundary !== "turn-end", "activating at turn end");
+  PluginSurfaceError.invariant(
+    mode !== "activating" || (typeof message === "string" && message.trim() !== ""),
+    "activating requires a message",
+  );
+  PluginSurfaceError.invariant(mode !== "activating" || !ctx.cancelled, "canceled work is not reactivated");
+  ctx.notify(mode, typeof message === "string" ? message : "", ctx.boundary);
 }
 
 /** Names the exam calls but does not close over. Validate binds them at apply. */
@@ -463,11 +637,8 @@ const WORLD_PORTS = new Set([
 ]);
 const EXAM_PORTS = new Set([...WORLD_PORTS, STAMP_PORT]);
 
-/**
- * `buildWireframe` loops on `begin` and egresses only the last top-level form.
- * Flatten every begin and stitch one lambda so none of those forms are discarded.
- * The string is what the page stores and what `exam/apply` parses back.
- */
+type WireBuilder = typeof import("@here.build/arrival/provenance").buildWireframe;
+
 async function captureExam(source: string): Promise<string> {
   const { buildWireframe } = await import("@here.build/arrival/provenance");
   const parsed = await parse(source, "exam.scm").catch((error: unknown) => {
@@ -477,14 +648,9 @@ async function captureExam(source: string): Promise<string> {
     throw error;
   });
   const forms = flattenExamForms((Array.isArray(parsed) ? parsed : [parsed]) as SchemeValue[]);
-  if (forms.length === 0) {
-    throw new ExamProgramError("capture", new Error("the program is empty"));
-  }
-  if (forms.some(isDefineForm)) {
-    return closedForm(buildWireframe, desugarExamDefines(forms));
-  }
-  const only = forms[0];
-  if (forms.length === 1) return closedForm(buildWireframe, only);
+  if (forms.length === 0) throw new ExamProgramError("capture", new Error("the program is empty"));
+  if (forms.some(isDefineForm)) return closedForm(buildWireframe, desugarExamDefines(forms));
+  if (forms.length === 1) return closedForm(buildWireframe, forms[0]!);
   const params: string[] = [];
   const seen = new Set<string>();
   const bodies: string[] = [];
@@ -499,8 +665,6 @@ async function captureExam(source: string): Promise<string> {
   }
   return `(lambda (${params.join(" ")}) ${bodies.join(" ")})`;
 }
-
-type WireBuilder = typeof import("@here.build/arrival/provenance").buildWireframe;
 
 function closedForm(buildWireframe: WireBuilder, form: SchemeValue): string {
   const wire = buildWireframe([form], {
@@ -527,9 +691,7 @@ function isDefineForm(form: SchemeValue): boolean {
 
 function makeExamList(items: readonly SchemeValue[]): SchemeValue {
   let tail: SchemeValue = nil;
-  for (let i = items.length - 1; i >= 0; i -= 1) {
-    tail = new APair(items[i]!, tail);
-  }
+  for (let i = items.length - 1; i >= 0; i -= 1) tail = new APair(items[i]!, tail);
   return tail;
 }
 
@@ -569,8 +731,9 @@ function desugarExamDefines(forms: readonly SchemeValue[]): SchemeValue {
             new Error(`(define (${String(target.car.__name__)} ...) ...) requires a body`),
           );
         }
-        const lambdaForm = new APair(new ASymbol("lambda"), new APair(target.cdr as SchemeValue, bodyTail));
-        bindings.push(makeExamList([target.car, lambdaForm]));
+        bindings.push(
+          makeExamList([target.car, new APair(new ASymbol("lambda"), new APair(target.cdr as SchemeValue, bodyTail))]),
+        );
       } else {
         throw new ExamProgramError("capture", new Error("unsupported (define ...) target in validationProgram"));
       }
@@ -616,17 +779,26 @@ function flattenExamForms(forms: readonly SchemeValue[]): SchemeValue[] {
 function splitLambda(source: string): { params: string[]; body: string } {
   const matched = /^\(lambda \(([^)]*)\) ([\s\S]*)\)$/u.exec(source);
   PluginSurfaceError.invariant(matched != null, "exam program has no lambda");
-  const raw = matched[1];
-  return { params: raw === "" ? [] : raw.split(" "), body: matched[2] };
+  const raw = matched[1]!;
+  return { params: raw === "" ? [] : raw.split(" "), body: matched[2]! };
 }
 
-/** Parameter names of a captured `(lambda (name …) body)`, in order. */
+function itemsOf(value: unknown): unknown[] {
+  const items: unknown[] = [];
+  let cursor: unknown = value;
+  while (cursor instanceof APair) {
+    items.push(cursor.car);
+    cursor = cursor.cdr;
+  }
+  PluginSurfaceError.invariant(cursor === nil, "improper list");
+  return items;
+}
+
 function lambdaParams(source: string, form: SchemeValue): string[] {
   const items = itemsOf(form);
   const head = items[0];
   PluginSurfaceError.invariant(head instanceof ASymbol && head.__name__ === "lambda", "exam lambda is not a lambda");
-  const params = items[1];
-  return itemsOf(params).map((item) => {
+  return itemsOf(items[1]).map((item) => {
     PluginSurfaceError.invariant(
       item instanceof ASymbol && typeof item.__name__ === "string",
       `exam lambda parameter in ${source}`,
@@ -655,8 +827,7 @@ function findExamPortFailure(error: unknown): ExamPortFailure | null {
 }
 
 function requireExamStamp(source: string): void {
-  const { params } = splitLambda(source);
-  if (!params.includes(STAMP_PORT)) {
+  if (!splitLambda(source).params.includes(STAMP_PORT)) {
     throw new ExamProgramError(
       "capture",
       new Error(
@@ -704,15 +875,15 @@ const examJsonCapability = EnvCapability.define("harness/exam-json", {
         cacheClass: "pure",
       },
       function (value): string {
-        return JSON.stringify(schemeToJs(value));
+        return JSON.stringify(plainOf(value));
       },
     ),
   }),
 });
 
 /**
- * Parse a stored exam lambda and run it. Every parameter is supplied from the
- * environment of this call. Nothing is closed over from the capture.
+ * Parse a stored exam lambda and run it in an isolated `RustExecSession`.
+ * Every parameter is supplied from `ctx.registry.environment`; nothing closes over capture.
  */
 async function applyExam(source: string, ctx: Ctx): Promise<Val> {
   const parsed = await parse(source, "exam-lambda.scm");
@@ -720,190 +891,32 @@ async function applyExam(source: string, ctx: Ctx): Promise<Val> {
   const params = lambdaParams(source, form);
   const unbound = params.filter((name) => !ctx.registry.environment.has(name));
   PluginSurfaceError.invariant(unbound.length === 0, `exam environment lacks ${unbound.join(", ")}`);
-  const forms = await parse(`(${source} ${params.join(" ")})`, "exam-lambda.scm");
-  const scope = LexicalScope.fresh("exam");
   const prelude = params
     .map((name) => `(define (${name} . args) (behavior/exam-call ${JSON.stringify(name)} args))`)
     .join("\n");
-  return behaviorAls.run(ctx, async () => {
-    await exec(prelude, { capabilities: [behaviorCapability, examJsonCapability], scope });
-    const value = await exec("", {
-      capabilities: [behaviorCapability, examJsonCapability],
-      scope,
-      program: { forms: forms as readonly SchemeValue[], source, strict: false },
-    }).catch((error: unknown) => {
-      const portFailure = findExamPortFailure(error);
-      if (portFailure !== null) {
-        throw portFailure.portCause instanceof Error ? portFailure.portCause : new Error(portFailure.message);
-      }
-      const cause = unwrapBehaviorError(error);
-      if (cause instanceof PluginSurfaceError) throw cause;
-      if (cause instanceof ArrivalError || cause instanceof Error) {
-        throw new ExamProgramError("apply", cause);
-      }
-      throw new ExamProgramError("apply", new Error(String(cause)));
-    });
-    const list = Array.isArray(value) ? value : [value];
-    return jsToVal(list[list.length - 1]);
+  const examCtx: Ctx = { ...ctx, mode: "run" };
+  const session = await RustExecSession.create({
+    capabilities: [makeBehaviorCapability(examCtx, null, null), examJsonCapability],
+    signal: ctx.signal,
+    onCrossing: ctx.onCrossing,
   });
-}
-
-function expandUnary(head: string, forms: readonly unknown[], what: string): APair<SchemeValue, SchemeValue> {
-  PluginSurfaceError.invariant(forms.length === 1, `${what}`);
-  return formCall(head, [forms[0]]);
-}
-
-function registerTool(args: readonly unknown[]): void {
-  const ctx = registerCtx("define/tool");
-  const [
-    name,
-    description,
-    expose,
-    input,
-    handler,
-    depth,
-    source,
-    toolClass,
-    triggers,
-    question,
-    effect,
-    caption,
-    representation,
-    sideChannel,
-    continuation,
-    continuationNote,
-  ] = args;
-  const id = token(name);
-  PluginSurfaceError.invariant(id != null, "tool name must be a symbol");
-  const exposeName = missing(expose) ? "procedure" : token(expose);
-  PluginSurfaceError.invariant(
-    exposeName === "procedure" || exposeName === "tool" || exposeName === "both",
-    ":expose must be procedure, tool, or both",
-  );
-  const descriptionText = missing(description) ? "" : asString(jsToVal(plain(description)), "description");
-  const schema = missing(input) ? null : schemaFrom(input, ":input");
-  PluginSurfaceError.invariant(
-    !((exposeName === "tool" || exposeName === "both") && (descriptionText.trim() === "" || schema == null)),
-    "exposed tool requires :description and :input",
-  );
-  PluginSurfaceError.invariant(!ctx.registry.tools.has(id), `duplicate tool ${id}`);
-  const className = missing(toolClass) ? "" : token(toolClass);
-  PluginSurfaceError.invariant(className != null, ":class");
-  const legacyTrigger = triggersOf(triggers);
-  const policy = toolContinuationSchema.safeParse({
-    kind: missing(continuation) ? (legacyTrigger ? "observation" : "none") : token(continuation),
-    ...(missing(continuationNote) ? {} : { note: plain(continuationNote) }),
-  });
-  PluginSurfaceError.invariant(
-    policy.success,
-    ":continuation must be observation, auxiliary, or none; only auxiliary accepts :continuation-note",
-  );
-  const decl: import("./value.js").ToolDecl = {
-    name: id,
-    expose: exposeName,
-    description: descriptionText,
-    toolClass: className,
-    question: faceOf(question),
-    effect: faceOf(effect),
-    caption: faceOf(caption),
-    continuation: policy.data,
-    triggersReactLoop: policy.data.kind === "observation",
-    isSideChannel: sideChannelOf(sideChannel),
-    representation: representationOf(representation),
-    input: schema,
-    handler: asLambda(handler, "define/tool handler", textOf(source)),
-    reentrantDepth: depthOf(depth),
-    declarationId: `tool:${id}`,
-  };
-  ctx.registry.tools.set(id, decl);
-}
-
-function registerHook(args: readonly unknown[]): void {
-  const ctx = registerCtx("hook");
-  const [point, matchers, pre, preSource, post, postSource, postFail, postFailSource, depth] = args;
-  const name = textOf(point);
-  PluginSurfaceError.invariant(name === "round", `unknown hook ${name}`);
-  const preLambda = optionalLambda(pre, ":pre", textOf(preSource));
-  const postLambda = optionalLambda(post, ":post", textOf(postSource));
-  const failLambda = optionalLambda(postFail, ":post-fail", textOf(postFailSource));
-  PluginSurfaceError.invariant(
-    preLambda != null || postLambda != null || failLambda != null,
-    "hook requires a position",
-  );
-  ctx.registry.hooks.push({
-    point: "round",
-    matchers: missing(matchers) ? [] : stringList(matchers, "matchers"),
-    pre: preLambda,
-    post: postLambda,
-    postFail: failLambda,
-    reentrantDepth: depthOf(depth),
-    declarationId: `hook:${name}:${ctx.registry.hooks.length}`,
-  });
-}
-
-function registerReducer(args: readonly unknown[]): void {
-  const ctx = registerCtx("define/reducer");
-  PluginSurfaceError.invariant(ctx.registry.reducer == null, "multiple reducers");
-  const [initial, initialSource, reduce, reduceSource, hostOnly, hostSource] = args;
-  const host = missing(hostOnly) ? null : asLambda(hostOnly, ":host-only", textOf(hostSource));
-  ctx.registry.reducer = {
-    initial: asLambda(initial, ":initial", textOf(initialSource)),
-    reduce: asLambda(reduce, ":reduce", textOf(reduceSource)),
-    hostOnly: host,
-  };
-}
-
-function registerMethod(args: readonly unknown[]): void {
-  const ctx = registerCtx("define/method");
-  const [name, kind, input, output, handler, depth, source] = args;
-  const id = token(name);
-  PluginSurfaceError.invariant(id != null, "method name");
-  const kindName = token(kind);
-  PluginSurfaceError.invariant(
-    kindName === "query" || kindName === "mutation" || kindName === "command",
-    "method :kind must be query or mutation",
-  );
-  PluginSurfaceError.invariant(
-    !(missing(input) || missing(output) || missing(handler)),
-    "method requires :input, :output, and :handler",
-  );
-  PluginSurfaceError.invariant(!ctx.registry.methods.has(id), `duplicate method ${id}`);
-  const decl: import("./value.js").MethodDecl = {
-    name: id,
-    kind: kindName === "command" ? "mutation" : kindName,
-    input: schemaFrom(input, ":input"),
-    output: schemaFrom(output, ":output"),
-    handler: asLambda(handler, "method handler", textOf(source)),
-    reentrantDepth: depthOf(depth),
-  };
-  ctx.registry.methods.set(id, decl);
-}
-
-function notify(count: unknown, first: unknown, second: unknown): void {
-  const ctx = liveCtx("self/notify");
-  const arity = plain(count);
-  if (arity === 1) {
-    const message = jsToVal(plain(first));
-    PluginSurfaceError.invariant(typeof message === "string", "self/notify message must be a string");
-    ctx.originAtoms.push(message);
-    ctx.notify?.("origin", message, ctx.boundary);
-    return;
+  try {
+    await session.exec(prelude);
+    const values = await session.exec(`(${source} ${params.join(" ")})`);
+    return fromArrival(values.at(-1));
+  } catch (rawError) {
+    const portFailure = findExamPortFailure(rawError);
+    if (portFailure !== null) {
+      throw portFailure.portCause instanceof Error ? portFailure.portCause : new Error(portFailure.message);
+    }
+    const error = unwrapBehaviorError(rawError);
+    if (error instanceof PluginSurfaceError || error instanceof ExamProgramError) throw error;
+    if (error instanceof ArrivalError || error instanceof Error) throw new ExamProgramError("apply", error);
+    throw new ExamProgramError("apply", new Error(String(error)));
+  } finally {
+    examCtx.mode = "closed";
+    session.dispose();
   }
-  const mode = token(first);
-  const message = jsToVal(plain(second));
-  PluginSurfaceError.invariant(mode === "ambient" || mode === "activating", "self/notify mode");
-  PluginSurfaceError.invariant(ctx.notify != null, "no notification destination");
-  PluginSurfaceError.invariant(mode !== "activating" || ctx.boundary !== "turn-end", "activating at turn end");
-  PluginSurfaceError.invariant(
-    mode !== "activating" || (typeof message === "string" && message.trim() !== ""),
-    "activating requires a message",
-  );
-  PluginSurfaceError.invariant(mode !== "activating" || !ctx.cancelled, "canceled work is not reactivated");
-  ctx.notify(mode, typeof message === "string" ? message : "", ctx.boundary);
-}
-
-function schemaFrom(value: unknown, what: string): SchemaV {
-  return schemaOfTag(plain(value), what);
 }
 
 function schemaOfTag(tag: unknown, what: string): SchemaV {
@@ -923,8 +936,7 @@ function schemaOfTag(tag: unknown, what: string): SchemaV {
       );
       fields[field[0]] = schemaOfTag(field[1], what);
     }
-    const built = objectSchema(fields);
-    return new SchemaV(tagToJsonSchema(tag), built.check);
+    return new SchemaV(tagToJsonSchema(tag), objectCheck(fields));
   }
   if (kind === "array") {
     const element = rest[0];
@@ -963,18 +975,8 @@ function scalarSchema(tag: string, what: string): SchemaV {
   PluginSurfaceError.invariant(false, `${what} must be a schema`);
 }
 
-function objectSchema(fields: Readonly<Record<string, SchemaV>>): SchemaV {
-  const properties = Object.fromEntries(Object.entries(fields).map(([key, field]) => [key, field.json]));
-  const required = Object.entries(fields)
-    .filter(([, field]) => !field.optional)
-    .map(([key]) => key);
-  const json = {
-    type: "object",
-    properties,
-    required,
-    additionalProperties: false,
-  };
-  return new SchemaV(json, (value) => {
+function objectCheck(fields: Readonly<Record<string, SchemaV>>): (value: Val) => string | null {
+  return (value) => {
     if (!(value instanceof Dict)) return "expected object";
     for (const [key, schemaValue] of Object.entries(fields)) {
       if (!(key in value.entries)) {
@@ -988,46 +990,28 @@ function objectSchema(fields: Readonly<Record<string, SchemaV>>): SchemaV {
       if (!(key in fields)) return `unknown field ${key}`;
     }
     return null;
-  });
-}
-
-function asLambda(value: unknown, what: string, source: string): Lambda {
-  const fn = isSchemeValue(value) ? schemeToJs(value as SchemeValue) : value;
-  PluginSurfaceError.invariant(typeof fn === "function", `${what} must be a lambda`);
-  return new Lambda(fn as (...args: unknown[]) => Promise<unknown>, source);
-}
-
-function optionalLambda(value: unknown, what: string, source: string): Lambda | null {
-  if (missing(value)) return null;
-  return asLambda(value, what, source);
+  };
 }
 
 function missing(value: unknown): boolean {
-  return value === schemeFalse || plain(value) === false;
-}
-
-function textOf(value: unknown): string {
-  const crossed = plain(value);
-  return typeof crossed === "string" ? crossed : "";
+  return value === undefined || value === schemeFalse || plainOf(value) === false;
 }
 
 function token(value: unknown): string | null {
-  if (value instanceof ASymbol && typeof value.__name__ === "string") {
-    return value.__name__;
-  }
-  const crossed = plain(value);
+  if (value instanceof ASymbol && typeof value.__name__ === "string") return value.__name__;
+  const crossed = plainOf(value);
   return typeof crossed === "string" ? crossed : null;
 }
 
 function nameOf(value: unknown, what: string): string {
-  return token(value) ?? asString(jsToVal(plain(value)), what);
+  return token(value) ?? asString(fromArrival(value), what);
 }
 
 function depthOf(value: unknown): number {
   if (missing(value)) return 0;
-  const number = plain(value);
+  const number = plainOf(value);
   PluginSurfaceError.invariant(
-    !(typeof number !== "number" || !Number.isInteger(number) || number < 0),
+    typeof number === "number" && Number.isInteger(number) && number >= 0,
     ":reentrant-depth must be a finite nonnegative integer",
   );
   return number;
@@ -1035,7 +1019,7 @@ function depthOf(value: unknown): number {
 
 function faceOf(value: unknown): string | null {
   if (missing(value)) return null;
-  const text = asString(jsToVal(plain(value)), "tape face").trim();
+  const text = asString(fromArrival(value), "tape face").trim();
   PluginSurfaceError.invariant(text !== "", "tape face must be a non-empty string");
   return text;
 }
@@ -1049,30 +1033,18 @@ function representationOf(value: unknown): "tool" | "symbol" | "both" {
 
 function sideChannelOf(value: unknown): boolean {
   if (missing(value)) return false;
-  PluginSurfaceError.invariant(plain(value) === true, ":is-side-channel must be #t or #f");
+  PluginSurfaceError.invariant(plainOf(value) === true, ":is-side-channel must be #t or #f");
   return true;
 }
 
-function triggersOf(value: unknown): boolean {
-  if (missing(value)) return true;
-  const list = jsToVal(plain(value));
-  const flag = Array.isArray(list) ? list[0] : undefined;
+function booleanOf(value: unknown): boolean {
+  const flag = plainOf(value);
   PluginSurfaceError.invariant(typeof flag === "boolean", ":triggers-react-loop must be #t or #f");
   return flag;
 }
 
 function stringList(value: unknown, what: string): string[] {
-  const list = jsToVal(plain(value));
+  const list = fromArrival(value);
   PluginSurfaceError.invariant(Array.isArray(list), `${what} must be a list of strings`);
   return list.map((item) => asString(item, what));
-}
-
-function dataOf(value: Val): SchemeValue {
-  const scheme = valToScheme(value);
-  PluginSurfaceError.invariant(typeof scheme !== "function", "procedure is not data");
-  return scheme;
-}
-
-function frameOf(ctx: Ctx): Frame {
-  return { bindings: new Map(), parent: null, ctx };
 }

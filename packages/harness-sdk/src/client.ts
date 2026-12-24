@@ -675,7 +675,7 @@ export class Client extends AsyncDisposableClass {
     return this.#rpc.fetchAsset(sessionId, kind, id, init);
   }
 
-  /** Subscribe to any of the 11 Electric LiveShape lanes over the appropriate WS room. */
+  /** Subscribe to any of the 12 Electric LiveShape lanes over the appropriate WS room. */
   subscribeLane<L extends UpdateLaneName>(
     request: LaneSubscribeRequest<L>,
     onDelta?: (delta: ShapeDeltaFrame) => void,
@@ -693,7 +693,8 @@ export class Client extends AsyncDisposableClass {
     switch (lane) {
       case "session_nodes":
       case "child_sessions":
-      case "pending_approvals": {
+      case "pending_approvals":
+      case "ui_slots": {
         const targetSessionId = typeof params?.sessionId === "string" ? params.sessionId : undefined;
         if (targetSessionId !== undefined && targetSessionId !== this.sessionId && this.kernelProvider !== null) {
           return this.kernelProvider;

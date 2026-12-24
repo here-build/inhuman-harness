@@ -2,25 +2,17 @@
  * Always-on host plugins. Same InhumanPlugin registration path as user packs.
  * Catalog starts empty; composition registers these entries.
  */
-import { projectPluginSpec, type KernelRoot } from "@inhuman.tools/harness-model";
-import { webToolsSchemeCapability } from "@inhuman.tools/harness-scheme";
+import { isDeclarativeRoundTool, projectPluginSpec, type KernelRoot } from "@inhuman.tools/harness-model";
+import { METADATA_PLUGIN_NAME, metadataPlugin } from "@inhuman.tools/plugin-metadata";
+import { AGENT_COMMS_ENTRIES, NAMED_AGENTS_PLUGIN_NAME } from "@inhuman.tools/plugin-named-agents";
+import { SCHEME_REPL_PLUGIN_NAME, schemeReplPlugin } from "@inhuman.tools/plugin-scheme-repl";
 import { InhumanPlugin } from "@inhuman.tools/plugin-sdk";
+import { WEB_SEARCH_PLUGIN_NAME, webSearchPlugin } from "@inhuman.tools/plugin-web-search";
 
 import type { CatalogEntry } from "#harness/tool-catalog/index.js";
 
 import { catalogEntryFromTool, catalogProjectionFromTool } from "./catalog-entry.js";
-import { contextNeedTool } from "./metadata/context-need.js";
-import { contextRecallTool } from "./metadata/context-recall.js";
-import { updateMetadataTool } from "./metadata/update-metadata.js";
-import { AGENT_COMMS_ENTRIES, NAMED_AGENTS_PLUGIN_NAME } from "./named-agents/agent-catalog.js";
-import { schemeReplTool, schemeWatchTool } from "./scheme-repl/register.js";
-import { jobStopTool } from "./shell/job-stop.js";
-import { webExtractTool } from "./web-search/web-extract.js";
-import { webSearchTool } from "./web-search/web-search.js";
 
-export const METADATA_PLUGIN_NAME = "metadata";
-export const SCHEME_REPL_PLUGIN_NAME = "scheme-repl";
-export const WEB_SEARCH_PLUGIN_NAME = "web-search";
 export const MACHINE_RUNTIME_PLUGIN_NAME = "@inhuman.tools/plugin-machine-runtime";
 
 export const SERVER_DISALLOWED_PLUGINS: ReadonlySet<string> = new Set([
@@ -37,17 +29,6 @@ export const SYSTEM_PLUGIN_NAMES: ReadonlySet<string> = new Set([
   NAMED_AGENTS_PLUGIN_NAME,
 ]);
 
-export const metadataPlugin = new InhumanPlugin({
-  tools: [updateMetadataTool, contextNeedTool, contextRecallTool, jobStopTool],
-});
-export const schemeReplPlugin = new InhumanPlugin({
-  tools: [schemeReplTool, schemeWatchTool],
-});
-export const webSearchPlugin = new InhumanPlugin({
-  tools: [webSearchTool, webExtractTool],
-  envCapabilities: [webToolsSchemeCapability],
-});
-
 export const HOST_PLUGINS: Readonly<Record<string, InhumanPlugin>> = {
   [METADATA_PLUGIN_NAME]: metadataPlugin,
   [SCHEME_REPL_PLUGIN_NAME]: schemeReplPlugin,
@@ -58,7 +39,9 @@ export const SYSTEM_ENTRIES: readonly CatalogEntry[] = [
   ...Object.entries(HOST_PLUGINS).flatMap(([pluginName, plugin]) =>
     plugin.tools.map((tool) => {
       const source = { kind: "pack" as const, pluginName };
-      return pluginName === SCHEME_REPL_PLUGIN_NAME || pluginName === WEB_SEARCH_PLUGIN_NAME
+      return pluginName === SCHEME_REPL_PLUGIN_NAME ||
+        pluginName === WEB_SEARCH_PLUGIN_NAME ||
+        isDeclarativeRoundTool(tool.name)
         ? catalogProjectionFromTool(tool, source)
         : catalogEntryFromTool(tool, source);
     }),
@@ -75,14 +58,10 @@ export function projectHostPluginSpecs(root: KernelRoot): void {
   }
 }
 
-export * from "./metadata/update-metadata.js";
-export * from "./metadata/context-need.js";
-export * from "./metadata/context-recall.js";
-export * from "./scheme-repl/register.js";
-export * from "./web-search/web-search.js";
-export * from "./web-search/web-extract.js";
-export * from "./named-agents/agent-catalog.js";
-export * from "./shell/job-stop.js";
+export * from "@inhuman.tools/plugin-metadata";
+export * from "@inhuman.tools/plugin-scheme-repl";
+export * from "@inhuman.tools/plugin-web-search";
+export * from "@inhuman.tools/plugin-named-agents";
 
 export { ToolError } from "@inhuman.tools/turn/tool-runtime";
 export {

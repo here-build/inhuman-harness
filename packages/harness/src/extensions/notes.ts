@@ -1,5 +1,5 @@
 import { PluginSurfaceError } from "./surface-error.js";
-import type { NotifyBoundary } from "./value.js";
+import type { NotifyBoundary } from "./behavior-session.js";
 
 export type LoopNote = {
   readonly id: string;

@@ -6,7 +6,7 @@ import { afterEach, expect, test } from "vitest";
 
 import { KernelStateStore } from "../state-store.js";
 import { hostPropose, StateDirectory } from "../state.js";
-import { Dict, toJS, type ReducerDecl } from "../value.js";
+import { Dict, toJS, type ReducerDecl } from "../behavior-session.js";
 
 const temps: string[] = [];
 afterEach(() => {

@@ -13,8 +13,8 @@ import { asRecord } from "./util/read-field.js";
 export {
   EncryptedSecretsVault,
   MemorySecretsBackend,
+  PostgresSecretsBackend,
   SecretsAuthError,
-  SqliteSecretsBackend,
   encodeCanonicalAad,
   type AsyncSecretsStoreBackend,
   type EncryptedSecretRecord,

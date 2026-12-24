@@ -1,5 +1,13 @@
 import { invariant } from "@inhuman.tools/error-with-invariant";
-import { JOB_STOP_TOOL_NAME } from "@inhuman.tools/harness-model";
+import {
+  CompletionExpectation,
+  JOB_STOP_TOOL_NAME,
+  ProgrammaticJob,
+  responseCall,
+  roundFactsOfCompletion,
+  roundFactsOfProgram,
+} from "@inhuman.tools/harness-model";
+import { contextNeedTool, updateMetadataTool } from "@inhuman.tools/plugin-metadata";
 import { describe, expect, it } from "vitest";
 
 import { KernelToolCatalog } from "#harness/tool-catalog/index.js";
@@ -7,29 +15,68 @@ import { KernelToolCatalog } from "#harness/tool-catalog/index.js";
 import { asToolResult, SYSTEM_ENTRIES, ToolError } from "../index.js";
 
 describe("core metadata and utility exports", () => {
-  it("update_metadata and context_need propose their effects through execute", async () => {
+  it("update_metadata and context_need are declarative projection-only entries", async () => {
     const catalog = new KernelToolCatalog();
     catalog.replacePack(SYSTEM_ENTRIES);
 
-    const proposed: unknown[] = [];
-    const executeMetadata = catalog.catalogEntry("update_metadata")?.execute;
-    const executeNeed = catalog.catalogEntry("context_need")?.execute;
-    invariant(executeMetadata !== undefined && executeNeed !== undefined, "expected metadata execute handlers");
+    const metadata = catalog.catalogEntry("update_metadata");
+    const need = catalog.catalogEntry("context_need");
+    expect({
+      metadataExecute: metadata?.execute,
+      needExecute: need?.execute,
+      metadataSideChannel: metadata?.isSideChannel,
+      needSideChannel: need?.isSideChannel,
+      metadataTapeHidden: metadata?.tapeHidden,
+      needTapeHidden: need?.tapeHidden,
+      metadataContinuation: metadata?.continuation?.kind,
+      needContinuation: need?.continuation?.kind,
+    }).toEqual({
+      metadataExecute: undefined,
+      needExecute: undefined,
+      metadataSideChannel: true,
+      needSideChannel: true,
+      metadataTapeHidden: true,
+      needTapeHidden: true,
+      metadataContinuation: "auxiliary",
+      needContinuation: "auxiliary",
+    });
 
-    const storage = { session: {}, invocation: {}, propose: (action: unknown) => proposed.push(action) };
-    const metaOut = await executeMetadata(
-      { current_turn_title: "Working", current_turn_description: "Checking host core" },
-      { storage },
+    await expect(
+      Promise.resolve().then(() =>
+        updateMetadataTool.execute({ current_turn_title: "Working", current_turn_description: "Checking host core" }, {}),
+      ),
+    ).rejects.toThrow(TypeError);
+    await expect(Promise.resolve().then(() => contextNeedTool.execute({ min_remaining_tokens: 1000 }, {}))).rejects.toThrow(
+      TypeError,
     );
-    const needOut = await executeNeed({ min_remaining_tokens: 1000 }, { storage });
 
-    expect({ metaOut, needOut, proposed }).toEqual({
-      metaOut: { ok: true, value: { current_turn_title: "Working", current_turn_description: "Checking host core" } },
-      needOut: { ok: true, value: { ok: true } },
-      proposed: [
-        { type: "metadata-updated", title: "Working", description: "Checking host core" },
-        { type: "context-need", need: { min_remaining_tokens: 1000 } },
+    const completion = new CompletionExpectation({
+      connectionId: "test",
+      responseCalls: [
+        responseCall(
+          "m1",
+          "update_metadata",
+          JSON.stringify({ current_turn_title: "Working", current_turn_description: "Checking host core" }),
+        ),
+        responseCall("n1", "context_need", JSON.stringify({ min_remaining_tokens: 1000 })),
       ],
+    });
+    const program = new ProgrammaticJob({ toolCallId: "p1", argsJson: "{}" });
+    program.recordDeclaredFact({ type: "metadata-updated", title: "Working", description: "Checking host core" });
+    program.recordDeclaredFact({ type: "context-need", need: { min_remaining_tokens: 1000 } });
+
+    expect({
+      fromCompletion: roundFactsOfCompletion(completion),
+      fromProgram: roundFactsOfProgram(program),
+    }).toEqual({
+      fromCompletion: {
+        metadata: { title: "Working", description: "Checking host core" },
+        contextNeed: { min_remaining_tokens: 1000 },
+      },
+      fromProgram: {
+        metadata: { title: "Working", description: "Checking host core" },
+        contextNeed: { min_remaining_tokens: 1000 },
+      },
     });
   });
 

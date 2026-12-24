@@ -13,10 +13,9 @@ import type { HarnessKvStore } from "@inhuman.tools/scope-plane";
 import { runInAction } from "mobx";
 import { z } from "zod";
 
-import { jsonToVal } from "./eval.js";
+import { jsonToVal, toJS, type Val } from "./behavior-session.js";
 import type { OwnerParts, StateStore } from "./state.js";
 import { PluginSurfaceError } from "./surface-error.js";
-import { toJS, type Val } from "./value.js";
 
 /** `SessionRoot.pluginState` key. The session is the scope id. */
 export function sessionStateKey(owner: { readonly plugin: string; readonly namespace: string }): string {

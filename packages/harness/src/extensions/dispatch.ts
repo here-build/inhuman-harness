@@ -1,15 +1,13 @@
-import { behaviorAls } from "./behavior.js";
-import { jsToVal, unwrapBehaviorError, valToScheme } from "./crossing.js";
-import { applyLambda, makeCtx } from "./eval.js";
-import { selectionMatches } from "./match.js";
-import { NoteLog, type ContextNote } from "./notes.js";
-import { PluginSurfaceError } from "./surface-error.js";
 import {
+  applyLambda,
   Dict,
+  dictGet,
+  fromArrival,
+  makeCtx,
   Proc,
   Refusal,
   RetrySignal,
-  dictGet,
+  toArrivalPlain,
   unwrap,
   type Ctx,
   type DeliveryRecord,
@@ -19,7 +17,10 @@ import {
   type NotifyBoundary,
   type Registry,
   type Val,
-} from "./value.js";
+} from "./behavior-session.js";
+import { selectionMatches } from "./match.js";
+import { NoteLog, type ContextNote } from "./notes.js";
+import { PluginSurfaceError } from "./surface-error.js";
 
 export type ToolOutcome = {
   readonly entered: boolean;
@@ -114,11 +115,6 @@ export function enterRegistration(lineage: string[], id: string, depth: number):
   };
 }
 
-/** Nested dispatch from inside a guard, hook, or core inherits the live lineage. */
-function inheritedLineage(explicit: readonly string[] | undefined): string[] {
-  return [...(explicit ?? behaviorAls.getStore()?.lineage ?? [])];
-}
-
 function runtime(
   registry: Registry,
   opts: RunOptions,
@@ -140,7 +136,7 @@ function runtime(
     environment: registry.environment,
   });
   ctx.signal = opts.signal;
-  ctx.lineage = inheritedLineage(opts.lineage);
+  ctx.lineage = [...(opts.lineage ?? [])];
   ctx.onMethod = opts.onMethod ?? null;
   ctx.admit = opts.admit ?? null;
   ctx.cancelled = opts.cancelled === true;
@@ -248,7 +244,7 @@ async function runHooks(
           leave();
         }
       } catch (error) {
-        failures.push(messageOf(unwrapBehaviorError(error)));
+        failures.push(messageOf(error));
         return "";
       }
     }),
@@ -282,7 +278,7 @@ async function runGuard(
     ctx.signal?.throwIfAborted();
     PluginSurfaceError.invariant(token.state === "unused", "invoke is single-use");
     own.retryable = false;
-    const args = jsArgs.map((item) => unwrap(jsToVal(item)));
+    const args = jsArgs.map((item) => unwrap(fromArrival(item)));
     const forwarded = pack(
       point,
       args.map((arg) => arg.value),
@@ -291,7 +287,7 @@ async function runGuard(
     const carried = [...new Set([...marks, ...added])];
     const result = await token.call(() => next(forwarded, carried));
     own.boundary = after;
-    return valToScheme(result);
+    return toArrivalPlain(result);
   };
   const invoke = new Proc(
     "invoke",
@@ -308,15 +304,14 @@ async function runGuard(
     }
     return token.result;
   } catch (error) {
-    const unwrapped = unwrapBehaviorError(error);
-    if (unwrapped instanceof RetrySignal || unwrapped instanceof CoreFailure) {
-      throw unwrapped;
+    if (error instanceof RetrySignal || error instanceof CoreFailure) {
+      throw error;
     }
-    if (messageOf(unwrapped) === "invoke is single-use") throw unwrapped;
+    if (messageOf(error) === "invoke is single-use") throw error;
     if (token.state === "done") {
-      throw new AfterEffect(token.result, messageOf(unwrapped));
+      throw new AfterEffect(token.result, messageOf(error));
     }
-    throw unwrapped;
+    throw error;
   } finally {
     token.close();
     leave();
@@ -435,23 +430,22 @@ export async function dispatchTool(
       }
       return await succeeded(judged, "");
     } catch (error) {
-      const unwrapped = unwrapBehaviorError(error);
-      if (unwrapped instanceof RetrySignal) throw unwrapped;
-      if (unwrapped instanceof CoreFailure) {
-        await post("post-fail", unwrapped.message);
+      if (error instanceof RetrySignal) throw error;
+      if (error instanceof CoreFailure) {
+        await post("post-fail", error.message);
         return outcome({
           result: false,
           refusal: "",
           guardFailure: "",
-          failure: unwrapped.message,
+          failure: error.message,
         });
       }
-      if (unwrapped instanceof AfterEffect) {
-        return await succeeded(unwrapped.result, unwrapped.message);
+      if (error instanceof AfterEffect) {
+        return await succeeded(error.result, error.message);
       }
-      const message = messageOf(unwrapped);
+      const message = messageOf(error);
       if (message === "synthesized success" || message === "invoke is single-use") {
-        throw unwrapped;
+        throw error;
       }
       await post("post-fail", message);
       return outcome({
@@ -466,7 +460,7 @@ export async function dispatchTool(
     try {
       return await once(attempt);
     } catch (error) {
-      if (!(unwrapBehaviorError(error) instanceof RetrySignal)) throw error;
+      if (!(error instanceof RetrySignal)) throw error;
       if (attempt >= budget) {
         return {
           ...skipped("retry budget exhausted"),
@@ -540,20 +534,19 @@ export async function dispatchBoundary(
     }
     return await succeeded(result, "");
   } catch (error) {
-    const unwrapped = unwrapBehaviorError(error);
-    if (unwrapped instanceof CoreFailure) {
-      await postFail(unwrapped.message);
+    if (error instanceof CoreFailure) {
+      await postFail(error.message);
       return outcome({
         result: false,
         refusal: "",
         guardFailure: "",
-        failure: unwrapped.message,
+        failure: error.message,
       });
     }
-    if (unwrapped instanceof AfterEffect) {
-      return await succeeded(unwrapped.result, unwrapped.message);
+    if (error instanceof AfterEffect) {
+      return await succeeded(error.result, error.message);
     }
-    const message = messageOf(unwrapped);
+    const message = messageOf(error);
     await postFail(message);
     return outcome({ result: false, refusal: message, guardFailure: message });
   }

@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
+import { basename, dirname, resolve } from "node:path";
 
 import { EvalTrace } from "@here.build/arrival/provenance";
 import { invariant } from "@inhuman.tools/error-with-invariant";
-import { type DriverSpec, Job, walkWork, WorkExpectation } from "@inhuman.tools/expectations";
+import { type DriverSpec, Job, walkWork, WorkContainer, WorkExpectation } from "@inhuman.tools/expectations";
 import { ConnectionMiss, type DriverConnectionClass, type ExpectationDriver } from "@inhuman.tools/expectations/driver";
 import { dropConnection, Orchestrator } from "@inhuman.tools/expectations/executor";
 import { docTag, fail, step, trace } from "@inhuman.tools/harness-diagnostics";
@@ -25,9 +26,12 @@ import {
   delegatesPermissionMode,
   deskPermissionSnap,
   type DeskPermissionSnap,
+  FileMutateToolJob,
   hostingTurnOf,
   isAtTip,
   type KernelDocument,
+  LANE_TAINTED_CODE,
+  laneTaintedError,
   McpToolExpectation,
   MCPToolJob,
   type JobStopReport,
@@ -41,6 +45,7 @@ import {
   SessionTurn,
   SystemToolJob,
   parseGrantRows,
+  type TaintedLane,
   tapeCompletion,
   ToolCallJob,
   WebExtractToolJob,
@@ -69,9 +74,14 @@ import {
   shouldSkipTurnCancel,
   type TurnEnding,
 } from "@inhuman.tools/turn/agent-calls";
-import { createTurnResolvers, SessionOwnershipError } from "@inhuman.tools/turn/runtime";
-import { resolveOwnedWorker, workspaceEnvOf } from "@inhuman.tools/turn/tool-runtime";
-import { autorun, comparer, computed, reaction, runInAction, when } from "mobx";
+import {
+  createTurnResolvers,
+  SessionOwnershipError,
+  settleDeps,
+  type WorkExecutionContext,
+} from "@inhuman.tools/turn/runtime";
+import { refreshWriteAdmitSnap, resolveOwnedWorker, workspaceEnvOf } from "@inhuman.tools/turn/tool-runtime";
+import { action, autorun, comparer, computed, reaction, runInAction, when } from "mobx";
 
 import { pluginHookTimeoutMs } from "#harness/extensions/hook-deadline.js";
 import { admitPrivateMcpTool, type NoteLog } from "#harness/extensions/index.js";
@@ -90,6 +100,7 @@ import {
   nousGatewaySourceOf,
   secretsConnectionId,
 } from "#harness/providers/nous/index.js";
+import { DisposableBag } from "#harness/runtime/hba/index.js";
 import { isPrivatePluginConnection, parsePrivateConnectionKey, persistJobIntent } from "#harness/runtime/index.js";
 import {
   abortParkableWork,
@@ -156,15 +167,13 @@ function licenseDecisionNow(job: ToolCallJob): boolean | null {
 export class SessionOrchestrator extends Orchestrator implements Disposable {
   declare readonly kernel: KernelDocument;
   declare readonly session: SessionDocument;
-  readonly #disposeConnections: () => void;
-  readonly #disposeBoundWire: () => void;
-  readonly #disposeLive: () => void;
-  readonly #disposePromptQueue: () => void;
-  readonly #disposePendingNotices: () => void;
-  readonly #disposeAutoAllow: () => void;
-  readonly #disposeDesk: () => void;
-  readonly #disposeCompletions: () => void;
-  readonly #closeScope: () => void;
+  readonly #bag = new DisposableBag();
+  readonly #disposeAborts: () => void;
+  readonly #jobAbort = new Map<Job, AbortController>();
+  readonly #guardAbort = new Map<Job, AbortController>();
+  readonly #bodyStarted = new WeakSet<Job>();
+  readonly #startedJobs = new WeakSet<Job>();
+  readonly #startedTurns = new WeakSet<SessionTurn>();
   #closed = false;
   /** Cutoff round → prefix key of the ambient completion still running. */
   readonly #ambientInflight = new Map<CompletionJob, string>();
@@ -186,6 +195,10 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
     return this.sessionDaemon.kernel.behavior.notes;
   }
 
+  get behaviorAgent() {
+    return this.#behavior.agent;
+  }
+
   constructor(readonly sessionDaemon: SessionDaemon) {
     super(sessionDaemon.kernel.doc, sessionDaemon.doc);
     this.#behavior = new SessionBehavior(
@@ -198,15 +211,17 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
         hookTimeoutMs: () => pluginHookTimeoutMs(this.session.root.kvs, this.kernel.root.kvs),
         canApplyResults: () => this.canApplyResults,
         ownershipSignal: sessionDaemon.sessionRuntime.ownershipSignal,
+        onAttached: () => sessionDaemon.onBehaviorsAttached(),
       },
     );
     const scope = scopes.get(this.session.root);
     const ownershipSignal = sessionDaemon.sessionRuntime.ownershipSignal;
-    this.#closeScope = () => {
-      ownershipSignal.removeEventListener("abort", this.#closeScope);
+    const closeScope = (): void => {
+      ownershipSignal.removeEventListener("abort", closeScope);
       scope.close();
     };
-    ownershipSignal.addEventListener("abort", this.#closeScope, { once: true });
+    ownershipSignal.addEventListener("abort", closeScope, { once: true });
+    this.#bag.add(closeScope);
     runInAction(() => {
       scope.cap = this.kernel.root.speculativePolicyProcessingTools;
       stampSessionPrograms(
@@ -311,456 +326,829 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
     scope.onRunNotice = (notice) => {
       publishPolicyError(this.session, notice.text);
     };
-    this.#disposeAutoAllow = () => {
-      if (poll !== undefined) clearInterval(poll);
-      stopAuthorization();
-      stopGrants();
-    };
-    this.#disposeDesk = reaction(
-      () => (this.activated ? this.#deskPermissionSnap() : null),
-      (snap) => {
-        if (snap == null || !this.canApplyResults) return;
-        const desk = this.#permissionDesk();
-        if (desk == null) return;
-        runInAction(() => projectWorkerPermissions(this.session.root, desk));
-      },
-      { equals: comparer.structural, fireImmediately: true },
+    if (poll !== undefined) this.#bag.add(() => clearInterval(poll));
+    this.#bag.add(stopAuthorization);
+    this.#bag.add(stopGrants);
+    this.#bag.add(
+      reaction(
+        () => (this.activated ? this.#deskPermissionSnap() : null),
+        (snap) => {
+          if (snap == null || !this.canApplyResults) return;
+          const desk = this.#permissionDesk();
+          if (desk == null) return;
+          runInAction(() => projectWorkerPermissions(this.session.root, desk));
+        },
+        { equals: comparer.structural, fireImmediately: true },
+      ),
     );
-    this.#disposePromptQueue = reaction(
-      () => {
-        if (!this.activated || this.#closed || !this.canApplyResults) return "";
-        const root = this.session.root;
-        if (root.findRunningTurn() != null) return "";
-        const first = root.promptQueue[0];
-        if (first == null) return "";
-        return `${first.uuid}:${(root.kvs.connection ?? "").trim()}`;
-      },
-      (key) => {
-        if (key === "" || !this.canApplyResults) return;
-        void this.sessionDaemon.drainPromptQueue();
-      },
+    this.#bag.add(
+      reaction(
+        () => {
+          if (!this.activated || this.#closed || !this.canApplyResults) return "";
+          const root = this.session.root;
+          if (root.findRunningTurn() != null) return "";
+          const first = root.promptQueue[0];
+          if (first == null) return "";
+          return `${first.uuid}:${(root.kvs.connection ?? "").trim()}`;
+        },
+        (key) => {
+          if (key === "" || !this.canApplyResults) return;
+          void this.sessionDaemon.drainPromptQueue();
+        },
+      ),
     );
-    this.#disposePendingNotices = reaction(
-      () => {
-        if (!this.activated || this.#closed || !this.canApplyResults) return "";
-        const root = this.session.root;
-        if (root.findRunningTurn() != null || root.promptQueue.length > 0) return "";
-        const head = root.head;
-        if (head == null || !isAtTip(head, root.tip)) return "";
-        const connection = (root.kvs.connection ?? "").trim();
-        if (connection === "") return "";
-        const notices = root.pendingNotices;
-        if (notices.length === 0) return "";
-        return `${notices.map((note) => note.uuid).join(",")}:${connection}`;
-      },
-      (key) => {
-        if (key === "" || !this.canApplyResults) return;
-        void this.sessionDaemon.drainPendingNotices();
-      },
+    this.#bag.add(
+      reaction(
+        () => {
+          if (!this.activated || this.#closed || !this.canApplyResults) return "";
+          const root = this.session.root;
+          if (root.findRunningTurn() != null || root.promptQueue.length > 0) return "";
+          const head = root.head;
+          if (head == null || !isAtTip(head, root.tip)) return "";
+          const connection = (root.kvs.connection ?? "").trim();
+          if (connection === "") return "";
+          const notices = root.pendingNotices;
+          if (notices.length === 0) return "";
+          return `${notices.map((note) => note.uuid).join(",")}:${connection}`;
+        },
+        (key) => {
+          if (key === "" || !this.canApplyResults) return;
+          void this.sessionDaemon.drainPendingNotices();
+        },
+      ),
     );
-    this.registerExecutor(
-      SystemToolJob,
-      (job) => this.#guardTool(job),
-      async (job, signal) => {
-        signal = this.#ownedSignal(signal);
-        if (await this.#bodyRefused(job, signal)) return;
-        try {
-          await this.sessionDaemon.kernel.runInStoreContext(
-            () =>
-              executeSystemTool(job, signal, {
-                canApplyResults: () => this.canApplyResults,
-                shellTailBytes: this.kernel.root.shellTailBytes,
-                stopJob: async (jobId): Promise<JobStopReport> => {
-                  const nodes = this.session.root.motionWork();
-                  const id = jobId.trim();
-                  if (id === "") return { ok: true, value: { jobs: await liveBackgroundJobs(nodes) } };
-                  for (const node of nodes) {
-                    if (!(node instanceof ProgrammaticJob || node instanceof CallJob || node instanceof SystemToolJob))
-                      continue;
-                    if (!node.isTrackedBackground || node.toolCallId !== id) continue;
-                    if (node.completed) return { ok: true, value: { job_id: id, status: "completed" } };
-                    if (node.cancelled) return { ok: true, value: { job_id: id, status: "cancelled" } };
-                    this.#abortWork(node);
-                    return { ok: true, value: { job_id: id, status: "cancelled" } };
-                  }
-                  return { ok: true, value: { job_id: id, status: "absent" } };
-                },
-              }),
-            this.session.root.sessionId,
-          );
-        } finally {
-          if (this.canApplyResults) {
-            await this.#behavior.finishTool(job, signal);
-            if (this.canApplyResults && !job.completed && !job.cancelled) job.markComplete();
+    this.#bag.add(
+      autorun(() => {
+        if (!this.activated || this.#closed || !this.canApplyResults) return;
+        for (const job of this.#reachableJobs) {
+          if (!(job instanceof SessionTurn)) continue;
+          if (job.completed || job.cancelled || job.reducerExited) continue;
+          if (this.#startedTurns.has(job) || this.#guardAbort.has(job) || this.#jobAbort.has(job)) continue;
+          void this.#startTurn(job);
+        }
+      }),
+    );
+    // Detached call/callback jobs (e.g. placed on a `reducerExited` turn or directly on `session.root.work`)
+    // have no active TurnIterator/RoundPipeline owner, so dispatch them explicitly here.
+    this.#bag.add(
+      autorun(() => {
+        if (!this.activated || this.#closed || !this.canApplyResults) return;
+        for (const job of this.#reachableJobs) {
+          if (
+            !(
+              job instanceof BotCallJob ||
+              job instanceof AgentCallJob ||
+              job instanceof AgentCallbackJob ||
+              job instanceof AgentNotifyJob ||
+              job instanceof AgentMessageJob
+            )
+          ) {
+            continue;
           }
-        }
-      },
-      { seal: false },
-    );
-    this.registerExecutor(
-      MCPToolJob,
-      (job) => this.#guardTool(job),
-      async (job, signal) => {
-        if (await this.#bodyRefused(job, signal)) return;
-        try {
-          await this.#runMcp(job, signal);
-        } finally {
-          if (this.canApplyResults) await this.#behavior.finishTool(job, signal);
-        }
-      },
-      { seal: false },
-    );
-    this.registerExecutor(
-      WebSearchToolJob,
-      (job) => this.#guardTool(job),
-      (job, signal) => this.#runWeb(job, signal),
-      { seal: false },
-    );
-    this.registerExecutor(
-      WebExtractToolJob,
-      (job) => this.#guardTool(job),
-      (job, signal) => this.#runWeb(job, signal),
-      { seal: false },
-    );
-    this.registerExecutor(
-      BotCallJob,
-      (job) => this.#guardTool(job),
-      async (job, signal) => {
-        try {
-          await executeBotCall(job, this.#agentHost());
-        } catch (error) {
-          if (this.canApplyResults) sealCall(job, "error", error instanceof Error ? error.message : String(error));
-        } finally {
-          if (this.canApplyResults) {
-            await waitUntil(() => job.completed, signal);
-            if (this.canApplyResults) await this.#finishCall(job, signal);
+          if (job.completed || job.cancelled) continue;
+          if (
+            this.#startedJobs.has(job) ||
+            this.#guardAbort.has(job) ||
+            this.#jobAbort.has(job) ||
+            this.#bodyStarted.has(job)
+          ) {
+            continue;
           }
-        }
-      },
-      { seal: false },
-    );
-    this.registerExecutor(
-      AgentCallJob,
-      (job) => this.#guardTool(job),
-      async (job, signal) => {
-        try {
-          await executeAgentCall(job, this.#agentHost(), this.#agentTools.get(job), signal);
-        } catch (error) {
-          if (this.canApplyResults) sealCall(job, "error", error instanceof Error ? error.message : String(error));
-        } finally {
-          if (this.canApplyResults) {
-            await waitUntil(() => job.completed, signal);
-            if (this.canApplyResults) await this.#finishCall(job, signal);
+          const parent = job.parent;
+          if (parent instanceof ProgrammaticJob) continue;
+          if (parent instanceof SessionTurn && !parent.reducerExited && !parent.completed && !parent.cancelled) {
+            continue;
           }
+          void this.executeJob(job, this.sessionDaemon.sessionRuntime.signal);
         }
-      },
-      { seal: false },
+      }),
     );
-    this.registerExecutor(
-      AgentCallbackJob,
-      () => true,
-      async (job, signal) => {
-        if (await this.#bodyRefused(job, signal)) return;
-        await settleAgentCallback(job, this.#agentHost(), (node) => this.#abortWork(node));
-      },
-    );
-    this.registerExecutor(
-      AgentNotifyJob,
-      () => true,
-      async (job, signal) => {
-        if (await this.#bodyRefused(job, signal)) return;
-        notifyAgentCall(job, this.#agentHost());
-      },
-    );
-    this.registerExecutor(
-      AgentMessageJob,
-      (job) => this.#license(job),
-      async (job, signal) => {
-        if (await this.#bodyRefused(job, signal)) return;
-        await deliverAgentMessage(job, this.#agentHost(), signal);
-      },
-    );
-    this.registerExecutor(
-      ProgrammaticJob,
-      // Bag is not remainder. Inner System/MCP/agent leaves still `#license`.
-      () => true,
-      async (job, signal) => {
-        signal = this.#ownedSignal(signal);
-        if (!(await this.#waitEvalAdmission(signal))) return;
-        if (!this.canApplyResults) return;
-        const catalog = sessionCatalog(this.session.root) ?? new KernelToolCatalog();
-        const wsEnv = workspaceEnvOf(this.session.root);
-        const readModuleFile = wsEnv?.readModuleFile;
-        const canApply = () => this.canApplyResults;
-        const loadSource =
-          readModuleFile != null
-            ? (moduleRoot: string, targetJob: ProgrammaticJob) =>
-                workspaceModuleLoader(readModuleFile, moduleRoot, targetJob, canApply)
-            : undefined;
-        const replRoot = readModuleFile != null ? wsEnv!.logicalRoot : "";
-        await this.sessionDaemon.kernel.runInStoreContext(
-          () =>
-            interpretSchemeRepl(job, {
-              canApplyResults: () => this.canApplyResults,
-              catalog,
-              root: replRoot,
-              ...(loadSource === undefined ? {} : { loadSource }),
-              signal,
-              sessionId: this.session.root.sessionId,
-              observe: (run) => {
-                const evalTrace = new EvalTrace();
-                evalTrace.withAutoBindings();
-                return run(evalTrace);
-              },
-              readonly: schemeDeskReadonly(
-                this.session.root,
-                enclosingCallOf(this.sessionDaemon.kernel, this.session.root, job),
-              ),
-              session: this.session.root,
-              doors: this.sessionDaemon.doors,
-              extraCapabilities: this.sessionDaemon.project.pluginEnvCapabilities,
-              evalProgram: (hostingTurnOf(this.session.root, job) ?? this.session.root.head)?.evalSpec != null,
-              connectionId: this.session.root.kvs.connection?.trim() || undefined,
-              completionModel: this.session.root.kvs.model?.trim() || undefined,
-              complete: async (req) => {
-                try {
-                  return await this.complete(req);
-                } catch (error) {
-                  if (error instanceof ConnectionMiss) throw new TypeError(error.message);
-                  throw error;
-                }
-              },
-              connectionModels: (name) => {
-                const spec = this.sessionDaemon.kernel.doc.root.connections[name];
-                invariant(spec != null, `unknown connection ${name}`);
-                return liveModelsOf(spec);
-              },
-              admit: (call: ToolCall) => {
-                if (!this.canApplyResults) throw new SessionOwnershipError();
-                return this.sessionDaemon.project.toolCalls.admit(call, catalog, {
-                  session: this.session.root,
-                  loadAgentCall: (uuid) => loadOpenCall(this.sessionDaemon.kernel, this.session.root, uuid),
-                });
-              },
-              abort: (leaf: ApprovableJob, reason?: unknown) => this.#abortLeaf(leaf, reason),
-              notify: (note: AgentCallNotification) => {
-                if (!this.canApplyResults) return;
-                const call = enclosingCallOf(this.sessionDaemon.kernel, this.session.root, job);
-                if (call != null) {
-                  call.notifications.push(note);
-                  return;
-                }
-                job.notifications.push(note);
-              },
-            }),
-          this.session.root.sessionId,
-        );
-      },
-      { seal: false },
-    );
-    this.registerExecutor(
-      SessionTurn,
-      (turn) => inboundTurnGuard(turn),
-      async (turn, signal) => {
-        if (!this.canApplyResults) return;
-        signal = AbortSignal.any([signal, this.sessionDaemon.sessionRuntime.signal]);
-        // Any other abort runs the close below; the iterator stops at once.
-        if (!(await this.#waitEvalAdmission(signal)) && isParkAbort(signal)) return;
-        if (!this.canApplyResults) return;
-        if (turn.reducerExited) return;
-        // Rewound away before it ran. Its close touches only itself: the steers and holds belong to the live head.
-        if (!this.reachableJobs.includes(turn)) {
-          closeTurn(turn, { kind: "rewound" }, this.#closeOptions());
-          return;
-        }
-        const session = this.session.root;
-        const toolCalls = this.sessionDaemon.project.toolCalls;
-        let broke = "";
-        try {
-          const connectionId = session.kvs.connection?.trim() ?? "";
-          const model = session.kvs.model?.trim() ?? "";
-          trace("harness:turn", `open ${turn.uuid} connection=${connectionId || "(none)"} model=${model || "(none)"}`);
-          await this.sessionDaemon.kernel.runInStoreContext(
-            () =>
-              this.sessionDaemon.sessionRuntime.run(
-                turn,
-                {
-                  session,
-                  resolvers: createTurnResolvers({
-                    complete: (req) => this.complete(req),
-                    join: (job, abort) => waitCompleted(job, abort, this.sessionDaemon.kernel.catalog),
-                    compactHost: () => this.#compactHost(turn, session, connectionId, model),
-                  }),
-                  notes: this.#behaviorNotes,
-                  diagnostics: { step, trace, fail },
-                  compactKeepTurns: this.kernel.root.compactKeepTurns,
-                  hardCompactTrigger: this.kernel.root.compactTriggers.hard,
-                  loopLimits: () => {
-                    const root = this.kernel.root;
-                    // A thread reached through bot/ask has its own round cap.
-                    const bot = session.agent.spec.botDepth > 0;
-                    return {
-                      maxRounds: bot ? root.maxBotRounds : root.maxRounds,
-                      lengthContinuations: root.lengthContinuations,
-                    };
-                  },
-                  remoteMcp: (key) => this.kernel.root.connections[key]?.driver?.name === MCP_HTTP_DRIVER,
-                  admit: (call) => {
-                    if (!this.canApplyResults) throw new SessionOwnershipError();
-                    const catalog = sessionCatalog(session) ?? toolCalls.kernel.catalog;
-                    const ctx = {
-                      session,
-                      originTurn: turn,
-                      parent: turn,
-                      loadAgentCall: (uuid: string) => loadOpenCall(this.sessionDaemon.kernel, session, uuid),
-                    };
-                    return toolCalls.admit(call, catalog, ctx);
-                  },
-                  waitInbound: (abort) => this.#inboundResumed(turn, abort, () => turnLoopStopped(turn, abort)),
-                  openRound: async (resumed) => {
-                    const behavior = await this.#behavior.enterTurn(turn, resumed, signal);
-                    return (
-                      behavior != null &&
-                      !turnLoopStopped(turn, signal) &&
-                      (await this.#behavior.openRound(turn, behavior))
-                    );
-                  },
-                  closeRound: (settle) => this.#behavior.closeRound(turn, settle),
-                  startAmbientCompact: (options) => {
-                    void startAmbientCompact({
-                      ...options,
-                      complete: (req) => this.complete(req),
-                      inflight: this.#ambientInflight,
-                    });
-                  },
-                },
-                signal,
-              ),
-            this.session.root.sessionId,
-          );
-        } catch (error) {
-          if (!this.canApplyResults) return;
-          broke = error instanceof Error ? error.message : String(error);
-          fail("turn", error);
-        } finally {
-          if (!this.canApplyResults || signal.reason === "park") this.#behavior.dropTurn(turn);
-          else {
-            trace("harness:turn", `close ${turn.uuid} cancel=${turn.cancelRequested} park=false`);
-            // The post hooks are bounded, but a throw must still reach the close below.
-            try {
-              await this.#behavior.leaveTurn(turn, broke || turn.broke);
-            } catch (error) {
-              if (this.canApplyResults) fail("turn boundary", error);
-            }
-            if (this.canApplyResults) {
-              const ending: TurnEnding = turn.cancelRequested
-                ? { kind: "cancel" }
-                : (broke || turn.broke) === ""
-                  ? { kind: "finish" }
-                  : { kind: "broke", detail: broke || turn.broke };
-              closeTurn(turn, ending, this.#closeOptions());
-              this.#releaseUnansweredCall(turn);
-              // Self-service lane: the turn that was head takes the next queued message itself.
-              // The prompt-queue reaction stays as the fallback (a restart re-arms it).
-              void this.sessionDaemon.drainPromptQueue();
-            }
-          }
-        }
-      },
-      { seal: false },
-    );
-    this.#disposeLive = autorun(() => {
-      if (!this.activated || this.#closed || !this.canApplyResults) return;
-      const reachable = this.reachableJobs;
-      for (const job of this.inFlightJobs()) {
-        if (!(job instanceof SessionTurn) || job.reducerExited || reachable.includes(job)) continue;
-        failLeftoverApprovables(job, (leaf) => this.#abortLeaf(leaf), this.sessionDaemon.kernel.catalog);
+    this.#disposeAborts = autorun(() => {
+      if (!this.activated || !this.canApplyResults) return;
+      const live = new Set(this.#reachableJobs);
+      for (const [job, ac] of this.#jobAbort) {
+        if (live.has(job) || ac.signal.aborted) continue;
+        ac.abort();
+      }
+      for (const [job, ac] of this.#guardAbort) {
+        if (live.has(job) || ac.signal.aborted) continue;
+        ac.abort();
       }
     });
+    this.#bag.add(
+      autorun(() => {
+        if (!this.activated || this.#closed || !this.canApplyResults) return;
+        const reachable = this.#reachableJobs;
+        for (const job of this.inFlightJobs()) {
+          if (!(job instanceof SessionTurn) || job.reducerExited || reachable.includes(job)) continue;
+          failLeftoverApprovables(job, (leaf) => this.#abortLeaf(leaf), this.sessionDaemon.kernel.catalog);
+        }
+      }),
+    );
     // Honor refuses an unstamped completion (`shouldHonor`). An executor would
     // stamp `orchestrationResult` or `completed` on every historical round.
     // Snapshot at activate is the recovery set; only a round that appears after
     // that is a new attempt, including an isolated `.prompt`.
-    const stopBaseline = reaction(
-      () => this.activated,
-      (activated) => {
-        if (!activated || this.#completionBaseline !== null) return;
-        this.#completionBaseline = new Set(this.#openUnstartedCompletions());
-      },
+    this.#bag.add(
+      reaction(
+        () => this.activated,
+        (activated) => {
+          if (!activated || this.#completionBaseline !== null) return;
+          this.#completionBaseline = new Set(this.#openUnstartedCompletions());
+        },
+      ),
     );
-    const stopDrive = reaction(
-      () => this.#openUnstartedCompletions(),
-      (jobs) => {
-        const baseline = this.#completionBaseline;
-        if (baseline === null) return;
-        for (const job of jobs) {
-          if (baseline.has(job)) continue;
-          baseline.add(job);
-          const expectation = job.expectation;
-          void this.complete(completionRequest(expectation)).catch((error: unknown) => {
-            if (!this.canApplyResults || expectation.isDone || this.#flights.aborted(expectation)) return;
-            expectation.fail("crash", error instanceof Error ? error.message : String(error), "null");
-          });
-        }
-      },
-      { equals: comparer.shallow },
+    this.#bag.add(
+      reaction(
+        () => this.#openUnstartedCompletions(),
+        (jobs) => {
+          const baseline = this.#completionBaseline;
+          if (baseline === null) return;
+          for (const job of jobs) {
+            if (baseline.has(job)) continue;
+            baseline.add(job);
+            const expectation = job.expectation;
+            void this.complete(completionRequest(expectation)).catch((error: unknown) => {
+              if (!this.canApplyResults || expectation.isDone || this.#flights.aborted(expectation)) return;
+              expectation.fail("crash", error instanceof Error ? error.message : String(error), "null");
+            });
+          }
+        },
+        { equals: comparer.shallow },
+      ),
     );
-    this.#disposeCompletions = () => {
-      stopBaseline();
-      stopDrive();
-    };
-    this.#disposeConnections = autorun(() => {
-      if (!this.activated || this.#closed) return;
-      for (const name of Object.keys(this.drivers)) {
-        const spec = this.drivers[name];
-        if (spec === undefined) continue;
-        if (!this.#loggedDriver.has(name)) {
-          this.#loggedDriver.set(name, "");
-          step(`driver ${name}`);
+    this.#bag.add(
+      autorun(() => {
+        if (!this.activated || this.#closed) return;
+        for (const name of Object.keys(this.drivers)) {
+          const spec = this.drivers[name];
+          if (spec === undefined) continue;
+          if (!this.#loggedDriver.has(name)) {
+            this.#loggedDriver.set(name, "");
+            step(`driver ${name}`);
+          }
+          if (spec.readyState === "ready" && this.#loggedDriver.get(name) !== "ready") {
+            this.#loggedDriver.set(name, "ready");
+            step(`driver ${name} ready`);
+          }
+          if (spec.readyState === "failed") {
+            const detail = spec.error === "" ? "failed" : spec.error;
+            if (this.#loggedError.get(`driver:${name}`) !== detail) {
+              this.#loggedError.set(`driver:${name}`, detail);
+              fail(`driver ${name}`, detail);
+            }
+          }
         }
-        if (spec.readyState === "ready" && this.#loggedDriver.get(name) !== "ready") {
-          this.#loggedDriver.set(name, "ready");
-          step(`driver ${name} ready`);
-        }
-        if (spec.readyState === "failed") {
+        for (const connectionId of Object.keys(this.connections)) {
+          const spec = this.connections[connectionId];
+          if (spec === undefined) continue;
+          // Catalog is report. Honor ensures a wire when work names it.
+          const live = spec.live;
+          const models = Array.isArray(live.models) ? live.models.map(String) : [];
+          const can = spec.driver?.abilityClaim ?? [];
+          const liveSig = `${spec.readyState}|${can.join(",")}|${models.length}|${models.slice(0, 8).join(",")}`;
+          if (this.#loggedError.get(`live:${connectionId}`) !== liveSig) {
+            this.#loggedError.set(`live:${connectionId}`, liveSig);
+            const authoring = spec.document;
+            const transport = this.kernel;
+            step(
+              `kernel live: connection=${connectionId} readyState=${spec.readyState} can=${can.join(",") || "(none)"} models=${models.length} ${models.length === 0 ? "(none)" : models.slice(0, 8).join(",")} shadow=${docTag(authoring)} main=${docTag(transport)} sameDoc=${authoring === transport}`,
+            );
+          }
+          if (spec.readyState !== "failed") continue;
           const detail = spec.error === "" ? "failed" : spec.error;
-          if (this.#loggedError.get(`driver:${name}`) !== detail) {
-            this.#loggedError.set(`driver:${name}`, detail);
-            fail(`driver ${name}`, detail);
+          if (this.#loggedError.get(connectionId) === detail) continue;
+          this.#loggedError.set(connectionId, detail);
+          fail(`connection ${connectionId}`, detail);
+        }
+      }),
+    );
+    this.#bag.add(
+      reaction(
+        () => (this.activated ? (this.session.root.kvs.connection ?? "").trim() : ""),
+        (id) => {
+          if (!this.activated || this.#closed || id === "" || this.connections[id] === undefined) return;
+          void this.ensure(id);
+        },
+        { fireImmediately: true },
+      ),
+    );
+  }
+
+  @computed
+  get #reachableJobs(): Job[] {
+    const root = this.session.root;
+    const jobs = new Set<Job>();
+    if (root instanceof Job) {
+      if (typeof this.session.registerNode === "function") this.session.registerNode(root);
+      jobs.add(root);
+    }
+    if (root instanceof WorkContainer) {
+      for (const node of walkWork(root)) {
+        if (typeof this.session.registerNode === "function") this.session.registerNode(node);
+        if (node instanceof Job) jobs.add(node);
+      }
+    }
+    return [...jobs];
+  }
+
+  /** In-flight claimed Jobs (handler has not `finally`'d). */
+  inFlightJobs(): Iterable<Job> {
+    return this.#jobAbort.keys();
+  }
+
+  /** Abort an in-flight job or pending guard. No-op if not claimed here. */
+  abortJob(job: Job, reason?: unknown): void {
+    this.#guardAbort.get(job)?.abort(reason);
+    this.#jobAbort.get(job)?.abort(reason);
+  }
+
+  #resolveWorkspacePath(rawPath: string): string | null {
+    const wsEnv = workspaceEnvOf(this.session.root);
+    const base = wsEnv?.logicalRoot.trim() || this.session.root.path.trim();
+    if (base === "") return null;
+    const absTarget = resolve(base, rawPath);
+    const canonical = wsEnv?.resolveCanonicalPathSync?.(absTarget);
+    if (canonical != null) return canonical;
+    const parent = dirname(absTarget);
+    const canonicalParent = wsEnv?.resolveCanonicalPathSync?.(parent);
+    if (canonicalParent != null) return resolve(canonicalParent, basename(absTarget));
+    return absTarget;
+  }
+
+  #recordCrash(job: Job, phase: "license" | "body", error: unknown): void {
+    const detail = error instanceof Error ? error.message : String(error);
+    job.crash = `${phase}: ${detail === "" ? "unknown error" : detail}`;
+    try {
+      this.#stampCrash(job, phase, detail);
+    } catch {
+      /* the crash fact is already on the job; the receipt is best effort */
+    }
+  }
+
+  #settleLaneTainted(job: ToolCallJob | ProgrammaticJob, prior: TaintedLane): void {
+    if (job.completed || job.cancelled || this.#bodyStarted.has(job)) return;
+    const name = job instanceof ToolCallJob ? job.name : job.toolName;
+    const text = laneTaintedError(name, prior).message;
+    runInAction(() => {
+      if (job instanceof ToolCallJob) {
+        scopes.get(this.session.root).release(job);
+        if (job instanceof CallJob) stampUnentered(job, { ok: false, text });
+        else job.outcomeSnap = { ok: false, text, code: LANE_TAINTED_CODE };
+        if (job instanceof MCPToolJob && !job.expectation.isDone) job.expectation.fail("crash", text, "null");
+      } else {
+        job.outcomeSnap ??= { ok: false, text, code: LANE_TAINTED_CODE };
+      }
+      job.orchestrationResult = false;
+      job.markComplete();
+    });
+  }
+
+  #canSpeculatePolicy(job: ToolCallJob): boolean {
+    if (job.commFirst || job.isSideChannel || job.policyResult !== null) return false;
+    if (job.name === "job_stop" || job.name === "context_recall") return false;
+    if (job instanceof AgentCallbackJob || job instanceof AgentNotifyJob || job instanceof AgentMessageJob) return false;
+    if (
+      job instanceof SystemToolJob &&
+      behaviorEntriesThatRun(behaviorEntriesOf(this.session.root), (wire) =>
+        sessionCatalog(this.session.root)?.catalogEntry(wire),
+      ).some((row) => row.wireName === job.name)
+    ) {
+      return false;
+    }
+    const agent = this.#behavior.agent;
+    if (agent != null && !agent.empty) {
+      const call = this.#guardedCall(job);
+      if (call != null && agent.selects(call.point, call.paths)) return false;
+    }
+    return true;
+  }
+
+  async #licenseForJob(job: ToolCallJob | ProgrammaticJob): Promise<boolean> {
+    if (job instanceof ProgrammaticJob || job instanceof AgentCallbackJob || job instanceof AgentNotifyJob) {
+      return true;
+    }
+    if (job instanceof AgentMessageJob) return this.#license(job);
+    return this.#guardTool(job);
+  }
+
+  /**
+   * Explicit linear execution of one tool or program job (no reactive `registerExecutor`).
+   * Called from `RoundPipeline` (via `TurnResolvers.work`) and from `scheme_repl` inner leaves.
+   */
+  async executeJob(
+    job: ToolCallJob | ProgrammaticJob,
+    signal: AbortSignal,
+    ctx?: WorkExecutionContext,
+  ): Promise<"settled" | "aborted"> {
+    if (!this.canApplyResults || signal.aborted) return "aborted";
+    if (job.completed || job.cancelled) return "settled";
+    this.#startedJobs.add(job);
+    if (job.orchestrationResult === false) {
+      runInAction(() => {
+        if (this.canApplyResults && !job.completed && !job.cancelled) job.markComplete();
+      });
+      return "settled";
+    }
+    let releasedWatch: (Promise<void> & { cancel(): void }) | undefined;
+    if (ctx !== undefined) {
+      // Watch reactively so flipping `job.background = true` mid-flight still releases the round pipeline.
+      releasedWatch = when(() => job.background && joinReleased(job, this.sessionDaemon.kernel.catalog));
+      void releasedWatch.then(
+        () => ctx.onReleased(),
+        () => {},
+      );
+    }
+    let speculated = false;
+    const releaseSpeculated = (): void => {
+      if (!speculated || !(job instanceof ToolCallJob)) return;
+      speculated = false;
+      scopes.get(this.session.root).release(job);
+    };
+    try {
+      // Speculatively classify read-only policy floor while overlapping deps settle so
+      // `reconcileGrants()` sees non-mutating dependents without surfacing approval prompts
+      // for mutating dependents that may be tainted once their predecessor settles.
+      if (
+        job instanceof ToolCallJob &&
+        job.orchestrationResult === null &&
+        ctx !== undefined &&
+        ctx.deps.length > 0 &&
+        (ctx.claim === null || ctx.claim.readOnly) &&
+        ctx.isTainted() === null &&
+        this.#canSpeculatePolicy(job)
+      ) {
+        scopes.get(this.session.root).admit(job);
+        speculated = true;
+      }
+
+      if (ctx !== undefined && ctx.deps.length > 0) {
+        const waited = await settleDeps(ctx.deps, signal);
+        if (waited === "aborted" || !this.canApplyResults || signal.aborted) {
+          releaseSpeculated();
+          return "aborted";
+        }
+      }
+      if (job.completed || job.cancelled) {
+        releaseSpeculated();
+        return "settled";
+      }
+
+      const taintedAfterDeps = ctx?.isTainted() ?? null;
+      if (taintedAfterDeps !== null) {
+        releaseSpeculated();
+        this.#settleLaneTainted(job, taintedAfterDeps);
+        return "settled";
+      }
+
+      // Refresh `writeFileAdmitSnap` strictly AFTER `await settleDeps(deps)` so
+      // `priorContent` and the overwrite gate reflect real post-dependency disk state.
+      if (job instanceof FileMutateToolJob && job.orchestrationResult === null) {
+        const refuse = refreshWriteAdmitSnap(job, this.session.root);
+        if (refuse !== null) {
+          releaseSpeculated();
+          runInAction(() => {
+            if (!this.canApplyResults || job.completed || job.cancelled) return;
+            job.outcomeSnap = { ok: false, text: refuse };
+            job.orchestrationResult = false;
+            job.markComplete();
+          });
+          ctx?.markTainted(job.name);
+          return "settled";
+        }
+      }
+
+      // Phase 1: guard / license (skipped on recovery when `orchestrationResult === true`).
+      if (job.orchestrationResult === null) {
+        const guardAc = new AbortController();
+        this.#guardAbort.set(job, guardAc);
+        const onOuterAbort = () => guardAc.abort(signal.reason);
+        signal.addEventListener("abort", onOuterAbort, { once: true });
+        const unsubTaint =
+          ctx?.onTainted((prior) => {
+            if (this.#bodyStarted.has(job) || job.completed || job.cancelled) return;
+            this.#settleLaneTainted(job, prior);
+            guardAc.abort("lane_tainted");
+          }) ?? (() => {});
+        try {
+          const ok = await this.#licenseForJob(job);
+          releaseSpeculated();
+          if (!this.canApplyResults) return "aborted";
+          if (job.completed || job.cancelled) return "settled";
+          if (guardAc.signal.aborted) return signal.aborted ? "aborted" : "settled";
+          const taintedAfterLicense = ctx?.isTainted() ?? null;
+          if (taintedAfterLicense !== null) {
+            this.#settleLaneTainted(job, taintedAfterLicense);
+            return "settled";
+          }
+          runInAction(() => {
+            if (!this.canApplyResults || job.orchestrationResult !== null || job.completed || job.cancelled) return;
+            job.orchestrationResult = ok;
+            if (!ok) job.markComplete();
+          });
+          if (!ok) return "settled";
+        } catch (error) {
+          releaseSpeculated();
+          if (!this.canApplyResults || guardAc.signal.aborted) return signal.aborted ? "aborted" : "settled";
+          runInAction(() => {
+            if (job.orchestrationResult !== null || job.completed || job.cancelled) return;
+            this.#recordCrash(job, "license", error);
+            job.orchestrationResult = false;
+            job.markComplete();
+          });
+          return "settled";
+        } finally {
+          unsubTaint();
+          signal.removeEventListener("abort", onOuterAbort);
+          this.#guardAbort.delete(job);
+        }
+      } else {
+        releaseSpeculated();
+      }
+
+      if (!this.canApplyResults || signal.aborted) return "aborted";
+      if (job.completed || job.cancelled || job.orchestrationResult !== true) return "settled";
+      if (this.#bodyStarted.has(job)) return "settled";
+
+      const taintedBeforeBody = ctx?.isTainted() ?? null;
+      if (taintedBeforeBody !== null) {
+        this.#settleLaneTainted(job, taintedBeforeBody);
+        return "settled";
+      }
+
+      // Phase 2: body execution (durable pre-dispatch intent flush runs inside `#bodyRefused`).
+      this.#bodyStarted.add(job);
+      action(() => {
+        job.markStarted();
+      })();
+      const execAc = new AbortController();
+      this.#jobAbort.set(job, execAc);
+      const bodySignal = AbortSignal.any([signal, execAc.signal]);
+      const sealOnReturn =
+        job instanceof AgentCallbackJob || job instanceof AgentNotifyJob || job instanceof AgentMessageJob;
+      let crashed = false;
+      try {
+        await this.#runJobBody(job, bodySignal, ctx);
+      } catch (error) {
+        if (!this.canApplyResults || bodySignal.aborted || job.completed || job.cancelled) {
+          return signal.aborted ? "aborted" : "settled";
+        }
+        action(() => this.#recordCrash(job, "body", error))();
+        crashed = true;
+      } finally {
+        action(() => {
+          if (this.canApplyResults && (sealOnReturn || crashed) && !job.completed && !job.cancelled) {
+            job.markComplete();
+          }
+          this.#jobAbort.delete(job);
+        })();
+      }
+      return signal.aborted && !job.completed ? "aborted" : "settled";
+    } finally {
+      releaseSpeculated();
+      releasedWatch?.cancel();
+    }
+  }
+
+  async #runJobBody(
+    job: ToolCallJob | ProgrammaticJob,
+    signal: AbortSignal,
+    ctx?: WorkExecutionContext,
+  ): Promise<void> {
+    if (job instanceof ProgrammaticJob) {
+      await this.#runProgram(job, signal);
+      return;
+    }
+    if (job instanceof BotCallJob) {
+      try {
+        await executeBotCall(job, this.#agentHost());
+      } catch (error) {
+        if (this.canApplyResults) sealCall(job, "error", error instanceof Error ? error.message : String(error));
+      } finally {
+        if (this.canApplyResults) {
+          await waitUntil(() => job.completed, signal);
+          if (this.canApplyResults) await this.#finishCall(job, signal);
+        }
+      }
+      return;
+    }
+    if (job instanceof AgentCallJob) {
+      try {
+        await executeAgentCall(job, this.#agentHost(), this.#agentTools.get(job), signal);
+      } catch (error) {
+        if (this.canApplyResults) sealCall(job, "error", error instanceof Error ? error.message : String(error));
+      } finally {
+        if (this.canApplyResults) {
+          await waitUntil(() => job.completed, signal);
+          if (this.canApplyResults) await this.#finishCall(job, signal);
+        }
+      }
+      return;
+    }
+    if (job instanceof AgentCallbackJob) {
+      if (await this.#bodyRefused(job, signal, ctx)) return;
+      await settleAgentCallback(job, this.#agentHost(), (node) => this.#abortWork(node));
+      return;
+    }
+    if (job instanceof AgentNotifyJob) {
+      if (await this.#bodyRefused(job, signal, ctx)) return;
+      notifyAgentCall(job, this.#agentHost());
+      return;
+    }
+    if (job instanceof AgentMessageJob) {
+      if (await this.#bodyRefused(job, signal, ctx)) return;
+      await deliverAgentMessage(job, this.#agentHost(), signal);
+      return;
+    }
+    if (job instanceof WebSearchToolJob || job instanceof WebExtractToolJob) {
+      await this.#runWeb(job, signal, ctx);
+      return;
+    }
+    if (job instanceof MCPToolJob) {
+      if (await this.#bodyRefused(job, signal, ctx)) return;
+      try {
+        await this.#runMcp(job, signal);
+      } finally {
+        if (this.canApplyResults) await this.#behavior.finishTool(job, signal);
+      }
+      return;
+    }
+    if (!(job instanceof SystemToolJob)) return;
+    // SystemToolJob / FileMutateToolJob
+    signal = this.#ownedSignal(signal);
+    if (await this.#bodyRefused(job, signal, ctx)) return;
+    try {
+      await this.sessionDaemon.kernel.runInStoreContext(
+        () =>
+          executeSystemTool(job, signal, {
+            canApplyResults: () => this.canApplyResults,
+            shellTailBytes: this.kernel.root.shellTailBytes,
+            stopJob: async (jobId): Promise<JobStopReport> => {
+              const nodes = this.session.root.motionWork();
+              const id = jobId.trim();
+              if (id === "") return { ok: true, value: { jobs: await liveBackgroundJobs(nodes) } };
+              for (const node of nodes) {
+                if (!(node instanceof ProgrammaticJob || node instanceof CallJob || node instanceof SystemToolJob))
+                  continue;
+                if (!node.isTrackedBackground || node.toolCallId !== id) continue;
+                if (node.completed) return { ok: true, value: { job_id: id, status: "completed" } };
+                if (node.cancelled) return { ok: true, value: { job_id: id, status: "cancelled" } };
+                this.#abortWork(node);
+                return { ok: true, value: { job_id: id, status: "cancelled" } };
+              }
+              return { ok: true, value: { job_id: id, status: "absent" } };
+            },
+          }),
+        this.session.root.sessionId,
+      );
+    } finally {
+      if (this.canApplyResults) {
+        await this.#behavior.finishTool(job, signal);
+        if (this.canApplyResults && !job.completed && !job.cancelled) job.markComplete();
+      }
+    }
+  }
+
+  async #runProgram(job: ProgrammaticJob, signal: AbortSignal): Promise<void> {
+    signal = this.#ownedSignal(signal);
+    if (!(await this.#waitEvalAdmission(signal))) return;
+    if (!this.canApplyResults) return;
+    const catalog = sessionCatalog(this.session.root) ?? new KernelToolCatalog();
+    const wsEnv = workspaceEnvOf(this.session.root);
+    const readModuleFile = wsEnv?.readModuleFile;
+    const canApply = () => this.canApplyResults;
+    const loadSource =
+      readModuleFile != null
+        ? (moduleRoot: string, targetJob: ProgrammaticJob) =>
+            workspaceModuleLoader(readModuleFile, moduleRoot, targetJob, canApply)
+        : undefined;
+    const replRoot = readModuleFile != null ? wsEnv!.logicalRoot : "";
+    await this.sessionDaemon.kernel.runInStoreContext(
+      () =>
+        interpretSchemeRepl(job, {
+          canApplyResults: () => this.canApplyResults,
+          catalog,
+          root: replRoot,
+          ...(loadSource === undefined ? {} : { loadSource }),
+          signal,
+          sessionId: this.session.root.sessionId,
+          observe: (run) => {
+            const evalTrace = new EvalTrace();
+            evalTrace.withAutoBindings();
+            return run(evalTrace);
+          },
+          readonly: schemeDeskReadonly(
+            this.session.root,
+            enclosingCallOf(this.sessionDaemon.kernel, this.session.root, job),
+          ),
+          session: this.session.root,
+          doors: this.sessionDaemon.doors,
+          extraCapabilities: this.sessionDaemon.project.pluginEnvCapabilities,
+          evalProgram: (hostingTurnOf(this.session.root, job) ?? this.session.root.head)?.evalSpec != null,
+          connectionId: this.session.root.kvs.connection?.trim() || undefined,
+          completionModel: this.session.root.kvs.model?.trim() || undefined,
+          complete: async (req) => {
+            try {
+              return await this.complete(req);
+            } catch (error) {
+              if (error instanceof ConnectionMiss) throw new TypeError(error.message);
+              throw error;
+            }
+          },
+          connectionModels: (name) => {
+            const spec = this.sessionDaemon.kernel.doc.root.connections[name];
+            invariant(spec != null, `unknown connection ${name}`);
+            return liveModelsOf(spec);
+          },
+          admit: (call: ToolCall) => {
+            if (!this.canApplyResults) throw new SessionOwnershipError();
+            return this.sessionDaemon.project.toolCalls.admit(call, catalog, {
+              session: this.session.root,
+              loadAgentCall: (uuid) => loadOpenCall(this.sessionDaemon.kernel, this.session.root, uuid),
+            });
+          },
+          execute: async (leaf, leafSignal) => {
+            await this.executeJob(leaf, leafSignal);
+          },
+          abort: (leaf: ApprovableJob, reason?: unknown) => this.#abortLeaf(leaf, reason),
+          notify: (note: AgentCallNotification) => {
+            if (!this.canApplyResults) return;
+            const call = enclosingCallOf(this.sessionDaemon.kernel, this.session.root, job);
+            if (call != null) {
+              call.notifications.push(note);
+              return;
+            }
+            job.notifications.push(note);
+          },
+        }),
+      this.session.root.sessionId,
+    );
+  }
+
+  async #startTurn(turn: SessionTurn): Promise<void> {
+    if (!this.canApplyResults || turn.completed || turn.cancelled || turn.reducerExited) return;
+    if (this.#startedTurns.has(turn)) return;
+    if (turn.orchestrationResult === false) {
+      runInAction(() => {
+        if (this.canApplyResults && !turn.completed && !turn.cancelled) turn.markComplete();
+      });
+      return;
+    }
+    if (turn.orchestrationResult === null) {
+      try {
+        const guard = inboundTurnGuard(turn);
+        if (typeof guard === "boolean") {
+          runInAction(() => {
+            if (turn.orchestrationResult === null) turn.orchestrationResult = guard;
+          });
+        } else {
+          const guardAc = new AbortController();
+          this.#guardAbort.set(turn, guardAc);
+          try {
+            const res = await guard;
+            if (!this.canApplyResults || turn.completed || turn.cancelled || turn.reducerExited) return;
+            if (guardAc.signal.aborted) {
+              if (!this.#reachableJobs.includes(turn)) closeTurn(turn, { kind: "rewound" }, this.#closeOptions());
+              return;
+            }
+            runInAction(() => {
+              if (turn.orchestrationResult === null) turn.orchestrationResult = res;
+            });
+          } finally {
+            this.#guardAbort.delete(turn);
+          }
+        }
+      } catch (error) {
+        if (!this.canApplyResults) return;
+        runInAction(() => {
+          this.#recordCrash(turn, "license", error);
+          turn.orchestrationResult = false;
+          turn.markComplete();
+        });
+        return;
+      }
+    }
+    if (!this.canApplyResults || turn.orchestrationResult !== true || turn.completed || turn.cancelled || turn.reducerExited) {
+      return;
+    }
+    this.#startedTurns.add(turn);
+    this.#bodyStarted.add(turn);
+    action(() => {
+      turn.markStarted();
+    })();
+    const ac = new AbortController();
+    this.#jobAbort.set(turn, ac);
+    const signal = AbortSignal.any([ac.signal, this.sessionDaemon.sessionRuntime.signal]);
+    try {
+      // Wait one microtask (matching the old `#startExecute` seam) so synchronous
+      // `root.head = a; root.head = b` lets `a` observe rewound close cleanly.
+      await Promise.resolve();
+      if (!this.canApplyResults || turn.reducerExited) return;
+      if (!this.#reachableJobs.includes(turn)) {
+        closeTurn(turn, { kind: "rewound" }, this.#closeOptions());
+        return;
+      }
+      // Any other abort runs the close below; the iterator stops at once.
+      if (!(await this.#waitEvalAdmission(signal)) && isParkAbort(signal)) return;
+      if (!this.canApplyResults || turn.reducerExited) return;
+      // Rewound away before it ran. Its close touches only itself: the steers and holds belong to the live head.
+      if (!this.#reachableJobs.includes(turn)) {
+        closeTurn(turn, { kind: "rewound" }, this.#closeOptions());
+        return;
+      }
+      const session = this.session.root;
+      const toolCalls = this.sessionDaemon.project.toolCalls;
+      let broke = "";
+      try {
+        const connectionId = session.kvs.connection?.trim() ?? "";
+        const model = session.kvs.model?.trim() ?? "";
+        trace("harness:turn", `open ${turn.uuid} connection=${connectionId || "(none)"} model=${model || "(none)"}`);
+        await this.sessionDaemon.kernel.runInStoreContext(
+          () =>
+            this.sessionDaemon.sessionRuntime.run(
+              turn,
+              {
+                session,
+                resolvers: createTurnResolvers({
+                  complete: (req) => this.complete(req),
+                  join: (job, abort, ctx) => this.executeJob(job, abort, ctx),
+                  compactHost: () => this.#compactHost(turn, session, connectionId, model),
+                }),
+                notes: this.#behaviorNotes,
+                diagnostics: { step, trace, fail },
+                compactKeepTurns: this.kernel.root.compactKeepTurns,
+                hardCompactTrigger: this.kernel.root.compactTriggers.hard,
+                loopLimits: () => {
+                  const root = this.kernel.root;
+                  const bot = session.agent.spec.botDepth > 0;
+                  return {
+                    maxRounds: bot ? root.maxBotRounds : root.maxRounds,
+                    lengthContinuations: root.lengthContinuations,
+                  };
+                },
+                remoteMcp: (key) => this.kernel.root.connections[key]?.driver?.name === MCP_HTTP_DRIVER,
+                resolvePath: (rawPath) => this.#resolveWorkspacePath(rawPath),
+                admit: (call) => {
+                  if (!this.canApplyResults) throw new SessionOwnershipError();
+                  const catalog = sessionCatalog(session) ?? toolCalls.kernel.catalog;
+                  const ctx = {
+                    session,
+                    originTurn: turn,
+                    parent: turn,
+                    loadAgentCall: (uuid: string) => loadOpenCall(this.sessionDaemon.kernel, session, uuid),
+                  };
+                  return toolCalls.admit(call, catalog, ctx);
+                },
+                waitInbound: (abort) => this.#inboundResumed(turn, abort, () => turnLoopStopped(turn, abort)),
+                openRound: async (resumed) => {
+                  const behavior = await this.#behavior.enterTurn(turn, resumed, signal);
+                  return (
+                    behavior != null &&
+                    !turnLoopStopped(turn, signal) &&
+                    (await this.#behavior.openRound(turn, behavior))
+                  );
+                },
+                closeRound: (settle) => this.#behavior.closeRound(turn, settle),
+                startAmbientCompact: (options) => {
+                  void startAmbientCompact({
+                    ...options,
+                    complete: (req) => this.complete(req),
+                    inflight: this.#ambientInflight,
+                  });
+                },
+              },
+              signal,
+            ),
+          this.session.root.sessionId,
+        );
+      } catch (error) {
+        if (!this.canApplyResults) return;
+        broke = error instanceof Error ? error.message : String(error);
+        fail("turn", error);
+      } finally {
+        if (!this.canApplyResults || signal.reason === "park") this.#behavior.dropTurn(turn);
+        else {
+          trace("harness:turn", `close ${turn.uuid} cancel=${turn.cancelRequested} park=false`);
+          try {
+            await this.#behavior.leaveTurn(turn, broke || turn.broke);
+          } catch (error) {
+            if (this.canApplyResults) fail("turn boundary", error);
+          }
+          if (this.canApplyResults) {
+            const ending: TurnEnding = turn.cancelRequested
+              ? { kind: "cancel" }
+              : (broke || turn.broke) === ""
+                ? { kind: "finish" }
+                : { kind: "broke", detail: broke || turn.broke };
+            closeTurn(turn, ending, this.#closeOptions());
+            this.#releaseUnansweredCall(turn);
+            void this.sessionDaemon.drainPromptQueue();
           }
         }
       }
-      for (const connectionId of Object.keys(this.connections)) {
-        const spec = this.connections[connectionId];
-        if (spec === undefined) continue;
-        // Catalog is report. Honor ensures a wire when work names it.
-        const live = spec.live;
-        const models = Array.isArray(live.models) ? live.models.map(String) : [];
-        const can = spec.driver?.abilityClaim ?? [];
-        const liveSig = `${spec.readyState}|${can.join(",")}|${models.length}|${models.slice(0, 8).join(",")}`;
-        if (this.#loggedError.get(`live:${connectionId}`) !== liveSig) {
-          this.#loggedError.set(`live:${connectionId}`, liveSig);
-          const authoring = spec.document;
-          const transport = this.kernel;
-          step(
-            `kernel live: connection=${connectionId} readyState=${spec.readyState} can=${can.join(",") || "(none)"} models=${models.length} ${models.length === 0 ? "(none)" : models.slice(0, 8).join(",")} shadow=${docTag(authoring)} main=${docTag(transport)} sameDoc=${authoring === transport}`,
-          );
-        }
-        if (spec.readyState !== "failed") continue;
-        const detail = spec.error === "" ? "failed" : spec.error;
-        if (this.#loggedError.get(connectionId) === detail) continue;
-        this.#loggedError.set(connectionId, detail);
-        fail(`connection ${connectionId}`, detail);
-      }
-    });
-    this.#disposeBoundWire = reaction(
-      () => (this.activated ? (this.session.root.kvs.connection ?? "").trim() : ""),
-      (id) => {
-        if (!this.activated || this.#closed || id === "" || this.connections[id] === undefined) return;
-        void this.ensure(id);
-      },
-      { fireImmediately: true },
-    );
+    } finally {
+      this.#jobAbort.delete(turn);
+    }
   }
 
   async #runMcp(job: MCPToolJob, signal: AbortSignal): Promise<void> {
@@ -1128,10 +1516,18 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
    * A BODY the gate refused still settles and runs its finish step, so the
    * turn's join returns. A park leaves the job open for the next wrap.
    */
-  async #bodyRefused(job: ToolCallJob, signal: AbortSignal): Promise<boolean> {
+  async #bodyRefused(job: ToolCallJob, signal: AbortSignal, ctx?: WorkExecutionContext): Promise<boolean> {
     const intent = await this.#gateIntent(job, signal);
     if (!this.canApplyResults) return true;
-    if (intent.dispatch) return false;
+    if (intent.dispatch) {
+      const tainted = ctx?.isTainted() ?? null;
+      if (tainted !== null) {
+        this.#settleLaneTainted(job, tainted);
+        await this.#behavior.finishTool(job, signal);
+        return true;
+      }
+      return false;
+    }
     if (!job.completed && (intent.persistFailed || !isParkAbort(signal))) {
       const text = intent.persistFailed ? INTENT_NOT_PERSISTED : cancelOutcomeText(signal.reason);
       job.outcomeSnap ??= { ok: false, text };
@@ -1143,9 +1539,13 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
   }
 
   /** The two web tools differ only in their argument, their connection pick, and the call. */
-  async #runWeb(job: WebSearchToolJob | WebExtractToolJob, signal: AbortSignal): Promise<void> {
+  async #runWeb(
+    job: WebSearchToolJob | WebExtractToolJob,
+    signal: AbortSignal,
+    ctx?: WorkExecutionContext,
+  ): Promise<void> {
     signal = this.#ownedSignal(signal);
-    if (await this.#bodyRefused(job, signal)) return;
+    if (await this.#bodyRefused(job, signal, ctx)) return;
     if (!this.canApplyResults) return;
     const web =
       job instanceof WebSearchToolJob
@@ -1573,7 +1973,7 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
     if (!this.activated || this.#closed || !this.canApplyResults || this.sessionDaemon.sessionRuntime.admissionHeld)
       return [];
     const open: CompletionJob[] = [];
-    for (const node of this.reachableJobs) {
+    for (const node of this.#reachableJobs) {
       if (!(node instanceof CompletionJob)) continue;
       const expectation = node.expectation;
       if (expectation.isDone || expectation.startedAtMs != null) continue;
@@ -1585,7 +1985,6 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
   }
 
   #stopCompletions(reason?: unknown): void {
-    this.#disposeCompletions();
     this.#flights.abortAll(reason);
     for (const abort of this.#decisionAborts) {
       abort.abort(reason);
@@ -1653,7 +2052,7 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
    * program's leaf wait) read the receipt, so the model sees the error as
    * the tool result and the turn continues instead of waiting forever.
    */
-  protected override stampCrash(job: Job, phase: "license" | "body", detail: string): void {
+  #stampCrash(job: Job, phase: "license" | "body", detail: string): void {
     const text = `${phase === "license" ? "license crashed" : "tool crashed"}: ${detail === "" ? "unknown error" : detail}`;
     trace("harness:crash", `${job.constructor.name} ${phase} ${detail}`);
     if (job instanceof ToolCallJob) stampUnentered(job, { ok: false, text });
@@ -1784,23 +2183,22 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
   #stop(cause?: "park"): boolean {
     if (this.#closed) return false;
     this.#closed = true;
-    this.#disposeLive();
-    this.#disposeConnections();
-    this.#disposeBoundWire();
-    this.#disposePromptQueue();
-    this.#disposePendingNotices();
-    this.#disposeAutoAllow();
-    this.#disposeDesk();
+    this.#bag.dispose();
     // A park pauses the round it interrupts; only a dispose ends it.
     this.#stopCompletions(cause);
     this.stopAdmission();
+    for (const ac of this.#guardAbort.values()) ac.abort("park");
     this.#behavior.stopAdmission();
-    this.#closeScope();
     return true;
   }
 
   /** Release what the wrap holds, once its last held work settled. */
   #release(): void {
+    for (const ac of this.#jobAbort.values()) ac.abort();
+    for (const ac of this.#guardAbort.values()) ac.abort();
+    this.#disposeAborts();
+    this.#jobAbort.clear();
+    this.#guardAbort.clear();
     this.#behavior[Symbol.dispose]();
     super[Symbol.dispose]();
   }
@@ -1986,14 +2384,6 @@ function completionRequest(expectation: CompletionExpectation): CompleteRequest 
     systemNote: expectation.systemNote,
     round: expectation,
   };
-}
-
-async function waitCompleted(
-  job: Job,
-  signal: AbortSignal,
-  catalog: KernelToolCatalog,
-): Promise<"settled" | "aborted"> {
-  return waitUntil(() => joinReleased(job, catalog), signal);
 }
 
 async function waitUntil(pred: () => boolean, signal: AbortSignal): Promise<"settled" | "aborted"> {

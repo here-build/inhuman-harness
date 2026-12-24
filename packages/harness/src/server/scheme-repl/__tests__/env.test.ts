@@ -706,40 +706,53 @@ describe("harness/scheme-repl", () => {
     });
   });
 
-  it("update_metadata accepts positionals, keywords, or one dict", async () => {
+  it("update_metadata and context_need record declarative facts without minting tool jobs", async () => {
     const title = "Review database architecture";
     const description = "Investigate database design";
-    const bag = { current_turn_title: title, current_turn_description: description };
     const forms = [
       `(update_metadata "${title}" "${description}")`,
       `(update_metadata :current_turn_title "${title}" :current_turn_description "${description}")`,
       `(update_metadata (dict :current_turn_title "${title}" :current_turn_description "${description}"))`,
       `(update_metadata "${title}" :current_turn_description "${description}")`,
     ];
-    const admitted = [];
-    for (const expr of forms) {
+    const runDeclared = async (expr: string) => {
       const tape: Tape = [];
-      await run(expr, tape);
-      admitted.push(tape.find((row) => row.kind === "invoke")?.payload);
+      const host = hostOf(tape);
+      const job = new ProgrammaticJob({ toolCallId: `env-${(jobs += 1)}`, argsJson: "{}" });
+      const stop = watchSpawns(job, tape);
+      try {
+        const runtime = replRuntimeOf(job, host);
+        runtime.arm({ watching: false, moduleRoot: undefined });
+        const signal = new AbortController().signal;
+        runtime.beginTick({ signal, origin: 0, maxInternalCalls: undefined });
+        await exec(expr, { capabilities: runtime.capabilities, config: runtime.config, signal });
+        return {
+          invokes: tape.filter((row) => row.kind === "invoke"),
+          declaredFacts: job.declaredFacts,
+        };
+      } finally {
+        stop();
+      }
+    };
+    const results = [];
+    for (const expr of forms) {
+      results.push(await runDeclared(expr));
     }
-    const bare: Tape = [];
-    await run(`(update_metadata "${title}")`, bare);
-    const nilled: Tape = [];
-    await run(`(update_metadata "${title}" ())`, nilled);
+    const bare = await runDeclared(`(update_metadata "${title}")`);
+    const nilled = await runDeclared(`(update_metadata "${title}" ())`);
+    const need = await runDeclared(`(context_need :min_remaining_tokens 256)`);
+    const updated = [{ type: "metadata-updated", title, description }];
     expect({
-      forms: admitted,
-      titleOnly: bare.find((row) => row.kind === "invoke")?.payload,
-      nilDescription: nilled.find((row) => row.kind === "invoke")?.payload,
+      forms: results,
+      titleOnly: bare,
+      nilDescription: nilled,
+      contextNeed: need,
       signature: boundToolsOf(catalogOf(false)).get("update_metadata")?.signature().signatureText,
     }).toEqual({
-      forms: [
-        { name: "update_metadata", args: bag },
-        { name: "update_metadata", args: bag },
-        { name: "update_metadata", args: bag },
-        { name: "update_metadata", args: bag },
-      ],
-      titleOnly: { name: "update_metadata", args: { current_turn_title: title } },
-      nilDescription: { name: "update_metadata", args: { current_turn_title: title } },
+      forms: Array.from({ length: 4 }, () => ({ invokes: [], declaredFacts: updated })),
+      titleOnly: { invokes: [], declaredFacts: [{ type: "metadata-updated", title, description: "" }] },
+      nilDescription: { invokes: [], declaredFacts: [{ type: "metadata-updated", title, description: "" }] },
+      contextNeed: { invokes: [], declaredFacts: [{ type: "context-need", need: { min_remaining_tokens: 256 } }] },
       signature: "(update_metadata current_turn_title [current_turn_description])",
     });
   });

@@ -1,5 +1,21 @@
 import { relative, resolve as resolvePath } from "node:path";
 
+import { fail } from "@inhuman.tools/harness-diagnostics";
+import type { SlotId } from "@inhuman.tools/harness-contract/schema";
+
+import {
+  Dict,
+  jsonToVal,
+  Refusal,
+  toJS,
+  type Ctx,
+  type GuardPoint,
+  type Registry,
+  type ToolDecl,
+  type UiSlotDecl,
+  type Val,
+} from "./behavior-session.js";
+import { loadProgram } from "./behavior.js";
 import { activePluginArtifactCache } from "./cache.js";
 import { programDigest } from "./consent.js";
 import {
@@ -10,13 +26,26 @@ import {
   selectsCall,
   type ToolOutcome,
 } from "./dispatch.js";
-import { jsonToVal, loadProgram } from "./eval.js";
 import { isImmutablePluginRoot, readPluginText, type ResolvedBot, resolvePackageSurface } from "./manifest.js";
 import { behaviorNoteLog, type NoteLog } from "./notes.js";
 import { type BehaviorPin, pinSources } from "./pin.js";
-import { type BoundReceiver, CallerLedger, callMethod, StateDirectory, type StateStore } from "./state.js";
+import {
+  type BoundReceiver,
+  CallerLedger,
+  callMethod,
+  evaluateUiSlots,
+  projectionOf,
+  registryOf,
+  StateDirectory,
+  type StateOwner,
+  type StateStore,
+  type UiSlotDiagnostic,
+  type UiSlotEntry,
+  type UiSlotProjectionResult,
+  type UiSlotRef,
+  uiSlotOwnerId,
+} from "./state.js";
 import { PluginSurfaceError } from "./surface-error.js";
-import { type Ctx, Dict, type GuardPoint, Refusal, type Registry, toJS, type ToolDecl, type Val } from "./value.js";
 
 /** An enabled installed plugin: `plugin.json` name and package root. */
 export type PluginPackage = {
@@ -398,7 +427,107 @@ export class BehaviorKernel {
     });
     PluginSurfaceError.invariant(registry.reducer != null, `${plugin} ${scope} state has no reducer`);
     const abi = programDigest(new Map([...registry.loaded].map(([path, text]) => [relative(root, path), text])));
-    this.directory.open(id, scope, abi, registry.reducer, registry.methods);
+    this.directory.open(id, scope, abi, registry.reducer, registry.methods, registry.uiSlots);
+  }
+
+  /**
+   * Project all declared `(define/ui-slot ...)` handlers for one session in pure
+   * mode. State owners run against their reduced state; behavior modules run
+   * against an empty dict. Errors are recorded as diagnostics and never thrown.
+   */
+  async projectUiSlots(opts: {
+    readonly sessionId: string;
+    readonly agent?: AgentBehavior | null;
+    readonly signal?: AbortSignal;
+    readonly onDiagnostic?: (diag: UiSlotDiagnostic) => void;
+  }): Promise<UiSlotProjectionResult> {
+    const entries: UiSlotEntry[] = [];
+    const empty: UiSlotRef[] = [];
+    const evaluatedOwners = new Set<string>();
+    const diagnostics: UiSlotDiagnostic[] = [];
+    const report = (diag: UiSlotDiagnostic): void => {
+      diagnostics.push(diag);
+      if (opts.onDiagnostic !== undefined) {
+        opts.onDiagnostic(diag);
+      } else {
+        fail("plugin ui-slot", `${diag.ownerId}/${diag.slotId}: ${diag.error}`);
+      }
+    };
+    const owners = new Map<string, StateOwner>();
+    for (const id of this.directory.sessionOwners(opts.sessionId)) {
+      if (this.directory.has(id)) owners.set(id, this.directory.get(id));
+    }
+    for (const instance of opts.agent?.instances ?? []) {
+      for (const binding of instance.bindings.values()) {
+        if (this.directory.has(binding.ownerId)) {
+          owners.set(binding.ownerId, this.directory.get(binding.ownerId));
+        }
+      }
+    }
+    const coveredByOwner = new Map<string, Set<SlotId>>();
+    for (const owner of owners.values()) {
+      if (owner.uiSlots.size === 0) continue;
+      opts.signal?.throwIfAborted();
+      const ownerId = uiSlotOwnerId(this.directory.parts(owner.id));
+      evaluatedOwners.add(ownerId);
+      const covered = coveredByOwner.get(ownerId) ?? new Set<SlotId>();
+      coveredByOwner.set(ownerId, covered);
+      for (const slotId of owner.uiSlots.keys()) covered.add(slotId);
+      let state: Val;
+      try {
+        state = await projectionOf(owner);
+      } catch (error) {
+        if (opts.signal?.aborted) throw error;
+        for (const slotId of owner.uiSlots.keys()) {
+          report({
+            slotId,
+            ownerId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+        continue;
+      }
+      const result = await evaluateUiSlots({
+        ownerId,
+        agentId: owner.id,
+        uiSlots: owner.uiSlots,
+        state,
+        registry: registryOf(owner, owner.methods),
+        signal: opts.signal,
+        onDiagnostic: report,
+      });
+      entries.push(...result.entries);
+      empty.push(...result.empty);
+    }
+    for (const instance of opts.agent?.instances ?? []) {
+      if (instance.registry.uiSlots.size === 0) continue;
+      opts.signal?.throwIfAborted();
+      const ownerId = instance.plugin;
+      const covered = coveredByOwner.get(ownerId) ?? new Set<SlotId>();
+      const remaining = new Map<SlotId, UiSlotDecl>();
+      for (const [slotId, decl] of instance.registry.uiSlots) {
+        if (!covered.has(slotId)) remaining.set(slotId, decl);
+      }
+      if (remaining.size === 0) continue;
+      evaluatedOwners.add(ownerId);
+      const result = await evaluateUiSlots({
+        ownerId,
+        agentId: opts.sessionId,
+        uiSlots: remaining,
+        state: new Dict({}),
+        registry: instance.registry,
+        signal: opts.signal,
+        onDiagnostic: report,
+      });
+      entries.push(...result.entries);
+      empty.push(...result.empty);
+    }
+    return {
+      entries,
+      empty,
+      evaluatedOwners: [...evaluatedOwners],
+      diagnostics,
+    };
   }
 }
 
@@ -525,7 +654,7 @@ export class AgentBehavior {
     );
   }
 
-  #onMethod(instance: BehaviorInstance, caller: CallerLedger): NonNullable<Ctx["onMethod"]> {
+  #onMethod(instance: BehaviorInstance, caller: CallerLedger, signal?: AbortSignal): NonNullable<Ctx["onMethod"]> {
     let seq = 0;
     return (receiver, method, kw) => {
       seq += 1;
@@ -537,6 +666,7 @@ export class AgentBehavior {
         method,
         args: Object.fromEntries(kw),
         callId: `${this.agentId}:${receiver}.${method}#${seq}`,
+        signal,
       });
     };
   }
@@ -564,7 +694,7 @@ export class AgentBehavior {
         notes: this.kernel.notes,
         signal: lifetime.signal,
         turnId,
-        onMethod: this.#onMethod(instance, new CallerLedger()),
+        onMethod: this.#onMethod(instance, new CallerLedger(), lifetime.signal),
         core: (inner) => layer(index + 1, inner),
       });
       outcomes.push(out);
@@ -637,7 +767,7 @@ export class AgentBehavior {
         notes: this.kernel.notes,
         signal: lifetime.signal,
         turnId: opts.turnId,
-        onMethod: this.#onMethod(instance, new CallerLedger()),
+        onMethod: this.#onMethod(instance, new CallerLedger(), lifetime.signal),
       });
       outcomes.push(out);
       if (out.refusal !== "") return new Refusal(out.refusal);

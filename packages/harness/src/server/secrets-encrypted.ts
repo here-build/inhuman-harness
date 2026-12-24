@@ -398,7 +398,7 @@ export class EncryptedSecretsVault extends AsyncDisposableClass implements Secre
   }
 }
 
-export { SqliteSecretsBackend } from "@inhuman.tools/scope-plane-sqlite";
+export { PostgresSecretsBackend } from "@inhuman.tools/scope-plane-postgres";
 
 export {
   type AsyncSecretsStoreBackend,

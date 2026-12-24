@@ -128,18 +128,22 @@ describe("Turn interpret", () => {
     });
     gone.humanApprove = true;
     empty.humanApprove = true;
-    const turn = new SessionTurn({
+    const goneTurn = new SessionTurn({
       turnTail: new SessionSystemPrompt(),
-      prompt: prompt.user`p`,
-      doneWork: [gone, empty],
-      queue: [],
+      prompt: prompt.user`p-gone`,
+      queue: [gone],
     });
-    root.head = turn;
-    await when(
-      () =>
-        gone.receiptJson != null && gone.receiptJson !== "" && empty.receiptJson != null && empty.receiptJson !== "",
-      { timeout: TIMEOUT },
-    );
+    root.head = goneTurn;
+    await when(() => goneTurn.reducerExited && gone.receiptJson != null && gone.receiptJson !== "", {
+      timeout: TIMEOUT,
+    });
+    const emptyTurn = new SessionTurn({
+      turnTail: goneTurn,
+      prompt: prompt.user`p-empty`,
+      queue: [empty],
+    });
+    root.head = emptyTurn;
+    await when(() => empty.receiptJson != null && empty.receiptJson !== "", { timeout: TIMEOUT });
     expect({
       gone: {
         outcome: gone.receiptJson,

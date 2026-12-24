@@ -64,6 +64,7 @@ export type SessionBehaviorHooks = {
   readonly hookTimeoutMs: () => number;
   readonly canApplyResults?: () => boolean;
   readonly ownershipSignal?: AbortSignal;
+  readonly onAttached?: () => void;
 };
 
 /** A park keeps the work for the next wrap; its hooks do not run. */
@@ -217,6 +218,7 @@ export class SessionBehavior extends DisposableClass {
       this.#report("load", errors);
       this.#attached = { json, stamp, agent };
       this.#attaching = null;
+      this.hooks.onAttached?.();
     }
     return agent;
   }

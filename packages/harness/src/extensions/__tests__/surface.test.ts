@@ -17,18 +17,21 @@ import {
   NoteLog,
   parseBehaviorBlock,
   pinSources,
+  Proc,
   Refusal,
   resolvePackageSurface,
   StateDirectory,
   toJS,
   type BoundReceiver,
+  type ReducerDecl,
+  type Registry,
+  type Val,
 } from "../index.js";
 import type { BehaviorSelection } from "../manifest.js";
 import { modelCatalog } from "./model-catalog.js";
 import { botDefinitionSchema } from "../schemas/bot-definition.js";
 import { pluginManifestSchema, pluginStateSchema } from "../schemas/plugin-manifest.js";
 import { PluginSurfaceError } from "../surface-error.js";
-import { Proc, type ReducerDecl, type Registry, type Val } from "../value.js";
 
 const openTaskNote = (id: string) =>
   `Active task ${id} is still open. Call task__validate when ready, task__drop to abandon/replace, or keep working — not a new user turn.`;

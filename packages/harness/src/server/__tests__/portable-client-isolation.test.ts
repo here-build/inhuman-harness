@@ -15,7 +15,7 @@ import {
   SessionTurn,
 } from "@inhuman.tools/harness-model";
 import { MemoryKvStore } from "@inhuman.tools/scope-plane";
-import { SqliteKvStore } from "@inhuman.tools/scope-plane-sqlite";
+import { createSharedPgliteKvStore } from "@inhuman.tools/scope-plane-postgres/pglite";
 import { runInAction, when } from "mobx";
 import sharp from "sharp";
 import { describe, expect, it, onTestFinished } from "vitest";
@@ -142,7 +142,8 @@ async function expectWsRejected(url: string, headers: Record<string, string>): P
 describe("portable client isolation & managed authorization", () => {
   it("enforces mandatory roles, runtime/control/flow/local gates, KV isolation, pending_approvals, visual ownership, and plane scoping", async () => {
     const dir = tempDir("portable-client-iso-");
-    const db = new SqliteKvStore(join(dir, "harness.db"));
+    void dir;
+    const db = await createSharedPgliteKvStore("pci_roles");
     const registry = new MultiKernelRegistry({
       db,
       ownsDb: true,
@@ -643,7 +644,8 @@ describe("portable client isolation & managed authorization", () => {
 
   it("retains session seat on client /session WS without /kernel WS and idle-evicts on disconnect", async () => {
     const dir = tempDir("portable-client-seat-");
-    const db = new SqliteKvStore(join(dir, "harness.db"));
+    void dir;
+    const db = await createSharedPgliteKvStore("pci_seat");
     const registry = new MultiKernelRegistry({ db, ownsDb: true, idleEvictMs: 0 });
     const tokens = new Map<string, PortablePrincipal>([
       ["op-seat", { tenantId: "tenant-seat", kernelId: "k-seat", subjectId: "ops", role: "operator" }],
@@ -911,7 +913,8 @@ describe("portable client isolation & managed authorization", () => {
 
   it("routes live auto-mode judge completions through kernel judgeConnection/judgeModel without stale snapshots and stamps policy-ask purpose", async () => {
     const dir = tempDir("portable-judge-live-");
-    const db = new SqliteKvStore(join(dir, "harness.db"));
+    void dir;
+    const db = await createSharedPgliteKvStore("pci_judge");
     const judgeReply = (post: unknown) => {
       const schema = (
         post as {

@@ -5,10 +5,8 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
-import { jsonToVal } from "../eval.js";
-import { callDeclaredTool, loadProgram, type Registry } from "../index.js";
+import { callDeclaredTool, jsonToVal, loadProgram, type Proc, type Registry, type Val } from "../index.js";
 import { ExamProgramError } from "../surface-error.js";
-import { Proc, type Val } from "../value.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const TASKS = join(HERE, "../../../../../plugins/inhuman-plugin-tasks");

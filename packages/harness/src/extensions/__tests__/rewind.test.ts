@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { pluginStateSnapshotFromHead, restoreSessionPluginState } from "../rewind.js";
 import { encodeLog, KernelStateStore, sessionStateKey } from "../state-store.js";
 import { hostPropose, StateDirectory } from "../state.js";
-import { Dict, toJS, type ReducerDecl } from "../value.js";
+import { Dict, toJS, type ReducerDecl } from "../behavior-session.js";
 
 const temps: string[] = [];
 afterEach(() => {

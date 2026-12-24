@@ -76,8 +76,8 @@ import { daemonSocketPath } from "@inhuman.tools/harness-sdk/paths";
 import type { DocumentContainer, ModelNodeDelta, SerializedModelRow } from "@inhuman.tools/model";
 import {
   InMemoryUniversalStore,
+  memoryDataDir,
   PostgresUniversalStore,
-  SqliteUniversalStore,
   workspaceId as computeMemoryWorkspaceId,
   type CoreRow as MemoryCoreRow,
   type PgExecutorPort,
@@ -109,7 +109,8 @@ import {
   type ShapeSource,
   upsertSessionEffectInBatch,
 } from "@inhuman.tools/scope-plane";
-import { SqliteKvStore } from "@inhuman.tools/scope-plane-sqlite";
+import { PostgresKvStore } from "@inhuman.tools/scope-plane-postgres";
+import { openPgliteDriver } from "@inhuman.tools/scope-plane-postgres/pglite";
 import {
   sessionColumns,
   sessionSummary,
@@ -445,6 +446,7 @@ export class KernelDaemon extends PlaneHost {
   readonly #onShutdown: (() => void) | undefined;
   readonly #shutdownDeadlineMs: number;
   readonly #ownsDb: boolean;
+  readonly #localDbToBootstrap: PostgresKvStore | undefined;
   readonly #ownsLaneHub: boolean;
   readonly #ownsSecrets: boolean;
   readonly #ownsBlobs: boolean;
@@ -859,8 +861,9 @@ export class KernelDaemon extends PlaneHost {
 
   /**
    * Resolves the contour-appropriate `UniversalMemoryStore` for a workspace:
-   * - `PostgresUniversalStore` when a PostgreSQL executor is bound,
-   * - `SqliteUniversalStore` on `"local"` contour with a local directory,
+   * - `PostgresUniversalStore` over the explicit PG executor when configured,
+   * - `PostgresUniversalStore` over embedded PGlite (`memoryDataDir`) on `"local"` contour with a local directory,
+   * - `PostgresUniversalStore` over `this.db.driver` when the kernel DB exposes a PG executor,
    * - `InMemoryUniversalStore` otherwise (e.g. `"server"` tests with `MemoryKvStore`).
    */
   universalMemoryStoreFor(workspaceKey: string): Promise<UniversalMemoryStore> {
@@ -874,13 +877,10 @@ export class KernelDaemon extends PlaneHost {
           ? computeMemoryWorkspaceId(normalizedKey)
           : createHash("sha256").update(normalizedKey).digest("hex").slice(0, 16);
       const dbDriver = (this.db as { readonly driver?: Partial<PgExecutorPort> }).driver;
-      const pgExecutor =
-        this.#memoryPgExecutor ??
-        (dbDriver !== undefined && typeof dbDriver.query === "function" ? (dbDriver as PgExecutorPort) : undefined);
 
       let store: UniversalMemoryStore;
-      if (pgExecutor !== undefined) {
-        store = new PostgresUniversalStore(pgExecutor, {
+      if (this.#memoryPgExecutor !== undefined) {
+        store = new PostgresUniversalStore(this.#memoryPgExecutor, {
           tenantId: this.tenantId,
           kernelId: this.kernelId,
           workspaceId: wsId,
@@ -888,7 +888,19 @@ export class KernelDaemon extends PlaneHost {
           ...(this.#memoryPgVector === undefined ? {} : { enablePgVector: this.#memoryPgVector }),
         });
       } else if (this.contour === "local" && existsSync(normalizedKey)) {
-        store = new SqliteUniversalStore(normalizedKey);
+        const driver = openPgliteDriver(memoryDataDir(normalizedKey));
+        store = new PostgresUniversalStore(driver, {
+          workspaceId: wsId,
+          closeExecutorOnClose: true,
+        });
+      } else if (dbDriver !== undefined && typeof dbDriver.query === "function") {
+        store = new PostgresUniversalStore(dbDriver as PgExecutorPort, {
+          tenantId: this.tenantId,
+          kernelId: this.kernelId,
+          workspaceId: wsId,
+          ...(this.#memoryPgSchema === undefined ? {} : { schema: this.#memoryPgSchema }),
+          ...(this.#memoryPgVector === undefined ? {} : { enablePgVector: this.#memoryPgVector }),
+        });
       } else {
         store = new InMemoryUniversalStore({
           tenantId: this.tenantId,
@@ -2095,8 +2107,12 @@ export class KernelDaemon extends PlaneHost {
     if (contour === "local") {
       mkdirSync(this.root, { recursive: true, mode: 0o700 });
     }
-    this.db =
-      options.db ?? (contour === "server" ? new MemoryKvStore() : new SqliteKvStore(join(this.root, "harness.db")));
+    const localDb =
+      options.db === undefined && contour === "local"
+        ? new PostgresKvStore(openPgliteDriver(join(this.root, "pgdata")), { ownsDriver: true })
+        : undefined;
+    this.db = options.db ?? localDb ?? new MemoryKvStore();
+    this.#localDbToBootstrap = localDb;
     this.#ownsDb = options.ownsDb ?? options.db === undefined;
     this.laneHub = options.laneHub ?? new CommitDiffShapeSource(this.db, { defaultKernelId: this.kernelId });
     this.#ownsLaneHub = options.ownsLaneHub ?? options.laneHub === undefined;
@@ -2244,6 +2260,10 @@ export class KernelDaemon extends PlaneHost {
 
   /** Dispose can land at any await; each one bails rather than build on a closed kernel. */
   async #boot(): Promise<void> {
+    if (this.#localDbToBootstrap !== undefined) {
+      await this.#localDbToBootstrap.bootstrap();
+      if (this.closed) return;
+    }
     await this.secrets.warm?.();
     if (this.closed) return;
     await this.#dbStateStore?.warm();
@@ -3569,6 +3589,8 @@ export class KernelDaemon extends PlaneHost {
       case "grants":
         return withKernel(frame);
       case "scm_resources":
+        return withKernel(frame);
+      case "ui_slots":
         return withKernel(frame);
     }
   };

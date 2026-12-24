@@ -5,7 +5,7 @@ import type { Duplex } from "node:stream";
 
 import { clampChars, SESSION_TITLE_MAX_CHARS } from "@inhuman.tools/activity";
 import { asUserPrompt, asSystemPrompt } from "@inhuman.tools/harness-commons";
-import type { ShapeSubscribeFrame } from "@inhuman.tools/harness-contract/schema";
+import type { ShapeSubscribeFrame, SlotId, UiNode, UiSlotRowInsert } from "@inhuman.tools/harness-contract/schema";
 import { fail, step, trace } from "@inhuman.tools/harness-diagnostics";
 import {
   SCHEME_REPL_TOOL_NAME,
@@ -60,7 +60,7 @@ import { namedWorkerIds, settleCancelledTurn } from "@inhuman.tools/turn/agent-c
 import { turnRetentionJson } from "@inhuman.tools/turn/context";
 import { CommandIdConflictError, SessionRuntime } from "@inhuman.tools/turn/runtime";
 import type { CommandOkResult } from "@inhuman.tools/turn/session";
-import { observable, type IReactionDisposer, reaction, runInAction } from "mobx";
+import { observable, reaction, runInAction } from "mobx";
 import type { WebSocketServer } from "ws";
 
 import { pluginStateSnapshotFromHead, restoreSessionPluginState, Refusal, toJS } from "#harness/extensions/index.js";
@@ -72,6 +72,7 @@ import {
   bindSessionMediaReaders,
   OpenAiCompatActor,
 } from "#harness/providers/openai-compat/index.js";
+import { asyncIntent, DisposableBag } from "#harness/runtime/hba/index.js";
 import {
   isPrivatePluginConnection,
   parsePrivateConnectionKey,
@@ -164,13 +165,140 @@ export class SessionDaemon extends PlaneHost {
   #parked = false;
   #parkWait: Promise<void> | null = null;
   #runtimeDispose: Promise<void> | null = null;
-  #statuslineRunning = false;
-  #statuslineAgain = false;
-  #statuslineClock: IReactionDisposer | undefined;
-  #statuslineRefreshWatch: IReactionDisposer | undefined;
-  #statuslineTimer: ReturnType<typeof setInterval> | undefined;
-  #statuslineGitWatch: { [Symbol.dispose](): void } | null | undefined;
-  #statuslineGitShellStop: IReactionDisposer | undefined;
+  readonly #statuslineBag = new DisposableBag();
+  #statuslineClockBag = new DisposableBag();
+  #statuslineGitWatched = false;
+  readonly #uiSlotsBag = new DisposableBag();
+  #uiSlotsWriteChain: Promise<void> = Promise.resolve();
+  readonly #uiSlotRevisions = new Map<string, number>();
+  #behaviorsAttached = false;
+  readonly #statuslineIntent = asyncIntent(
+    async (ctx) => {
+      const run = this.project.workspaceEnv?.runStatusline;
+      if (run == null || this.closed) return undefined;
+      const left = await run(this.kernel.doc.root.statusline);
+      if (ctx.signal.aborted || this.closed) return undefined;
+      let changed = false;
+      runInAction(() => {
+        if (this.root.statuslineLeft !== left) {
+          this.root.statuslineLeft = left;
+          changed = true;
+        }
+      });
+      if (changed && !this.#parked) {
+        await this.syncUiSlots();
+      }
+      return left;
+    },
+    { strategy: "latest" },
+  );
+  readonly #uiSlotsIntent = asyncIntent(
+    async (ctx) => {
+      if (this.closed || this.#parked) return undefined;
+      const projection = await this.kernel.behavior.projectUiSlots({
+        sessionId: this.sessionId,
+        agent: this.orchestrator.behaviorAgent,
+        signal: ctx.signal,
+      });
+      if (ctx.signal.aborted || this.closed || this.#parked) return undefined;
+      const left = this.root.statuslineLeft;
+      const nextMap = new Map<string, { readonly slotId: SlotId; readonly ownerId: string; readonly nodeJson: string }>();
+      for (const entry of projection.entries) {
+        const id = `${this.sessionId}:${entry.slotId}:${entry.ownerId}`;
+        nextMap.set(id, {
+          slotId: entry.slotId,
+          ownerId: entry.ownerId,
+          nodeJson: JSON.stringify(entry.node),
+        });
+      }
+      const emptyIds = new Set(projection.empty.map((entry) => `${this.sessionId}:${entry.slotId}:${entry.ownerId}`));
+      const diagnosticIds = new Set(
+        projection.diagnostics.map((diag) => `${this.sessionId}:${diag.slotId}:${diag.ownerId}`),
+      );
+      const evaluatedOwners = new Set(projection.evaluatedOwners);
+      const statuslineId = `${this.sessionId}:statusline_left:core`;
+      if (left !== "") {
+        const node: UiNode = { type: "text", content: left };
+        nextMap.set(statuslineId, {
+          slotId: "statusline_left",
+          ownerId: "core",
+          nodeJson: JSON.stringify(node),
+        });
+      } else {
+        emptyIds.add(statuslineId);
+      }
+      evaluatedOwners.add("core");
+
+      const pruneUnowned = this.#behaviorsAttached;
+      const enabledPlugins = pruneUnowned
+        ? new Set(this.kernel.behavior.packages().map((pkg) => pkg.name))
+        : null;
+
+      const write = async (): Promise<void> => {
+        if (ctx.signal.aborted || this.closed || this.#parked) return;
+        const existingRows = await this.kernel.db.scan("ui_slots", {
+          where: { kernelId: this.kernel.kernelId, sessionId: this.sessionId },
+        });
+        if (ctx.signal.aborted || this.closed || this.#parked) return;
+        const existingById = new Map(existingRows.map((row) => [row.id, row]));
+        const now = Date.now();
+        const upserts: UiSlotRowInsert[] = [];
+        const deleteIds: string[] = [];
+        for (const [id, next] of nextMap) {
+          const prev = existingById.get(id);
+          const knownRev = this.#uiSlotRevisions.get(id) ?? 0;
+          if (prev !== undefined && prev.nodeJson === next.nodeJson) {
+            if (prev.revision > knownRev) this.#uiSlotRevisions.set(id, prev.revision);
+            continue;
+          }
+          const revision = Math.max(prev?.revision ?? 0, knownRev) + 1;
+          this.#uiSlotRevisions.set(id, revision);
+          upserts.push({
+            id,
+            kernelId: this.kernel.kernelId,
+            sessionId: this.sessionId,
+            slotId: next.slotId,
+            ownerId: next.ownerId,
+            revision,
+            nodeJson: next.nodeJson,
+            updatedAtMs: now,
+          });
+        }
+        for (const row of existingRows) {
+          if (nextMap.has(row.id)) continue;
+          const knownRev = this.#uiSlotRevisions.get(row.id) ?? 0;
+          if (row.revision > knownRev) this.#uiSlotRevisions.set(row.id, row.revision);
+          if (diagnosticIds.has(row.id)) continue;
+          if (emptyIds.has(row.id) || evaluatedOwners.has(row.ownerId)) {
+            deleteIds.push(row.id);
+            continue;
+          }
+          if (
+            pruneUnowned &&
+            row.ownerId !== "core" &&
+            enabledPlugins !== null &&
+            !enabledPlugins.has(row.ownerId.split(":")[0]!)
+          ) {
+            deleteIds.push(row.id);
+          }
+        }
+        if (upserts.length === 0 && deleteIds.length === 0) return;
+        await this.kernel.db.batch((tx) => {
+          for (const id of deleteIds) tx.delete("ui_slots", id);
+          if (upserts.length > 0) tx.setMany("ui_slots", upserts);
+        });
+      };
+
+      const chained = this.#uiSlotsWriteChain.then(write, write);
+      this.#uiSlotsWriteChain = chained.then(
+        () => undefined,
+        () => undefined,
+      );
+      await chained;
+      return undefined;
+    },
+    { strategy: "latest" },
+  );
   #mcpBlockStamp = "";
   #mcpCatalogStamp = "";
   #behaviorStamp = "";
@@ -488,6 +616,7 @@ export class SessionDaemon extends PlaneHost {
     return this.#runSerialized(async () => {
       const result = await this.sessionRuntime.rewind(this.#commandHost(), turnId);
       if (!result.ok) this.#throwCommandFail(result);
+      await this.syncUiSlots();
       return { turnId: result.turnId };
     });
   }
@@ -723,6 +852,7 @@ export class SessionDaemon extends PlaneHost {
           args: record,
         });
         if (value instanceof Refusal) return { ok: false as const, error: value.message };
+        await this.syncUiSlots();
         return { ok: true as const, value: toJS(value) };
       } catch (error) {
         return {
@@ -1102,35 +1232,80 @@ export class SessionDaemon extends PlaneHost {
     this.#activated = true;
     this.sessionRuntime.activate();
     this.orchestrator.activate();
-    if (this.kernel.contour === "local" && this.project.kind === "local") {
-      this.#statuslineRefreshWatch = reaction(
-        () => `${this.kernel.doc.root.statusline}\0${this.kernel.doc.root.statuslineRefresh}`,
+    this.#uiSlotsBag.add(this.#uiSlotsIntent);
+    this.#uiSlotsBag.add(
+      this.kernel.behavior.directory.onCommit((owner) => {
+        const parts = this.kernel.behavior.directory.parts(owner.id);
+        if (parts.scope === "session" && parts.scopeId === this.sessionId) {
+          void this.syncUiSlots();
+        }
+      }),
+    );
+    this.#uiSlotsBag.add(
+      reaction(
+        () => JSON.stringify(this.root.pluginState),
         () => {
-          this.#bindStatuslineClock();
-          this.requestStatusline("attach");
+          void this.syncUiSlots();
         },
-        { fireImmediately: true },
+      ),
+    );
+    if (
+      this.root.statuslineLeft !== "" ||
+      Object.keys(this.root.pluginState).length > 0 ||
+      this.kernel.behavior.directory.sessionOwners(this.sessionId).length > 0
+    ) {
+      void this.syncUiSlots();
+    }
+    if (this.kernel.contour === "local" && this.project.kind === "local") {
+      this.#statuslineBag.add(() => this.#statuslineClockBag.dispose());
+      this.#statuslineBag.add(this.#statuslineIntent);
+      this.#statuslineBag.add(
+        reaction(
+          () => `${this.kernel.doc.root.statusline}\0${this.kernel.doc.root.statuslineRefresh}`,
+          () => {
+            this.#bindStatuslineClock();
+            this.requestStatusline("attach");
+          },
+          { fireImmediately: true },
+        ),
       );
       this.#ensureGitWatch();
-      this.#statuslineGitShellStop = reaction(
-        () => {
-          const work = this.root.head?.doneWork;
-          if (work == null || work.length === 0) return "";
-          const last = work.at(-1);
-          if (!(last instanceof SystemToolJob) || last.name !== SHELL_TOOL_NAME) return "";
-          const command = last.args?.command;
-          const isGit = this.project.workspaceEnv?.isGitShellCommand;
-          if (isGit == null || typeof command !== "string" || !isGit(command)) return "";
-          return last.uuid;
-        },
-        (uuid) => {
-          if (uuid === "") return;
-          this.#ensureGitWatch();
-          this.requestStatusline("git");
-        },
+      this.#statuslineBag.add(
+        reaction(
+          () => {
+            const work = this.root.head?.doneWork;
+            if (work == null || work.length === 0) return "";
+            const last = work.at(-1);
+            if (!(last instanceof SystemToolJob) || last.name !== SHELL_TOOL_NAME) return "";
+            const command = last.args?.command;
+            const isGit = this.project.workspaceEnv?.isGitShellCommand;
+            if (isGit == null || typeof command !== "string" || !isGit(command)) return "";
+            return last.uuid;
+          },
+          (uuid) => {
+            if (uuid === "") return;
+            this.#ensureGitWatch();
+            this.requestStatusline("git");
+          },
+        ),
       );
     }
     this.#resolveReady();
+  }
+
+  /** Re-project declared `ui_slots` and `statusline_left` into the LiveShape table. */
+  async syncUiSlots(): Promise<void> {
+    if (this.closed || this.#parked) return;
+    try {
+      await this.#uiSlotsIntent.run();
+    } catch (error) {
+      fail("ui slots sync", error);
+    }
+  }
+
+  onBehaviorsAttached(): void {
+    this.#behaviorsAttached = true;
+    void this.syncUiSlots();
   }
 
   /** Coalesced silent left-slot refresh. `attach` / `git` always run; clocks match config. */
@@ -1138,72 +1313,42 @@ export class SessionDaemon extends PlaneHost {
     if (this.closed || this.project.workspaceEnv?.runStatusline == null) return;
     const parsed = parseStatuslineRefresh(this.kernel.doc.root.statuslineRefresh);
     if (reason !== "attach" && reason !== "git" && reason !== parsed.kind) return;
-    if (this.#statuslineRunning) {
-      this.#statuslineAgain = true;
-      return;
-    }
-    this.#statuslineRunning = true;
-    void this.#runStatusline().finally(() => {
-      this.#statuslineRunning = false;
-      if (this.#statuslineAgain) {
-        this.#statuslineAgain = false;
-        this.requestStatusline(reason);
-      }
-    });
-  }
-
-  async #runStatusline(): Promise<void> {
-    const run = this.project.workspaceEnv?.runStatusline;
-    if (run == null) return;
-    const left = await run(this.kernel.doc.root.statusline);
-    if (this.closed) return;
-    if (this.root.statuslineLeft !== left) this.root.statuslineLeft = left;
-  }
-
-  #stopStatuslineClock(): void {
-    this.#statuslineClock?.();
-    this.#statuslineClock = undefined;
-    if (this.#statuslineTimer !== undefined) {
-      clearInterval(this.#statuslineTimer);
-      this.#statuslineTimer = undefined;
-    }
+    void this.#statuslineIntent.run();
   }
 
   #ensureGitWatch(): void {
-    if (this.closed || this.#statuslineGitWatch != null) return;
+    if (this.closed || this.#statuslineGitWatched) return;
     const watch = this.project.workspaceEnv?.watchStatusline;
     if (watch == null) return;
     const stop = watch(() => this.requestStatusline("git"));
-    this.#statuslineGitWatch = stop === undefined ? null : { [Symbol.dispose]: stop };
-  }
-
-  #stopGitWatch(): void {
-    this.#statuslineGitShellStop?.();
-    this.#statuslineGitShellStop = undefined;
-    const watcher = this.#statuslineGitWatch;
-    this.#statuslineGitWatch = undefined;
-    void watcher?.[Symbol.dispose]();
+    if (stop === undefined) return;
+    this.#statuslineGitWatched = true;
+    this.#statuslineBag.add(stop);
   }
 
   #bindStatuslineClock(): void {
-    this.#stopStatuslineClock();
+    this.#statuslineClockBag.dispose();
     if (this.closed) return;
+    const clockBag = new DisposableBag();
+    this.#statuslineClockBag = clockBag;
     const parsed = parseStatuslineRefresh(this.kernel.doc.root.statuslineRefresh);
     if (parsed.kind === "interval") {
       const timer = setInterval(() => this.requestStatusline("interval"), parsed.ms);
       timer.unref();
-      this.#statuslineTimer = timer;
+      clockBag.add(() => clearInterval(timer));
       return;
     }
-    this.#statuslineClock = reaction(
-      () => {
-        const head = this.root.head;
-        if (head == null) return "none";
-        return parsed.kind === "turn"
-          ? `${head.uuid}:${head.reducerExited}`
-          : `${head.uuid}:${head.reducerExited}:${head.doneWork.length}`;
-      },
-      () => this.requestStatusline(parsed.kind),
+    clockBag.add(
+      reaction(
+        () => {
+          const head = this.root.head;
+          if (head == null) return "none";
+          return parsed.kind === "turn"
+            ? `${head.uuid}:${head.reducerExited}`
+            : `${head.uuid}:${head.reducerExited}:${head.doneWork.length}`;
+        },
+        () => this.requestStatusline(parsed.kind),
+      ),
     );
   }
 
@@ -1368,6 +1513,8 @@ export class SessionDaemon extends PlaneHost {
     switch (base.lane) {
       case "session_nodes":
         return allowedIds.has(base.params.sessionId) ? base : null;
+      case "ui_slots":
+        return allowedIds.has(base.params.sessionId) ? base : null;
       case "child_sessions":
         return allowedIds.has(base.params.parentSessionId) ? base : null;
       case "pending_approvals":
@@ -1412,10 +1559,11 @@ export class SessionDaemon extends PlaneHost {
     if (this.#parkWait != null) return this.#parkWait;
     if (this.#parked) return Promise.resolve();
     this.#resolveReady();
-    this.#statuslineRefreshWatch?.();
-    this.#statuslineRefreshWatch = undefined;
-    this.#stopStatuslineClock();
-    this.#stopGitWatch();
+    this.#statuslineBag.dispose();
+    this.#statuslineClockBag.dispose();
+    this.#statuslineIntent.dispose();
+    this.#uiSlotsBag.dispose();
+    this.#uiSlotsIntent.dispose();
     this.kernel.dropReservation(this.sessionId);
     this.#parked = true;
     const honor = this.orchestrator.park();
@@ -1587,6 +1735,7 @@ export class SessionDaemon extends PlaneHost {
         });
       });
     });
+    void this.syncUiSlots();
   }
 
   #serialize<T>(run: () => T | Promise<T>): Promise<T> {

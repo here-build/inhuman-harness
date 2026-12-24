@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { createHarnessClient, isRpcContractError } from "@inhuman.tools/harness-client";
 import { projectScopeId } from "@inhuman.tools/harness-contract";
 import { InhumanAction, InhumanPlugin } from "@inhuman.tools/plugin-sdk";
-import { SqliteKvStore } from "@inhuman.tools/scope-plane-sqlite";
+import { createSharedPgliteKvStore } from "@inhuman.tools/scope-plane-postgres/pglite";
 import { runInAction } from "mobx";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { z } from "zod";
@@ -23,7 +23,8 @@ function tempDir(prefix: string): string {
 describe("Project Single Source of Truth, canonical projectId & resources port (#24)", () => {
   it("persists all 14 project fields without scope_nodes, renames projectId atomically, routes HTTP/plugins, rehydrates scm_resources, and skips local .inhuman/sessions", async () => {
     const dir = tempDir("proj-ssot-");
-    const db = new SqliteKvStore(join(dir, "harness.db"));
+    void dir;
+    const db = await createSharedPgliteKvStore("proj_ssot");
     onTestFinished(() => db.close());
 
     const echoPlugin = new InhumanPlugin({

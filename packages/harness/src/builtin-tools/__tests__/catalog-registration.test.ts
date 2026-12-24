@@ -97,14 +97,15 @@ describe("builtin registrations", () => {
     );
   });
 
-  it("effect bodies attach; orchestration rows stay projection-only", () => {
+  it("effect bodies attach; orchestration and declarative metadata rows stay projection-only", () => {
     const catalog = new KernelToolCatalog();
     catalog.replacePack([...SYSTEM_ENTRIES, ...machineRuntimeEntries()]);
     expect({
       read: typeof catalog.catalogEntry("read_file")?.execute,
       write: typeof catalog.catalogEntry("write_file")?.execute,
       shell: typeof catalog.catalogEntry("shell")?.execute,
-      metadata: typeof catalog.catalogEntry("update_metadata")?.execute,
+      metadata: catalog.catalogEntry("update_metadata")?.execute,
+      contextNeed: catalog.catalogEntry("context_need")?.execute,
       scheme: catalog.catalogEntry("scheme_repl")?.execute,
       watch: catalog.catalogEntry("scheme_watch")?.execute,
       search: catalog.catalogEntry("web_search")?.execute,
@@ -114,7 +115,8 @@ describe("builtin registrations", () => {
       read: "function",
       write: "function",
       shell: "function",
-      metadata: "function",
+      metadata: undefined,
+      contextNeed: undefined,
       scheme: undefined,
       watch: undefined,
       search: undefined,

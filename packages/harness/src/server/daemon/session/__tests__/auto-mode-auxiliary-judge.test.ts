@@ -9,7 +9,7 @@ import { connectionSupports, type CapabilityConnection } from "@inhuman.tools/ha
 import { runInAction, when } from "mobx";
 import { expect, it, onTestFinished } from "vitest";
 
-import { SqliteKvStore } from "@inhuman.tools/scope-plane-sqlite";
+import { createSharedPgliteKvStore } from "@inhuman.tools/scope-plane-postgres/pglite";
 import { KernelDaemon } from "../../kernel/KernelDaemon.js";
 import { createKernelTestClients } from "../../../__tests__/rpc-test-helper.js";
 import { listenCompat } from "../../../../providers/openai-compat/__tests__/compat-server.js";
@@ -83,7 +83,7 @@ async function listenMockSage(
 it("runs auto-mode policy judge on auxiliary-api (Levanto Sage without complete()) without 'cannot complete'", async () => {
   const dir = mkdtempSync(join(tmpdir(), "aux-auto-judge-"));
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
-  const db = new SqliteKvStore(join(dir, "harness.db"));
+  const db = await createSharedPgliteKvStore("aux_auto_judge");
 
   const compatChat = await listenCompat({
     models: [{ id: "chat-m1" }],

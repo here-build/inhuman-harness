@@ -11,6 +11,7 @@ import type {
   SessionRow,
   ShapeDeltaFrame,
   StoredGrantRow,
+  UiSlotRow,
   UpdateLaneName,
   UpdateLaneParamsMap,
 } from "@inhuman.tools/harness-contract";
@@ -28,6 +29,7 @@ export type CliLaneRowMap = {
   pending_approvals: PendingApprovalRow;
   grants: StoredGrantRow;
   scm_resources: ScmResourceRow;
+  ui_slots: UiSlotRow;
 };
 
 const LANE_PRIMARY_KEYS: { readonly [L in UpdateLaneName]: keyof CliLaneRowMap[L] & string } = {
@@ -42,6 +44,7 @@ const LANE_PRIMARY_KEYS: { readonly [L in UpdateLaneName]: keyof CliLaneRowMap[L
   pending_approvals: "approvalId",
   grants: "id",
   scm_resources: "id",
+  ui_slots: "id",
 };
 
 const DEFAULT_LANE_TIMEOUT_MS = 5_000;

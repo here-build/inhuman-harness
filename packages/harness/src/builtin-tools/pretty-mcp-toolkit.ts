@@ -7,6 +7,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { webExtractTool, webSearchTool } from "@inhuman.tools/plugin-web-search";
 import {
   calibratedToolFromEntry,
   type CalibratedServer,
@@ -17,9 +18,6 @@ import { z } from "zod";
 
 import { loadProgram } from "#harness/extensions/index.js";
 import { KernelToolCatalog, type CatalogEntry } from "#harness/tool-catalog/index.js";
-
-import { webExtractTool } from "./web-search/web-extract.js";
-import { webSearchTool } from "./web-search/web-search.js";
 
 import { SYSTEM_ENTRIES } from "./index.js";
 

@@ -21,7 +21,6 @@ import {
   WebSearchExpectation,
   WebSearchToolJob,
 } from "@inhuman.tools/harness-model";
-import { SqliteKvStore } from "@inhuman.tools/scope-plane-sqlite";
 import { joinReleased } from "@inhuman.tools/turn/agent-calls";
 import { observable, runInAction, when } from "mobx";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -81,11 +80,9 @@ async function openLive(label: string) {
 }
 
 function lockDatabase(kernel: KernelDaemon): void {
-  (kernel.db as SqliteKvStore).setReadOnly(true);
+  const spy = vi.spyOn(kernel.db, "batch").mockRejectedValue(new Error("database is read-only"));
   onTestFinished(() => {
-    try {
-      (kernel.db as SqliteKvStore).setReadOnly(false);
-    } catch {}
+    spy.mockRestore();
   });
 }
 
@@ -208,7 +205,7 @@ describe("live intent receipts and recovery gate", () => {
     }).toEqual({ expectation: "failed", reducerExited: true, open: null });
   });
 
-  it("cold recover via SQLite applies K1 rows and keeps idle honor-off", async () => {
+  it("cold recover via PGlite applies K1 rows and keeps idle honor-off", async () => {
     const { system, kernel, project } = await openLive("cold");
     kernel.catalog.replacePack([botCall("offload")]);
     const session = await project.session("idle");

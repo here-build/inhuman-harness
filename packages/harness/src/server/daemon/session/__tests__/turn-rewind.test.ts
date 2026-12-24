@@ -14,13 +14,13 @@ import {
   SessionTurn,
 } from "@inhuman.tools/harness-model";
 import { isRpcContractError } from "@inhuman.tools/rpc-core";
-import { SqliteKvStore } from "@inhuman.tools/scope-plane-sqlite";
 import { mkdtemp, writeJson } from "fs-extra";
 import { when } from "mobx";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { KernelDaemon } from "../../kernel/KernelDaemon.js";
 import { ProjectDaemon } from "../../project/ProjectDaemon.js";
+import { attachScriptedModel, scriptedConnectionId } from "../../../testkit/scripted-model.js";
 import type { SessionDaemon } from "../SessionDaemon.js";
 
 async function openSession(): Promise<SessionDaemon> {
@@ -37,7 +37,8 @@ async function openSession(): Promise<SessionDaemon> {
     project[Symbol.dispose]();
     kernel[Symbol.dispose]();
   });
-  await session.patchSettings({ connectionId: "c1", model: "grok-4.6" });
+  await session.patchSettings({ connectionId: scriptedConnectionId(), model: "grok-4.6" });
+  attachScriptedModel(kernel, session);
   return session;
 }
 
@@ -116,9 +117,9 @@ describe("turn/rewind", () => {
     };
 
     await session.rewindTurn(one.uuid);
-    (session.kernel.db as SqliteKvStore).setReadOnly(true);
+    const lockSpy = vi.spyOn(session.kernel.db, "batch").mockRejectedValue(new Error("database is read-only"));
     onTestFinished(() => {
-      (session.kernel.db as SqliteKvStore).setReadOnly(false);
+      lockSpy.mockRestore();
     });
     const beforeEval = { head: session.root.head?.prompt, tip: session.root.tip?.prompt };
     const persist = await refused(session.admitEval({ requestId: "req-rewind", expr: "(+ 1 2)", policy: "auto" }));

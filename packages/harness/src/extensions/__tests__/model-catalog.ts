@@ -1,4 +1,4 @@
-import type { Registry } from "../value.js";
+import type { Registry } from "../behavior-session.js";
 
 /** Model-visible tools. Procedures and state methods stay out of the catalog. */
 export function modelCatalog(registry: Registry): readonly {

@@ -1,10 +1,14 @@
 import { randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { createHarnessClient, isRpcContractError } from "@inhuman.tools/harness-client";
-import { SqliteKvStore } from "@inhuman.tools/scope-plane-sqlite";
+import {
+  createSharedPgliteKvStore,
+  createSharedPgliteSecretsBackend,
+  openPgliteDriver,
+} from "@inhuman.tools/scope-plane-postgres/pglite";
 import sharp from "sharp";
 import { describe, expect, it, onTestFinished } from "vitest";
 
@@ -25,10 +29,10 @@ import {
   KernelDaemon,
   MemoryAsyncBlobBucket,
   MultiKernelRegistry,
+  PostgresSecretsBackend,
   type PortablePrincipal,
   SecretsAuthError,
   type SecretsKeyRing,
-  SqliteSecretsBackend,
 } from "../portable-server.js";
 import { MemorySecretsVault } from "../secrets.js";
 import { listenCompat } from "../testkit/compat-server.js";
@@ -60,11 +64,13 @@ async function httpJson(
 }
 
 describe("Wave 5: EncryptedSecretsVault, HostRuntimePluginCatalog, AsyncCachedBlobBucket, and Portable Server E2E", () => {
-  it("encrypts secrets in SQLite with AES-256-GCM, authenticates tenant/kernel AAD, detects tampering, and supports key rotation", () => {
+  it("encrypts secrets in PostgreSQL/PGlite with AES-256-GCM, authenticates tenant/kernel AAD, detects tampering, and supports key rotation", async () => {
     const dir = tempDir("w5-secrets-");
-    const dbPath = join(dir, "secrets.db");
-    const backend = new SqliteSecretsBackend(dbPath);
-    onTestFinished(() => backend[Symbol.dispose]());
+    const dataDir = join(dir, "secrets-pgdata");
+    const driver = openPgliteDriver(dataDir);
+    const backend = new PostgresSecretsBackend(driver, { ownsDriver: true });
+    await backend.bootstrap();
+    onTestFinished(() => backend[Symbol.asyncDispose]());
 
     const k1 = randomBytes(32);
     const k2 = randomBytes(32);
@@ -75,56 +81,76 @@ describe("Wave 5: EncryptedSecretsVault, HostRuntimePluginCatalog, AsyncCachedBl
       tenantId: "tenant-a",
       kernelId: "kernel-a",
     });
+    await vaultA.warm();
 
     const plaintextSecret = "sk-super-secret-alpha-987654321";
     vaultA.writeConnectionSecrets("openai-1", { apiKey: plaintextSecret });
     vaultA.writeConnectionSecrets("openai-2", { token: "tok-rot-2" });
+    await vaultA.flush();
 
     expect(vaultA.readConnectionSecrets("openai-1")).toEqual({ apiKey: plaintextSecret });
-    expect(backend.listConnectionIds("tenant-a", "kernel-a").sort()).toEqual(["openai-1", "openai-2"]);
+    expect((await backend.listConnectionIds("tenant-a", "kernel-a")).sort()).toEqual(["openai-1", "openai-2"]);
 
-    // Plaintext secret must never appear in raw SQLite row or on disk.
-    const rawRow = backend.sqlite
-      .prepare(
-        "SELECT tenant_id, kernel_id, connection_id, kid, iv, auth_tag, ciphertext FROM encrypted_connection_secrets WHERE tenant_id = ? AND kernel_id = ? AND connection_id = ?",
-      )
-      .get("tenant-a", "kernel-a", "openai-1") as {
+    // Plaintext secret must never appear in raw PostgreSQL row.
+    const rawRes = await driver.query<{
       readonly kid: string;
-      readonly iv: Buffer;
-      readonly auth_tag: Buffer;
-      readonly ciphertext: Buffer;
-    };
+      readonly iv: Uint8Array;
+      readonly auth_tag: Uint8Array;
+      readonly ciphertext: Uint8Array;
+    }>(
+      `SELECT kid, iv, auth_tag, ciphertext
+       FROM "public"."harness_connection_secrets"
+       WHERE tenant_id = $1 AND kernel_id = $2 AND connection_id = $3`,
+      ["tenant-a", "kernel-a", "openai-1"],
+    );
+    const rawRow = rawRes.rows[0]!;
     expect(rawRow.kid).toBe("k1");
-    expect(rawRow.ciphertext.toString("utf8")).not.toContain(plaintextSecret);
-    expect(readFileSync(dbPath, "utf8")).not.toContain(plaintextSecret);
+    expect(Buffer.from(rawRow.ciphertext).toString("utf8")).not.toContain(plaintextSecret);
 
     // Copy ciphertext envelope to tenant-b on the same kernel_id: canonical AAD must reject it.
-    backend.sqlite
-      .prepare(
-        `INSERT INTO encrypted_connection_secrets (tenant_id, kernel_id, connection_id, kid, iv, auth_tag, ciphertext, updated_at_ms)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run("tenant-b", "kernel-a", "openai-1", rawRow.kid, rawRow.iv, rawRow.auth_tag, rawRow.ciphertext, Date.now());
+    await driver.query(
+      `INSERT INTO "public"."harness_connection_secrets"
+         (tenant_id, kernel_id, connection_id, kid, iv, auth_tag, ciphertext, updated_at_ms)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      [
+        "tenant-b",
+        "kernel-a",
+        "openai-1",
+        rawRow.kid,
+        Buffer.from(rawRow.iv),
+        Buffer.from(rawRow.auth_tag),
+        Buffer.from(rawRow.ciphertext),
+        Date.now(),
+      ],
+    );
     const vaultB = new EncryptedSecretsVault({
       backend,
       keyRing: keyRing1,
       tenantId: "tenant-b",
       kernelId: "kernel-a",
     });
+    await vaultB.warm();
     expect(() => vaultB.readConnectionSecrets("openai-1")).toThrow(SecretsAuthError);
 
     // Tamper 1 byte in Tenant A's ciphertext: GCM auth tag verification must fail.
-    const tampered = Buffer.from(rawRow.ciphertext);
-    tampered[0] = (tampered[0] ?? 0) ^ 0xff;
-    backend.sqlite
-      .prepare(
-        "UPDATE encrypted_connection_secrets SET ciphertext = ? WHERE tenant_id = ? AND kernel_id = ? AND connection_id = ?",
-      )
-      .run(tampered, "tenant-a", "kernel-a", "openai-1");
-    expect(() => vaultA.readConnectionSecrets("openai-1")).toThrow(SecretsAuthError);
+    await driver.query(
+      `UPDATE "public"."harness_connection_secrets"
+       SET ciphertext = set_byte(ciphertext, 0, get_byte(ciphertext, 0) # 255)
+       WHERE tenant_id = $1 AND kernel_id = $2 AND connection_id = $3`,
+      ["tenant-a", "kernel-a", "openai-1"],
+    );
+    const tamperedCheckVault = new EncryptedSecretsVault({
+      backend,
+      keyRing: keyRing1,
+      tenantId: "tenant-a",
+      kernelId: "kernel-a",
+    });
+    await tamperedCheckVault.warm();
+    expect(() => tamperedCheckVault.readConnectionSecrets("openai-1")).toThrow(SecretsAuthError);
 
     // Delete tampered row, rotate remaining secrets from k1 -> k2, then drop k1 from keyring.
     vaultA.deleteConnectionSecrets("openai-1");
+    await vaultA.flush();
     expect(vaultA.readConnectionSecrets("openai-1")).toEqual({});
 
     const rotatingVault = new EncryptedSecretsVault({
@@ -133,7 +159,7 @@ describe("Wave 5: EncryptedSecretsVault, HostRuntimePluginCatalog, AsyncCachedBl
       tenantId: "tenant-a",
       kernelId: "kernel-a",
     });
-    expect(rotatingVault.rewrapAll()).toBe(1);
+    expect(await rotatingVault.rewrapAllAsync()).toBe(1);
 
     const k2OnlyVault = new EncryptedSecretsVault({
       backend,
@@ -141,6 +167,7 @@ describe("Wave 5: EncryptedSecretsVault, HostRuntimePluginCatalog, AsyncCachedBl
       tenantId: "tenant-a",
       kernelId: "kernel-a",
     });
+    await k2OnlyVault.warm();
     expect(k2OnlyVault.readConnectionSecrets("openai-2")).toEqual({ token: "tok-rot-2" });
   });
 
@@ -175,7 +202,7 @@ describe("Wave 5: EncryptedSecretsVault, HostRuntimePluginCatalog, AsyncCachedBl
       bundledPlugins: [{ npmName: "@test/w5-pack-b", rootPath: pkgB }],
     }).warm();
 
-    const db = new SqliteKvStore(join(dir, "harness.db"));
+    const db = await createSharedPgliteKvStore("w5_shared");
     onTestFinished(() => db.close());
 
     catalogA.cache.resetDiskReadCount();
@@ -248,13 +275,11 @@ describe("Wave 5: EncryptedSecretsVault, HostRuntimePluginCatalog, AsyncCachedBl
   });
 
   it("isolates tenants across HTTP oRPC v2, WebSocket planes, Electric lanes, and /assets/* while decrypting secrets and supporting eviction/rehydration", async () => {
-    const dir = tempDir("w5-e2e-");
-    const db = new SqliteKvStore(join(dir, "harness.db"));
+    const db = await createSharedPgliteKvStore("w5_shared");
     onTestFinished(() => db.close());
 
-    const secretsDbPath = join(dir, "secrets.db");
-    const secretsBackend = new SqliteSecretsBackend(secretsDbPath);
-    onTestFinished(() => secretsBackend[Symbol.dispose]());
+    const secretsBackend = await createSharedPgliteSecretsBackend("w5_e2e_sec");
+    onTestFinished(() => secretsBackend[Symbol.asyncDispose]());
 
     const masterKey = randomBytes(32);
     const keyRing: SecretsKeyRing = { activeKid: "k1", keys: { k1: masterKey } };
@@ -376,7 +401,9 @@ describe("Wave 5: EncryptedSecretsVault, HostRuntimePluginCatalog, AsyncCachedBl
     );
     if (adopted.status !== "done") throw new Error("expected connection adopt to finish");
     const adoptedId = adopted.result.connectionId;
-    expect(readFileSync(secretsDbPath, "utf8")).not.toContain(liveSecret);
+    const rawSecretRecord = await secretsBackend.getRecord("tenant-a", "kernel-a", adoptedId);
+    expect(rawSecretRecord).toBeDefined();
+    expect(Buffer.from(rawSecretRecord!.ciphertext).toString("utf8")).not.toContain(liveSecret);
 
     // Once kernel-a is bound to tenant-a, another tenant cannot bind to kernel-a.
     const impostorRes = await httpJson(`${addr.url}/rpc/runtime/sessions/create`, {
@@ -610,7 +637,7 @@ describe("Wave 5: EncryptedSecretsVault, HostRuntimePluginCatalog, AsyncCachedBl
     });
     await expect(closePromise).resolves.toBe(1008);
 
-    // 5. Idle eviction & cold re-hydration from harness.db & shared remote BlobBucket.
+    // 5. Idle eviction & cold re-hydration from PGlite & shared remote BlobBucket.
     await wsAKernel.close();
     await wsA.close();
     await waitUntil(
@@ -650,8 +677,7 @@ describe("Wave 5: EncryptedSecretsVault, HostRuntimePluginCatalog, AsyncCachedBl
   }, 30_000);
 
   it("supports prepareRequest hook for virtual project/session auto-provisioning and HTTP route rewriting", async () => {
-    const dir = tempDir("w5-prepare-hooks-");
-    const db = new SqliteKvStore(join(dir, "harness.db"));
+    const db = await createSharedPgliteKvStore("w5_shared");
     onTestFinished(() => db.close());
 
     const registry = new MultiKernelRegistry({ db, ownsDb: false });

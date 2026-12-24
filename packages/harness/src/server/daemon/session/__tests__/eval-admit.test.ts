@@ -17,10 +17,9 @@ import {
   hostingTurnOf,
 } from "@inhuman.tools/harness-model";
 import { isRpcContractError } from "@inhuman.tools/rpc-core";
-import { SqliteKvStore } from "@inhuman.tools/scope-plane-sqlite";
 import { mkdtemp, writeJson } from "fs-extra";
 import { when } from "mobx";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { localRuntimePlugins } from "../../../__tests__/helpers/local-plugins.js";
 import { KernelDaemon } from "../../kernel/KernelDaemon.js";
@@ -262,9 +261,9 @@ describe("eval admission", () => {
 
     const persistSession = await openSession();
     expect(await persistSession.kernel.loadSessionNodes(persistSession.sessionId)).toBeDefined();
-    (persistSession.kernel.db as SqliteKvStore).setReadOnly(true);
+    const lockSpy = vi.spyOn(persistSession.kernel.db, "batch").mockRejectedValue(new Error("database is read-only"));
     onTestFinished(() => {
-      (persistSession.kernel.db as SqliteKvStore).setReadOnly(false);
+      lockSpy.mockRestore();
     });
     const target = join(persistSession.root.path, "escaped.txt");
     await expect(

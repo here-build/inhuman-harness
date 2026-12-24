@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { prompt } from "@inhuman.tools/harness-commons";
 import { SessionSystemPrompt, SessionTurn, SystemToolJob } from "@inhuman.tools/harness-model";
 import { defineTool, InhumanPlugin, type WorkspaceEnvPort } from "@inhuman.tools/plugin-sdk";
-import { SqliteKvStore } from "@inhuman.tools/scope-plane-sqlite";
+import { createSharedPgliteKvStore } from "@inhuman.tools/scope-plane-postgres/pglite";
 import { explainCall } from "@inhuman.tools/turn/explain";
 import { runInAction } from "mobx";
 import { describe, expect, it, onTestFinished } from "vitest";
@@ -38,8 +38,7 @@ function tempDir(prefix: string): string {
 
 describe("Wave 4: project pluginConfigs overlay, toggleable FS/shell, and WorkspaceEnvPort", () => {
   it("validates virtual project schemas, enforces WorkspaceEnvPort symlink policy & writeFileAdmitSnap, runs VFS tools, and rehydrates across evict", async () => {
-    const dir = tempDir("w4-vfs-cfg-");
-    const db = new SqliteKvStore(join(dir, "harness.db"));
+    const db = await createSharedPgliteKvStore("w4_test");
     onTestFinished(() => db.close());
 
     const virtualPath = "/virtual/wave4-repo";
@@ -345,7 +344,7 @@ describe("Wave 4: project pluginConfigs overlay, toggleable FS/shell, and Worksp
 
   it("toggles FS/shell via machine-runtime across server and local contours and blocks host-bound plugins/drivers on server", async () => {
     const dir = tempDir("w4-toggle-");
-    const db = new SqliteKvStore(join(dir, "harness.db"));
+    const db = await createSharedPgliteKvStore("w4_test");
     onTestFinished(() => db.close());
 
     const serverKernel = new KernelDaemon({

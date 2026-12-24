@@ -39,5 +39,10 @@ export {
   type OpenUnixRoomOptions as OpenUnixRoomOptions,
   type UnixRoomName as UnixRoomName,
 } from "./transport/unix.js";
+export {
+  createReadonlyHarnessClient as createReadonlyHarnessClient,
+  type ReadonlyHarnessClient as ReadonlyHarnessClient,
+  type ReadonlyHarnessClientOptions as ReadonlyHarnessClientOptions,
+} from "./readonly-client.js";
 export * from "./observable-abort-signal.js";
 export * from "./open-external.js";

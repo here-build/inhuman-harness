@@ -21,7 +21,7 @@ import {
   loadSessionNodesFromKv,
   loadSessionRuntimeMetaFromKv,
 } from "@inhuman.tools/scope-plane";
-import { SqliteKvStore } from "@inhuman.tools/scope-plane-sqlite";
+import { createSharedPgliteKvStore } from "@inhuman.tools/scope-plane-postgres/pglite";
 import { SessionRuntime } from "@inhuman.tools/turn/session-runtime";
 import { runInAction } from "mobx";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -63,8 +63,8 @@ describe("local SQLite/runtime integration", () => {
     await kernel.flushKernel();
     const overviewBeforeDispose = kernel.doc.root.sessions.seated?.resident;
 
-    // Failed flush on read-only DB throws, leaves SQLite at "hello", and keeps dirty nodes uncommitted so later flush recovers them.
-    (kernel.db as SqliteKvStore).setReadOnly(true);
+    // Failed flush on read-only DB throws, leaves PGlite at "hello", and keeps dirty nodes uncommitted so later flush recovers them.
+    const lockSpy = vi.spyOn(kernel.db, "batch").mockRejectedValue(new Error("database is read-only"));
     session.root.applyKvs([{ form: "kv-set", key: "mark", value: "dirty" }]);
     const failedFlush = await kernel.flushSession(session.doc).then(
       () => false,
@@ -84,7 +84,7 @@ describe("local SQLite/runtime integration", () => {
             snap.destroy();
             return value;
           })();
-    (kernel.db as SqliteKvStore).setReadOnly(false);
+    lockSpy.mockRestore();
     const dirtyState = {
       failedFlush,
       persistedDuringFailure,
@@ -102,7 +102,7 @@ describe("local SQLite/runtime integration", () => {
     });
     project[Symbol.dispose]();
     const afterProjectDispose = { awarenessDoc: awareness.doc === doc, stopped: awarenessStopped };
-    kernel[Symbol.dispose]();
+    await kernel[Symbol.asyncDispose]();
     const afterKernelDispose = awarenessStopped;
 
     // Cold restore: sessionDoc does not intern cold session; acquireSession hydrates persisted snapshot without SessionDaemon.
@@ -184,7 +184,7 @@ describe("local SQLite/runtime integration", () => {
 
   it("preserves checkpoint deltas across delayed acks, detached-node reattachment, overlapping flushSession, and stale checkpoints", async () => {
     // 1. SessionRuntime delayed-ack checkpoint delta + detached-node reattachment.
-    const memDb = new SqliteKvStore();
+    const memDb = await createSharedPgliteKvStore("doc_runtime_mem");
     onTestFinished(() => memDb.close());
     await memDb.set("sessions", { sessionId: "sql-delta", workspacePath: "", createdAtMs: 1, lastActiveAtMs: 1 });
     const ackEntered = Promise.withResolvers<void>();

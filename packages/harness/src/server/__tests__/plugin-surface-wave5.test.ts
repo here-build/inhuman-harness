@@ -19,7 +19,7 @@ import {
   SessionTurn,
 } from "@inhuman.tools/harness-model";
 import { InhumanAction, InhumanPlugin } from "@inhuman.tools/plugin-sdk";
-import { SqliteKvStore } from "@inhuman.tools/scope-plane-sqlite";
+import { createSharedPgliteKvStore } from "@inhuman.tools/scope-plane-postgres/pglite";
 import { runInAction, when } from "mobx";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { z } from "zod";
@@ -135,7 +135,7 @@ describe("Wave 5A plugin surface integration (#51)", () => {
     const hostCatalog = await new HostRuntimePluginCatalog({
       bundledPlugins: [{ npmName: "@test/w5-bundled", rootPath: bundledDir }],
     }).warm();
-    const db = new SqliteKvStore(join(serverDir, "harness.db"));
+    const db = await createSharedPgliteKvStore("w5_surface");
     onTestFinished(() => db.close());
 
     hostCatalog.cache.resetDiskReadCount();
