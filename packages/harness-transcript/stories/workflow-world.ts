@@ -7,7 +7,7 @@
  * script step holds it, and only a test or a story releases it.
  */
 import { EnvCapability, exec, isSchemeValue, toJS, type CallCtx, type SchemeValue } from "@here.build/arrival";
-import { EvalTrace, type RegionGraph, TraceRegionFold } from "@here.build/arrival-provenance";
+import { EvalTrace, type RegionGraph } from "@here.build/arrival-provenance";
 import type { ToolCallJob } from "@inhuman.tools/harness-model";
 import { diffJson, type WorkflowFrame, type WorkflowLeafMeta } from "@inhuman.tools/harness-model/session";
 import { keywordsOf } from "@inhuman.tools/harness-scheme/keywords";
@@ -16,7 +16,14 @@ import { type Feed, foldFrame } from "@inhuman.tools/harness-transcript/workflow
 import { indexRegions } from "@inhuman.tools/harness-transcript/workflow/region-nesting";
 import { observable, runInAction, type ObservableMap } from "mobx";
 
-import { observeTrace } from "../src/workflow/observe-trace.js";
+import {
+  attachWorkflowProvenance,
+  buildWorkflowWireframe,
+  evaluateFilterVerdicts,
+  observeWorkflow,
+  WorkflowProvenance,
+  WorkflowRegionFold,
+} from "@inhuman.tools/harness-transcript/workflow/wireframe-regions";
 
 /* Clock: holds, by key, backed by deferreds. */
 
@@ -259,10 +266,38 @@ export function runWorkflow(program: string, script: WorkflowScript, clock = new
   const trace = new EvalTrace();
   trace.withAutoBindings();
   const cells: WorkflowCells = observable.map<number, WorkflowCell>();
-  const done = exec(program, { tap: trace, capabilities: [fakeWorkflowCapability(script, clock, cells)] }).then(
-    (value) => value,
-    (error: unknown) => error,
-  );
+  const capability = fakeWorkflowCapability(script, clock, cells);
+  const prov = new WorkflowProvenance({ regionId: "story-workflow" });
+  attachWorkflowProvenance(trace, prov);
+  const unsubVerdicts = prov.subscribe(() => {
+    if (prov.filters.length > 0 && !prov.settled) void evaluateFilterVerdicts(prov, trace);
+  });
+  const done = (async () => {
+    const { parsed, wireframe, conditions } = await buildWorkflowWireframe(program, { basePacks: [capability] });
+    prov.setWireframe(wireframe, conditions);
+    const emission = prov.emission(wireframe.closureSites);
+    const values = await exec(program, {
+      tap: trace,
+      emission,
+      capabilities: [capability],
+      program: parsed,
+    });
+    if (wireframe.main.egress !== null && values.length > 0) {
+      prov.setFinal(values.at(-1), "resolved");
+    }
+    await evaluateFilterVerdicts(prov, trace);
+    prov.markSettled();
+    return values;
+  })()
+    .then(
+      (value) => value,
+      (error: unknown) => {
+        prov.setFinal(undefined, "rejected");
+        prov.markSettled();
+        return error;
+      },
+    )
+    .finally(unsubVerdicts);
   return { trace, cells, done };
 }
 
@@ -297,7 +332,7 @@ export function serveWorkflow(
   onGraph: (graph: RegionGraph, done: boolean) => void,
   signal: AbortSignal,
 ): void {
-  const fold = new TraceRegionFold(run.trace);
+  const fold = new WorkflowRegionFold(run.trace);
   let sent: unknown;
   let seq = 0;
   let feed: Feed | null = null;
@@ -318,7 +353,7 @@ export function serveWorkflow(
     feed = folded;
     onGraph(folded.graph, folded.done);
   };
-  const stop = observeTrace(run.trace, () => flush(false));
+  const stop = observeWorkflow(run.trace, () => flush(false));
   signal.addEventListener("abort", stop, { once: true });
   void (async () => {
     await run.done;

@@ -136,6 +136,10 @@
       "types": "./dist/workflow/verb-label.d.ts",
       "import": "./dist/workflow/verb-label.js"
     },
+    "./workflow/wireframe-regions": {
+      "types": "./dist/workflow/wireframe-regions.d.ts",
+      "import": "./dist/workflow/wireframe-regions.js"
+    },
     "./workflow/workflow-graph": {
       "types": "./dist/workflow/workflow-graph.d.ts",
       "import": "./dist/workflow/workflow-graph.js"

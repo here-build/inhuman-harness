@@ -3,14 +3,55 @@ import { EvalTrace, type RegionGraph } from "@here.build/arrival-provenance";
 import type { ProgrammaticJob } from "@inhuman.tools/harness-model";
 import { replayScheme } from "@inhuman.tools/harness-scheme/replay";
 
-import { useRegionGraph } from "./use-region-graph.js";
 import { useTranscriptHost } from "../context.js";
+import { useRegionGraph } from "./use-region-graph.js";
+import {
+  attachWorkflowProvenance,
+  buildWorkflowWireframe,
+  evaluateFilterVerdicts,
+  WorkflowProvenance,
+} from "./wireframe-regions.js";
 
 type Run = { readonly graph: RegionGraph | null; readonly done: boolean };
 
+const HARNESS_MINT_OPS: readonly string[] = [
+  "agent/call",
+  "agent/ask",
+  "agent/continue",
+  "agent/log",
+  "bot/send",
+  "bot/ask",
+  "mcp/call",
+  "read_file",
+  "write_file",
+  "edit_file",
+  "list_dir",
+  "grep",
+  "shell",
+  "web_search",
+  "web_extract",
+  "tool/describe",
+  "tool/search",
+  "context_recall",
+  "context_need",
+  "update_metadata",
+];
+
+function mintOpsFor(program: ProgrammaticJob): string[] {
+  const ops = new Set<string>(HARNESS_MINT_OPS);
+  for (const name of Object.keys(program.boundTools)) {
+    if (name !== "") ops.add(name);
+  }
+  for (const call of program.toolCalls) {
+    if (call.name !== "") ops.add(call.name);
+  }
+  return [...ops];
+}
+
 /**
- * A tracked program is rebuilt here from its children. A job from before tracks,
- * and the stories' fabricated runs, still read the daemon's feed.
+ * A tracked program is rebuilt here from its children, enriched with the static
+ * Arrival 0.14 `WireframeProgram` built from `program.args.expr`. A job from before
+ * tracks, and the stories' fabricated runs, still read the daemon's feed.
  */
 export function useWorkflowGraph(sessionId: string, program: ProgrammaticJob): Run {
   const host = useTranscriptHost();
@@ -31,18 +72,34 @@ export function useWorkflowGraph(sessionId: string, program: ProgrammaticJob): R
     }
     const next = new EvalTrace();
     next.withAutoBindings();
+    const prov = new WorkflowProvenance({ regionId: program.uuid || "replay" });
+    attachWorkflowProvenance(next, prov);
     setTrace(next);
     setSettled(false);
     const abort = new AbortController();
-    void replayScheme(program, next, abort.signal).then(
-      () => {
-        if (!abort.signal.aborted) setSettled(true);
-        return undefined;
-      },
-      () => {
-        if (!abort.signal.aborted) setSettled(true);
-      },
+    const expr = program.args?.expr;
+    const wireframeReady =
+      typeof expr === "string" && expr.trim() !== ""
+        ? buildWorkflowWireframe(expr, { mintOps: mintOpsFor(program) }).then(
+            ({ wireframe, conditions }) => {
+              if (!abort.signal.aborted) prov.setWireframe(wireframe, conditions);
+              return undefined;
+            },
+            () => undefined,
+          )
+        : Promise.resolve();
+    const replayed = replayScheme(program, next, abort.signal).then(
+      () => undefined,
+      () => undefined,
     );
+    void (async () => {
+      await Promise.all([wireframeReady, replayed]);
+      if (abort.signal.aborted) return;
+      await evaluateFilterVerdicts(prov, next);
+      if (abort.signal.aborted) return;
+      prov.markSettled();
+      setSettled(true);
+    })();
     return () => abort.abort();
   }, [host, program, program.trackMatch, sessionId]);
   const rebuilt = useRegionGraph(trace);

@@ -3,8 +3,9 @@
  * the batch analysis and the incremental fold, and its graph has the shape the
  * program means. A live test holds a call open and reads the running leaf.
  */
-import { TraceRegionFold, traceToRegions, type Region, type RegionGraph } from "@here.build/arrival-provenance";
+import type { Region, RegionGraph } from "@here.build/arrival-provenance";
 import { isWorkflowLeafMeta, type WorkflowLeafMeta } from "@inhuman.tools/harness-model/session";
+import { WorkflowRegionFold, workflowToRegions } from "@inhuman.tools/harness-transcript/workflow/wireframe-regions";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -33,7 +34,7 @@ async function settle(name: WorkflowName) {
   const { source, script } = WORKFLOWS[name];
   const run = runWorkflow(source, script());
   await run.done;
-  return { ...run, graph: traceToRegions(run.trace) };
+  return { ...run, graph: workflowToRegions(run.trace) };
 }
 
 describe("corpus", () => {
@@ -41,7 +42,7 @@ describe("corpus", () => {
     describe(name, () => {
       it("reads the same through the batch analysis and the fold", async () => {
         const { trace, graph } = await settle(name);
-        expect(TraceRegionFold.fromTrace(trace)).toEqual(graph);
+        expect(WorkflowRegionFold.fromTrace(trace)).toEqual(graph);
       });
 
       it("carries leaf meta on every leaf", async () => {
@@ -134,7 +135,7 @@ describe("live", () => {
     );
     await clock.held("review");
 
-    const fold = new TraceRegionFold(run.trace);
+    const fold = new WorkflowRegionFold(run.trace);
     expect(fold.applyDelta()).toBeGreaterThan(0);
     const graph = fold.current();
     const [reviewer] = named(graph.roots, "reviewer");
@@ -150,7 +151,7 @@ describe("live", () => {
     const settled = fold.current();
     expect(named(settled.roots, "reviewer")[0]!.state).toBe("resolved");
     expect(named(settled.roots, "implementer")[0]!.state).toBe("resolved");
-    expect(settled).toEqual(traceToRegions(run.trace));
+    expect(settled).toEqual(workflowToRegions(run.trace));
   });
 
   it("a held tool is running while the leaves before it are resolved", async () => {
@@ -164,7 +165,7 @@ describe("live", () => {
     );
     await clock.held("lint");
 
-    const fold = new TraceRegionFold(run.trace);
+    const fold = new WorkflowRegionFold(run.trace);
     fold.applyDelta();
     const { roots } = fold.current();
     expect(named(roots, "github__get_pull_request")[0]!.state).toBe("resolved");

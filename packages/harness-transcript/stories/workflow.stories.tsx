@@ -1,8 +1,9 @@
 import { useEffect } from "react";
-import { traceToRegions, type RegionGraph } from "@here.build/arrival-provenance";
+import type { RegionGraph } from "@here.build/arrival-provenance";
 import type { AgentState } from "@inhuman.tools/harness-transcript/tape-read";
 import type { WorkflowCell } from "@inhuman.tools/harness-transcript/workflow/cell";
 import { useRegionGraph } from "@inhuman.tools/harness-transcript/workflow/use-region-graph";
+import { workflowToRegions } from "@inhuman.tools/harness-transcript/workflow/wireframe-regions";
 import { WorkflowGraph } from "@inhuman.tools/harness-transcript/workflow/workflow-graph";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, userEvent, waitFor, within } from "storybook/test";
@@ -33,7 +34,7 @@ const settled = (name: WorkflowName, find: string): Story => ({
       const { source, script } = WORKFLOWS[name];
       const run = runWorkflow(source, script());
       await run.done;
-      return { graph: traceToRegions(run.trace), cells: run.cells };
+      return { graph: workflowToRegions(run.trace), cells: run.cells };
     },
   ],
   render: (_, { loaded }) => {

@@ -1,14 +1,13 @@
 import { useEffect, useState } from "react";
-import { type EvalTrace, type RegionGraph, TraceRegionFold } from "@here.build/arrival-provenance";
+import type { EvalTrace, RegionGraph } from "@here.build/arrival-provenance";
 
-import { observeTrace } from "./observe-trace.js";
+import { observeWorkflow, WorkflowRegionFold } from "./wireframe-regions.js";
 
 /**
- * The live RegionGraph of an `EvalTrace`, kept current by an INCREMENTAL FOLD
- * (`TraceRegionFold`) — a stateful twin of `traceToRegions` that ingests only the NEW
- * invocations each tick (O(Δ)) instead of rebuilding from scratch (O(N)). It lives OUTSIDE
- * the reactive render: `observeTrace` watches `trace.enter`/`trace.exit` notifications
- * (ticks per invocation) and schedules a rebuild.
+ * The live RegionGraph of an `EvalTrace` (+ optional Arrival 0.14 `WorkflowProvenance`),
+ * kept current by `WorkflowRegionFold`. It lives OUTSIDE the reactive render:
+ * `observeWorkflow` watches crossing lifecycle and `trace.enter`/`trace.exit` updates
+ * and schedules a rebuild.
  *
  * The ADAPTIVE THROTTLE: each rebuild times itself and schedules the next no sooner than its
  * own cost, so the cadence collapses toward one frame while Δ is small. The observer fires
@@ -24,7 +23,7 @@ export function useRegionGraph(trace: EvalTrace | null): RegionGraph | null {
       setGraph(null);
       return;
     }
-    const fold = new TraceRegionFold(trace);
+    const fold = new WorkflowRegionFold(trace);
     let timer = 0;
     let lastBuildMs = 0;
     let disposed = false;
@@ -41,7 +40,7 @@ export function useRegionGraph(trace: EvalTrace | null): RegionGraph | null {
       const delay = Math.min(2000, Math.max(16, Math.round(lastBuildMs)));
       timer = window.setTimeout(rebuild, delay);
     };
-    const dispose = observeTrace(trace, schedule);
+    const dispose = observeWorkflow(trace, schedule);
     return () => {
       disposed = true;
       dispose();
