@@ -137,9 +137,9 @@ const schemes = { light: scheme(0), dark: scheme(1) };
 const SURFACES = ["canvas", "wash", "raised", "field"];
 
 describe("stylesheet source contract", () => {
-  it("consumes @inhuman.tools/harness-ui styles and scans its primitives without duplicating :root tokens", () => {
+  it("consumes @inhuman.tools/harness-ui styles without scanning package sources or duplicating :root tokens", () => {
     expect(webCss).toContain('@import "@inhuman.tools/harness-ui/styles.css";');
-    expect(webCss).toContain('@source "../../../packages/harness-ui/src";');
+    expect(webCss).not.toMatch(/@source\s+["'][^"']*harness-(?:ui|transcript)/);
     expect(webCss).not.toMatch(/^\s*--accent:/m);
   });
 });

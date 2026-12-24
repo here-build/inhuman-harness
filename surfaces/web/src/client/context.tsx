@@ -2,7 +2,9 @@ import { createContext, useContext, useEffect, useMemo, type ReactNode } from "r
 import { bindBlobCache } from "@inhuman.tools/harness-transcript/blob-cache";
 import {
   type TranscriptHost,
+  type TranscriptKernelRoot,
   type TranscriptProjectRoot,
+  type TranscriptSessionGlance,
   TranscriptProvider,
 } from "@inhuman.tools/harness-transcript/context";
 import { createPrettyToolCallFormatter } from "@inhuman.tools/harness-transcript/pretty-tool";
@@ -35,10 +37,44 @@ type WorkflowSource = {
 
 const EMPTY_PROJECTS: ReadonlyMap<string, { readonly root: TranscriptProjectRoot }> = new Map();
 
+function kernelRootWithPendingApprovals(dial: Dial): TranscriptKernelRoot {
+  return {
+    get kvs() {
+      return dial.kernelView.kvs;
+    },
+    get connections() {
+      return dial.kernelView.connections;
+    },
+    get projects() {
+      return dial.kernelView.projects;
+    },
+    get sessionsById() {
+      const base = dial.kernelView.sessionsById;
+      const approvals = dial.pendingApprovals.list;
+      if (approvals.length === 0) return base;
+      let merged: Record<string, TranscriptSessionGlance | undefined> | null = null;
+      for (const approval of approvals) {
+        if (approval.kind === "ack" || approval.sessionId === "") continue;
+        merged ??= { ...base };
+        const existing = merged[approval.sessionId];
+        const askLine = approval.summary.trim();
+        merged[approval.sessionId] = {
+          ...existing,
+          asking: true,
+          unfinished: "ask",
+          ...(askLine === "" ? {} : { askLine }),
+        };
+      }
+      return merged ?? base;
+    },
+    pluginTool: (wireName) => dial.kernelView.pluginTool(wireName),
+  };
+}
+
 /** Adapts a reference {@link Dial} controller into a {@link TranscriptHost} for `@inhuman.tools/harness-transcript`. */
 export function createDialTranscriptHost(dial: Dial): TranscriptHost {
   const maybeWorkflow = (dial as WorkflowSource).workflow;
-  const kernelHost = { root: dial.kernelView };
+  const kernelHost = { root: kernelRootWithPendingApprovals(dial) };
   return {
     get session() {
       return dial.session;

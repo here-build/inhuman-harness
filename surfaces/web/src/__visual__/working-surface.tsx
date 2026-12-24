@@ -143,30 +143,25 @@ async function approve() {
   }
 
   if (scenario.startsWith("permissions")) {
+    const trigger = await present<HTMLButtonElement>(".permission-trigger");
+    const triggerFace = focus(trigger);
+    trigger.click();
+    const panel = await present<HTMLElement>('.permission-panel [role="dialog"]');
     const words = await present<HTMLElement>(".permission-modes");
-    const auto = await present<HTMLInputElement>('.permission-word input[value="auto"]');
+    const auto = await present<HTMLInputElement>('.permission-mode-option input[value="auto"]');
     auto.click();
     await document.fonts.ready;
-    await new Promise((resolve) => requestAnimationFrame(resolve));
-    const labels = [...words.querySelectorAll<HTMLElement>(".permission-word")];
+    // Native anchor placement follows the frame that mounts the top-layer panel.
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const labels = [...words.querySelectorAll<HTMLElement>(".permission-mode-option")];
     const bounds = labels.map((label) => label.getBoundingClientRect());
-    if (new Set(bounds.map((box) => Math.round(box.top))).size !== 1)
-      throw new Error("Permission words do not share a row");
     if (bounds.some((box) => box.left < 0 || box.right > innerWidth))
-      throw new Error("Permission words overflow the viewport");
+      throw new Error("Permission options overflow the viewport");
     if (!auto.checked) throw new Error("Auto did not become selected");
     auto.focus();
     await new Promise((resolve) => requestAnimationFrame(resolve));
     const autoLabel = auto.closest<HTMLElement>("label")!;
-    if (getComputedStyle(autoLabel).outlineStyle === "none") throw new Error("Permission word has no keyboard focus");
-    const adjust = await present<HTMLButtonElement>(".permission-adjust");
-    const triggerFace = focus(adjust);
-    adjust.click();
-    const panel = await present<HTMLElement>('.permission-panel [role="dialog"]');
-    // Native anchor placement follows the frame that mounts the top-layer panel.
-    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    if (words.querySelector<HTMLInputElement>("input:checked")?.value !== "auto")
-      throw new Error("Opening adjustments changed the permission mode");
+    if (getComputedStyle(autoLabel).outlineStyle === "none") throw new Error("Permission option has no keyboard focus");
     const box = panel.closest<HTMLElement>(".permission-panel")!.getBoundingClientRect();
     if (box.left < 0 || box.right > innerWidth || box.top < 0 || box.bottom > innerHeight)
       throw new Error(
@@ -174,7 +169,10 @@ async function approve() {
       );
     if (panel.scrollWidth > panel.clientWidth) throw new Error("Permission panel contents overflow horizontally");
     return {
-      words: labels.map((label) => ({ text: label.textContent, ...face(label) })),
+      words: labels.map((label) => ({
+        text: label.querySelector(".permission-mode-word")?.textContent ?? label.textContent,
+        ...face(label),
+      })),
       trigger: triggerFace,
       panel: face(panel),
       selected: auto.value,
@@ -184,15 +182,12 @@ async function approve() {
   if (scenario.startsWith("activity")) {
     const status = await present<HTMLElement>(".session-status");
     const draft = await present<HTMLTextAreaElement>('textarea[aria-label="Message draft"]');
-    const permission = await present<HTMLElement>(".permission-word[data-problem]");
+    const permission = await present<HTMLElement>(".permission-trigger[data-problem]");
     await document.fonts.ready;
     if (status.getBoundingClientRect().bottom > draft.getBoundingClientRect().top)
       throw new Error("Activity status overlaps the message draft");
     if (document.documentElement.scrollWidth > innerWidth) throw new Error("Activity status overflows the viewport");
-    permission.querySelector<HTMLInputElement>("input")!.focus();
-    await new Promise((resolve) => requestAnimationFrame(resolve));
-    if (getComputedStyle(permission).outlineStyle === "none") throw new Error("Auto warning has no keyboard focus");
-    return { status: status.textContent, permission: permission.textContent, focus: face(permission) };
+    return { status: status.textContent, permission: permission.textContent, focus: focus(permission) };
   }
 
   if (scenario === "transcript") {
