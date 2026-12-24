@@ -22,6 +22,8 @@ pub mod stderr_hold;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod theme;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod ui_slot;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod widgets;
 
 #[cfg(not(target_arch = "wasm32"))]

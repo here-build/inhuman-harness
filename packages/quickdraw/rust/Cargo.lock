@@ -588,6 +588,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "harness-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1269,6 +1277,7 @@ dependencies = [
  "arboard",
  "base64 0.23.1",
  "crossterm",
+ "harness-core",
  "irosashi",
  "libc",
  "lru 0.19.2",

@@ -9,6 +9,7 @@ description = "Quickdraw runtime process. Modules land only with the TypeScript 
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+harness-core = { path = "../../../inhuman/rust/harness-core" }
 irosashi = { version = "0.3.0", path = "../irosashi" }
 lru = "0.19"
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-perl", "unicode-case"] }
