@@ -18,13 +18,11 @@ import {
   TurnApprovalNoteChunk,
   TurnNotificationChunk,
   TurnSteerChunk,
-  ToolCallJob,
 } from "@inhuman.tools/harness-model/session";
 import { autorun } from "mobx";
 import { describe, expect, it } from "vitest";
 
 import { turnFixture } from "./fixtures/turn-iterator.js";
-import { restorePendingRound } from "../../agent-calls/index.js";
 import { catalogOf } from "../../tool-catalog/bindings.js";
 import { THOUGHT_CONTINUE_NOTE } from "../re-act-loop-intent-detected-trigger.js";
 
@@ -109,127 +107,58 @@ describe("turn sequence rules with mock resolution", () => {
     expect(f.completions()).toHaveLength(1);
   });
 
-  it("resolves metadata before admitting ordinary work, regardless of response order", async () => {
-    const order: string[] = [];
+  it("projects declarative metadata directly from responseCalls without admitting or executing tool jobs", async () => {
     const f = turnFixture(
       (completion) => {
         completion.responseCalls.push(
           responseCall("tool", "echo", "{}"),
-          responseCall("need", "context_need", '{"tokens":1000,"reason":"work"}'),
-          responseCall("title", "update_metadata", '{"title":"Working"}'),
+          responseCall("need", "context_need", '{"min_remaining_tokens":1000}'),
+          responseCall("title", "update_metadata", '{"current_turn_title":"Working","current_turn_description":"step"}'),
         );
       },
       (completion) => {
         completion.responseText = "Done.";
       },
     );
-    const admit = f.host.admit.getMockImplementation()!;
-    f.host.admit.mockImplementation((call) => {
-      order.push(`admit:${call.function.name}`);
-      return admit(call);
-    });
-    const resolve = f.resolvers.work.getMockImplementation()!;
-    f.resolvers.work.mockImplementation(async (job, signal) => {
-      order.push(`resolve:${job instanceof ToolCallJob ? job.name : "scheme"}`);
-      return resolve(job, signal);
-    });
     await f.run();
-    expect(f.resolvers.work).toHaveBeenCalledTimes(3);
-    expect(order.slice(0, 5)).toEqual([
-      "admit:context_need",
-      "resolve:context_need",
-      "admit:update_metadata",
-      "resolve:update_metadata",
-      "admit:echo",
-    ]);
+    expect(f.host.admit.mock.calls.map(([call]) => call.function.name)).toEqual(["echo"]);
+    expect(f.resolvers.work).toHaveBeenCalledTimes(1);
+    expect(f.turn.metadata).toEqual({ title: "Working", description: "step" });
+    expect(f.turn.contextNeed).toEqual({ min_remaining_tokens: 1000 });
   });
 
-  it("uses catalog flags for arbitrary side channels and freezes classification during execution", async () => {
+  it("admits non-declarative side-channel tools in response order without front-running", async () => {
     const f = turnFixture(
       (completion) => {
         completion.responseCalls.push(
           responseCall("ordinary", "echo", "{}"),
-          responseCall("early", "bookkeeping", "{}"),
+          responseCall("side", "bookkeeping", "{}"),
         );
       },
       (completion) => {
         completion.responseText = "Done.";
       },
     );
-    const catalog = catalogOf(f.session);
-    invariant(catalog != null, "missing fixture catalog");
-    const entry = {
-      wireName: "bookkeeping",
-      class: "meta",
-      description: "bookkeeping",
-      parameters: {},
-      source: { kind: "pack", pluginName: "custom" } as const,
-      isSideChannel: true,
-    };
-    catalog.replacePack([...catalog.catalogEntries(), entry]);
-    const resolve = f.resolvers.work.getMockImplementation();
-    invariant(resolve != null, "missing fixture resolver");
-    f.resolvers.work.mockImplementationOnce(async (job, signal) => {
-      catalog.replacePack([
-        ...catalog.catalogEntries().filter((row) => row.wireName !== "bookkeeping"),
-        { ...entry, isSideChannel: false },
-        { ...entry, wireName: "echo", isSideChannel: true },
-      ]);
-      return resolve(job, signal);
-    });
-    await f.run();
-    expect(f.host.admit.mock.calls.map(([call]) => call.id)).toEqual(["early", "ordinary"]);
-    expect(f.resolvers.work.mock.calls.map(([job]) => job.toolCallId)).toEqual(["early", "ordinary"]);
-  });
-
-  it.each([false, true])("preserves recorded early work after catalog changes (program=%s)", async (program) => {
-    const f = turnFixture(
-      (completion) => {
-        completion.responseCalls.push(
-          responseCall("ordinary", "echo", "{}"),
-          responseCall("early", "context_need", '{"min_remaining_tokens":100}'),
-        );
-      },
-      (completion) => {
-        completion.responseText = "Done.";
-      },
-    );
-    if (program)
-      f.host.admit.mockImplementationOnce(
-        (call) =>
-          new ProgrammaticJob({
-            toolCallId: call.id,
-            toolName: call.function.name,
-            argsJson: call.function.arguments,
-            isSideChannel: true,
-            triggersReactLoop: false,
-          }),
-      );
-    f.resolvers.work.mockResolvedValueOnce("aborted");
-    await f.run();
-    expect(f.host.admit.mock.calls.map(([call]) => call.id)).toEqual(["early"]);
     const catalog = catalogOf(f.session);
     invariant(catalog != null, "missing fixture catalog");
     catalog.replacePack([
-      ...catalog.catalogEntries().map((entry) => ({ ...entry, isSideChannel: false })),
+      ...catalog.catalogEntries(),
       {
-        wireName: "echo",
+        wireName: "bookkeeping",
         class: "meta",
-        description: "echo",
+        description: "bookkeeping",
         parameters: {},
-        source: { kind: "pack", pluginName: "custom" },
+        source: { kind: "pack", pluginName: "custom" } as const,
         isSideChannel: true,
       },
     ]);
-    f.turn.orchestrationResult = true;
-    restorePendingRound(f.turn);
     await f.run();
-    expect(f.host.admit.mock.calls.map(([call]) => call.id)).toEqual(["early", "ordinary"]);
-    expect(f.resolvers.work.mock.calls.map(([job]) => job.toolCallId)).toEqual(["early", "early", "ordinary"]);
+    expect(f.host.admit.mock.calls.map(([call]) => call.id)).toEqual(["ordinary", "side"]);
+    expect(f.resolvers.work.mock.calls.map(([job]) => job.toolCallId)).toEqual(["ordinary", "side"]);
   });
 
   it.each([false, true])(
-    "continues after a lone context_need with current_phase_settled=%s and no response text",
+    "continues after a lone declarative context_need with current_phase_settled=%s and no response text or admitted job",
     async (currentPhaseSettled) => {
       const f = turnFixture(
         (completion) => {
@@ -241,16 +170,12 @@ describe("turn sequence rules with mock resolution", () => {
                 min_remaining_tokens: 8000,
                 preserve: { user_turns: 1, rounds: 4 },
                 focus: "Continue the unfinished work after preparing context.",
-                current_phase_settled: currentPhaseSettled,
+                ...(currentPhaseSettled ? { current_phase_settled: true } : {}),
               }),
             ),
           );
         },
         (completion) => {
-          const need = f.resolvers.work.mock.calls[0]?.[0];
-          expect(need).toMatchObject({ name: "context_need", completed: true, triggersReactLoop: false });
-          // context_need is tape-hidden; its resolved job is not replayed as ordinary work.
-          expect(completion.messages).not.toContain(need);
           completion.responseText = "Finished the remaining work.";
         },
       );
@@ -258,7 +183,14 @@ describe("turn sequence rules with mock resolution", () => {
       await f.run();
 
       expect(f.resolvers.completion).toHaveBeenCalledTimes(2);
-      expect(f.resolvers.work).toHaveBeenCalledTimes(1);
+      expect(f.host.admit).not.toHaveBeenCalled();
+      expect(f.resolvers.work).not.toHaveBeenCalled();
+      expect(f.turn.contextNeed).toEqual({
+        min_remaining_tokens: 8000,
+        preserve: { user_turns: 1, rounds: 4 },
+        focus: "Continue the unfinished work after preparing context.",
+        ...(currentPhaseSettled ? { current_phase_settled: true } : {}),
+      });
       expect(f.completions()[0]?.expectation.responseText).toBe("");
       expect(f.completions()[1]?.expectation.responseText).toBe("Finished the remaining work.");
       expect(f.turn.doneWork.filter((step) => step instanceof ReACTChunk)).toMatchObject([
@@ -460,7 +392,7 @@ describe("turn sequence rules with mock resolution", () => {
     f.turn.queue.splice(0, 1, compact, program);
     await f.run();
     expect(f.resolvers.compact).toHaveBeenCalledWith(compact, f.abort.signal);
-    expect(f.resolvers.work).toHaveBeenCalledWith(program, f.abort.signal);
+    expect(f.resolvers.work).toHaveBeenCalledWith(program, f.abort.signal, expect.objectContaining({ deps: [] }));
     expect(f.resolvers.completion).not.toHaveBeenCalled();
   });
 

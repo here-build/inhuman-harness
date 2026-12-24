@@ -15,10 +15,10 @@ import { comparer, computed } from "mobx";
 import type { ReadonlyDeep } from "type-fest";
 
 import { deepFreeze, frozenRecord } from "../../json-record.js";
-import { updateMetadataArgsSchema } from "../../schemas/update-metadata.js";
 import { DEFAULT_COMPACT_TRIGGERS, parseCompactTrigger } from "../../shared/compact-settings.js";
 import { contextNeedFromChunks, type ContextNeed } from "../context-need.js";
 import type { PermissionMode } from "../eval-context.js";
+import { roundFactsFromChunks, type TurnMetadata } from "../round-facts.js";
 import { TurnApprovalNoteChunk } from "./approval-note-chunk.js";
 import { SessionTurnEvalSpec } from "./eval-spec.js";
 import { TurnNotificationChunk } from "./notification-chunk.js";
@@ -38,51 +38,14 @@ import { CompletionJob, tapeCompletion } from "../jobs/CompletionJob.js";
 import { ProgrammaticJob } from "../jobs/ProgrammaticJob.js";
 import { SequenceJob } from "../jobs/SequenceJob.js";
 import { ToolCallJob } from "../jobs/ToolCallJob.js";
-import { metadataJobsIn, SESSION_METADATA_PLUGIN_ID, sessionMetadataActionOf } from "../metadata-actions.js";
 import { PluginAction, pluginLogHeads, pluginLogs } from "../plugin-log.js";
 import { RegisteredToolsSet } from "../RegisteredToolsSet.js";
 import type { SessionSystemPrompt, SystemPromptParts } from "../SessionSystemPrompt.js";
 import { SessionSystemPromptDerivation } from "../SessionSystemPromptDerivation.js";
 import { storageAfterTurn, type PluginStorageMap } from "../trajectory-projection.js";
-import {
-  clampChars,
-  jobTriggersReactLoop,
-  SESSION_DESCRIPTION_MAX_CHARS,
-  SESSION_TITLE_MAX_CHARS,
-  UPDATE_METADATA_TOOL_NAME,
-} from "../update-metadata.js";
+import { jobTriggersReactLoop } from "../update-metadata.js";
 
-export type TurnMetadata = {
-  readonly title: string;
-  readonly description: string;
-};
-
-function metadataOf(job: ToolCallJob): TurnMetadata | null {
-  const action = sessionMetadataActionOf(job);
-  if (action?.type === "metadata-updated") return { title: action.title, description: action.description };
-  if (
-    job.continuationJson !== "" ||
-    jobTriggersReactLoop(job) ||
-    job.pluginMeta[SESSION_METADATA_PLUGIN_ID] != null ||
-    job.outcomeSnap?.ok !== true
-  )
-    return null;
-  // Successful receipts from before metadata actions were introduced.
-  if (job.name !== UPDATE_METADATA_TOOL_NAME) return null;
-  const rec = job.outcomeSnap?.value;
-  if (rec == null) return null;
-  const parsed = updateMetadataArgsSchema.safeParse(rec);
-  if (!parsed.success) return null;
-  const title = clampChars(
-    typeof parsed.data.current_turn_title === "string" ? parsed.data.current_turn_title.trim() : "",
-    SESSION_TITLE_MAX_CHARS,
-  );
-  const description = clampChars(
-    typeof parsed.data.current_turn_description === "string" ? parsed.data.current_turn_description.trim() : "",
-    SESSION_DESCRIPTION_MAX_CHARS,
-  );
-  return title !== "" ? { title, description } : null;
-}
+export type { TurnMetadata };
 
 @modelDecorator("harness:session:turn")
 export class SessionTurn extends SequenceJob {
@@ -506,15 +469,7 @@ export class SessionTurn extends SequenceJob {
 
   @computed.struct
   private get ownMetadata(): TurnMetadata | null {
-    const chunks = reactChunks(this);
-    for (let index = chunks.length - 1; index >= 0; index -= 1) {
-      const chunk = chunks[index];
-      for (const job of metadataJobsIn(chunk).toReversed()) {
-        const hit = metadataOf(job);
-        if (hit !== null) return hit;
-      }
-    }
-    return null;
+    return roundFactsFromChunks(reactChunks(this)).metadata;
   }
 
   @computed.struct

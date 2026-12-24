@@ -3,6 +3,7 @@
  * session kv only raise it. Empty is never valid — 0 orphans the in-flight
  * exchange — so the mode default stands in when nothing is set.
  */
+import { evaluateCompact, type ContextNeed as CoreContextNeed } from "@inhuman.tools/harness-core";
 import type { CompactJob, ContextNeed } from "@inhuman.tools/harness-model/session";
 
 /**
@@ -62,15 +63,29 @@ export function keepFloors(
   forced = false,
   configFloor = 0,
 ): { readonly userTurns: number; readonly rounds: number } {
-  const raw = kv["compact.keep-turns"] ?? kv[":compact.keep-turns"];
-  const parsed = raw == null ? Number.NaN : Number(raw);
-  const fromKv = Number.isInteger(parsed) && parsed >= 1 ? parsed : 0;
   const fromConfig = Number.isInteger(configFloor) && configFloor >= 1 ? configFloor : 0;
-  const highest = Math.max(fromKv, fromConfig);
-  const floor =
-    highest > 0 ? highest : forced ? DEFAULT_COMPACT_KEEP_TURNS.explicit : DEFAULT_COMPACT_KEEP_TURNS.midTurn;
-  return {
-    userTurns: Math.max(floor, need?.preserve?.user_turns ?? 0),
-    rounds: Math.max(floor, need?.preserve?.rounds ?? 0),
-  };
+  const contextNeed: CoreContextNeed | null =
+    need == null
+      ? null
+      : {
+          ...(need.min_remaining_tokens === undefined ? {} : { min_remaining_tokens: need.min_remaining_tokens }),
+          ...(need.preserve === undefined
+            ? {}
+            : {
+                preserve: {
+                  ...(need.preserve.user_turns === undefined ? {} : { user_turns: need.preserve.user_turns }),
+                  ...(need.preserve.rounds === undefined ? {} : { rounds: need.preserve.rounds }),
+                },
+              }),
+          ...(need.focus === undefined ? {} : { focus: need.focus }),
+          ...(need.current_phase_settled === undefined ? {} : { current_phase_settled: need.current_phase_settled }),
+        };
+  return evaluateCompact({
+    usedTokens: 0,
+    limitTokens: 0,
+    explicitUserRequest: forced,
+    configFloor: fromConfig,
+    kvKeepTurns: kvKeepTurnsOf(kv),
+    contextNeed,
+  }).floors;
 }

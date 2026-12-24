@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 
-import { ResponseCallOrder, type CallOrderFacts } from "../call-order.js";
+import {
+  effectLaneOf,
+  isReadOnlyShellCommand,
+  laneClaimOf,
+  LaneScheduler,
+  lanesOverlap,
+  laneTaintedError,
+  type LaneClaimFacts,
+  type LaneToolEntry,
+} from "../call-order.js";
 import { McpToolExpectation } from "../expectations/McpToolExpectation.js";
 import { WebSearchExpectation } from "../expectations/WebSearchExpectation.js";
 import { AgentCallJob } from "../jobs/AgentCallJob.js";
@@ -10,19 +19,24 @@ import { SystemToolJob } from "../jobs/SystemToolJob.js";
 import { WebSearchToolJob } from "../jobs/WebSearchToolJob.js";
 
 const REMOTE = new Set(["github", "linear"]);
-const classes: Record<string, string> = {
-  mcp__github__get_issue: "read",
-  mcp__github__list_issues: "read",
-  mcp__github__create_issue: "write",
-  mcp__linear__get_issue: "read",
-  mcp__linear__create_issue: "write",
-  mcp__local__get_file: "read",
-  mcp__local__write_file: "write",
+const ENTRIES: Record<string, LaneToolEntry> = {
+  mcp__github__get_issue: { class: "read" },
+  mcp__github__list_issues: { class: "read" },
+  mcp__github__create_issue: { class: "write" },
+  mcp__linear__get_issue: { class: "read" },
+  mcp__linear__create_issue: { class: "write" },
+  mcp__local__get_file: { class: "read" },
+  mcp__local__write_file: { class: "write" },
+  task__start: { class: "effect", source: { kind: "pack", pluginName: "tasks" } },
+  task__update: { class: "effect", source: { kind: "pack", pluginName: "tasks" } },
+  goal__set: { class: "effect", source: { kind: "pack", pluginName: "goal" } },
 };
 
-const facts: CallOrderFacts = {
-  entryClass: (name) => classes[name],
+const facts: LaneClaimFacts = {
+  entryClass: (name) => ENTRIES[name]?.class,
+  entryOf: (name) => ENTRIES[name],
   remoteMcp: (key) => REMOTE.has(key),
+  root: "/repo",
 };
 
 const system = (name: string, args?: Record<string, unknown>) =>
@@ -38,144 +52,137 @@ function mcp(connectionKey: string, serverToolName: string): MCPToolJob {
   });
 }
 
-/** Place the calls in response order and return each one's predecessors. */
-function orderOf(...jobs: Array<SystemToolJob | MCPToolJob | ProgrammaticJob | WebSearchToolJob | AgentCallJob>) {
-  const order = new ResponseCallOrder(facts);
-  for (const job of jobs) order.place(job);
-  return jobs.map((job) => [...job.after]);
-}
+describe("isReadOnlyShellCommand", () => {
+  it.each(["ls -la", "git status", "rg 'foo' src 2>/dev/null | wc -l", "git -C ../x diff HEAD~1"])(
+    "classifies read-only shell: %s",
+    (cmd) => expect(isReadOnlyShellCommand(cmd)).toBe(true),
+  );
 
-describe("response call order", () => {
-  it("runs shell, edit, shell in response order", () => {
-    const first = system("shell");
-    const edit = system("edit_file");
-    const last = system("shell");
-    expect(orderOf(first, edit, last)).toEqual([[], [first], [first, edit]]);
+  it.each(["", "rm -rf dist", "echo hi > out.txt", "git commit -m 'msg'", "pnpm test", "ls $(whoami)"])(
+    "classifies mutating or ambiguous shell: %s",
+    (cmd) => expect(isReadOnlyShellCommand(cmd)).toBe(false),
+  );
+});
+
+describe("unified lane claims & LaneScheduler", () => {
+  it("runs disjoint writes and read-only shell in parallel", () => {
+    const writeA = system("write_file", { path: "src/a.ts" });
+    const writeB = system("write_file", { path: "src/b.ts" });
+    const roShell = system("shell", { command: "git status" });
+    const scheduler = new LaneScheduler();
+    const d1 = scheduler.acquire(laneClaimOf(writeA, facts), Promise.withResolvers<void>().promise);
+    const d2 = scheduler.acquire(laneClaimOf(writeB, facts), Promise.withResolvers<void>().promise);
+    const d3 = scheduler.acquire(laneClaimOf(roShell, facts), Promise.withResolvers<void>().promise);
+    expect([d1.length, d2.length, d3.length]).toEqual([0, 0, 0]);
   });
 
-  it("puts writes, local MCP, and Scheme programs on the same chain as shell", () => {
-    const shell = system("shell");
-    const write = system("write_file");
-    const local = mcp("local", "get_file");
+  it("serializes overlapping reads/writes and mutating shell root barrier", () => {
+    const writeA = system("write_file", { path: "src/a.ts" });
+    const editA = system("edit_file", { path: "/repo/src/./x/../a.ts" });
+    const readA = system("read_file", { path: "src/a.ts" });
+    const grepSrc = system("grep", { path: "src", pattern: "x" });
+    const listSibling = system("list_dir", { path: "srcs" });
+    const shell = system("shell", { command: "pnpm test" });
+    const readAfterShell = system("read_file", { path: "src/b.ts" });
+
+    const scheduler = new LaneScheduler();
+    const pWrite = Promise.withResolvers<void>();
+    const pEdit = Promise.withResolvers<void>();
+    const pRead = Promise.withResolvers<void>();
+    const pGrep = Promise.withResolvers<void>();
+    const pList = Promise.withResolvers<void>();
+    const pShell = Promise.withResolvers<void>();
+
+    expect(scheduler.acquire(laneClaimOf(writeA, facts), pWrite.promise)).toEqual([]);
+    expect(scheduler.acquire(laneClaimOf(editA, facts), pEdit.promise)).toEqual([pWrite.promise]);
+    expect(scheduler.acquire(laneClaimOf(readA, facts), pRead.promise)).toEqual([pWrite.promise, pEdit.promise]);
+    expect(scheduler.acquire(laneClaimOf(grepSrc, facts), pGrep.promise)).toEqual([pWrite.promise, pEdit.promise]);
+    expect(scheduler.acquire(laneClaimOf(listSibling, facts), pList.promise)).toEqual([]);
+    expect(scheduler.acquire(laneClaimOf(shell, facts), pShell.promise)).toEqual([
+      pWrite.promise,
+      pEdit.promise,
+      pRead.promise,
+      pGrep.promise,
+      pList.promise,
+    ]);
+    expect(scheduler.acquire(laneClaimOf(readAfterShell, facts), Promise.withResolvers<void>().promise)).toEqual([
+      pShell.promise,
+    ]);
+  });
+
+  it("serializes unknown local tools, local MCP, and Scheme programs on local root barrier", () => {
+    const shell = system("shell", { command: "touch a" });
+    const localMcp = mcp("local", "get_file");
     const program = new ProgrammaticJob({ toolName: "scheme_repl" });
-    expect(orderOf(shell, write, local, program)).toEqual([[], [shell], [shell, write], [shell, write, local]]);
+    const odd = system("frobnicate");
+    for (const job of [localMcp, program, odd]) {
+      const a = laneClaimOf(shell, facts)!;
+      const b = laneClaimOf(job, facts)!;
+      expect(a.scope).toEqual(["local"]);
+      expect(b.scope).toEqual(["local"]);
+      expect(lanesOverlap(a, b)).toBe(true);
+    }
   });
 
-  it("lets two read-only calls to one remote server run together", () => {
-    const a = mcp("github", "get_issue");
-    const b = mcp("github", "list_issues");
-    expect(orderOf(a, b)).toEqual([[], []]);
+  it("handles per-server remote MCP read/write rules and name floor veto", () => {
+    ENTRIES.mcp__github__delete_issue = { class: "read" };
+    const r1 = laneClaimOf(mcp("github", "get_issue"), facts)!;
+    const r2 = laneClaimOf(mcp("github", "list_issues"), facts)!;
+    const w1 = laneClaimOf(mcp("github", "create_issue"), facts)!;
+    const del = laneClaimOf(mcp("github", "delete_issue"), facts)!;
+    const other = laneClaimOf(mcp("linear", "create_issue"), facts)!;
+    expect(lanesOverlap(r1, r2)).toBe(false);
+    expect(lanesOverlap(r1, w1)).toBe(true);
+    expect(lanesOverlap(w1, del)).toBe(true);
+    expect(lanesOverlap(w1, other)).toBe(false);
+    expect(del.readOnly).toBe(false);
   });
 
-  it("makes a write wait for an earlier read to the same server", () => {
-    const read = mcp("github", "get_issue");
-    const write = mcp("github", "create_issue");
-    expect(orderOf(read, write)).toEqual([[], [read]]);
+  it("serializes mutations within plugin:<name> and keeps unrelated plugins disjoint", () => {
+    const t1 = laneClaimOf(system("task__start"), facts)!;
+    const t2 = laneClaimOf(system("task__update"), facts)!;
+    const g1 = laneClaimOf(system("goal__set"), facts)!;
+    expect(t1.lane.id).toBe("plugin:tasks");
+    expect(lanesOverlap(t1, t2)).toBe(true);
+    expect(lanesOverlap(t1, g1)).toBe(false);
   });
 
-  it("makes a read wait for an earlier write to its server, and later writes wait for everything", () => {
-    const read1 = mcp("github", "get_issue");
-    const write = mcp("github", "create_issue");
-    const read2 = mcp("github", "list_issues");
-    const write2 = mcp("github", "create_issue");
-    expect(orderOf(read1, write, read2, write2)).toEqual([[], [read1], [write], [read1, write, read2]]);
-  });
-
-  it("does not order calls to different servers", () => {
-    const github = mcp("github", "create_issue");
-    const linear = mcp("linear", "create_issue");
-    const github2 = mcp("github", "create_issue");
-    expect(orderOf(github, linear, github2)).toEqual([[], [], [github]]);
-  });
-
-  it("keeps remote servers and the local chain independent of each other", () => {
-    const shell = system("shell");
-    const remote = mcp("github", "create_issue");
-    const edit = system("edit_file");
-    expect(orderOf(shell, remote, edit)).toEqual([[], [], [shell]]);
-  });
-
-  it("leaves read-only built-ins, web, and agent calls unordered", () => {
-    const shell = system("shell");
-    const read = system("read_file");
-    const grep = system("grep");
+  it("leaves web, agent calls, and completed calls free", () => {
     const search = new WebSearchToolJob({
       toolCallId: "w",
       name: "web_search",
       expectation: new WebSearchExpectation({ connectionId: "web_search" }),
     });
     const agent = new AgentCallJob({ toolCallId: "a", name: "agent__ask" });
-    expect(orderOf(shell, read, grep, search, agent)).toEqual([[], [], [], [], []]);
+    const done = new SystemToolJob({ toolCallId: "d", name: "shell", completed: true });
+    expect(laneClaimOf(search, facts)).toBeNull();
+    expect(laneClaimOf(agent, facts)).toBeNull();
+    expect(laneClaimOf(done, facts)).toBeNull();
   });
 
-  it("treats an unnamed or mutating-looking remote tool as not read-only", () => {
-    classes.mcp__github__sync = "read";
-    classes.mcp__github__delete_issue = "read";
-    const a = mcp("github", "sync");
-    const b = mcp("github", "get_issue");
-    const c = mcp("github", "delete_issue");
-    // `sync` has no look-up stem; `delete_issue` is vetoed by the name floor even with class read.
-    expect(orderOf(a, b, c)).toEqual([[], [a], [a, b]]);
+  it("taints subsequent mutations on the failed lane while reads continue unaffected", () => {
+    const write = laneClaimOf(system("write_file", { path: "a.ts" }), facts)!;
+    const edit = laneClaimOf(system("edit_file", { path: "b.ts" }), facts)!;
+    const read = laneClaimOf(system("read_file", { path: "a.ts" }), facts)!;
+    const otherPlugin = laneClaimOf(system("task__start"), facts)!;
+    const scheduler = new LaneScheduler();
+    const heard: string[] = [];
+    const unsub = scheduler.onTaint(edit, (prior) => heard.push(prior.tool));
+    scheduler.markTainted(read, "read_file");
+    expect(scheduler.taintOf(edit)).toBeNull();
+    scheduler.markTainted(write, "write_file");
+    expect(scheduler.taintOf(edit)).toEqual({ tool: "write_file", label: "local workspace (files/shell)" });
+    expect(scheduler.taintOf(read)).toBeNull();
+    expect(scheduler.taintOf(otherPlugin)).toBeNull();
+    expect(heard).toEqual(["write_file"]);
+    unsub();
   });
 
-  it("treats a remote tool the catalog does not know as not read-only", () => {
-    const unknown = mcp("github", "get_thing");
-    const known = mcp("github", "get_issue");
-    expect(orderOf(unknown, known)).toEqual([[], [unknown]]);
-  });
-
-  it("treats an unknown connection as local, and an unknown built-in as not read-only", () => {
-    const shell = system("shell");
-    const stranger = mcp("elsewhere", "get_file");
-    const odd = system("frobnicate");
-    expect(orderOf(shell, stranger, odd)).toEqual([[], [shell], [shell, stranger]]);
-  });
-
-  it("does not wait on a call that was sealed at admission", () => {
-    const refused = new SystemToolJob({ toolCallId: "r", name: "shell", completed: true });
-    const next = system("shell");
-    expect(orderOf(refused, next)).toEqual([[], []]);
-  });
-
-  describe("a path read after a write to the same path", () => {
-    it("waits for an earlier edit or write of that path, and only those", () => {
-      const edit = system("edit_file", { path: "src/a.ts" });
-      const other = system("write_file", { path: "src/b.ts" });
-      const read = system("read_file", { path: "src/a.ts" });
-      expect(orderOf(edit, other, read)).toEqual([[], [edit], [edit]]);
-    });
-
-    it("treats a directory read and a file inside it as the same path", () => {
-      const edit = system("edit_file", { path: "/repo/src/a.ts" });
-      const grep = system("grep", { path: "/repo/src", pattern: "x" });
-      const sibling = system("list_dir", { path: "/repo/srcs" });
-      expect(orderOf(edit, grep, sibling)).toEqual([[], [edit], []]);
-    });
-
-    it("lets a glob or a default-path grep wait for any earlier write", () => {
-      const edit = system("edit_file", { path: "/repo/a.ts" });
-      const glob = system("glob", { pattern: "**/*.ts" });
-      expect(orderOf(edit, glob)).toEqual([[], [edit]]);
-    });
-
-    it("does not let a read run before a write it cannot compare with", () => {
-      const edit = system("write_file", { path: "a.ts" });
-      const read = system("read_file", { path: "/repo/a.ts" });
-      expect(orderOf(edit, read)).toEqual([[], [edit]]);
-    });
-
-    it("does not wait for a later write, or for shell, or for a read of another path", () => {
-      const shell = system("shell");
-      const read = system("read_file", { path: "a.ts" });
-      const later = system("edit_file", { path: "a.ts" });
-      const elsewhere = system("read_file", { path: "b.ts" });
-      expect(orderOf(shell, read, later, elsewhere)).toEqual([[], [], [shell], []]);
-    });
-
-    it("normalizes dot segments", () => {
-      const edit = system("edit_file", { path: "src/./x/../a.ts" });
-      const read = system("read_file", { path: "src/a.ts" });
-      expect(orderOf(edit, read)).toEqual([[], [edit]]);
-    });
+  it("keeps effectLaneOf and laneTaintedError shared with scheme_repl", () => {
+    expect(effectLaneOf("shell", undefined, { command: "git status" })).toBeNull();
+    expect(effectLaneOf("write_file", undefined, { path: "a.ts" })?.id).toBe("local");
+    expect(laneTaintedError("write_file", { tool: "edit_file", label: "local" }).message).toContain(
+      "write_file was not executed",
+    );
   });
 });

@@ -126,6 +126,9 @@ export function sealedActorRounds(turn: SessionTurn): readonly SideChannelRound[
       if (chunk instanceof ToolCallJob) noteMetaCall(round, chunk.name);
       if (chunk instanceof ProgrammaticJob) {
         for (const inner of chunk.toolCalls) noteMetaCall(round, inner.name);
+        for (const fact of chunk.declaredFacts) {
+          noteMetaCall(round, fact.type === "metadata-updated" ? UPDATE_METADATA_TOOL_NAME : CONTEXT_NEED_TOOL_NAME);
+        }
       }
     }
   }

@@ -1,6 +1,12 @@
 /** Session job recovery is shared by local and embedded hosts. */
 import { Job, WorkExpectation } from "@inhuman.tools/expectations";
 import {
+  classifyJobRecovery as coreClassifyJobRecovery,
+  type JobRecoveryAction,
+  type JobRecoveryFacts,
+  type UnknownRecoveryPolicy,
+} from "@inhuman.tools/harness-core";
+import {
   CallJob,
   ApprovableJob,
   CompletionJob,
@@ -21,8 +27,6 @@ import { closeTurn, restorePendingRound, settleCancelledTurn, type CallsCatalog 
 
 const UNKNOWN_TEXT = "interrupted by restart; execution outcome unknown";
 
-type JobRecoveryAction = "settled" | "dispatch" | "unknown" | "cancel" | "resume-inner";
-
 export type RecoveredJob = {
   readonly job: Job;
   readonly kind: string;
@@ -34,15 +38,6 @@ export type JobRecoveryOptions = {
   readonly releaseCall?: (call: CallJob) => void;
 };
 
-function hasSettlement(job: Job): boolean {
-  if (job.completed) return true;
-  if (job instanceof ToolCallJob || job instanceof ProgrammaticJob) {
-    return job.receiptJson != null && job.receiptJson !== "";
-  }
-  if (job instanceof CompletionJob) return job.expectation.isDone;
-  return false;
-}
-
 function leftoverInFlight(job: Job): boolean {
   if (job instanceof MCPToolJob && job.dispatched) return true;
   if (job instanceof MCPToolJob || job instanceof WebSearchToolJob || job instanceof WebExtractToolJob) {
@@ -52,8 +47,9 @@ function leftoverInFlight(job: Job): boolean {
   return false;
 }
 
-function hasRecordedIntent(job: Job): boolean {
-  return job.orchestrated || leftoverInFlight(job);
+function toUnknownRecoveryPolicy(policy: unknown): UnknownRecoveryPolicy {
+  if (policy === "unknown-no-replay" || policy === "resume-inner" || policy === "resume-queued") return policy;
+  return "unspecified";
 }
 
 function failOpen(job: Job, code: "crash" | "cancel", text: string): void {
@@ -82,24 +78,26 @@ function settleCancelled(job: Job): void {
   if (!job.completed) job.markComplete();
 }
 
-/** Classify one job from its effect fields. */
+/** Classify one job by delegating to `@inhuman.tools/harness-core`. */
 function classifyJobRecovery(job: Job): JobRecoveryAction {
-  // A closed turn whose cancel never landed can still hold an open completion.
-  if (job instanceof SessionTurn && job.cancelRequested) return "cancel";
-  if (job.completed) return "settled";
-  if (job.cancelled) return "cancel";
-  switch (job.unknownRecovery) {
-    case "unknown-no-replay":
-      if (hasSettlement(job)) return "settled";
-      return hasRecordedIntent(job) ? "unknown" : "dispatch";
-    case "resume-inner":
-      return "resume-inner";
-    case "resume-queued":
-      return "dispatch";
-    default:
-      // A contract-less job is not ours to replay.
-      return hasRecordedIntent(job) ? "unknown" : "dispatch";
-  }
+  const subject: JobRecoveryFacts["subject"] =
+    job instanceof SessionTurn
+      ? { kind: "session-turn", cancel_requested: job.cancelRequested }
+      : job instanceof ToolCallJob || job instanceof ProgrammaticJob
+        ? {
+            kind: "receipted",
+            has_receipt: job.receiptJson != null && job.receiptJson !== "",
+            in_flight_attempt: leftoverInFlight(job),
+          }
+        : job instanceof CompletionJob
+          ? { kind: "completion", attempt_done: job.expectation.isDone }
+          : { kind: "generic" };
+  return coreClassifyJobRecovery({
+    subject,
+    state: job.completed ? "completed" : job.cancelled ? "cancelled" : "open",
+    orchestrated: job.orchestrated,
+    unknownRecovery: toUnknownRecoveryPolicy(job.unknownRecovery),
+  });
 }
 
 function applyJobRecovery(

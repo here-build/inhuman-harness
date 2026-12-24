@@ -1,18 +1,18 @@
-import { Orchestrator } from "@inhuman.tools/expectations/executor";
 import { prompt } from "@inhuman.tools/harness-commons";
 import {
   applyDenyReceipt,
-  KernelDocument,
   ProgrammaticJob,
   SCHEME_WATCH_TOOL_NAME,
   SessionDocument,
   SessionSystemPrompt,
   SessionTurn,
   SystemToolJob,
+  ToolCallJob,
   USER_REFUSED,
 } from "@inhuman.tools/harness-model";
 import { DoorSession } from "@inhuman.tools/substrate/doors";
 import { KernelToolCatalog, type CatalogEntry } from "@inhuman.tools/turn/catalog";
+import { runInAction } from "mobx";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { interpretSchemeRepl, machineRuntimeSchemeCapability, type SchemeReplHost } from "../index.js";
@@ -48,23 +48,13 @@ function packEntry(
   };
 }
 
-class ActorHost extends Orchestrator {
-  async loadDriverModule(): Promise<never> {
-    throw new Error("loadDriverModule must not run");
-  }
-}
-
 describe("ProgrammaticJob actor", () => {
   it(
     "cancel, timeout, watch, and a denied inner call stay on the expectation guard path",
     async () => {
-      const kernel = KernelDocument.bootstrap();
       const session = SessionDocument.create("scheme-actor", "/tmp/scheme-actor");
-      const orch = new ActorHost(kernel, session);
       onTestFinished(() => {
-        orch[Symbol.dispose]();
         session.destroy();
-        kernel.destroy();
       });
 
       let catalogBodies = 0;
@@ -93,21 +83,26 @@ describe("ProgrammaticJob actor", () => {
         }),
       ]);
 
-      orch.activate();
-      orch.registerExecutor(
-        SystemToolJob,
-        (job) => {
+      async function execute(job: ToolCallJob | ProgrammaticJob): Promise<void> {
+        if (!(job instanceof SystemToolJob) || job.completed || job.cancelled) return;
+        const ok = runInAction(() => {
           if (job.humanApprove === false) {
             applyDenyReceipt(job);
+            job.orchestrationResult = false;
+            job.markComplete();
             return false;
           }
+          job.orchestrationResult = true;
+          job.markStarted();
           return true;
-        },
-        async (job) => {
-          executorBodies += 1;
+        });
+        if (!ok) return;
+        executorBodies += 1;
+        runInAction(() => {
           job.receiptJson = JSON.stringify({ ok: true, value: `${job.name}:ok` });
-        },
-      );
+          job.markComplete();
+        });
+      }
 
       function attach(bag: ProgrammaticJob): void {
         const turn = new SessionTurn({
@@ -132,6 +127,7 @@ describe("ProgrammaticJob actor", () => {
               argsJson: call.function.arguments,
               humanApprove: call.function.name === "write_file" ? false : true,
             }),
+          execute,
         };
       }
 
@@ -264,33 +260,15 @@ describe("ProgrammaticJob actor", () => {
   );
 
   it("a failed tool names its arguments and keeps earlier statements", async () => {
-    const kernel = KernelDocument.bootstrap();
     const session = SessionDocument.create("scheme-fail", "/tmp/scheme-fail");
-    const orch = new ActorHost(kernel, session);
-    orch.activate();
     onTestFinished(() => {
-      orch[Symbol.dispose]();
       session.destroy();
-      kernel.destroy();
     });
     const catalog = new KernelToolCatalog();
     catalog.replacePack([
       packEntry("ping", { class: "read", source: { kind: "pack", pluginName: "eval-pack" } }),
       packEntry("shell"),
     ]);
-    orch.registerExecutor(
-      SystemToolJob,
-      () => true,
-      async (job) => {
-        job.receiptJson =
-          job.name === "shell"
-            ? JSON.stringify({
-                ok: false,
-                value: { exitCode: 1, stdout: "No test files found", stderr: "" },
-              })
-            : JSON.stringify({ ok: true, value: "pong" });
-      },
-    );
     const bag = new ProgrammaticJob({
       toolCallId: "r-shell-fail",
       argsJson: JSON.stringify({
@@ -317,6 +295,21 @@ describe("ProgrammaticJob actor", () => {
           argsJson: call.function.arguments,
           humanApprove: true,
         }),
+      execute: (job) => {
+        if (!(job instanceof SystemToolJob)) return;
+        runInAction(() => {
+          job.orchestrationResult = true;
+          job.markStarted();
+          job.receiptJson =
+            job.name === "shell"
+              ? JSON.stringify({
+                  ok: false,
+                  value: { exitCode: 1, stdout: "No test files found", stderr: "" },
+                })
+              : JSON.stringify({ ok: true, value: "pong" });
+          job.markComplete();
+        });
+      },
     });
     expect(outcomeOf(bag).text ?? "").toBe(
       [
@@ -329,5 +322,41 @@ describe("ProgrammaticJob actor", () => {
         ].join("\n"),
       ].join("\n\n"),
     );
+  });
+
+  it("records update_metadata and context_need on declaredFacts without admitting inner ToolCallJobs", async () => {
+    const catalog = new KernelToolCatalog();
+    catalog.replacePack([
+      packEntry("update_metadata", { class: "meta", isSideChannel: true }),
+      packEntry("context_need", { class: "meta", isSideChannel: true }),
+    ]);
+    const admit = vi.fn(() => {
+      throw new Error("declarative round tools must not call host.admit");
+    });
+    const bag = new ProgrammaticJob({
+      toolCallId: "r-declared",
+      argsJson: JSON.stringify({
+        description: "declare",
+        expr: [
+          '(update_metadata "  Ship Step 1  " "  declarative  ")',
+          '(update_metadata "   ")',
+          '(context_need :min_remaining_tokens 2048 :focus "  keep  ")',
+          "(context_need)",
+        ].join("\n"),
+      }),
+    });
+    await interpretSchemeRepl(bag, {
+      catalog,
+      root: "/tmp/scheme-declared",
+      doors: new DoorSession(),
+      admit,
+    });
+    expect(admit).not.toHaveBeenCalled();
+    expect(bag.toolCalls).toHaveLength(0);
+    expect(outcomeOf(bag).ok).toBe(true);
+    expect(bag.declaredFacts).toEqual([
+      { type: "metadata-updated", title: "Ship Step 1", description: "declarative" },
+      { type: "context-need", need: { min_remaining_tokens: 2048, focus: "keep" } },
+    ]);
   });
 });

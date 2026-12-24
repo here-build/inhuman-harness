@@ -94,6 +94,7 @@
     "@inhuman.tools/error-with-invariant": "workspace:^",
     "@inhuman.tools/harness-commons": "workspace:^",
     "@inhuman.tools/harness-contract": "workspace:^",
+    "@inhuman.tools/harness-core": "workspace:^",
     "@inhuman.tools/harness-model": "workspace:^",
     "@inhuman.tools/harness-provider-sdk": "workspace:^",
     "@inhuman.tools/model": "workspace:^",
@@ -110,8 +111,8 @@
   },
   "devDependencies": {
     "@-internal-/eslint-configs": "workspace:*",
-    "@types/node": "^24.19.2",
-    "eslint": "10.13.0",
+    "@types/node": "^24.19.5",
+    "eslint": "^10.17.0",
     "vitest": "^5.1.2"
   },
   "license": "MIT",

@@ -17,11 +17,14 @@ import {
   type JobResolution,
   type UnknownOutcomeRecovery,
 } from "@inhuman.tools/expectations";
+import { clampChars, SESSION_DESCRIPTION_MAX_CHARS, SESSION_TITLE_MAX_CHARS } from "@inhuman.tools/activity";
 import { model, state } from "@inhuman.tools/model";
 import { computed } from "mobx";
 import type { ReadonlyDeep } from "type-fest";
+import { z } from "zod";
 
-import { serializingInto, syncingText } from "../../json-record.js";
+import { deepFreeze, serializingInto, syncingText } from "../../json-record.js";
+import { contextNeedAdmitSchema } from "../../schemas/context-need.js";
 import { type ToolOutcomeSnap } from "../../schemas/index.js";
 import { programKind, programKindNow } from "../program-kind.js";
 import { SCHEME_REPL_TOOL_NAME, SCHEME_WATCH_TOOL_NAME } from "../scheme-syntax.js";
@@ -29,6 +32,43 @@ import { finishedText, parseToolOutcome, receiptResult } from "../tool-outcome.j
 import { AgentCallNotification, rememberJobResult, RESULT_NOTE_CHARS } from "./AgentCallNotification.js";
 import { SequenceJob } from "./SequenceJob.js";
 import { ToolCallJob } from "./ToolCallJob.js";
+
+export const declaredRoundFactSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("context-need"), need: contextNeedAdmitSchema }),
+  z.object({
+    type: z.literal("metadata-updated"),
+    title: z
+      .string()
+      .trim()
+      .min(1)
+      .transform((text) => clampChars(text, SESSION_TITLE_MAX_CHARS)),
+    description: z
+      .string()
+      .trim()
+      .transform((text) => clampChars(text, SESSION_DESCRIPTION_MAX_CHARS)),
+  }),
+]);
+
+export type DeclaredRoundFact = z.infer<typeof declaredRoundFactSchema>;
+
+const EMPTY_DECLARED_FACTS: readonly DeclaredRoundFact[] = Object.freeze([]);
+
+function parseDeclaredFacts(json: string): readonly DeclaredRoundFact[] {
+  if (json === "" || json === "[]") return EMPTY_DECLARED_FACTS;
+  let raw: unknown;
+  try {
+    raw = JSON.parse(json);
+  } catch {
+    return EMPTY_DECLARED_FACTS;
+  }
+  if (!Array.isArray(raw)) return EMPTY_DECLARED_FACTS;
+  const out: DeclaredRoundFact[] = [];
+  for (const item of raw) {
+    const parsed = declaredRoundFactSchema.safeParse(item);
+    if (parsed.success) out.push(parsed.data);
+  }
+  return out.length === 0 ? EMPTY_DECLARED_FACTS : deepFreeze(out);
+}
 
 @model("harness:job:programmatic")
 export class ProgrammaticJob extends SequenceJob<unknown, string> {
@@ -71,6 +111,8 @@ export class ProgrammaticJob extends SequenceJob<unknown, string> {
   @state.record accessor world: Record<string, string> = {};
   /** Pack-tool names bound for this run. The standard verbs are always bound. */
   @state.record accessor boundTools: Record<string, string> = {};
+  /** Declarative round facts (`update_metadata`, `context_need`) emitted inside `scheme_repl`. */
+  @state private accessor declaredFactsJson: string = "[]";
 
   constructor(
     props?:
@@ -95,10 +137,31 @@ export class ProgrammaticJob extends SequenceJob<unknown, string> {
           readonly tapeHidden?: boolean;
           readonly isSideChannel?: boolean;
           readonly retentionJson?: string;
+          readonly declaredFacts?: readonly DeclaredRoundFact[];
         }
       | symbol,
   ) {
+    if (typeof props === "object" && props !== null) {
+      const { declaredFacts, ...rest } = props;
+      super(rest);
+      if (declaredFacts !== undefined && declaredFacts.length > 0) {
+        this.declaredFactsJson = JSON.stringify(declaredFacts);
+      }
+      return;
+    }
     super(props);
+  }
+
+  @computed
+  get declaredFacts(): readonly DeclaredRoundFact[] {
+    return parseDeclaredFacts(this.declaredFactsJson);
+  }
+
+  @state.action
+  recordDeclaredFact(fact: DeclaredRoundFact): void {
+    const parsed = declaredRoundFactSchema.safeParse(fact);
+    if (!parsed.success) return;
+    this.declaredFactsJson = JSON.stringify([...this.declaredFacts, parsed.data]);
   }
 
   @computed

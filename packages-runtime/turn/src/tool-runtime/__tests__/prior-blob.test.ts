@@ -30,6 +30,7 @@ import {
   executeSystemTool,
   externalizePrior,
   externalizeText,
+  refreshWriteAdmitSnap,
   runWithBlobWriter,
   ToolCallHandler,
   writeBlob,
@@ -274,6 +275,11 @@ describe("admit stamps the prior text", () => {
     bindWorkspaceEnv(session, createLocalFsWorkspaceEnv(root));
     const job = new ToolCallHandler({ catalog }).admit(invocation(name, args), catalog, { session });
     if (!(job instanceof FileMutateToolJob)) throw new TypeError(`admit minted ${job.constructor.name}`);
+    const refuse = refreshWriteAdmitSnap(job, session);
+    if (refuse !== null) {
+      job.outcomeSnap = { ok: false, text: refuse };
+      job.markComplete();
+    }
     return job;
   }
 

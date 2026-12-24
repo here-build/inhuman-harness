@@ -329,6 +329,18 @@ export function restorePendingRound(turn: SessionTurn, options: CloseTurnOptions
     });
     return;
   }
+  if (cell instanceof ToolCallJob || cell instanceof ProgrammaticJob) {
+    // Requeue every uncompleted trailing tool/program in the interrupted batch in wire order.
+    const toRequeue: number[] = [];
+    for (let at = index; at >= 0; at -= 1) {
+      const candidate = turn.doneWork[at];
+      if (isClaimCell(candidate)) continue;
+      if (!(candidate instanceof ToolCallJob || candidate instanceof ProgrammaticJob)) break;
+      if (!candidate.completed) toRequeue.push(at);
+    }
+    for (const at of toRequeue) turn.requeueTaken(at);
+    return;
+  }
   turn.requeueTaken(index);
 }
 

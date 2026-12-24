@@ -36,6 +36,7 @@ export * from "./workflow-feed.js";
 export * from "./workflow-meta.js";
 export * from "./context-need.js";
 export * from "./metadata-actions.js";
+export * from "./round-facts.js";
 export * from "./jobs/index.js";
 export * from "./abort-origin.js";
 export * from "./scheme-syntax.js";

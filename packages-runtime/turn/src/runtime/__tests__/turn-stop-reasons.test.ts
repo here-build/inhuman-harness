@@ -208,26 +208,32 @@ describe("provider stop reasons", () => {
   });
 });
 
-describe("call order on the jobs", () => {
-  it("stamps `after` from the response order, not from a scheduler", async () => {
+describe("RoundPipeline promise pipelining", () => {
+  it("dispatches calls in admit-after-start order without stamping Job.after edges", async () => {
+    const depsById: Record<string, number> = {};
     const f = turnFixture(
       (c) => {
         c.responseCalls.push(
-          responseCall("a", "shell", '{"command":"x"}'),
+          responseCall("a", "shell", '{"command":"touch x"}'),
           responseCall("b", "edit_file", '{"path":"src/a.ts"}'),
           responseCall("c", "read_file", '{"path":"src/other.ts"}'),
-          responseCall("d", "shell", '{"command":"y"}'),
-          // A read of a file the response edits waits for that edit, and only for it.
+          responseCall("d", "shell", '{"command":"git status"}'),
           responseCall("e", "read_file", '{"path":"src/a.ts"}'),
         );
       },
       (c) => void (c.responseText = "Done."),
     );
+    f.resolvers.work.mockImplementation(async (job, _signal, ctx) => {
+      if ("toolCallId" in job) depsById[job.toolCallId] = ctx?.deps.length ?? -1;
+      job.outcomeSnap = { ok: true, text: "ok" };
+      job.markComplete();
+      return "settled";
+    });
     await f.run();
-    const jobs = f.host.admit.mock.results.map(
-      (r) => r.value as { toolCallId: string; after: Array<{ toolCallId: string }> },
-    );
-    const afters = Object.fromEntries(jobs.map((j) => [j.toolCallId, j.after.map((x) => x.toolCallId)]));
-    expect(afters).toEqual({ a: [], b: ["a"], c: [], d: ["a", "b"], e: ["b"] });
+    const jobs = f.host.admit.mock.results.map((r) => r.value as { after: unknown[] });
+    expect(jobs.every((j) => j.after.length === 0)).toBe(true);
+    // `a` (mutating shell) is root barrier -> `b` waits on `a`, `c` (read) waits on `a`,
+    // `d` (read-only shell) has 0 deps, `e` (read of src/a.ts) waits on `a` and `b`.
+    expect(depsById).toEqual({ a: 0, b: 1, c: 1, d: 0, e: 2 });
   });
 });

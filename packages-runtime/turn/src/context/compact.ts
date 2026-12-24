@@ -5,6 +5,7 @@
  * Empty eat and compact-on-compact REJECT before a strategy runs.
  * Keep-all (empty prefix, nonempty keep) skips auto compact, including hard overflow.
  */
+import { evaluateCompact, type ContextNeed as CoreContextNeed } from "@inhuman.tools/harness-core";
 import {
   CompactJob,
   CompletionExpectation,
@@ -22,23 +23,48 @@ import {
 
 import { compactToolVisible, Transcript, walkTranscript } from "./transcript.js";
 
+function toCoreContextNeed(need: ContextNeed | null): CoreContextNeed | null {
+  if (need == null) return null;
+  return {
+    ...(need.min_remaining_tokens === undefined ? {} : { min_remaining_tokens: need.min_remaining_tokens }),
+    ...(need.preserve === undefined
+      ? {}
+      : {
+          preserve: {
+            ...(need.preserve.user_turns === undefined ? {} : { user_turns: need.preserve.user_turns }),
+            ...(need.preserve.rounds === undefined ? {} : { rounds: need.preserve.rounds }),
+          },
+        }),
+    ...(need.focus === undefined ? {} : { focus: need.focus }),
+    ...(need.current_phase_settled === undefined ? {} : { current_phase_settled: need.current_phase_settled }),
+  };
+}
+
+function occupancyOf(turn: SessionTurn): { usedTokens: number; limitTokens: number } {
+  const used = turn.contextUsed;
+  const limit = turn.contextLimit;
+  if (!(used > 0 && limit > 0)) return { usedTokens: 0, limitTokens: 0 };
+  return { usedTokens: Math.floor(used), limitTokens: Math.floor(limit) };
+}
+
 export function compactDue(head: SessionUnit | null, ratio: number | null): boolean {
-  if (head == null || ratio == null || !(ratio > 0)) return false;
+  if (head == null || ratio == null || !Number.isFinite(ratio) || !(ratio > 0)) return false;
   if (!(head instanceof SessionTurn)) return false;
-  const used = head.contextUsed;
-  const limit = head.contextLimit;
-  if (!(used > 0 && limit > 0)) return false;
-  return used / limit >= ratio;
+  const { usedTokens, limitTokens } = occupancyOf(head);
+  if (usedTokens === 0 || limitTokens === 0) return false;
+  return evaluateCompact({ usedTokens, limitTokens, hardRatio: ratio }).hardDue;
 }
 
 /** Unknown occupancy is not a deficit. */
 export function needDeficit(turn: SessionTurn, need: ContextNeed | null): boolean {
   if (need?.min_remaining_tokens == null) return false;
-  const used = turn.contextUsed;
-  const limit = turn.contextLimit;
-  if (!(used > 0 && limit > 0)) return false;
-  const want = Math.min(Math.max(0, need.min_remaining_tokens), limit);
-  return limit - used < want;
+  const { usedTokens, limitTokens } = occupancyOf(turn);
+  if (usedTokens === 0 || limitTokens === 0) return false;
+  return evaluateCompact({
+    usedTokens,
+    limitTokens,
+    contextNeed: toCoreContextNeed(need),
+  }).needDeficit;
 }
 
 /**
@@ -64,9 +90,17 @@ export function tailCompactCandidate(
   hardRatio: number | null,
   sliced?: { readonly prefix: Transcript; readonly keep: Transcript },
 ): "overflow" | null {
-  if (sliced != null && sliced.prefix.cells.length === 0 && sliced.keep.cells.length > 0) return null;
-  if (!compactDue(turn, hardRatio)) return null;
-  return "overflow";
+  if (hardRatio == null || !Number.isFinite(hardRatio) || !(hardRatio > 0)) return null;
+  const { usedTokens, limitTokens } = occupancyOf(turn);
+  if (usedTokens === 0 || limitTokens === 0) return null;
+  const keepAll = sliced != null && sliced.prefix.cells.length === 0 && sliced.keep.cells.length > 0;
+  return evaluateCompact({
+    usedTokens,
+    limitTokens,
+    hardRatio,
+    configFloor: 1,
+    roundHasUserInput: keepAll ? [true] : [],
+  }).tailCandidate;
 }
 
 /**
@@ -82,10 +116,15 @@ export function compactDecision(
   if (sliced == null || sliced.prefix.cells.length === 0) return null;
   const need = turn.contextNeed;
   if (need == null) return null;
-  if (compactRejectReason(turn) != null) return null;
-  const named = needDeficit(turn, need) || need.preserve != null || need.current_phase_settled === true;
-  if (!named) return null;
-  return { focus: need.focus ?? "" };
+  const { usedTokens, limitTokens } = occupancyOf(turn);
+  return evaluateCompact({
+    usedTokens,
+    limitTokens,
+    configFloor: 1,
+    contextNeed: toCoreContextNeed(need),
+    roundHasUserInput: [true, true],
+    rejectReason: compactRejectReason(turn),
+  }).ambientDecision;
 }
 
 export type CompactReject = "empty" | "already-compacted";

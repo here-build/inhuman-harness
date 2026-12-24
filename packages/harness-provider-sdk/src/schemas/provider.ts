@@ -3,7 +3,7 @@
  * request envelopes. Sole definition home for this package.
  */
 import { isDriverConnectionClass, type DriverConnectionClass } from "@inhuman.tools/expectations/driver";
-import { CompletionExpectation } from "@inhuman.tools/harness-model";
+import { CompletionExpectation } from "@inhuman.tools/harness-model/session";
 import { z } from "zod";
 
 export const PROVIDER_SDK_CONTRACT = 1 as const;

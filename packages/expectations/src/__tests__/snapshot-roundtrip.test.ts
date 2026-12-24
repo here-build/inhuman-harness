@@ -59,14 +59,14 @@ describe("DocumentContainer snapshot & hydration round-trip", () => {
 
     const jobB = new SnapshotJob();
     jobB.customPayload = "payload-B";
-    jobB.stampAfter([jobA]);
+    jobB.after.push(jobA);
 
     const jobC = new SnapshotJob();
     jobC.customPayload = "payload-C";
 
     const jobD = new SnapshotJob();
     jobD.customPayload = "payload-D";
-    jobD.stampAfter([jobB]);
+    jobD.after.push(jobB);
 
     jobC.registerJob(jobD);
 
@@ -81,8 +81,6 @@ describe("DocumentContainer snapshot & hydration round-trip", () => {
     exp1.markStarted(1100);
     exp1.succeed("settled", "ok", JSON.stringify({ note: "report-1" }), { result: { value: "settled-val" } });
 
-    expect(jobB.afterReleased).toBe(true);
-    expect(jobD.afterReleased).toBe(false);
     expect(exp1.isDone).toBe(true);
 
     const snapshot = container.toSnapshot();
@@ -112,7 +110,6 @@ describe("DocumentContainer snapshot & hydration round-trip", () => {
 
     expect(hB.after).toHaveLength(1);
     expect(hB.after[0]).toBe(hA);
-    expect(hB.afterReleased).toBe(true);
 
     expect(hC.children).toHaveLength(1);
     const hD = hC.children[0] as SnapshotJob;
@@ -121,7 +118,6 @@ describe("DocumentContainer snapshot & hydration round-trip", () => {
     expect(hD.parent).toBe(hC);
     expect(hD.after).toHaveLength(1);
     expect(hD.after[0]).toBe(hB);
-    expect(hD.afterReleased).toBe(false);
 
     expect(hExp1.outcome).toBe("successful");
     expect(hExp1.endCause).toBe("settled");
@@ -134,6 +130,6 @@ describe("DocumentContainer snapshot & hydration round-trip", () => {
     await expect(hExp1).resolves.toBe("successful");
 
     hB.markComplete(2000);
-    expect(hD.afterReleased).toBe(true);
+    expect(hD.after[0]?.completed).toBe(true);
   });
 });

@@ -47,9 +47,8 @@ export abstract class Job<TValue = unknown, TReason = unknown> extends WorkConta
    */
   @state accessor crash: string = "";
   /**
-   * Ordering as data: jobs that must be released before this one is claimed
-   * (license and body). Refs to earlier siblings, never a cycle. The
-   * orchestrator honours it on every pass, so it holds across a restart.
+   * Legacy read-only ordering refs preserved for deserializing persisted `model-0.1`
+   * documents (e.g. `kley` snapshots). Scheduling no longer writes or reads `after`.
    */
   @state.refList accessor after: Job<unknown, unknown>[] = [];
 
@@ -62,26 +61,6 @@ export abstract class Job<TValue = unknown, TReason = unknown> extends WorkConta
   markComplete(now = Date.now()): void {
     if (!this.completed) this.completed = true;
     this.markEnded(now);
-  }
-
-  /** Replace {@link after}. Call before the job becomes reachable. */
-  @state.action
-  stampAfter(jobs: readonly Job<unknown, unknown>[]): void {
-    this.after.splice(0, this.after.length, ...jobs);
-  }
-
-  /**
-   * Released for a successor: done, cancelled, or a background job that has
-   * started. A denied or failed predecessor is done too; order is not success.
-   */
-  get released(): boolean {
-    return this.completed || this.cancelled || (this.orchestrated && this.background);
-  }
-
-  /** Every {@link after} predecessor is released. */
-  @computed
-  get afterReleased(): boolean {
-    return this.after.every((job) => job.released);
   }
 
   /** Parent `child` when it is not already in `children`. Does not enqueue or wait. */

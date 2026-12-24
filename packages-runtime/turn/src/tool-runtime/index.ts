@@ -36,4 +36,4 @@ export {
   type WorkspaceEnvPort,
   type WriteAdmitProbe,
 } from "./workspace-env.js";
-export { writeFileAdmitSnap, overwriteExistingDoor } from "./write-admit.js";
+export { refreshWriteAdmitSnap, writeFileAdmitSnap, overwriteExistingDoor } from "./write-admit.js";

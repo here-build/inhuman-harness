@@ -9,8 +9,8 @@ import {
   AgentMessageJob,
   AgentNotifyJob,
   BotCallJob,
-  ContextNeedToolJob,
   FileMutateToolJob,
+  isDeclarativeRoundTool,
   MCPToolJob,
   ProgrammaticJob,
   ToolCallJob,
@@ -24,7 +24,6 @@ import { horizonSchema, leaveSchema, type ConcreteRule, type RetentionKind, type
 
 const SEARCH_TOOLS: ReadonlySet<string> = new Set(["grep", "fff_search"]);
 const READ_TOOLS: ReadonlySet<string> = new Set(["read_file", "list_dir", "glob"]);
-const COMM_TOOLS: ReadonlySet<string> = new Set(["update_metadata"]);
 export const WRITE_ARG_TOOLS: ReadonlySet<string> = new Set(["write_file", "edit_file"]);
 
 export type RetainedJob = ToolCallJob | ProgrammaticJob;
@@ -39,7 +38,7 @@ export function kindOfJob(job: RetainedJob, entryClass?: string): RetentionKind 
   if (
     job instanceof AgentCallbackJob ||
     job instanceof AgentNotifyJob ||
-    job instanceof ContextNeedToolJob ||
+    isDeclarativeRoundTool(job.name) ||
     job.isSideChannel
   ) {
     return "tool.comm";
@@ -47,7 +46,6 @@ export function kindOfJob(job: RetainedJob, entryClass?: string): RetentionKind 
   if (job.name === "shell") return "tool.shell";
   if (SEARCH_TOOLS.has(job.name)) return "tool.search";
   if (READ_TOOLS.has(job.name) || entryClass === "read") return "tool.read";
-  if (COMM_TOOLS.has(job.name)) return "tool.comm";
   return "tool.other";
 }
 

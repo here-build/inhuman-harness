@@ -125,11 +125,6 @@ export function setup(opts: {
   // deadline get one that cannot fire; the deadline test drives its own.
   scope.judgeDeadlineMs = opts.judgeDeadlineMs ?? (() => 10 * 60_000);
   const host = new TestLicenseOrchestrator(kernel, session);
-  host.registerExecutor(
-    ToolCallJob,
-    (job) => license(job, turn, root),
-    async () => {},
-  );
   host.activate();
   const stops: IReactionDisposer[] = [];
   if (opts.seal !== undefined) {
@@ -144,12 +139,34 @@ export function setup(opts: {
       ),
     );
   }
+  const runLicense = (job: ToolCallJob): void => {
+    if (job.completed || job.cancelled || job.orchestrationResult !== null) return;
+    void license(job, turn, root).then(
+      (ok) => {
+        runInAction(() => {
+          if (job.completed || job.cancelled || job.orchestrationResult !== null) return;
+          job.orchestrationResult = ok;
+          if (ok) job.markStarted();
+          job.markComplete();
+        });
+      },
+      (error: unknown) => {
+        runInAction(() => {
+          if (job.completed || job.cancelled || job.orchestrationResult !== null) return;
+          job.crash = `license: ${error instanceof Error ? error.message : String(error)}`;
+          job.orchestrationResult = false;
+          job.markComplete();
+        });
+      },
+    );
+  };
   return {
     root,
     turn,
     host,
     enqueue(job: ToolCallJob) {
       turn.enqueue(job);
+      runLicense(job);
     },
     [Symbol.dispose]() {
       for (const stop of stops) stop();

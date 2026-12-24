@@ -13,6 +13,7 @@ import {
   ProgrammaticJob,
   PromptMessage,
   responseCall,
+  ResponseCall,
   SessionDocument,
   SessionSystemPrompt,
   SessionTurn,
@@ -252,6 +253,63 @@ describe("projectModelHistory", () => {
       want: () => ({
         mixedTools: ["r1", "m1"],
         mixedNames: ["read_file", "update_metadata"],
+        shellAssistants: [{ role: "assistant", content: "", thought: "" }],
+        shellTools: [],
+      }),
+    },
+    {
+      name: "strips context_need and synthesizes empty tool pairing for update_metadata directly from responseCalls",
+      run: () => {
+        const needArgs = JSON.stringify({ min_remaining_tokens: 8000 });
+        const metaArgs = JSON.stringify({ current_turn_title: "Fix login" });
+        const mixedPrior = completion("q", {
+          calls: [
+            ...nativeCalls(
+              ["n1", CONTEXT_NEED_TOOL_NAME, needArgs],
+              ["r1", "read_file", JSON.stringify({ path: "a.ts" })],
+              ["m1", "update_metadata", metaArgs],
+            ),
+            new ResponseCall({
+              toolCallId: "m-bad",
+              name: "update_metadata",
+              argsJson: "not-json",
+              dropReason: "invalid-json",
+            }),
+          ],
+        });
+        const read = toolCall("r1", "read_file", {
+          outcomeJson: JSON.stringify({ ok: true, text: "file-ok" }),
+          humanApprove: true,
+          regenerateable: true,
+        });
+        read.completed = true;
+        read.args = { path: "a.ts" };
+        // No ToolCallJob exists for n1, m1, or m-bad.
+        const mixed = history("declarative-wire", [mixedPrior, read, completion("next")]);
+        const shellPrior = completion("q", {
+          calls: nativeCalls(["n1", CONTEXT_NEED_TOOL_NAME, needArgs]),
+        });
+        const shell = history("declarative-need-only", [shellPrior, completion("next")]);
+        return {
+          mixedTools: mixed
+            .filter((row) => row.role === "tool")
+            .map((row) => ({ id: row.toolCallId, content: row.content })),
+          mixedNames: mixed.flatMap((row) => row.toolCalls?.map((call) => [call.id, call.name, call.argsJson]) ?? []),
+          shellAssistants: shell.filter((row) => row.role === "assistant"),
+          shellTools: shell.filter((row) => row.role === "tool"),
+        };
+      },
+      want: () => ({
+        mixedTools: [
+          { id: "r1", content: "file-ok" },
+          { id: "m1", content: "" },
+          { id: "m-bad", content: "" },
+        ],
+        mixedNames: [
+          ["r1", "read_file", JSON.stringify({ path: "a.ts" })],
+          ["m1", "update_metadata", JSON.stringify({ current_turn_title: "Fix login" })],
+          ["m-bad", "update_metadata", "{}"],
+        ],
         shellAssistants: [{ role: "assistant", content: "", thought: "" }],
         shellTools: [],
       }),

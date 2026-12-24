@@ -1,36 +1,20 @@
 import type { ContextNeed } from "@inhuman.tools/activity";
 
 import { CompactJob } from "./jobs/CompactJob.js";
-import { ContextNeedToolJob } from "./jobs/ContextNeedToolJob.js";
-import { metadataJobsIn, SESSION_METADATA_PLUGIN_ID, sessionMetadataActionOf } from "./metadata-actions.js";
+import { roundFactsFromChunks } from "./round-facts.js";
 
 export { CONTEXT_NEED_TOOL_NAME, type ContextNeed, type ContextNeedPreserve } from "@inhuman.tools/activity";
 
 /**
- * Last committed context request after this tape's last compact cutoff.
- * A failed or unfinished CompactJob does not hide the job.
- * A cutoff with no later action is empty — caller must not inherit.
- * Legacy successful ContextNeedToolJobs remain readable; last valid request wins.
+ * Last valid context request after this tape's last compact cutoff.
+ * A failed or unfinished CompactJob does not hide the request.
+ * A cutoff with no later request is empty — caller must not inherit.
+ * Projects from `CompletionExpectation.responseCalls`, `ProgrammaticJob.declaredFacts`,
+ * and legacy `ContextNeedToolJob` / `pluginMeta` snapshots.
  */
 export function contextNeedFromChunks(chunks: readonly unknown[], tailNeed: ContextNeed | null): ContextNeed | null {
-  let cutoffAt = -1;
-  for (let i = chunks.length - 1; i >= 0; i -= 1) {
-    const chunk = chunks[i];
-    if (chunk instanceof CompactJob && chunk.cutoff) {
-      cutoffAt = i;
-      break;
-    }
-  }
-  for (let i = chunks.length - 1; i > cutoffAt; i -= 1) {
-    const chunk = chunks[i];
-    for (const job of metadataJobsIn(chunk).toReversed()) {
-      const action = sessionMetadataActionOf(job);
-      if (action?.type === "context-need") return action.need;
-      if (job.pluginMeta[SESSION_METADATA_PLUGIN_ID] == null && job instanceof ContextNeedToolJob && job.need != null) {
-        return job.need;
-      }
-    }
-  }
-  if (cutoffAt !== -1) return null;
-  return tailNeed;
+  const hasCutoff = chunks.some((chunk) => chunk instanceof CompactJob && chunk.cutoff);
+  const need = roundFactsFromChunks(chunks, { stopAtCutoff: true }).contextNeed;
+  if (need != null) return need;
+  return hasCutoff ? null : tailNeed;
 }

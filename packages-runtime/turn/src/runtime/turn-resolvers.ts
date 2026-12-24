@@ -1,18 +1,27 @@
 import type { CompactJob, CompletionJob, ProgrammaticJob, ToolCallJob } from "@inhuman.tools/harness-model/session";
 import type { CompleteRequest, CompleteResult } from "@inhuman.tools/harness-provider-sdk";
 
+import type { WorkExecutionContext } from "./round-pipeline.js";
 import { runCompactJob, type CompactHost } from "../session/compact-actor.js";
 
 /** Resolution changes the work node. The iterator reads that node afterward. */
 export interface TurnResolvers {
   completion(job: CompletionJob, signal: AbortSignal): Promise<void>;
-  work(job: ToolCallJob | ProgrammaticJob, signal: AbortSignal): Promise<"settled" | "aborted">;
+  work(
+    job: ToolCallJob | ProgrammaticJob,
+    signal: AbortSignal,
+    ctx?: WorkExecutionContext,
+  ): Promise<"settled" | "aborted">;
   compact(job: CompactJob, signal: AbortSignal): Promise<void>;
 }
 
 export interface TurnResolverHost {
   complete(request: CompleteRequest): Promise<CompleteResult>;
-  join(job: ToolCallJob | ProgrammaticJob, signal: AbortSignal): Promise<"settled" | "aborted">;
+  join(
+    job: ToolCallJob | ProgrammaticJob,
+    signal: AbortSignal,
+    ctx?: WorkExecutionContext,
+  ): Promise<"settled" | "aborted">;
   compactHost(): CompactHost;
 }
 
@@ -37,7 +46,7 @@ export function createTurnResolvers(host: TurnResolverHost): TurnResolvers {
         }
       }
     },
-    work: (job, signal) => host.join(job, signal),
+    work: (job, signal, ctx) => (ctx === undefined ? host.join(job, signal) : host.join(job, signal, ctx)),
     compact: (job, signal) => runCompactJob(job, host.compactHost(), signal),
   };
 }

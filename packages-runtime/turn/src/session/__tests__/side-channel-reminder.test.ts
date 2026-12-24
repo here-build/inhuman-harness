@@ -237,6 +237,21 @@ describe("side-channel reminder edges", () => {
     expect(noteOf(turn)).toBe(CONTEXT_NEED_REMINDER);
   });
 
+  it("a scheme declaredFact resets only that clock", () => {
+    const bag = new ProgrammaticJob({
+      toolCallId: "p2",
+      argsJson: "{}",
+      declaredFacts: [{ type: "metadata-updated", title: "Working", description: "" }],
+    });
+    const turn = new SessionTurn({
+      turnTail: new SessionSystemPrompt(),
+      prompt: prompt.user`run`,
+      queue: [],
+      doneWork: [...quietRounds(3), sealed([]), bag],
+    });
+    expect(noteOf(turn)).toBe(CONTEXT_NEED_REMINDER);
+  });
+
   it("a malformed call still resets that clock", () => {
     const bad = sealed([title]);
     const call = bad.expectation.responseCalls[0];

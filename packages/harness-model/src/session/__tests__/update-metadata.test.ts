@@ -3,6 +3,9 @@ import { describe, expect, it } from "vitest";
 
 import { argsJsonValue } from "../../schemas/json-record.js";
 import { CONTEXT_NEED_TOOL_NAME } from "../context-need.js";
+import { CompletionExpectation } from "../expectations/CompletionExpectation.js";
+import { responseCall, ResponseCall } from "../expectations/ResponseCall.js";
+import { CompletionJob } from "../jobs/CompletionJob.js";
 import { ContextNeedToolJob } from "../jobs/ContextNeedToolJob.js";
 import { ProgrammaticJob } from "../jobs/ProgrammaticJob.js";
 import { SystemToolJob } from "../jobs/SystemToolJob.js";
@@ -230,6 +233,58 @@ describe("update_metadata derivation", () => {
     expect(latestUserPrompt(onlyAttachment)).toBe("report.pdf");
     expect(latestUserPrompt(promptPlusAttachment)).toBe("summarize this");
     expect(latestUserPrompt(olderPrompt)).toBe("original prompt");
+  });
+
+  it("projects update_metadata from responseCalls and declaredFacts, skipping invalid, dropped, and filtered calls", () => {
+    const first = new CompletionExpectation({ connectionId: "c1" });
+    first.setResponseCalls([
+      responseCall("m1", "update_metadata", JSON.stringify({ current_turn_title: "Initial", current_turn_description: "desc" })),
+    ]);
+    const badRound = new CompletionExpectation({ connectionId: "c1" });
+    badRound.setResponseCalls([
+      responseCall("m-empty", "update_metadata", JSON.stringify({ current_turn_title: "   " })),
+      responseCall("m-bad", "update_metadata", "not-json"),
+      new ResponseCall({
+        toolCallId: "m-drop",
+        name: "update_metadata",
+        argsJson: JSON.stringify({ current_turn_title: "Dropped" }),
+        dropReason: "truncated",
+      }),
+    ]);
+    const filtered = new CompletionExpectation({ connectionId: "c1" });
+    filtered.finishReason = "content_filter";
+    filtered.setResponseCalls([
+      responseCall("m-filt", "update_metadata", JSON.stringify({ current_turn_title: "Filtered" })),
+    ]);
+    const program = new ProgrammaticJob({
+      toolCallId: "p1",
+      declaredFacts: [{ type: "metadata-updated", title: "Scheme label", description: "from repl" }],
+    });
+    const turn = new SessionTurn({
+      turnTail: new SessionSystemPrompt(),
+      prompt: prompt.user`go`,
+      doneWork: [
+        new CompletionJob({ expectation: first }),
+        new CompletionJob({ expectation: badRound }),
+        new CompletionJob({ expectation: filtered }),
+      ],
+      queue: [],
+    });
+    const withProgram = new SessionTurn({
+      turnTail: new SessionSystemPrompt(),
+      prompt: prompt.user`go`,
+      doneWork: [new CompletionJob({ expectation: first }), program],
+      queue: [],
+    });
+    expect({
+      kept: turn.metadata,
+      displayTitle: sessionDisplayTitle({ manualTitle: "", head: turn }),
+      overriddenByDeclaredFact: withProgram.metadata,
+    }).toEqual({
+      kept: { title: "Initial", description: "desc" },
+      displayTitle: "Initial",
+      overriddenByDeclaredFact: { title: "Scheme label", description: "from repl" },
+    });
   });
 });
 

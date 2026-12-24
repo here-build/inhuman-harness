@@ -1,4 +1,10 @@
 export { iterateTurn, type TurnIteratorHost } from "./turn-iterator.js";
+export {
+  runRoundPipeline,
+  settleDeps,
+  type RoundPipelineHost,
+  type WorkExecutionContext,
+} from "./round-pipeline.js";
 export { createTurnResolvers, type TurnResolverHost, type TurnResolvers } from "./turn-resolvers.js";
 export {
   type RuntimeLoopNote,

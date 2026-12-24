@@ -67,9 +67,13 @@ import {
   BotCallJob,
   cancelOutcomeText,
   claimCrossing,
+  CONTEXT_NEED_TOOL_NAME,
   crossingPending,
   crossingWindow,
+  type DeclaredRoundFact,
   isReplaying,
+  parseContextNeedArgs,
+  parseUpdateMetadataArgs,
   ProgrammaticJob,
   SCHEME_REPL_NAMING,
   SCHEME_REPL_TOOL_NAME,
@@ -133,6 +137,8 @@ export type SchemeReplHost = {
   readonly session?: SessionRoot;
   readonly doors: DoorSession;
   readonly admit: (call: ToolCall) => ToolCallJob | ProgrammaticJob;
+  /** Explicitly execute an admitted inner leaf without reactive `Orchestrator` autoruns. */
+  readonly execute?: (job: ToolCallJob | ProgrammaticJob, signal: AbortSignal) => void | Promise<void>;
   readonly abort?: (leaf: ApprovableJob, reason?: unknown) => void;
   /** Origin atom. Default writes `job.notifications`. Orchestrator may XOR onto an enclosing Call. */
   readonly notify?: (note: AgentCallNotification) => void;
@@ -783,8 +789,10 @@ async function finishJoined(
   formAt: number,
   inner: ToolCallJob,
   cross: Crossing,
+  dispatch?: () => void,
 ): Promise<unknown> {
   cross(inner);
+  dispatch?.();
   if (!inner.completed && (await joinInner(inner, rig.signal)) === "aborted") throw abortThrow(rig.signal);
   return readToolResult(job, inner, rig, formAt);
 }
@@ -807,6 +815,14 @@ async function joinMinted(
   if (host.canApplyResults?.() === false || signal.aborted || job.cancelled) throw abortThrow(signal);
   const formAt = rig.formAt;
   const emission = ctx.runCtx.emission;
+  const dispatch = (minted: ToolCallJob): (() => void) | undefined =>
+    host.execute === undefined
+      ? undefined
+      : () => {
+          void Promise.resolve()
+            .then(() => host.execute?.(minted, signal))
+            .catch(() => {});
+        };
   if (job.trackMatch && emission != null) {
     const path = claimCrossing(emission, crossingWindow(ctx));
     let replay = takeCrossing(job, emission, path);
@@ -830,7 +846,7 @@ async function joinMinted(
     const minted = mint();
     runInAction(() => (minted.track = path));
     rig.replayAt = job.toolCalls.length;
-    return finishJoined(job, rig, formAt, minted, cross);
+    return finishJoined(job, rig, formAt, minted, cross, dispatch(minted));
   }
   const replay = job.toolCalls[rig.replayAt];
   if (replay != null && replay.name === name) {
@@ -840,7 +856,7 @@ async function joinMinted(
   budgetDoor(host, rig, job);
   const minted = mint();
   rig.replayAt = job.toolCalls.length;
-  return finishJoined(job, rig, formAt, minted, cross);
+  return finishJoined(job, rig, formAt, minted, cross, dispatch(minted));
 }
 
 /**
@@ -926,7 +942,48 @@ export const schemeReplCapability = EnvCapability.define("harness/scheme-repl", 
             requiresConfig: ["host"],
           },
           function (...slots: unknown[]) {
-            return call(this, UPDATE_METADATA_TOOL_NAME, metadataArgs(slots));
+            const { job, host } = replBag(this);
+            const raw = metadataArgs(slots);
+            const parsed = parseUpdateMetadataArgs(raw);
+            if (parsed === null) {
+              return { ok: false, text: "current_turn_title must not be blank" };
+            }
+            const emission = this.runCtx.emission;
+            if (host.replayOnly !== true && !(emission != null && isReplaying(emission))) {
+              const fact: DeclaredRoundFact = {
+                type: "metadata-updated",
+                title: parsed.title,
+                description: parsed.description,
+              };
+              job.recordDeclaredFact(fact);
+            }
+            return { current_turn_title: parsed.title, current_turn_description: parsed.description };
+          },
+        ),
+
+      [CONTEXT_NEED_TOOL_NAME]:
+        symbol.rosetta`context_need: declare context budget needs for this turn`(
+          {
+            input: [],
+            inputRest: sz.dynamic,
+            output: [sz.dynamic],
+            requiresConfig: ["host"],
+          },
+          function (...slots: unknown[]) {
+            const { job, host } = replBag(this);
+            let raw: Record<string, unknown>;
+            try {
+              raw = restKwargs(slots, CONTEXT_NEED_TOOL_NAME);
+            } catch {
+              return { ok: false };
+            }
+            const need = parseContextNeedArgs(raw);
+            if (need === null) return { ok: false };
+            const emission = this.runCtx.emission;
+            if (host.replayOnly !== true && !(emission != null && isReplaying(emission))) {
+              job.recordDeclaredFact({ type: "context-need", need });
+            }
+            return { ok: true };
           },
         ),
 
@@ -1456,7 +1513,7 @@ function buildReservedToolNames(): ReadonlySet<string> {
 export const SCHEME_RESERVED_TOOL_NAMES: ReadonlySet<string> = buildReservedToolNames();
 
 function extraToolNames(tools: ReadonlyMap<string, BoundTool>, extraCapabilities?: readonly EnvCapability[]): string[] {
-  const skip = new Set<string>([UPDATE_METADATA_TOOL_NAME, CONTEXT_RECALL_TOOL_NAME]);
+  const skip = new Set<string>([UPDATE_METADATA_TOOL_NAME, CONTEXT_NEED_TOOL_NAME, CONTEXT_RECALL_TOOL_NAME]);
   for (const cap of [schemeReplCapability, schemaCapability, ...(extraCapabilities ?? [])]) {
     const symbols = cap.spec.symbols;
     if (symbols != null && typeof symbols !== "function") {

@@ -4,9 +4,12 @@ import { asSystemPrompt, prompt } from "@inhuman.tools/harness-commons";
 import {
   callbackRequiredNote,
   decideRound,
+  isDeclarativeRoundTool,
+  METADATA_SAME_ROUND_NOTE,
   ReACTChunk,
   SessionTurn,
   TurnSteerChunk,
+  UPDATE_METADATA_TOOL_NAME,
   jobTriggersReactLoop,
   jobContinuationOf,
   ProgrammaticJob,
@@ -29,8 +32,10 @@ import { CONTENT_FILTER_STOP, maxRoundsMessage, roundCapReached } from "./round-
 import type { TurnIteratorHost } from "./turn-iterator.js";
 import { selectCompletionTools } from "../context/tools.js";
 import { joinSystemNotes } from "../session/side-channel-reminder.js";
+import { catalogOf } from "../tool-catalog/bindings.js";
 
 const THOUGHT_CONTINUE_ANSWER_ONLY_NOTE = prompt.system`You stopped after reasoning and produced no answer. Continue: answer the user.`;
+const CONTEXT_NEED_SAME_ROUND_NOTE = prompt.system`Continue the user's task. Make context requests alongside your other tool calls, rather than as a separate round.`;
 
 const REPAIR_ATTEMPTS = 4;
 const THOUGHT_ATTEMPTS = THOUGHT_WITHOUT_ANSWER_STREAK_MAX;
@@ -125,8 +130,12 @@ export function assessBoundary(turn: SessionTurn, boundary: ReACTChunk, host: Tu
       completion.responseCalls.filter((call) => call.dropReason !== "").map((call) => call.toolCallId),
     );
     const admitted = source.responseWork.filter((job) => !rejected.has(job.toolCallId));
+    const admittedIds = new Set(source.responseWork.map((job) => job.toolCallId));
     const work = admitted.filter((job) => jobContinuationOf(job).kind === "observation");
     const auxiliary = admitted.filter((job) => jobContinuationOf(job).kind === "auxiliary");
+    const declarativeAuxiliary = completion.responseCalls.filter(
+      (call) => !rejected.has(call.toolCallId) && !admittedIds.has(call.toolCallId) && isDeclarativeRoundTool(call.name),
+    );
     const speech = splitThink(completion.responseText).content.trim();
     if (completion.finishReason === CONTENT_FILTER_STOP) {
       gate = {
@@ -151,10 +160,10 @@ export function assessBoundary(turn: SessionTurn, boundary: ReACTChunk, host: Tu
         else add("length-repair", [source.uuid], turn.lengthContinuations ?? 3);
       } else if (work.length === 0 && rejected.size === 0) {
         if (thoughtWithoutAnswer(completion)) add("thought-repair", [source.uuid], THOUGHT_ATTEMPTS);
-        else if (speech === "" && auxiliary.length > 0) {
+        else if (speech === "" && (auxiliary.length > 0 || declarativeAuxiliary.length > 0)) {
           add(
             "auxiliary-repair",
-            auxiliary.map((job) => job.uuid),
+            [...auxiliary.map((job) => job.uuid), ...declarativeAuxiliary.map((call) => call.toolCallId)],
             REPAIR_ATTEMPTS,
           );
         }
@@ -199,6 +208,16 @@ export function boundaryNote(turn: SessionTurn, boundary: ReACTChunk | null, hos
       if (!legacy && !sources.has(job.uuid)) continue;
       const policy = jobContinuationOf(job);
       if (policy.kind === "auxiliary" && policy.note != null) auxiliaryNotes.add(policy.note);
+    }
+    const catalog = catalogOf(host.session);
+    for (const call of boundary.source.expectation?.responseCalls ?? []) {
+      if (call.dropReason !== "" || !isDeclarativeRoundTool(call.name)) continue;
+      if (!legacy && !sources.has(call.toolCallId)) continue;
+      const policy = catalog?.catalogEntry(call.name)?.continuation;
+      const note =
+        (policy?.kind === "auxiliary" ? policy.note : undefined) ??
+        (call.name === UPDATE_METADATA_TOOL_NAME ? METADATA_SAME_ROUND_NOTE : CONTEXT_NEED_SAME_ROUND_NOTE);
+      if (note !== "") auxiliaryNotes.add(note);
     }
     for (const note of auxiliaryNotes) notes.push(asSystemPrompt(note));
   }

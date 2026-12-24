@@ -5,8 +5,12 @@ import { expect, test } from "vitest";
 
 import { contextNeedAdmitSchema } from "../../schemas/index.js";
 import { CONTEXT_NEED_TOOL_NAME, type ContextNeed } from "../context-need.js";
+import { responseCall, ResponseCall } from "../expectations/ResponseCall.js";
+import { CompletionExpectation } from "../expectations/CompletionExpectation.js";
 import { CompactJob } from "../jobs/CompactJob.js";
+import { CompletionJob } from "../jobs/CompletionJob.js";
 import { ContextNeedToolJob } from "../jobs/ContextNeedToolJob.js";
+import { ProgrammaticJob } from "../jobs/ProgrammaticJob.js";
 import { SystemToolJob } from "../jobs/SystemToolJob.js";
 import { SessionSystemPrompt } from "../SessionSystemPrompt.js";
 import { SessionTurn } from "../turn/session-turn.js";
@@ -139,5 +143,59 @@ test("SessionTurn.contextNeed: own, inherit, cutoff consume, last valid", () => 
     inherit: { min_remaining_tokens: 1000 },
     inheritSpent: null,
     impostor: null,
+  });
+});
+
+function completionChunk(
+  calls: ResponseCall[],
+  extra?: { readonly finishReason?: string; readonly failed?: boolean },
+): CompletionJob {
+  const expectation = new CompletionExpectation({ connectionId: "c1" });
+  expectation.setResponseCalls(calls);
+  if (extra?.finishReason !== undefined) expectation.finishReason = extra.finishReason;
+  if (extra?.failed === true) expectation.fail("crash", "failed", "null");
+  return new CompletionJob({ expectation });
+}
+
+test("SessionTurn.contextNeed projects responseCalls and declaredFacts with silent failedKeeps fallback", () => {
+  const first = completionChunk([
+    responseCall("n1", CONTEXT_NEED_TOOL_NAME, JSON.stringify({ min_remaining_tokens: 1500, focus: "keep" })),
+  ]);
+  const invalidAndDropped = completionChunk([
+    responseCall("bad-json", CONTEXT_NEED_TOOL_NAME, "not-json"),
+    responseCall("bad-schema", CONTEXT_NEED_TOOL_NAME, JSON.stringify({ current_phase_settled: false })),
+    new ResponseCall({
+      toolCallId: "dropped",
+      name: CONTEXT_NEED_TOOL_NAME,
+      argsJson: JSON.stringify({ min_remaining_tokens: 9999 }),
+      dropReason: "truncated",
+    }),
+  ]);
+  const filtered = completionChunk(
+    [responseCall("f1", CONTEXT_NEED_TOOL_NAME, JSON.stringify({ min_remaining_tokens: 8888 }))],
+    { finishReason: "content_filter" },
+  );
+  const failed = completionChunk(
+    [responseCall("err1", CONTEXT_NEED_TOOL_NAME, JSON.stringify({ min_remaining_tokens: 7777 }))],
+    { failed: true },
+  );
+  const schemeDeclared = new ProgrammaticJob({
+    toolCallId: "p1",
+    declaredFacts: [{ type: "context-need", need: { min_remaining_tokens: 3000, current_phase_settled: true } }],
+  });
+  const cutoff = new CompactJob({ reason: "overflow", standIn: "card", completed: true });
+
+  expect({
+    fromResponseCalls: turnOf(first).contextNeed,
+    failedKeeps: turnOf(first, invalidAndDropped, filtered, failed).contextNeed,
+    fromDeclaredFacts: turnOf(first, schemeDeclared).contextNeed,
+    clearedByCutoff: turnOf(first, schemeDeclared, cutoff).contextNeed,
+    afterCutoff: turnOf(first, cutoff, schemeDeclared).contextNeed,
+  }).toEqual({
+    fromResponseCalls: { min_remaining_tokens: 1500, focus: "keep" },
+    failedKeeps: { min_remaining_tokens: 1500, focus: "keep" },
+    fromDeclaredFacts: { min_remaining_tokens: 3000, current_phase_settled: true },
+    clearedByCutoff: null,
+    afterCutoff: { min_remaining_tokens: 3000, current_phase_settled: true },
   });
 });

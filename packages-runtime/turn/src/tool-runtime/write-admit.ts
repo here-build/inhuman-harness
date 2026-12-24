@@ -5,8 +5,12 @@
 import { readFileSync, statSync } from "node:fs";
 import path from "node:path";
 
+import { FileMutateToolJob, type SessionRoot } from "@inhuman.tools/harness-model";
 import { parseJsonRecord } from "@inhuman.tools/harness-model/json-record";
 import type { WorkspaceEnvPort } from "@inhuman.tools/plugin-sdk";
+
+import { externalizePrior } from "./blob-port.js";
+import { workspaceEnvOf } from "./workspace-env.js";
 
 const MAX_FILE_READ_BYTES = 4 * 1024 * 1024;
 
@@ -96,4 +100,40 @@ export function writeFileAdmitSnap(root: string, argsJson: string, env?: Workspa
   } catch {
     return unknown;
   }
+}
+
+/**
+ * Re-run {@link writeFileAdmitSnap} and canonical-path verification strictly AFTER
+ * overlapping lane dependencies settle so `priorContent`, `priorBlobJson`,
+ * `priorLineStart`, and the `write_file` overwrite door reflect true disk state.
+ * Returns a refusal message if `write_file` must stop without prompting or executing.
+ */
+export function refreshWriteAdmitSnap(job: FileMutateToolJob, session: SessionRoot): string | null {
+  const workspaceEnv = workspaceEnvOf(session);
+  const fileRoot = workspaceEnv?.logicalRoot.trim() || session.path.trim();
+  if (fileRoot === "") return null;
+  const argsJson = JSON.stringify(job.args ?? {});
+  const snap = writeFileAdmitSnap(fileRoot, argsJson, workspaceEnv);
+  if (snap.existed !== null) job.existed = snap.existed;
+  if (snap.priorContent !== null) {
+    const ext = externalizePrior(snap.priorContent);
+    if ("priorBlobJson" in ext) {
+      job.priorContent = null;
+      job.priorBlobJson = ext.priorBlobJson;
+    } else {
+      job.priorContent = ext.priorContent;
+      job.priorBlobJson = null;
+    }
+    if (job.name === "edit_file") {
+      const parsed = parseJsonRecord(argsJson);
+      const oldString = parsed !== null && typeof parsed.old_string === "string" ? parsed.old_string : "";
+      const line = lineStartOfSpan(snap.priorContent, oldString);
+      job.priorLineStart = line;
+    }
+  } else if (snap.existed === false) {
+    job.priorContent = null;
+    job.priorBlobJson = null;
+    job.priorLineStart = null;
+  }
+  return job.name === "write_file" ? snap.refuse : null;
 }

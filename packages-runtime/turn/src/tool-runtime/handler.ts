@@ -51,11 +51,8 @@ import { parseJsonRecord } from "@inhuman.tools/harness-model/json-record";
 import type { ToolCall } from "@inhuman.tools/tool-call-normalize";
 import { action } from "mobx";
 
-import { externalizePrior } from "./blob-port.js";
 import { peelAgentCallArgs, requestIdOf } from "./peel.js";
 import { workerToolAllowed } from "./worker-tools.js";
-import { workspaceEnvOf } from "./workspace-env.js";
-import { lineStartOfSpan, writeFileAdmitSnap } from "./write-admit.js";
 import { policyOfTurn, stampJobRetention } from "../context/retention/index.js";
 import { peelShellCwd } from "../policy-processor/peel-cwd.js";
 import {
@@ -104,11 +101,6 @@ function stamp(argsJson: string): { background?: true; walkBoundary?: true } {
     return { background: true, walkBoundary: true };
   }
   return {};
-}
-
-/** The prior text as job props: inline while small, a blob reference once it passes the inline limit. */
-function priorProps(text: string | null): { readonly priorContent?: string; readonly priorBlobJson?: string } {
-  return text === null ? {} : externalizePrior(text);
 }
 
 function catalogFlags(entry: CatalogEntry | undefined): {
@@ -523,20 +515,6 @@ export class ToolCallHandler {
         }),
       );
     }
-    const workspaceEnv = ctx.session == null ? undefined : workspaceEnvOf(ctx.session);
-    const fileRoot = workspaceEnv?.logicalRoot.trim() || ctx.session?.path.trim() || "";
-    const fileSnap =
-      (name === "write_file" || name === "edit_file") && fileRoot !== ""
-        ? writeFileAdmitSnap(fileRoot, argsJson, workspaceEnv)
-        : null;
-    let oldString = "";
-    if (name === "edit_file") {
-      const parsed = parseJsonRecord(argsJson === "" ? "{}" : argsJson);
-      const old = parsed == null ? undefined : parsed.old_string;
-      if (typeof old === "string") oldString = old;
-    }
-    const priorLineStart =
-      name === "edit_file" && fileSnap?.priorContent != null ? lineStartOfSpan(fileSnap.priorContent, oldString) : null;
     let shellArgsJson = argsJson;
     let shellRefuse: string | undefined;
     if (name === "shell") {
@@ -571,28 +549,8 @@ export class ToolCallHandler {
       );
     }
     if (name === "write_file" || name === "edit_file") {
-      if (name === "write_file" && fileSnap?.refuse != null) {
-        return place(
-          new FileMutateToolJob({
-            toolCallId,
-            name,
-            argsJson,
-            regenerateable: false,
-            completed: true,
-            existed: fileSnap.existed,
-            ...priorProps(fileSnap.priorContent),
-            outcomeJson: JSON.stringify({ ok: false, text: fileSnap.refuse }),
-          }),
-        );
-      }
-      const prior =
-        fileSnap == null
-          ? {}
-          : {
-              ...(fileSnap.existed === null ? {} : { existed: fileSnap.existed }),
-              ...priorProps(fileSnap.priorContent),
-              ...(priorLineStart == null ? {} : { priorLineStart }),
-            };
+      // `writeFileAdmitSnap` runs strictly after `settleDeps` in `RoundPipeline` / `executeJob`
+      // so `priorContent` and the overwrite gate reflect the real post-dependency disk state.
       return place(
         new FileMutateToolJob({
           toolCallId,
@@ -600,7 +558,6 @@ export class ToolCallHandler {
           argsJson,
           regenerateable,
           ...catalogFlags(entry),
-          ...prior,
         }),
       );
     }

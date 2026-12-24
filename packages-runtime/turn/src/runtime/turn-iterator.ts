@@ -4,7 +4,7 @@ import {
   CompletionExpectation,
   CompletionJob,
   DEFAULT_LENGTH_CONTINUATIONS,
-  ResponseCallOrder,
+  isDeclarativeRoundTool,
   SystemToolJob,
   parseCompactTrigger,
   ProgrammaticJob,
@@ -23,6 +23,7 @@ import { runInAction } from "mobx";
 import { ambientCutoff, ambientModel, type startAmbientCompact } from "./ambient-compact.js";
 import type { RuntimeDiagnostics, RuntimeNoteLog, TurnSettle } from "./ports.js";
 import { assessBoundary, boundaryNote, refreshBoundaryEvents } from "./round-boundary.js";
+import { runRoundPipeline } from "./round-pipeline.js";
 import { CONTENT_FILTER_STOP, maxRoundsMessage, refusalText, roundCapReached } from "./round-stop.js";
 import { toolCallFromResponse } from "./tool-call.js";
 import type { TurnResolvers } from "./turn-resolvers.js";
@@ -43,7 +44,7 @@ import {
   SIDE_CHANNEL_REMINDER_EVERY,
   sideChannelReminderNote,
 } from "../session/side-channel-reminder.js";
-import { behaviorEntriesOf, catalogOf } from "../tool-catalog/bindings.js";
+import { catalogOf } from "../tool-catalog/bindings.js";
 
 /** Sequence rules depend on document data and explicit ports, never a daemon. */
 export interface TurnIteratorHost {
@@ -63,8 +64,10 @@ export interface TurnIteratorHost {
    * the default number of length continuations.
    */
   loopLimits?(turn: SessionTurn): { readonly maxRounds: number; readonly lengthContinuations: number };
-  /** True for a third-party MCP server. Absent, or an unknown connection, is local and runs in order. */
+  /** True for a third-party MCP server. Absent, or an unknown connection, is local and claims `["local"]`. */
   remoteMcp?(connectionKey: string): boolean;
+  /** Optional canonical path resolver (e.g. symlink-aware workspace path resolution) for lane claims. */
+  resolvePath?(rawPath: string): string | null;
 }
 
 /**
@@ -186,22 +189,17 @@ export async function iterateTurn(turn: SessionTurn, host: TurnIteratorHost, sig
           break;
         }
         const filtered = completion.finishReason === CONTENT_FILTER_STOP;
-        const refusals = completion.responseCalls.filter((call) => filtered || call.dropReason !== "");
-        const calls = completion.responseCalls.filter((call) => !refusals.includes(call)).map(toolCallFromResponse);
-        const order = new ResponseCallOrder({
-          entryClass: (name) => catalogOf(session)?.catalogEntry(name)?.class,
-          remoteMcp: (key) => host.remoteMcp?.(key) ?? false,
-        });
+        // Declarative round tools (`update_metadata`, `context_need`) are projection-only facts on
+        // `responseCalls` — never admitted as imperative tool jobs.
+        const actionCalls = completion.responseCalls.filter((call) => !isDeclarativeRoundTool(call.name));
+        const refusals = actionCalls.filter((call) => filtered || call.dropReason !== "");
+        const calls = actionCalls.filter((call) => !refusals.includes(call)).map(toolCallFromResponse);
         let cursor = 0;
         const record = (make: () => ToolCallJob | ProgrammaticJob) =>
           runInAction(() => {
             const existing = chunk.responseWork[cursor++];
-            if (existing != null) {
-              order.place(existing);
-              return existing;
-            }
+            if (existing != null) return existing;
             const tool = make();
-            order.place(tool);
             turn.recordResponseWork(chunk, tool);
             return tool;
           });
@@ -220,27 +218,7 @@ export async function iterateTurn(turn: SessionTurn, host: TurnIteratorHost, sig
               }),
           );
         }
-        // Early metadata must settle before other calls become reachable. The durable cursor
-        // makes re-entry safe even when a park happens in this wait.
-        const recorded = new Map(chunk.responseWork.map((job, index) => [job.toolCallId, { job, index }]));
-        const isEarly = (call: ToolCall) => {
-          const prior = recorded.get(call.id)?.job;
-          if (prior != null) return prior.isSideChannel;
-          const entry =
-            catalogOf(session)?.catalogEntry(call.function.name) ??
-            behaviorEntriesOf(session).find((row) => row.wireName === call.function.name);
-          return entry?.isSideChannel === true;
-        };
-        const early = calls
-          .filter(isEarly)
-          .sort((a, b) => (recorded.get(a.id)?.index ?? Infinity) - (recorded.get(b.id)?.index ?? Infinity));
-        const ordinary = calls.filter((candidate) => !isEarly(candidate));
-        for (const call of early) {
-          const tool = record(() => host.admit(call));
-          if (!tool.completed && (await host.resolvers.work(tool, signal)) === "aborted") return;
-          if (turnLoopStopped(turn, signal)) return;
-        }
-        for (const call of ordinary) {
+        for (const call of calls) {
           record(() => host.admit(call));
         }
         const read = compactRead(host.compactKeepTurns, session.kvs);
@@ -273,12 +251,31 @@ export async function iterateTurn(turn: SessionTurn, host: TurnIteratorHost, sig
       }
       case chunk instanceof ToolCallJob:
       case chunk instanceof ProgrammaticJob: {
-        host.diagnostics?.trace?.(
-          "harness:turn",
-          `work ${turn.uuid} ${chunk instanceof ToolCallJob ? chunk.name : "scheme"} ${chunk.toolCallId}`,
+        const batch: Array<ToolCallJob | ProgrammaticJob> = [chunk];
+        while (turn.queue[0] instanceof ToolCallJob || turn.queue[0] instanceof ProgrammaticJob) {
+          const next = turn.take();
+          if (next instanceof ToolCallJob || next instanceof ProgrammaticJob) batch.push(next);
+        }
+        for (const item of batch) {
+          host.diagnostics?.trace?.(
+            "harness:turn",
+            `work ${turn.uuid} ${item instanceof ToolCallJob ? item.name : "scheme"} ${item.toolCallId}`,
+          );
+        }
+        const catalog = catalogOf(session);
+        const status = await runRoundPipeline(
+          batch,
+          {
+            session,
+            entryClass: (name) => catalog?.catalogEntry(name)?.class,
+            entryOf: (name) => catalog?.catalogEntry(name),
+            remoteMcp: host.remoteMcp,
+            resolvePath: host.resolvePath,
+            work: (job, workSignal, ctx) => host.resolvers.work(job, workSignal, ctx),
+          },
+          signal,
         );
-        if (!chunk.completed && (await host.resolvers.work(chunk, signal)) === "aborted") return;
-        if (turnLoopStopped(turn, signal)) return;
+        if (status === "aborted" || turnLoopStopped(turn, signal)) return;
         break;
       }
       default:

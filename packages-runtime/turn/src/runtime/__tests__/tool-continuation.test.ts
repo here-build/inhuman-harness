@@ -162,6 +162,24 @@ it("omits exhausted auxiliary notes and recovers legacy completion-sourced auxil
   expect(boundaryNote(f.turn, boundary, f.host).note).toBe(METADATA_SAME_ROUND_NOTE);
 });
 
+it("triggers auxiliary-repair for declarative update_metadata with no ToolCallJob", async () => {
+  const f = turnFixture(
+    (completion) => {
+      completion.responseCalls.push(responseCall("meta-1", "update_metadata", '{"current_turn_title":"Working"}'));
+    },
+    (completion) => {
+      completion.responseText = "Finished";
+    },
+  );
+  await f.run();
+  expect(f.host.admit).not.toHaveBeenCalled();
+  expect(f.resolvers.work).not.toHaveBeenCalled();
+  expect(f.completions()).toHaveLength(2);
+  expect(f.completions()[1]?.expectation.systemNote).toBe(METADATA_SAME_ROUND_NOTE);
+  const boundary = f.turn.doneWork.find((cell) => cell instanceof ReACTChunk);
+  expect(boundary?.decision?.causes).toEqual([{ kind: "auxiliary-repair", sources: ["meta-1"] }]);
+});
+
 /**
  * Program-bag rounds: `scheme_repl` seals `ok: false` when any inner form fails, even if other
  * inner calls succeeded. The observation budget must see those successful inner receipts.

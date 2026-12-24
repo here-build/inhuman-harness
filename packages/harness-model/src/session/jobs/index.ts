@@ -20,7 +20,12 @@ export {
   WebExtractToolJob as WebExtractToolJob,
   parseWebExtractArgs as parseWebExtractArgs,
 } from "./WebExtractToolJob.js";
-export { ProgrammaticJob as ProgrammaticJob, type ToolTextPart as ToolTextPart } from "./ProgrammaticJob.js";
+export {
+  declaredRoundFactSchema,
+  ProgrammaticJob as ProgrammaticJob,
+  type DeclaredRoundFact,
+  type ToolTextPart as ToolTextPart,
+} from "./ProgrammaticJob.js";
 export {
   armCrossings as armCrossings,
   claimCrossing as claimCrossing,

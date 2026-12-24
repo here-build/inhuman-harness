@@ -35,6 +35,7 @@
  * give us today.
  */
 import { arrival } from "@here.build/arrival/host-internals";
+import { evaluateCompact } from "@inhuman.tools/harness-core";
 import {
   CompactJob,
   CompletionExpectation,
@@ -541,6 +542,32 @@ function isRoundComplete(round: TranscriptRound): boolean {
   });
 }
 
+function compactZoneBounds(
+  rounds: readonly TranscriptRound[],
+  floors: { readonly userTurns: number; readonly rounds: number },
+): { readonly prefixEnd: number; readonly squeezeEnd: number; readonly totalRounds: number } {
+  const roundHasUserInput = rounds.map(
+    (round) =>
+      round.prompt !== "" ||
+      turnPromptAttachments(round.response).length > 0 ||
+      (owningTurn(round.response)?.visuals.length ?? 0) > 0,
+  );
+  return evaluateCompact({
+    usedTokens: 0,
+    limitTokens: 0,
+    configFloor: 0,
+    kvKeepTurns: 0,
+    explicitUserRequest: false,
+    contextNeed: {
+      preserve: {
+        user_turns: Math.max(0, floors.userTurns),
+        rounds: Math.max(0, floors.rounds),
+      },
+    },
+    roundHasUserInput,
+  }).zones;
+}
+
 /** Floors are non-zero by default; a single-round eat legitimately keeps all. */
 export function sliceCompactEat(
   eat: Transcript,
@@ -548,34 +575,15 @@ export function sliceCompactEat(
 ): { readonly prefix: Transcript; readonly keep: Transcript } {
   const rounds = eat.rounds();
   const emptyKeep = eat.sliceCells(eat.cells.length);
-  if (rounds.length === 0) return { prefix: eat, keep: emptyKeep };
-  let keepRounds = floors.rounds;
-  const userTurns = floors.userTurns;
-  if (keepRounds > 0 || userTurns > 0) keepRounds = Math.max(keepRounds, 1);
-  let keepFrom = rounds.length;
-  if (keepRounds > 0) keepFrom = Math.min(keepFrom, Math.max(0, rounds.length - keepRounds));
-  if (userTurns > 0) {
-    let counted = 0;
-    let idx = rounds.length;
-    for (let i = rounds.length - 1; i >= 0; i -= 1) {
-      const round = rounds[i]!;
-      const turn = owningTurn(round.response);
-      if (round.prompt !== "" || turnPromptAttachments(round.response).length > 0 || (turn?.visuals.length ?? 0) > 0) {
-        counted += 1;
-      }
-      idx = i;
-      if (counted >= userTurns) break;
-    }
-    if (counted > 0) keepFrom = Math.min(keepFrom, idx);
+  if (rounds.length === 0 || (floors.userTurns <= 0 && floors.rounds <= 0)) {
+    return { prefix: eat, keep: emptyKeep };
   }
-  // Preserve floors are a preference, not a right to keep everything. Clamp so
-  // >= 2 rounds always leaves one round in the prefix. One round still keeps all.
-  if (rounds.length >= 2 && keepFrom < 1) keepFrom = 1;
-  if (keepFrom >= rounds.length) return { prefix: eat, keep: emptyKeep };
-  if (keepFrom <= 0) return { prefix: eat.sliceRounds(0, 0), keep: eat };
+  const { squeezeEnd } = compactZoneBounds(rounds, floors);
+  if (squeezeEnd >= rounds.length) return { prefix: eat, keep: emptyKeep };
+  if (squeezeEnd <= 0) return { prefix: eat.sliceRounds(0, 0), keep: eat };
   return {
-    prefix: eat.sliceRounds(0, keepFrom),
-    keep: eat.sliceRounds(keepFrom, rounds.length),
+    prefix: eat.sliceRounds(0, squeezeEnd),
+    keep: eat.sliceRounds(squeezeEnd, rounds.length),
   };
 }
 
@@ -593,20 +601,21 @@ export function sliceCompactZones(
   readonly squeeze: Transcript;
   readonly keep: Transcript;
 } {
-  const sliced = sliceCompactEat(eat, floors);
+  const rounds = eat.rounds();
   const empty = eat.sliceRounds(0, 0);
-  const prefixRounds = sliced.prefix.rounds();
-  let squeezeCount = Math.min(Math.max(0, floors.rounds), prefixRounds.length);
-  if (eat.rounds().length >= 2 && prefixRounds.length - squeezeCount < 1) {
-    squeezeCount = Math.max(0, prefixRounds.length - 1);
+  if (rounds.length === 0 || (floors.userTurns <= 0 && floors.rounds <= 0)) {
+    return { prefix: eat, squeeze: empty, keep: eat.sliceCells(eat.cells.length) };
   }
-  if (squeezeCount <= 0) return { prefix: sliced.prefix, squeeze: empty, keep: sliced.keep };
-  const prefixEnd = prefixRounds.length - squeezeCount;
-  return {
-    prefix: sliced.prefix.sliceRounds(0, prefixEnd),
-    squeeze: sliced.prefix.sliceRounds(prefixEnd, prefixRounds.length),
-    keep: sliced.keep,
-  };
+  const { prefixEnd, squeezeEnd } = compactZoneBounds(rounds, floors);
+  const keep =
+    squeezeEnd >= rounds.length
+      ? eat.sliceCells(eat.cells.length)
+      : squeezeEnd <= 0
+        ? eat
+        : eat.sliceRounds(squeezeEnd, rounds.length);
+  const prefix = prefixEnd <= 0 ? empty : eat.sliceRounds(0, prefixEnd);
+  const squeeze = squeezeEnd <= prefixEnd ? empty : eat.sliceRounds(prefixEnd, squeezeEnd);
+  return { prefix, squeeze, keep };
 }
 
 export type CompactProjectionRow =

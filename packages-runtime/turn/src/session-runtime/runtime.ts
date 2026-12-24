@@ -662,6 +662,7 @@ export class SessionRuntime extends AsyncDisposableClass {
         : AbortSignal.any([this.signal, controller.signal, signal]);
     const loopLimits = host.loopLimits;
     const remoteMcp = host.remoteMcp;
+    const resolvePath = host.resolvePath;
     try {
       await iterateTurn(
         turn,
@@ -690,6 +691,7 @@ export class SessionRuntime extends AsyncDisposableClass {
           startAmbientCompact: (options) => host.startAmbientCompact(options),
           loopLimits: loopLimits == null ? undefined : (current) => loopLimits.call(host, current),
           remoteMcp: remoteMcp == null ? undefined : (key) => remoteMcp.call(host, key),
+          resolvePath: resolvePath == null ? undefined : (rawPath) => resolvePath.call(host, rawPath),
           waitInbound: async (inboundSignal) => {
             if (this.admissionHeld) await when(() => !this.admissionHeld, { signal: inboundSignal });
             this.#assertOwned();

@@ -31,6 +31,7 @@ import {
   TurnNotificationChunk,
   TurnPromptChunk,
   TurnSteerChunk,
+  UPDATE_METADATA_TOOL_NAME,
   type UserAttachmentIdentity,
   type UserVisualIdentity,
 } from "@inhuman.tools/harness-model/session";
@@ -755,7 +756,11 @@ function* emitCompletionOnTape(completion: CompletionExpectation, ctx: Projectio
       ctx,
     ),
   );
-  const visible = stored.filter((call) => !round.suppressed.has(call.id));
+  const suppressed = new Set(round.suppressed);
+  for (const call of completion.responseCalls) {
+    if (call.name === CONTEXT_NEED_TOOL_NAME) suppressed.add(call.toolCallId);
+  }
+  const visible = stored.filter((call) => !suppressed.has(call.id));
   const dropThinking = thinkingExpired(completion, ctx);
   const sameEndpoint = completion.connectionId === ctx.view.tip.connectionId && completion.model === ctx.view.tip.model;
   const signatureById = sameEndpoint
@@ -812,7 +817,14 @@ function* emitCompletionOnTape(completion: CompletionExpectation, ctx: Projectio
   // emitted outside the assistant role so the model's output prior stays strictly native.
   for (const call of visible) {
     const job = byId.get(call.id);
-    const content = job === undefined ? IN_FLIGHT_TOOL : toolContent(job, round.silent.has(call.id), completion, ctx);
+    // `update_metadata` stays append-only on the wire with a deterministic empty tool result
+    // generated from `responseCalls`, keeping the provider prefix cache stable without a ToolCallJob.
+    const content =
+      job === undefined
+        ? call.name === UPDATE_METADATA_TOOL_NAME
+          ? ""
+          : IN_FLIGHT_TOOL
+        : toolContent(job, round.silent.has(call.id), completion, ctx);
     if (call.arguments.kind === "complete")
       prior.push({
         role: "tool",
