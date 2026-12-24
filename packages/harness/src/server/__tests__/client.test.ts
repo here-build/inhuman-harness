@@ -95,13 +95,13 @@ describe("Client", () => {
 
         await expect(started.patchSettings({ context: "after-1" })).resolves.toEqual({ ok: true });
         await when(
-          () => started.sessionRoot.kvs.context === "after-1" && started.kernelRoot.kvs.context === "after-1",
+          () => started.sessionRoot.kvs.context === "after-1" && started.kernelView?.kvs.context === "after-1",
           { timeout: REPLICA_MS },
         );
         expect({
           owner: session.root.kvs.context,
           replica: started.sessionRoot.kvs.context,
-          kernel: started.kernelRoot.kvs.context,
+          kernel: started.kernelView?.kvs.context,
         }).toEqual({ owner: "after-1", replica: "after-1", kernel: "after-1" });
 
         session.root.applyKvs([{ form: "kv-set", key: "from-owner", value: "yes" }]);
@@ -167,13 +167,18 @@ describe("Client", () => {
           await when(() => findWorkConn() !== undefined && recentShape.has(started.sessionId), {
             timeout: REPLICA_MS,
           });
-          await when(() => kernelHandle.doc.root.sessions[started.sessionId] != null, { timeout: REPLICA_MS });
+          await when(
+            () =>
+              kernelHandle.kernelView?.sessionsById[started.sessionId] != null &&
+              kernelHandle.kernelView.connections.work?.name === "Work",
+            { timeout: REPLICA_MS },
+          );
           expect({
             adopted,
             file: await readJson(join(kernel, "config.json")),
             laneConn: findWorkConn(),
-            replicaName: kernelHandle.doc.root.connections.work?.name,
-            glanced: kernelHandle.doc.root.sessions[started.sessionId] != null,
+            replicaName: kernelHandle.kernelView?.connections.work?.name,
+            glanced: kernelHandle.kernelView?.sessionsById[started.sessionId] != null,
             recentSession: recentShape.get(started.sessionId)?.sessionId,
           }).toMatchObject({
             adopted: { status: "done", result: { connectionId: "work" } },
@@ -286,11 +291,17 @@ describe("Client", () => {
         void catalogSession.orchestrator.ensure("catalog");
         const owner = await daemon.kernel();
         await when(() => owner.doc.root.connections.catalog?.live.models?.[0] === "m1", { timeout: REPLICA_MS });
-        await when(() => started.kernelRoot.connections.catalog?.live.models?.[0] === "m1", { timeout: REPLICA_MS });
-        await when(() => b.kernelRoot.connections.catalog?.live.models?.[0] === "m1", { timeout: REPLICA_MS });
+        const catalogModelsOf = (client: Client): unknown => client.kernelView?.connections.catalog?.live.models;
+        await when(
+          () => Array.isArray(catalogModelsOf(started)) && (catalogModelsOf(started) as unknown[])[0] === "m1",
+          { timeout: REPLICA_MS },
+        );
+        await when(() => Array.isArray(catalogModelsOf(b)) && (catalogModelsOf(b) as unknown[])[0] === "m1", {
+          timeout: REPLICA_MS,
+        });
         expect({
-          a: started.kernelRoot.connections.catalog?.live.models,
-          b: b.kernelRoot.connections.catalog?.live.models,
+          a: catalogModelsOf(started),
+          b: catalogModelsOf(b),
         }).toEqual({ a: ["m1"], b: ["m1"] });
       }
 

@@ -653,7 +653,7 @@ export class ProjectDaemon extends PlaneHost {
       attachPlane({
         socket: plane,
         connectionId,
-        laneHub: this.kernel.laneHub,
+        laneHub: this.kernel.scopePlaneHub(),
         room: this.#presence ?? undefined,
         authorizeSubscribe: (frame: ShapeSubscribeFrame) => {
           const base = this.kernel.authorizePlaneSubscribe(frame);

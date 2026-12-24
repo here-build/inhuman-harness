@@ -385,4 +385,132 @@ describe("ReadonlyHarnessClient end-to-end against PGlite KernelDaemon", () => {
       { timeout: TIMEOUT },
     );
   }, 30_000);
+
+  it("persists kernel and project mutations across restart in canonical relational tables with zero scope_nodes rows", async () => {
+    const db = await createSharedPgliteKvStore("zero_scope_nodes_restart");
+    const hostCatalog = await new HostRuntimePluginCatalog({
+      includeSeedPackages: false,
+      bundledPlugins: [{ npmName: "@inhuman.tools/plugin-goal", rootPath: GOAL_ROOT }],
+    }).warm();
+    onTestFinished(() => db.close());
+
+    const kernel1 = new KernelDaemon({
+      contour: "server",
+      kernelId: "k-no-scope-nodes",
+      db,
+      ownsDb: false,
+      secrets: new MemorySecretsVault(),
+      ...hostCatalog.kernelOptions(),
+    });
+    await kernel1.ready;
+    const rpc1 = makeHarnessRpc(kernel1);
+
+    try {
+      await rpc1.rpc.control.kernel.patchConfig({
+        defaultPermissionMode: "auto",
+        superKey: "cmd",
+        compactTriggers: { soft: "60%", hard: "88%" },
+        defaultModel: "gpt-relational",
+      });
+      kernel1.writeKvs([{ form: "kv-set", key: "customKey", value: "customValue" }]);
+      kernel1.doc.root.botsRoster["global-helper"] = "sess-global-helper";
+      kernel1.rememberModelChoice("openai", "gpt-relational");
+
+      await rpc1.rpc.control.projects.create({
+        projectId: "proj-rel",
+        kind: "virtual",
+        workspacePath: "/virtual/proj-rel",
+        title: "Relational Initial",
+        enabledPlugins: ["goal"],
+      });
+      await rpc1.rpc.control.projects.patch({
+        projectId: "proj-rel",
+        title: "Relational Updated",
+        defaultPermissionMode: "yolo",
+        defaultModel: "claude-rel",
+      });
+      const proj1 = kernel1.project("/virtual/proj-rel");
+      await proj1.ready;
+      await rpc1.rpc.control.projects.bots.upsert({
+        projectId: "proj-rel",
+        name: "reviewer",
+        description: "Relational reviewer",
+        instructions: "Verify zero scope_nodes.",
+      });
+      await when(() => proj1.root.bots.reviewer?.description === "Relational reviewer", { timeout: TIMEOUT });
+      await kernel1.flushProjectDoc(proj1.path, { force: true });
+      await kernel1.flushKernel({ force: true });
+    } finally {
+      rpc1.dispose();
+      await kernel1[Symbol.asyncDispose]();
+    }
+
+    const scopeNodesBeforeRestart = await db.scan("scope_nodes", {
+      where: { kernelId: "k-no-scope-nodes" },
+    });
+    expect(scopeNodesBeforeRestart).toEqual([]);
+
+    const kernelStateRow = await db.get("kernel_state", "k-no-scope-nodes");
+    expect(kernelStateRow).toBeDefined();
+    expect(JSON.parse(kernelStateRow!.projectionJson).projectBots["proj-rel"]?.reviewer?.description).toBe(
+      "Relational reviewer",
+    );
+
+    const kernel2 = new KernelDaemon({
+      contour: "server",
+      kernelId: "k-no-scope-nodes",
+      db,
+      ownsDb: false,
+      secrets: new MemorySecretsVault(),
+      ...hostCatalog.kernelOptions(),
+    });
+    await kernel2.ready;
+    onTestFinished(() => kernel2[Symbol.asyncDispose]());
+
+    const proj2 = kernel2.project("/virtual/proj-rel");
+    await proj2.ready;
+
+    const scopeNodesAfterRestart = await db.scan("scope_nodes", {
+      where: { kernelId: "k-no-scope-nodes" },
+    });
+    expect(scopeNodesAfterRestart).toEqual([]);
+
+    expect({
+      permissionMode: kernel2.doc.root.defaultPermissionMode,
+      superKey: kernel2.doc.root.superKey,
+      compactTriggers: {
+        soft: kernel2.doc.root.compactTriggers.soft,
+        hard: kernel2.doc.root.compactTriggers.hard,
+      },
+      modelKv: kernel2.doc.root.kvs.model,
+      customKv: kernel2.doc.root.kvs.customKey,
+      lastUsed: kernel2.doc.root.lastUsedConnectionModel.openai,
+      hasModelUsage: typeof kernel2.doc.root.modelsUsage["openai/gpt-relational"] === "number",
+      hasProjectKey: Object.hasOwn(kernel2.doc.root.projects, "/virtual/proj-rel"),
+      projectTitle: proj2.root.title,
+      projectPermissionMode: proj2.root.defaultPermissionMode,
+      projectModel: proj2.root.kvs.model,
+      projectPlugins: [...proj2.root.enabledPlugins],
+      projectBot: proj2.root.bots.reviewer?.description,
+    }).toEqual({
+      permissionMode: "auto",
+      superKey: "cmd",
+      compactTriggers: { soft: "60%", hard: "88%" },
+      modelKv: "gpt-relational",
+      customKv: "customValue",
+      lastUsed: "gpt-relational",
+      hasModelUsage: true,
+      hasProjectKey: true,
+      projectTitle: "Relational Updated",
+      projectPermissionMode: "yolo",
+      projectModel: "claude-rel",
+      projectPlugins: ["goal"],
+      projectBot: "Relational reviewer",
+    });
+
+    // Bot roster entry referencing a session not in `sessions` is pruned on boot; check persisted value directly.
+    expect(JSON.parse(kernelStateRow!.projectionJson).botsRoster).toEqual({
+      "global-helper": "sess-global-helper",
+    });
+  }, 30_000);
 });

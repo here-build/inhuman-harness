@@ -150,9 +150,6 @@ describe("Project Single Source of Truth, canonical projectId & resources port (
     const scopeNodes = await db.scan("scope_nodes", {
       where: { kernelId: "tenant-ssot", scopeId: projectScopeId(ssotPath) },
     });
-    await db.batch((tx) => {
-      for (const node of scopeNodes) tx.delete("scope_nodes", node.id);
-    });
 
     const lease2 = await registry.acquire("tenant-ssot");
     onTestFinished(() => lease2[Symbol.dispose]());
@@ -190,7 +187,7 @@ describe("Project Single Source of Truth, canonical projectId & resources port (
       ssotRehydrated: {
         hasByIdBefore,
         evicted,
-        wipedScopeNodesCount: scopeNodes.length > 0,
+        scopeNodesCount: scopeNodes.length,
         freshKernel: lease2.kernel !== k1,
         dbRevisionAtLeast2: (dbRowBeforeEvict?.revision ?? 0) >= 2,
         projectId: p2.projectId,
@@ -228,7 +225,7 @@ describe("Project Single Source of Truth, canonical projectId & resources port (
       ssotRehydrated: {
         hasByIdBefore: true,
         evicted: true,
-        wipedScopeNodesCount: true,
+        scopeNodesCount: 0,
         freshKernel: true,
         dbRevisionAtLeast2: true,
         projectId: "proj-ssot",

@@ -1,23 +1,18 @@
 /**
- * `--continue` is Client.restore: the daemon opens the session and kernel
- * node rows from SQLite and the client syncs them. Incremental node-delta
- * commits come back whole, and cold restore does not rewrite stored rows.
+ * `--continue` is Client.restore: the daemon opens the session node rows and
+ * relational `kernel_state` from SQLite/PGlite and the client syncs them.
+ * Incremental session node-delta commits come back whole, zero `scope_nodes`
+ * rows are written, and cold restore does not rewrite stored rows.
  */
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { KERNEL_SCOPE_ID } from "@inhuman.tools/harness-contract/schema";
-import { KernelDocument, SessionDocument, SessionSystemPrompt, SessionTurn } from "@inhuman.tools/harness-model";
+import { SessionDocument, SessionSystemPrompt, SessionTurn } from "@inhuman.tools/harness-model";
 import { destroyRoomConnection, RoomConnection, waitForSync } from "@inhuman.tools/harness-peer";
 import { authorizedUnixWebSocket, Client } from "@inhuman.tools/harness-sdk";
 import { daemonSocketPath } from "@inhuman.tools/harness-sdk/paths";
-import {
-  commitScopeNodesInBatch,
-  commitSessionNodesInBatch,
-  loadScopeNodesFromKv,
-  loadSessionNodesFromKv,
-} from "@inhuman.tools/scope-plane";
+import { commitSessionNodesInBatch, loadSessionNodesFromKv } from "@inhuman.tools/scope-plane";
 import { PostgresKvStore } from "@inhuman.tools/scope-plane-postgres";
 import { openPgliteDriver } from "@inhuman.tools/scope-plane-postgres/pglite";
 import { runInAction, when } from "mobx";
@@ -61,20 +56,23 @@ describe("continue rehydrate", () => {
       });
       sessionDoc.destroy();
 
-      const loadedKernel = await loadScopeNodesFromKv(db, KERNEL_SCOPE_ID);
-      if (loadedKernel === undefined) throw new Error("missing kernel rows");
-      const kernelDoc = KernelDocument.fromNodeRows(loadedKernel.rows, {
-        rootId: loadedKernel.rootId,
-        revision: loadedKernel.revision,
+      const scopeNodes = await db.scan("scope_nodes", { where: { kernelId: "local" } });
+      expect(scopeNodes).toEqual([]);
+
+      const kernelState = await db.get("kernel_state", "local");
+      if (kernelState === undefined) throw new Error("missing kernel_state row");
+      const projection = JSON.parse(kernelState.projectionJson) as {
+        lastUsedConnectionModel?: Record<string, string>;
+      };
+      projection.lastUsedConnectionModel = {
+        ...projection.lastUsedConnectionModel,
+        desk: sessionId,
+      };
+      await db.set("kernel_state", {
+        ...kernelState,
+        projectionJson: JSON.stringify(projection),
+        updatedAtMs: Date.now(),
       });
-      runInAction(() => {
-        kernelDoc.root.lastUsedConnectionModel.desk = sessionId;
-      });
-      const kernelDelta = kernelDoc.peekNodeDelta();
-      await db.batch((tx) => {
-        commitScopeNodesInBatch(tx, KERNEL_SCOPE_ID, kernelDelta);
-      });
-      kernelDoc.destroy();
     } finally {
       await db.close();
     }
@@ -83,6 +81,7 @@ describe("continue rehydrate", () => {
     await again.listen();
     try {
       await using restored = await Client.restore(kernel, sessionId);
+      await when(() => restored.kernelView?.synced === true, { timeout: 5000 });
       const host = await again.kernel();
       const beforeBytes = host.sessionStoredBytes(sessionId);
       await new Promise((resolve) => setTimeout(resolve, 250));
@@ -90,7 +89,7 @@ describe("continue rehydrate", () => {
       expect({
         head: restored.sessionRoot.kvs.model,
         tail: restored.sessionRoot.kvs.tail,
-        desk: restored.kernelRoot.lastUsedConnectionModel.desk,
+        desk: restored.kernelView?.lastUsedConnectionModel.desk,
         settled: grew === 0,
       }).toEqual({
         head: "head-model",

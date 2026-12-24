@@ -104,7 +104,6 @@ import {
 import type { RuntimeContract } from "@inhuman.tools/rpc-runtime";
 import {
   CommitDiffShapeSource,
-  commitScopeNodesInBatch,
   commitSessionNodesInBatch,
   insertSessionBlobInBatch,
   loadScopeNodesFromKv,
@@ -177,6 +176,13 @@ import {
   readRemovedSeeds,
   resolveSeedPackageRoot,
 } from "./kernel-package.js";
+import {
+  hydrateKernelRootFromState,
+  kernelStateDigest,
+  parseAgentSpecMeta,
+  projectRowContentEqual,
+  type SessionAgentMeta,
+} from "./kernel-state.js";
 import { RemoteAccess, remoteLoggedIn, type RemoteStatus } from "./remote-access.js";
 import { RemoteConnector } from "./remote-connector.js";
 import { WEB_STATIC_DIR_ENV } from "./remote-http.js";
@@ -235,6 +241,7 @@ import { KernelToolCatalog } from "../../toolkit/tool-table.js";
 import { acceptPlane, type AcceptOptions } from "../../transport/accept.js";
 import { PlaneHost } from "../../transport/plane-host.js";
 import { attachPlane, PresenceRoom } from "../../transport/plane.js";
+import { InMemoryScopeShapeBridge } from "../../transport/scope-shape-bridge.js";
 import { adjustJson } from "../../util/adjust-json.js";
 import {
   botChangeNotice,
@@ -456,6 +463,7 @@ export class KernelDaemon extends PlaneHost {
   readonly #ownsDb: boolean;
   readonly #localDbToBootstrap: PostgresKvStore | undefined;
   readonly #ownsLaneHub: boolean;
+  readonly #scopePlaneHub: InMemoryScopeShapeBridge;
   readonly #ownsSecrets: boolean;
   readonly #ownsBlobs: boolean;
   readonly #ownsVisuals: boolean;
@@ -518,6 +526,7 @@ export class KernelDaemon extends PlaneHost {
   readonly #projectsCache = new Map<string, ProjectRow>();
   readonly #scmCache = new Map<string, ScmResourceRow>();
   #kernelStateCache: KernelStateRow | undefined;
+  #lastKernelStateDigest = "";
   #lastProjectCatalogDigest = "";
   readonly #sessionsCache = new Map<string, SessionRow>();
   readonly #sessionApprovalsDigest = new Map<string, string>();
@@ -2125,6 +2134,11 @@ export class KernelDaemon extends PlaneHost {
     this.#ownsDb = options.ownsDb ?? options.db === undefined;
     this.laneHub = options.laneHub ?? new CommitDiffShapeSource(this.db, { defaultKernelId: this.kernelId });
     this.#ownsLaneHub = options.ownsLaneHub ?? options.laneHub === undefined;
+    this.#scopePlaneHub = new InMemoryScopeShapeBridge({
+      base: this.laneHub,
+      defaultKernelId: this.kernelId,
+      resolveDoc: (scopeId) => this.#resolveScopeDoc(scopeId),
+    });
     const innerSecrets =
       options.secrets ?? (contour === "server" ? new MemorySecretsVault() : new FsSecretsVault(this.root));
     this.secrets = new PrivateOverlaySecretsVault(innerSecrets);
@@ -2287,32 +2301,44 @@ export class KernelDaemon extends PlaneHost {
             ): Promise<readonly string[]>;
           })
         : undefined;
-    const [
-      kernelState,
-      projects,
-      scmResources,
-      sessions,
-      sessionNodeDiscovery,
-      scopeNodeDiscovery,
-      persistentGrants,
-      pendingApprovals,
-      preloadedKernelNodes,
-    ] = await Promise.all([
-      this.db.get("kernel_state", this.kernelId),
-      this.db.scan("projects", { where: { kernelId: this.kernelId } }),
-      this.db.scan("scm_resources", { where: { kernelId: this.kernelId } }),
-      this.db.scan("sessions", { where: { kernelId: this.kernelId } }),
-      distinctStore !== undefined
-        ? distinctStore.distinctValues("session_nodes", "sessionId", { kernelId: this.kernelId })
-        : this.db.keys("session_nodes", { kernelId: this.kernelId }),
-      distinctStore !== undefined
-        ? distinctStore.distinctValues("scope_nodes", "scopeId", { kernelId: this.kernelId })
-        : this.db.keys("scope_nodes", { kernelId: this.kernelId }),
-      this.db.scan("grants", { where: { kernelId: this.kernelId } }),
-      this.db.scan("pending_approvals", { where: { kernelId: this.kernelId } }),
-      loadScopeNodesFromKv(this.db, KERNEL_SCOPE_ID, this.kernelId),
+    const [kernelState, projects, scmResources, sessions, sessionNodeDiscovery, persistentGrants, pendingApprovals] =
+      await Promise.all([
+        this.db.get("kernel_state", this.kernelId),
+        this.db.scan("projects", { where: { kernelId: this.kernelId } }),
+        this.db.scan("scm_resources", { where: { kernelId: this.kernelId } }),
+        this.db.scan("sessions", { where: { kernelId: this.kernelId } }),
+        distinctStore !== undefined
+          ? distinctStore.distinctValues("session_nodes", "sessionId", { kernelId: this.kernelId })
+          : this.db.keys("session_nodes", { kernelId: this.kernelId }),
+        this.db.scan("grants", { where: { kernelId: this.kernelId } }),
+        this.db.scan("pending_approvals", { where: { kernelId: this.kernelId } }),
+      ]);
+    if (this.closed) return;
+    // One-time legacy fallback when upgrading a pre-relational DB with no `projects` / `kernel_state` rows yet.
+    const [legacyScopeNodeDiscovery, legacyKernelNodes, agentSpecNodes] = await Promise.all([
+      projects.length === 0
+        ? distinctStore !== undefined
+          ? distinctStore.distinctValues("scope_nodes", "scopeId", { kernelId: this.kernelId })
+          : this.db.keys("scope_nodes", { kernelId: this.kernelId })
+        : Promise.resolve<readonly string[]>([]),
+      kernelState === undefined
+        ? loadScopeNodesFromKv(this.db, KERNEL_SCOPE_ID, this.kernelId)
+        : Promise.resolve<LoadedNodeRows | undefined>(undefined),
+      sessions.length > 0
+        ? Promise.all([
+            this.db.scan("session_nodes", { where: { kernelId: this.kernelId, tag: "harness:session:agent-spec" } }),
+            this.db.scan("session_nodes", {
+              where: { kernelId: this.kernelId, tag: "harness:session:ask-agent-spec" },
+            }),
+          ]).then(([a, b]) => [...a, ...b])
+        : Promise.resolve([]),
     ]);
     if (this.closed) return;
+    const agentSpecBySession = new Map<string, SessionAgentMeta>();
+    for (const node of agentSpecNodes) {
+      const meta = parseAgentSpecMeta(node.tag, node.rowJson);
+      if (meta !== null) agentSpecBySession.set(node.sessionId, meta);
+    }
     this.#kernelStateCache = kernelState;
     for (const row of projects) {
       this.#projectsCache.set(row.projectId, row);
@@ -2341,7 +2367,7 @@ export class KernelDaemon extends PlaneHost {
       for (const sessionId of sessionNodeDiscovery) {
         if (sessionId !== "") this.#storedSessionIds.add(sessionId);
       }
-      for (const scopeId of scopeNodeDiscovery) {
+      for (const scopeId of legacyScopeNodeDiscovery) {
         if (scopeId.startsWith("project:")) {
           this.#bootProjectScopeIds.add(scopeId.slice("project:".length));
         }
@@ -2352,7 +2378,7 @@ export class KernelDaemon extends PlaneHost {
         if (pair !== null) this.#storedSessionIds.add(pair[0]);
       }
       const kernelScopePrefix = `${this.kernelId}:`;
-      for (const key of scopeNodeDiscovery) {
+      for (const key of legacyScopeNodeDiscovery) {
         const pair = splitRowPairId(key);
         if (pair === null) continue;
         const owner = pair[0];
@@ -2365,7 +2391,7 @@ export class KernelDaemon extends PlaneHost {
         }
       }
     }
-    this.doc = this.#hydrateKernel(preloadedKernelNodes);
+    this.doc = this.#hydrateKernel(kernelState, projects, sessions, agentSpecBySession, legacyKernelNodes);
     if (this.closed) return;
     runInAction(() => {
       const clamped = this.clampPermissionMode(this.doc.root.defaultPermissionMode);
@@ -3534,9 +3560,14 @@ export class KernelDaemon extends PlaneHost {
         updatedAtMs: Date.now(),
       };
       this.#kernelStateCache = nextState;
-      void this.#enqueueWrite("meta:kernel_state", "kernel state write", () => this.db.set("kernel_state", nextState), {
-        swallowError: true,
-      });
+      void this.#enqueueWrite(
+        "meta:kernel_state",
+        "kernel state write",
+        () => this.#persistKernelStateIfChanged(nextState),
+        {
+          swallowError: true,
+        },
+      );
       return next;
     }
     return adjustJson(join(this.root, "kv.json"), (raw) => {
@@ -3608,6 +3639,21 @@ export class KernelDaemon extends PlaneHost {
     }
   };
 
+  scopePlaneHub(): ShapeSource {
+    return this.#scopePlaneHub;
+  }
+
+  #resolveScopeDoc(scopeId: string): DocumentContainer<any, any> | undefined {
+    if (scopeId === KERNEL_SCOPE_ID) {
+      return this.doc != null && !this.doc.isDestroyed ? this.doc : undefined;
+    }
+    if (scopeId.startsWith("project:")) {
+      const doc = this.#projectDocs.get(scopeId.slice("project:".length));
+      return doc !== undefined && !doc.isDestroyed ? doc : undefined;
+    }
+    return undefined;
+  }
+
   override accept(
     socket: Duplex,
     request: IncomingMessage,
@@ -3619,7 +3665,7 @@ export class KernelDaemon extends PlaneHost {
       attachPlane({
         socket: plane,
         connectionId,
-        laneHub: this.laneHub,
+        laneHub: this.scopePlaneHub(),
         room: this.#room,
         authorizeSubscribe: this.authorizePlaneSubscribe,
       }),
@@ -4001,7 +4047,7 @@ export class KernelDaemon extends PlaneHost {
 
   async flushKernel(options?: { readonly force?: boolean }): Promise<void> {
     if (this.doc == null) return;
-    await Promise.all([this.#flushScope(KERNEL_SCOPE_ID, this.doc, options), this.#syncKernelStateToDbAsync(this.doc)]);
+    await this.#flushScope(KERNEL_SCOPE_ID, this.doc, { ...options, checkState: true });
   }
 
   async #flushAllDirtyBeforeCloseAsync(): Promise<void> {
@@ -4018,8 +4064,7 @@ export class KernelDaemon extends PlaneHost {
       tasks.push(this.#flushScope(projectScopeId(path), projectDoc).catch(() => undefined));
     }
     if (this.doc != null && !this.doc.isDestroyed) {
-      tasks.push(this.#flushScope(KERNEL_SCOPE_ID, this.doc).catch(() => undefined));
-      tasks.push(this.#syncKernelStateToDbAsync(this.doc).catch(() => undefined));
+      tasks.push(this.#flushScope(KERNEL_SCOPE_ID, this.doc, { checkState: true }).catch(() => undefined));
     }
     if (tasks.length > 0) {
       await Promise.allSettled(tasks);
@@ -4048,8 +4093,7 @@ export class KernelDaemon extends PlaneHost {
     }
     if (this.doc != null && !this.doc.isDestroyed) {
       try {
-        void this.#flushScope(KERNEL_SCOPE_ID, this.doc).catch(() => undefined);
-        void this.#syncKernelStateToDbAsync(this.doc).catch(() => undefined);
+        void this.#flushScope(KERNEL_SCOPE_ID, this.doc, { checkState: true }).catch(() => undefined);
       } catch {
         // Ignore shutdown flush failures.
       }
@@ -4096,30 +4140,57 @@ export class KernelDaemon extends PlaneHost {
   #flushScope(
     scopeId: string,
     doc: DocumentContainer<any, any>,
-    options?: { readonly force?: boolean },
+    options?: { readonly force?: boolean; readonly checkState?: boolean },
   ): Promise<void> {
-    const syncProjectRow = (tx: {
-      delete: (table: "projects", key: string) => void;
-      set: (table: "projects", row: ProjectRow) => void;
-    }) => {
-      if (
-        scopeId === KERNEL_SCOPE_ID ||
-        !(doc.root instanceof ProjectRoot) ||
-        !this.#isPersistableProjectRoot(doc.root)
-      ) {
-        return null;
-      }
+    if (scopeId === KERNEL_SCOPE_ID) {
+      return this.#enqueueWrite("meta:kernel_state", "kernel state sync", async () => {
+        if (doc.isDestroyed) return;
+        const kernelDoc = doc as KernelDocument;
+        if (options?.force === true) {
+          kernelDoc.pruneUnreachableNodes();
+          const capturedRevision = kernelDoc.revision;
+          const rows = kernelDoc.toNodeRows();
+          const nextState = this.#buildKernelStateRow(kernelDoc);
+          this.#kernelStateCache = nextState;
+          await this.#persistKernelStateIfChanged(nextState);
+          if (!kernelDoc.isDestroyed) {
+            kernelDoc.commitSnapshot({
+              revision: capturedRevision,
+              upserts: rows,
+              replaceAll: true,
+            });
+          }
+          return;
+        }
+        const delta = kernelDoc.peekNodeDelta();
+        const hasDelta = delta.upserts.length > 0 || delta.deletes.length > 0;
+        if (!hasDelta && options?.checkState !== true) return;
+        const nextState = this.#buildKernelStateRow(kernelDoc);
+        this.#kernelStateCache = nextState;
+        await this.#persistKernelStateIfChanged(nextState);
+        if (hasDelta && !kernelDoc.isDestroyed) {
+          kernelDoc.commitNodeDelta(delta);
+        }
+      });
+    }
+
+    const syncProjectIfChanged = async (): Promise<void> => {
+      if (!(doc.root instanceof ProjectRoot) || !this.#isPersistableProjectRoot(doc.root)) return;
       const prepared = this.#prepareProjectRowForBatch(doc.root);
-      for (const staleId of prepared.staleIds) {
-        tx.delete("projects", staleId);
+      const prevRow = this.#projectsCache.get(prepared.nextRow.projectId);
+      if (
+        prepared.staleIds.length === 0 &&
+        prevRow !== undefined &&
+        projectRowContentEqual(prevRow, prepared.nextRow)
+      ) {
+        return;
       }
-      tx.set("projects", prepared.nextRow);
-      return prepared;
-    };
-    const commitCachedProject = (
-      prepared: { readonly nextRow: ProjectRow; readonly staleIds: readonly string[] } | null,
-    ): void => {
-      if (prepared === null) return;
+      await this.db.batch((tx) => {
+        for (const staleId of prepared.staleIds) {
+          tx.delete("projects", staleId);
+        }
+        tx.set("projects", prepared.nextRow);
+      });
       for (const staleId of prepared.staleIds) {
         this.#projectsCache.delete(staleId);
       }
@@ -4132,25 +4203,7 @@ export class KernelDaemon extends PlaneHost {
         doc.pruneUnreachableNodes();
         const capturedRevision = doc.revision;
         const rows = doc.toNodeRows();
-        const revision = Math.max(capturedRevision, 1);
-        const rootId = doc.root.uuid;
-        let committedProject: { readonly nextRow: ProjectRow; readonly staleIds: readonly string[] } | null = null;
-        await this.db.batch((tx) => {
-          committedProject = syncProjectRow(tx);
-          commitScopeNodesInBatch(
-            tx,
-            scopeId,
-            {
-              rootId,
-              revision,
-              upserts: rows,
-              deletes: [],
-              replaceAll: true,
-            },
-            this.kernelId,
-          );
-        });
-        commitCachedProject(committedProject);
+        await syncProjectIfChanged();
         if (!doc.isDestroyed) {
           doc.commitSnapshot({
             revision: capturedRevision,
@@ -4164,12 +4217,7 @@ export class KernelDaemon extends PlaneHost {
       if (doc.isDestroyed) return;
       const delta = doc.peekNodeDelta();
       if (delta.upserts.length === 0 && delta.deletes.length === 0) return;
-      let committedProject: { readonly nextRow: ProjectRow; readonly staleIds: readonly string[] } | null = null;
-      await this.db.batch((tx) => {
-        committedProject = syncProjectRow(tx);
-        commitScopeNodesInBatch(tx, scopeId, delta, this.kernelId);
-      });
-      commitCachedProject(committedProject);
+      await syncProjectIfChanged();
       if (!doc.isDestroyed) {
         doc.commitNodeDelta(delta);
       }
@@ -4395,13 +4443,20 @@ export class KernelDaemon extends PlaneHost {
     };
   }
 
+  async #persistKernelStateIfChanged(nextState: KernelStateRow): Promise<void> {
+    const digest = kernelStateDigest(nextState);
+    if (digest === this.#lastKernelStateDigest) return;
+    await this.db.set("kernel_state", nextState);
+    this.#lastKernelStateDigest = digest;
+  }
+
   #syncKernelStateToDb(kernel: KernelDocument = this.doc): void {
     const nextState = this.#buildKernelStateRow(kernel);
     this.#kernelStateCache = nextState;
     void this.#enqueueWrite(
       "meta:kernel_state",
       "kernel state sync",
-      () => this.db.set("kernel_state", nextState).then(() => undefined),
+      () => this.#persistKernelStateIfChanged(nextState),
       { swallowError: true },
     );
   }
@@ -4410,7 +4465,7 @@ export class KernelDaemon extends PlaneHost {
     const nextState = this.#buildKernelStateRow(kernel);
     this.#kernelStateCache = nextState;
     return this.#enqueueWrite("meta:kernel_state", "kernel state sync", () =>
-      this.db.set("kernel_state", nextState).then(() => undefined),
+      this.#persistKernelStateIfChanged(nextState),
     );
   }
 
@@ -4757,26 +4812,45 @@ export class KernelDaemon extends PlaneHost {
         this.#projectsCache.set(storedRow.projectId, storedRow);
       }
     }
-    const loaded = await loadScopeNodesFromKv(this.db, scopeId, this.kernelId);
-    if (loaded !== undefined) {
-      const restored = ProjectDocument.fromNodeRows(loaded.rows, {
-        rootId: loaded.rootId,
-        revision: loaded.revision,
+    if (storedRow !== undefined) {
+      const restored = ProjectDocument.create(path);
+      hydrateProjectRootFromRow(restored.root, storedRow);
+      runInAction(() => {
+        for (const row of this.#sessionsCache.values()) {
+          if (row.parentSessionId !== null) continue;
+          const matchesProject =
+            (storedRow.projectId !== "" && row.projectId === storedRow.projectId) ||
+            (row.workspacePath !== "" && row.workspacePath === path);
+          if (matchesProject) {
+            restored.root.sessions[row.sessionId] = "";
+          }
+        }
       });
-      if (storedRow !== undefined) {
-        hydrateProjectRootFromRow(restored.root, storedRow, { preservePluginsConfigured: true });
-      }
+      restored.commitSnapshot({
+        revision: restored.revision,
+        upserts: restored.toNodeRows(),
+        replaceAll: true,
+      });
       this.#projectDocs.set(path, restored);
-      if (!isGlobalHost && storedRow === undefined) {
-        await this.#flushScope(scopeId, restored, { force: true });
-      }
       this.#bindScopeFlush(scopeId, restored, () => this.#syncProjectCatalogIfChanged());
       return { doc: restored, existing: true };
     }
+    // One-time legacy fallback when upgrading a pre-relational DB with no `projects` row for this scope.
+    if (!isGlobalHost) {
+      const loaded = await loadScopeNodesFromKv(this.db, scopeId, this.kernelId);
+      if (loaded !== undefined) {
+        const restored = ProjectDocument.fromNodeRows(loaded.rows, {
+          rootId: loaded.rootId,
+          revision: loaded.revision,
+        });
+        this.#projectDocs.set(path, restored);
+        await this.#flushScope(scopeId, restored, { force: true });
+        this.#bindScopeFlush(scopeId, restored, () => this.#syncProjectCatalogIfChanged());
+        return { doc: restored, existing: true };
+      }
+    }
     const boot = ProjectDocument.create(path);
-    if (storedRow !== undefined) {
-      hydrateProjectRootFromRow(boot.root, storedRow);
-    } else if (!isGlobalHost) {
+    if (!isGlobalHost) {
       boot.root.configureOverlay({
         projectId: options?.projectId ?? projectScopeId(path),
         kind: options?.kind ?? "local",
@@ -4784,7 +4858,15 @@ export class KernelDaemon extends PlaneHost {
       });
     }
     this.#projectDocs.set(path, boot);
-    await this.#flushScope(scopeId, boot, { force: true });
+    if (!isGlobalHost) {
+      await this.#flushScope(scopeId, boot, { force: true });
+    } else {
+      boot.commitSnapshot({
+        revision: boot.revision,
+        upserts: boot.toNodeRows(),
+        replaceAll: true,
+      });
+    }
     this.#bindScopeFlush(scopeId, boot, () => this.#syncProjectCatalogIfChanged());
     return { doc: boot, existing: false };
   }
@@ -5264,33 +5346,59 @@ export class KernelDaemon extends PlaneHost {
     if (this.#ownsBlobs && !skipAsyncOwnedClose) this.blobs[Symbol.dispose]();
     if (this.#ownsVisuals) this.visuals[Symbol.dispose]();
     if (this.#ownsSecrets && !skipAsyncOwnedClose) this.secrets[Symbol.dispose]();
+    this.#scopePlaneHub[Symbol.dispose]();
     if (this.#ownsLaneHub) this.laneHub[Symbol.dispose]();
     if (this.#ownsDb && !skipAsyncOwnedClose) void this.db.close().catch(() => undefined);
   }
 
-  #hydrateKernel(loaded?: LoadedNodeRows): KernelDocument {
-    if (loaded !== undefined) {
-      const restored = KernelDocument.fromNodeRows(loaded.rows, {
-        rootId: loaded.rootId,
-        revision: loaded.revision,
+  #hydrateKernel(
+    state: KernelStateRow | undefined,
+    projects: readonly ProjectRow[],
+    sessions: readonly SessionRow[],
+    agentSpecBySession: ReadonlyMap<string, SessionAgentMeta>,
+    legacyLoaded?: LoadedNodeRows,
+  ): KernelDocument {
+    if (state !== undefined) {
+      const restored = KernelDocument.bootstrap();
+      hydrateKernelRootFromState(restored.root, state, projects, sessions, this.kernelId, agentSpecBySession);
+      this.#lastKernelStateDigest = kernelStateDigest(state);
+      restored.commitSnapshot({
+        revision: restored.revision,
+        upserts: restored.toNodeRows(),
+        replaceAll: true,
+      });
+      this.#bindScopeFlush(KERNEL_SCOPE_ID, restored);
+      return restored;
+    }
+    if (legacyLoaded !== undefined) {
+      const restored = KernelDocument.fromNodeRows(legacyLoaded.rows, {
+        rootId: legacyLoaded.rootId,
+        revision: legacyLoaded.revision,
       });
       if (restored.root.kernelId !== this.kernelId) {
         runInAction(() => {
           restored.root.kernelId = this.kernelId;
         });
       }
-      this.#bindScopeFlush(KERNEL_SCOPE_ID, restored, () => this.#syncKernelStateToDb(restored));
+      void this.#syncKernelStateToDbAsync(restored).catch((error: unknown) => {
+        fail("kernel legacy migrate", error);
+      });
+      this.#bindScopeFlush(KERNEL_SCOPE_ID, restored);
       return restored;
     }
     const boot = KernelDocument.bootstrap();
     runInAction(() => {
       boot.root.kernelId = this.kernelId;
     });
-    void this.#flushScope(KERNEL_SCOPE_ID, boot, { force: true }).catch((error: unknown) => {
+    boot.commitSnapshot({
+      revision: boot.revision,
+      upserts: boot.toNodeRows(),
+      replaceAll: true,
+    });
+    void this.#syncKernelStateToDbAsync(boot).catch((error: unknown) => {
       fail("kernel boot flush", error);
     });
-    this.#syncKernelStateToDb(boot);
-    this.#bindScopeFlush(KERNEL_SCOPE_ID, boot, () => this.#syncKernelStateToDb(boot));
+    this.#bindScopeFlush(KERNEL_SCOPE_ID, boot);
     return boot;
   }
 }

@@ -49,8 +49,8 @@ describe("MultiKernelRegistry & server-contour KernelDaemon", () => {
         {
           kind: "shape/subscribe",
           subscriptionId: "sub-a",
-          lane: "scope_nodes",
-          params: { kernelId: "tenant-a", scopeId: KERNEL_SCOPE_ID },
+          lane: "kernel_meta",
+          params: { kernelId: "tenant-a" },
         },
         (frame) => tenantADeltas.push(frame),
         "client-a",
@@ -59,8 +59,8 @@ describe("MultiKernelRegistry & server-contour KernelDaemon", () => {
         {
           kind: "shape/subscribe",
           subscriptionId: "sub-b",
-          lane: "scope_nodes",
-          params: { kernelId: "tenant-b", scopeId: KERNEL_SCOPE_ID },
+          lane: "kernel_meta",
+          params: { kernelId: "tenant-b" },
         },
         (frame) => tenantBDeltas.push(frame),
         "client-b",
@@ -142,8 +142,6 @@ describe("MultiKernelRegistry & server-contour KernelDaemon", () => {
 
     const scopeARows = await db.scan("scope_nodes", { where: { kernelId: "tenant-a", scopeId: KERNEL_SCOPE_ID } });
     const scopeBRows = await db.scan("scope_nodes", { where: { kernelId: "tenant-b", scopeId: KERNEL_SCOPE_ID } });
-    const aRowIds = new Set(scopeARows.map((r) => r.id));
-    const bRowIds = new Set(scopeBRows.map((r) => r.id));
     const deltaAIds = tenantADeltas.flatMap((delta) => delta.upserts.map((upsert) => String(upsert["id"])));
     const deltaBIds = tenantBDeltas.flatMap((delta) => delta.upserts.map((upsert) => String(upsert["id"])));
     const recentAIds = new Set(tenantASessionDeltas.flatMap((d) => d.upserts.map((u) => String(u["sessionId"]))));
@@ -180,13 +178,13 @@ describe("MultiKernelRegistry & server-contour KernelDaemon", () => {
         dbB: { kernelId: dbRowB?.kernelId, projectId: dbRowB?.projectId },
       },
       deltas: {
-        scopeCounts: [scopeARows.length > 0, scopeBRows.length > 0],
+        scopeCounts: [scopeARows.length, scopeBRows.length],
         aNonEmpty: deltaAIds.length > 0,
         bNonEmpty: deltaBIds.length > 0,
-        aOutsideOwn: deltaAIds.filter((id) => !aRowIds.has(id)),
-        aLeaksB: deltaAIds.filter((id) => bRowIds.has(id)),
-        bOutsideOwn: deltaBIds.filter((id) => !bRowIds.has(id)),
-        bLeaksA: deltaBIds.filter((id) => aRowIds.has(id)),
+        aOutsideOwn: deltaAIds.filter((id) => id !== "tenant-a"),
+        aLeaksB: deltaAIds.filter((id) => id === "tenant-b"),
+        bOutsideOwn: deltaBIds.filter((id) => id !== "tenant-b"),
+        bLeaksA: deltaBIds.filter((id) => id === "tenant-a"),
         recentAHasOwn: recentAIds.has("sess-tenant-a"),
         recentALeaksB: recentAIds.has("sess-tenant-b"),
         recentBHasOwn: recentBIds.has("sess-tenant-b"),
@@ -213,7 +211,7 @@ describe("MultiKernelRegistry & server-contour KernelDaemon", () => {
         dbB: { kernelId: "tenant-b", projectId: "proj-beta" },
       },
       deltas: {
-        scopeCounts: [true, true],
+        scopeCounts: [0, 0],
         aNonEmpty: true,
         bNonEmpty: true,
         aOutsideOwn: [],
