@@ -1,10 +1,10 @@
 /**
  * Universal Memory Storage Engine compliance suite:
  * - Code-aware subword tokenization & Reciprocal Rank Fusion unit tests
- * - Shared compliance tests across `InMemoryUniversalStore`, `SqliteUniversalStore`
- *   (including `node:sqlite` fallback), and `PostgresUniversalStore` (both `BYTEA`
- *   and `pgvector` modes via a relational SQL `PgExecutorPort` harness)
+ * - Shared compliance tests across `InMemoryUniversalStore` and
+ *   `PostgresUniversalStore` (real embedded PGlite, both `BYTEA` and `pgvector` modes)
  * - Git common-dir `workspaceId` sharing across `git worktree add` (`claude-code#28037`)
+ * - Legacy `.sqlite`/`.db` path -> PGlite `dataDir` mapping
  * - Zero-LLM code-anchor freshness verification (`verified` | `drifted` | `missing_anchor` | `unverified`)
  */
 import { execFileSync } from "node:child_process";
@@ -12,8 +12,14 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, unlinkSync, writeFileSync
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-import Database from "better-sqlite3";
-import { describe, expect, it } from "vitest";
+import { vector } from "@electric-sql/pglite-pgvector";
+import {
+  createIsolatedPgliteSchema,
+  getSharedPgliteDriver,
+  openPgliteDriver,
+  type PgliteDriver,
+} from "@inhuman.tools/scope-plane-postgres/pglite";
+import { afterAll, describe, expect, it } from "vitest";
 
 import type { SourceRef, SourceSlice } from "../schemas/memory.js";
 import {
@@ -28,15 +34,12 @@ import {
   probeGitHeadAndBlob,
   reciprocalRankFusion,
   splitCodeSubwords,
-  SqliteUniversalStore,
   StaleNoteRevisionError,
   type PartialPartitionScope,
   type PgExecutorPort,
-  type PgQueryExecutor,
-  type PgQueryResultLike,
   type UniversalMemoryStore,
 } from "../storage/index.js";
-import { clearWorkspaceIdentityCache, memoryDbPath, workspaceId } from "../workspace.js";
+import { clearWorkspaceIdentityCache, memoryDataDir, resolveMemoryDataDir, workspaceId } from "../workspace.js";
 
 function makeEpisodeSlice(id: string, text: string): { slice: SourceSlice; ref: SourceRef } {
   const ref: SourceRef = {
@@ -58,213 +61,21 @@ function makeEpisodeSlice(id: string, text: string): { slice: SourceSlice; ref: 
   };
 }
 
-/**
- * Faithful relational SQL `PgExecutorPort` test harness backed by in-memory SQLite.
- * Validates `$1..$N` positional binds, schema quoting, savepoint transactions
- * (`COMMIT` / `ROLLBACK`), `'simple'` `tsvector @@ to_tsquery` matching & ranking,
- * `WITH RECURSIVE` graph/anchor CTEs, `RETURNING`, and `pgvector` `<=>` cosine distance.
- */
-class RelationalPgTestHarness implements PgExecutorPort {
-  readonly #db: Database.Database;
-  readonly executedQueries: Array<{ sql: string; paramCount: number }> = [];
-  #txDepth = 0;
+let sharedPgvecDriver: PgliteDriver | undefined;
 
-  constructor() {
-    this.#db = new Database(":memory:");
-    this.#registerPgFunctions();
+async function getPgvecDriver(): Promise<PgliteDriver> {
+  if (sharedPgvecDriver === undefined || sharedPgvecDriver.client.closed) {
+    sharedPgvecDriver = openPgliteDriver(":memory:", { extensions: { vector } });
+    await sharedPgvecDriver.waitReady;
   }
-
-  #registerPgFunctions(): void {
-    this.#db.function("GREATEST", { varargs: true }, (...args: unknown[]) => {
-      let max = Number.NEGATIVE_INFINITY;
-      for (const a of args) {
-        const n = Number(a ?? 0);
-        if (n > max) max = n;
-      }
-      return Number.isFinite(max) ? max : 0;
-    });
-
-    this.#db.function("pg_ts_match", (docRaw: unknown, tsQueryRaw: unknown) => {
-      const doc = String(docRaw ?? "").toLowerCase();
-      const queryTerms = String(tsQueryRaw ?? "")
-        .split("|")
-        .map((s) => s.trim().replaceAll(/^'|'$/g, "").toLowerCase())
-        .filter((s) => s !== "");
-      if (queryTerms.length === 0) return 0;
-      const docTokens = new Set(doc.match(/[\p{L}\p{N}_][\p{L}\p{N}_.:/-]*[\p{L}\p{N}_]|[\p{L}\p{N}_]+/gu));
-      for (const term of queryTerms) {
-        if (docTokens.has(term)) return 1;
-      }
-      return 0;
-    });
-
-    this.#db.function("pg_ts_rank", (aDoc: unknown, bDoc: unknown, cDoc: unknown, tsQueryRaw: unknown) => {
-      const queryTerms = String(tsQueryRaw ?? "")
-        .split("|")
-        .map((s) => s.trim().replaceAll(/^'|'$/g, "").toLowerCase())
-        .filter((s) => s !== "");
-      if (queryTerms.length === 0) return 0;
-      const scoreField = (text: unknown, weight: number): number => {
-        const tokens =
-          String(text ?? "")
-            .toLowerCase()
-            .match(/[\p{L}\p{N}_][\p{L}\p{N}_.:/-]*[\p{L}\p{N}_]|[\p{L}\p{N}_]+/gu) ?? [];
-        if (tokens.length === 0) return 0;
-        let hits = 0;
-        for (const tok of tokens) {
-          if (queryTerms.includes(tok)) hits += 1;
-        }
-        return hits * weight;
-      };
-      return scoreField(aDoc, 1) + scoreField(bDoc, 0.4) + scoreField(cDoc, 0.2);
-    });
-
-    this.#db.function("pg_vec_cosine_dist", (vecARaw: unknown, vecBRaw: unknown) => {
-      const parseVec = (v: unknown): number[] => {
-        const s = String(v ?? "").trim();
-        if (!s.startsWith("[") || !s.endsWith("]")) return [];
-        return s
-          .slice(1, -1)
-          .split(",")
-          .map((x) => Number(x.trim()))
-          .filter((n) => Number.isFinite(n));
-      };
-      const a = parseVec(vecARaw);
-      const b = parseVec(vecBRaw);
-      const sim = cosineSimilarity(a, b);
-      return 1 - sim;
-    });
-  }
-
-  #translateSql(
-    pgSql: string,
-    params: readonly unknown[],
-  ): { sqliteSql: string; boundParams: unknown[]; skip?: boolean } {
-    const trimmed = pgSql.trim();
-    if (/^CREATE\s+SCHEMA\s+IF\s+NOT\s+EXISTS/i.test(trimmed)) {
-      return { sqliteSql: "", boundParams: [], skip: true };
-    }
-    if (/^CREATE\s+EXTENSION\s+IF\s+NOT\s+EXISTS\s+vector/i.test(trimmed)) {
-      return { sqliteSql: "", boundParams: [], skip: true };
-    }
-    if (/USING\s+GIN/i.test(trimmed)) {
-      return { sqliteSql: "", boundParams: [], skip: true };
-    }
-
-    let sql = trimmed;
-    // Strip typecasts BEFORE replacing column type names (`\bJSONB\b` matches `:jsonb`!).
-    sql = sql.replaceAll(/::jsonb/gi, "");
-    sql = sql.replaceAll(/::vector/gi, "");
-    // Flatten schema-qualified `"schema"."table"` into `"schema__table"` for SQLite isolation.
-    sql = sql.replaceAll(/"([A-Z_]\w*)"\."([A-Z_]\w*)"/gi, '"$1__$2"');
-    sql = sql.replaceAll(/\bJSONB\b/gi, "TEXT");
-    sql = sql.replaceAll(/\bDOUBLE\s+PRECISION\b/gi, "REAL");
-    sql = sql.replaceAll(/\bBIGINT\b/gi, "INTEGER");
-    sql = sql.replaceAll(/\bBYTEA\b/gi, "BLOB");
-    sql = sql.replaceAll(/\bvector\(\d+\)/gi, "TEXT");
-    sql = sql.replaceAll(/\bembedding\s+vector\s+NOT\s+NULL/gi, "embedding TEXT NOT NULL");
-    sql = sql.replaceAll(/\s+COLLATE\s+"C"/gi, " COLLATE BINARY");
-    sql = sql.replaceAll(/\s+FOR\s+UPDATE\b/gi, "");
-
-    // Rewrite exact tsvector match & rank expressions.
-    const exactTsvRe =
-      /\(\s*setweight\(to_tsvector\('simple',\s*coalesce\(slug,\s*''\)\),\s*'A'\)\s*\|\|\s*setweight\(to_tsvector\('simple',\s*coalesce\(identifiers_raw,\s*''\)\),\s*'A'\)\s*\|\|\s*setweight\(to_tsvector\('simple',\s*coalesce\(summary,\s*''\)\),\s*'B'\)\s*\|\|\s*setweight\(to_tsvector\('simple',\s*coalesce\(body,\s*''\)\),\s*'C'\)\s*\)/gi;
-    sql = sql.replace(
-      new RegExp(`${exactTsvRe.source}\\s*@@\\s*to_tsquery\\('simple',\\s*(\\$\\d+)\\)`, "gi"),
-      "pg_ts_match(coalesce(slug, '') || ' ' || coalesce(identifiers_raw, '') || ' ' || coalesce(summary, '') || ' ' || coalesce(body, ''), $1) = 1",
-    );
-    sql = sql.replace(
-      new RegExp(`ts_rank_cd\\(${exactTsvRe.source},\\s*to_tsquery\\('simple',\\s*(\\$\\d+)\\)\\)`, "gi"),
-      "pg_ts_rank(coalesce(slug, '') || ' ' || coalesce(identifiers_raw, ''), coalesce(summary, ''), coalesce(body, ''), $1)",
-    );
-
-    // Rewrite prose tsvector match & rank expressions.
-    const proseTsvRe =
-      /\(\s*setweight\(to_tsvector\('simple',\s*coalesce\(subwords_text,\s*''\)\),\s*'A'\)\s*\|\|\s*setweight\(to_tsvector\('simple',\s*coalesce\(summary,\s*''\)\),\s*'B'\)\s*\|\|\s*setweight\(to_tsvector\('simple',\s*coalesce\(body,\s*''\)\),\s*'C'\)\s*\)/gi;
-    sql = sql.replace(
-      new RegExp(`${proseTsvRe.source}\\s*@@\\s*to_tsquery\\('simple',\\s*(\\$\\d+)\\)`, "gi"),
-      "pg_ts_match(coalesce(subwords_text, '') || ' ' || coalesce(summary, '') || ' ' || coalesce(body, ''), $1) = 1",
-    );
-    sql = sql.replace(
-      new RegExp(`ts_rank_cd\\(${proseTsvRe.source},\\s*to_tsquery\\('simple',\\s*(\\$\\d+)\\)\\)`, "gi"),
-      "pg_ts_rank(coalesce(subwords_text, ''), coalesce(summary, ''), coalesce(body, ''), $1)",
-    );
-
-    // Rewrite pgvector `<=>` cosine distance operator.
-    sql = sql.replaceAll(/e\.embedding\s*<=>\s*(\$\d+)/gi, "pg_vec_cosine_dist(e.embedding, $1)");
-
-    // Rewrite LATERAL jsonb_array_elements for shared anchor CTE.
-    sql = sql.replaceAll(
-      /CROSS\s+JOIN\s+LATERAL\s+jsonb_array_elements\(([^)]+)\)\s+AS\s+(\w+)/gi,
-      "JOIN json_each($1) AS $2",
-    );
-    sql = sql.replaceAll(/\((\w+)\s*->>\s*'path'\)/gi, "json_extract($1.value, '$.path')");
-
-    const boundParams: unknown[] = [];
-    const sqliteSql = sql.replaceAll(/\$(\d+)/g, (_match, digits: string) => {
-      const idx = Number(digits) - 1;
-      if (idx < 0 || idx >= params.length) {
-        throw new Error(
-          `Missing PostgreSQL bind parameter $${digits} (received ${params.length} params) in SQL: ${pgSql}`,
-        );
-      }
-      const val = params[idx];
-      boundParams.push(val === undefined ? null : val);
-      return "?";
-    });
-
-    return { sqliteSql, boundParams };
-  }
-
-  async query<TRow extends Record<string, unknown> = Record<string, unknown>>(
-    sql: string,
-    params: readonly unknown[] = [],
-  ): Promise<PgQueryResultLike<TRow>> {
-    this.executedQueries.push({ sql, paramCount: params.length });
-    const { sqliteSql, boundParams, skip } = this.#translateSql(sql, params);
-    if (skip || sqliteSql === "") {
-      return { rows: [] };
-    }
-    let stmt: Database.Statement;
-    try {
-      stmt = this.#db.prepare(sqliteSql);
-    } catch (error) {
-      throw new Error(`${(error as Error).message}\nTranslated SQL:\n${sqliteSql}`, { cause: error });
-    }
-    if (stmt.reader) {
-      const rows = stmt.all(...boundParams) as TRow[];
-      return { rows };
-    }
-    stmt.run(...boundParams);
-    return { rows: [] };
-  }
-
-  async transaction<T>(fn: (tx: PgQueryExecutor) => Promise<T>): Promise<T> {
-    const sp = `sp_${(this.#txDepth += 1)}`;
-    this.#db.exec(`SAVEPOINT ${sp}`);
-    const tx: PgQueryExecutor = {
-      query: <TRow extends Record<string, unknown> = Record<string, unknown>>(
-        sql: string,
-        params?: readonly unknown[],
-      ) => this.query<TRow>(sql, params),
-    };
-    try {
-      const result = await fn(tx);
-      this.#db.exec(`RELEASE SAVEPOINT ${sp}`);
-      return result;
-    } catch (error) {
-      this.#db.exec(`ROLLBACK TO SAVEPOINT ${sp}`);
-      this.#db.exec(`RELEASE SAVEPOINT ${sp}`);
-      throw error;
-    } finally {
-      this.#txDepth -= 1;
-    }
-  }
-
-  async close(): Promise<void> {
-    this.#db.close();
-  }
+  return sharedPgvecDriver;
 }
+
+afterAll(async () => {
+  if (sharedPgvecDriver !== undefined && !sharedPgvecDriver.client.closed) {
+    await sharedPgvecDriver.close();
+  }
+});
 
 interface BackendTestHarness {
   createStore(scope: PartialPartitionScope): Promise<UniversalMemoryStore>;
@@ -737,82 +548,33 @@ runUniversalStoreComplianceSuite("InMemoryUniversalStore", async () => {
   };
 });
 
-runUniversalStoreComplianceSuite("SqliteUniversalStore (better-sqlite3)", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "univ-sqlite-"));
-  const dbPath = join(dir, "memory.db");
-  const openStores: SqliteUniversalStore[] = [];
+runUniversalStoreComplianceSuite("PostgresUniversalStore (PGlite BYTEA fallback, custom schema)", async () => {
+  const driver = getSharedPgliteDriver();
+  const iso = await createIsolatedPgliteSchema(driver, "harness_mem");
   return {
     async createStore(scope) {
-      const store = new SqliteUniversalStore({
-        dbPath,
-        workspaceId: scope.workspaceId,
-        tenantId: scope.tenantId,
-        kernelId: scope.kernelId,
-      });
-      await store.bootstrap();
-      openStores.push(store);
-      return store;
-    },
-    async cleanup() {
-      for (const s of openStores) {
-        await s.close();
-      }
-      rmSync(dir, { recursive: true, force: true });
-    },
-  };
-});
-
-runUniversalStoreComplianceSuite("SqliteUniversalStore (node:sqlite fallback)", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "univ-node-sqlite-"));
-  const dbPath = join(dir, "memory.db");
-  const openStores: SqliteUniversalStore[] = [];
-  return {
-    async createStore(scope) {
-      const store = new SqliteUniversalStore({
-        dbPath,
-        workspaceId: scope.workspaceId,
-        tenantId: scope.tenantId,
-        kernelId: scope.kernelId,
-        engine: "node:sqlite",
-      });
-      await store.bootstrap();
-      openStores.push(store);
-      return store;
-    },
-    async cleanup() {
-      for (const s of openStores) {
-        await s.close();
-      }
-      rmSync(dir, { recursive: true, force: true });
-    },
-  };
-});
-
-runUniversalStoreComplianceSuite("PostgresUniversalStore (BYTEA fallback, custom schema)", async () => {
-  const pgHarness = new RelationalPgTestHarness();
-  return {
-    async createStore(scope) {
-      const store = new PostgresUniversalStore(pgHarness, {
+      const store = new PostgresUniversalStore(driver, {
         ...scope,
-        schema: "harness_mem",
+        schema: iso.schema,
         enablePgVector: false,
       });
       await store.bootstrap();
       return store;
     },
     async cleanup() {
-      await pgHarness.close();
+      await iso.cleanup();
     },
   };
 });
 
-runUniversalStoreComplianceSuite("PostgresUniversalStore (pgvector enabled)", async () => {
-  const pgHarness = new RelationalPgTestHarness();
+runUniversalStoreComplianceSuite("PostgresUniversalStore (PGlite pgvector enabled)", async () => {
+  const driver = await getPgvecDriver();
+  const iso = await createIsolatedPgliteSchema(driver, "pgvec_mem");
   return {
     async createStore(scope) {
-      const store = new PostgresUniversalStore(pgHarness, {
+      const store = new PostgresUniversalStore(driver, {
         ...scope,
-        schema: "pgvec_mem",
+        schema: iso.schema,
         enablePgVector: true,
         pgVectorDimensions: 4,
       });
@@ -820,27 +582,44 @@ runUniversalStoreComplianceSuite("PostgresUniversalStore (pgvector enabled)", as
       return store;
     },
     async cleanup() {
-      await pgHarness.close();
+      await iso.cleanup();
     },
   };
 });
 
 describe("PostgresUniversalStore SQL & schema guardrails", () => {
   it("rejects unsafe schema identifiers before executing any SQL", () => {
-    const pgHarness = new RelationalPgTestHarness();
+    const executed: string[] = [];
+    const spyExecutor: PgExecutorPort = {
+      async query(sql: string) {
+        executed.push(sql);
+        return { rows: [] };
+      },
+      async transaction<T>(fn: (tx: PgExecutorPort) => Promise<T>) {
+        return fn(spyExecutor);
+      },
+    };
     expect(
       () =>
-        new PostgresUniversalStore(pgHarness, {
+        new PostgresUniversalStore(spyExecutor, {
           workspaceId: "ws-1",
           schema: 'bad"; DROP TABLE memory_notes; --',
         }),
     ).toThrow(/Invalid PostgreSQL schema identifier/);
-    expect(pgHarness.executedQueries).toHaveLength(0);
+    expect(executed).toHaveLength(0);
+  });
+
+  it("maps legacy SQLite file paths cleanly to sibling PGlite data directories", () => {
+    expect(resolveMemoryDataDir(":memory:")).toBe(":memory:");
+    expect(resolveMemoryDataDir("/tmp/ws/memory.db")).toBe("/tmp/ws/pgdata");
+    expect(resolveMemoryDataDir("/tmp/ws/custom.sqlite")).toBe("/tmp/ws/custom.pgdata");
+    expect(resolveMemoryDataDir("/tmp/ws/custom.sqlite3")).toBe("/tmp/ws/custom.pgdata");
+    expect(resolveMemoryDataDir("/tmp/ws/pgdata")).toBe("/tmp/ws/pgdata");
   });
 });
 
 describe("Git worktree workspace identity & zero-LLM code-anchor freshness", () => {
-  it("shares identical workspaceId and SQLite memoryDbPath across main repo and linked git worktree, and detects anchor drift", async () => {
+  it("shares identical workspaceId and PGlite memoryDataDir across main repo and linked git worktree, and detects anchor drift", async () => {
     const rootTmp = realpathSync(mkdtempSync(join(tmpdir(), "git-wt-mem-")));
     const mainRepo = join(rootTmp, "main-repo");
     const linkedWorktree = join(rootTmp, "linked-wt");
@@ -875,7 +654,7 @@ describe("Git worktree workspace identity & zero-LLM code-anchor freshness", () 
       expect(subDirId).toBe(sharedWsId);
       expect(outsideId).not.toBe(sharedWsId);
       expect(virtualId).not.toBe(sharedWsId);
-      expect(memoryDbPath(mainRepo)).toBe(memoryDbPath(linkedWorktree));
+      expect(memoryDataDir(mainRepo)).toBe(memoryDataDir(linkedWorktree));
 
       // Probe initial Git HEAD and blob SHA-1.
       const initialProbe = probeGitHeadAndBlob(mainRepo, ["src/config.ts", "src/missing.ts"]);
@@ -885,7 +664,10 @@ describe("Git worktree workspace identity & zero-LLM code-anchor freshness", () 
       expect(initialProbe.blobs["src/missing.ts"]).toBeNull();
 
       // Commit a note from `mainRepo` and read it back from `linkedWorktree`!
-      const mainStore = new SqliteUniversalStore(mainRepo);
+      const mainStore = new PostgresUniversalStore(openPgliteDriver(memoryDataDir(mainRepo)), {
+        workspaceId: sharedWsId,
+        closeExecutorOnClose: true,
+      });
       await mainStore.bootstrap();
       await mainStore.commit({
         requestId: "wt-req-1",
@@ -918,7 +700,10 @@ describe("Git worktree workspace identity & zero-LLM code-anchor freshness", () 
       });
       await mainStore.close();
 
-      const wtStore = new SqliteUniversalStore(linkedWorktree);
+      const wtStore = new PostgresUniversalStore(openPgliteDriver(memoryDataDir(linkedWorktree)), {
+        workspaceId: wtId,
+        closeExecutorOnClose: true,
+      });
       await wtStore.bootstrap();
 
       // 1. Freshness is `verified` in unmodified worktree, and `unverified` for unanchored note.

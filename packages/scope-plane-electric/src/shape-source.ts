@@ -281,6 +281,22 @@ export function compileElectricLaneQuery(
         orderBy: [{ column: "name", direction: "asc" }],
       };
     }
+
+    case "ui_slots": {
+      const clauses = ["kernel_id = $1", "session_id = $2"];
+      const params: string[] = [kernelId, frame.params.sessionId];
+      if (frame.params.slotId) {
+        params.push(frame.params.slotId);
+        clauses.push(`slot_id = $${params.length}`);
+      }
+      return {
+        table: "ui_slots",
+        where: clauses.join(" AND "),
+        params,
+        schema,
+        orderBy: [{ column: "id", direction: "asc" }],
+      };
+    }
   }
 }
 
@@ -932,6 +948,17 @@ export class ElectricShapeSource extends DisposableClass implements ShapeSource 
               ...(frame.params.kind ? { kind: frame.params.kind } : {}),
             },
             orderBy: [{ column: "name", direction: "asc" }],
+          })),
+        ];
+      case "ui_slots":
+        return [
+          ...(await this.#options.store.scan("ui_slots", {
+            where: {
+              kernelId: targetKernelId,
+              sessionId: frame.params.sessionId,
+              ...(frame.params.slotId ? { slotId: frame.params.slotId } : {}),
+            },
+            orderBy: [{ column: "id", direction: "asc" }],
           })),
         ];
       case "active_sessions": {

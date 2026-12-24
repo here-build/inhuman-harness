@@ -28,8 +28,10 @@ export {
   assertWorkspaceDirectory,
   canonicalWorkspacePath,
   clearWorkspaceIdentityCache,
+  memoryDataDir,
   memoryDbPath,
   resolveGitCommonDir,
+  resolveMemoryDataDir,
   workspaceId,
 } from "./workspace.js";
 
@@ -62,7 +64,7 @@ const TINGLE_DESCRIPTION =
   "Declare a memory tingle — a non-guaranteed hunch that persistent cross-session memory may hold relevant prior decisions, corrections, dead ends, or repo facts. A delegated memory scout receives your recent conversation slices and reasons autonomously (verifying live workspace anchors); recall may arrive later or not at all, so fire tingle alongside your regular tool calls without stalling your work on a guaranteed hit.";
 
 export type OffloadTinglePluginOptions = {
-  /** Custom universal async store factory (`SqliteUniversalStore` / `PostgresUniversalStore` / `InMemoryUniversalStore`). */
+  /** Custom universal async store factory (`PostgresUniversalStore` / `InMemoryUniversalStore`). */
   readonly universalStoreFactory?: (workspaceRoot: string) => UniversalMemoryStore | Promise<UniversalMemoryStore>;
   /** Legacy synchronous store backend factory for backward-compatible tests. */
   readonly storeFactory?: (workspaceRoot: string) => MemoryStoreBackend;

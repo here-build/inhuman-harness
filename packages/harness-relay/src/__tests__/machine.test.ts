@@ -81,7 +81,7 @@ describe("rooms", () => {
     for (const p of [a, b, c, ctl]) p.close();
   });
 
-  it("routes all 11 Electric lanes by clientTag, handles >1 MiB deltas, and drops legacy WS-RPC / pending_asks", async () => {
+  it("routes all 12 Electric lanes by clientTag, handles >1 MiB deltas, and drops legacy WS-RPC / pending_asks", async () => {
     const { sub, id } = fresh();
     const ctl = await control(sub, id);
     const b1 = await browserRoom(sub, id, "/kernel");
@@ -104,13 +104,14 @@ describe("rooms", () => {
       { subscriptionId: "l-appr", lane: "pending_approvals", params: {} },
       { subscriptionId: "l-grant", lane: "grants", params: {} },
       { subscriptionId: "l-scm", lane: "scm_resources", params: {} },
+      { subscriptionId: "l-ui", lane: "ui_slots", params: { sessionId: "s1" } },
     ] as const;
     expect(laneSubs.map((s) => s.lane)).toEqual([...UPDATE_LANE_NAMES]);
 
     for (const subSpec of laneSubs) {
       b1.send(JSON.stringify({ kind: "shape/subscribe", ...subSpec }));
     }
-    await daemon.until(() => daemon.subscriptions.size === 2 + laneSubs.length, "all 11 lanes at daemon");
+    await daemon.until(() => daemon.subscriptions.size === 2 + laneSubs.length, "all 12 lanes at daemon");
 
     // Verify a >1 MiB shape/delta for b1 arrives intact at b1 and does not leak to b2.
     const bigValue = `${"é".repeat(700_000)}tail`;

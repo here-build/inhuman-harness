@@ -1,20 +1,22 @@
 #!/usr/bin/env node
 /**
- * Private workspace memory MCP stdio server backed by `SqliteUniversalStore`.
+ * Private workspace memory MCP stdio server backed by `PostgresUniversalStore`
+ * over embedded PGlite (`@inhuman.tools/scope-plane-postgres/pglite`).
  */
+import { openPgliteDriver } from "@inhuman.tools/scope-plane-postgres/pglite";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 
 import type { CoreRow } from "./schemas/memory.js";
-import { SqliteUniversalStore } from "./storage/sqlite-store.js";
+import { PostgresUniversalStore } from "./storage/postgres-store.js";
 import {
   dispatchUniversalMemoryTool,
   UNIVERSAL_MEMORY_MCP_TOOLS,
   type EmbedDocumentsFn,
   type EmbedQueryFn,
 } from "./universal-mcp-dispatcher.js";
-import { assertWorkspaceDirectory } from "./workspace.js";
+import { assertWorkspaceDirectory, memoryDataDir, workspaceId } from "./workspace.js";
 
 function workspaceFromEnv(): string {
   const raw = process.env.MEMORY_WORKSPACE?.trim() ?? "";
@@ -89,14 +91,21 @@ function envEmbedders(): { embedQuery?: EmbedQueryFn; embedDocuments?: EmbedDocu
   };
 }
 
-export async function startMemoryMcpServer(workspacePath = workspaceFromEnv()): Promise<SqliteUniversalStore> {
-  const store = new SqliteUniversalStore(workspacePath);
+export async function startMemoryMcpServer(workspacePath = workspaceFromEnv()): Promise<PostgresUniversalStore> {
+  assertWorkspaceDirectory(workspacePath);
+  const wsId = workspaceId(workspacePath);
+  const dataDir = memoryDataDir(workspacePath);
+  const driver = openPgliteDriver(dataDir);
+  const store = new PostgresUniversalStore(driver, {
+    workspaceId: wsId,
+    closeExecutorOnClose: true,
+  });
   await store.bootstrap();
 
   const coreMap = new Map<string, CoreRow>();
   const { embedQuery, embedDocuments } = envEmbedders();
 
-  const server = new Server({ name: "offload-tingle-memory", version: "0.2.0" }, { capabilities: { tools: {} } });
+  const server = new Server({ name: "offload-tingle-memory", version: "0.3.0" }, { capabilities: { tools: {} } });
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: [...UNIVERSAL_MEMORY_MCP_TOOLS],

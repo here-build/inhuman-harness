@@ -31,6 +31,8 @@ import {
   type StoredGrantRowInsert,
   type TableDef,
   type TableName,
+  type UiSlotRow,
+  type UiSlotRowInsert,
 } from "@inhuman.tools/harness-contract/schema";
 
 export type HarnessRowMap = {
@@ -47,6 +49,7 @@ export type HarnessRowMap = {
   readonly session_blobs: SessionBlobRow;
   readonly scm_resources: ScmResourceRow;
   readonly plugin_state_logs: PluginStateLogRow;
+  readonly ui_slots: UiSlotRow;
 };
 
 export type HarnessRowInsertMap = {
@@ -63,6 +66,7 @@ export type HarnessRowInsertMap = {
   readonly session_blobs: SessionBlobRowInsert;
   readonly scm_resources: ScmResourceRowInsert;
   readonly plugin_state_logs: PluginStateLogRowInsert;
+  readonly ui_slots: UiSlotRowInsert;
 };
 
 export type ColumnFilter<V> =

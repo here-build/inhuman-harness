@@ -1,13 +1,13 @@
 import { getTableColumns } from "drizzle-orm";
-import { getTableConfig, type AnySQLiteTable } from "drizzle-orm/sqlite-core";
+import { getTableConfig, type AnyPgTable } from "drizzle-orm/pg-core";
 
+import { harnessPgSchema } from "./pg.js";
 import { bootstrapHarnessPostgresSql } from "./postgres.js";
-import { harnessSqliteSchema } from "./sqlite.js";
 
 /**
  * Canonical runtime table and column metadata derived directly from the
- * Drizzle table definitions in `sqlite.ts` so `scope-plane`, `scope-plane-electric`,
- * `scope-plane-sqlite`, and `scope-plane-postgres` consume the exact same
+ * Drizzle PostgreSQL table definitions in `pg.ts` so `scope-plane`,
+ * `scope-plane-electric`, and `scope-plane-postgres` consume the exact same
  * canonical table surface without duplicating column definitions.
  */
 export const HARNESS_TABLE_NAMES = [
@@ -24,6 +24,7 @@ export const HARNESS_TABLE_NAMES = [
   "session_blobs",
   "scm_resources",
   "plugin_state_logs",
+  "ui_slots",
 ] as const;
 
 export type TableName = (typeof HARNESS_TABLE_NAMES)[number];
@@ -49,7 +50,7 @@ export type TableDef = {
   readonly columns: readonly Column[];
 };
 
-function deriveTableDef(name: TableName, table: AnySQLiteTable): TableDef {
+function deriveTableDef(name: TableName, table: AnyPgTable): TableDef {
   const cfg = getTableConfig(table);
   const cols = Object.entries(getTableColumns(table));
   const pkEntry = cols.find(([, col]) => col.primary);
@@ -80,7 +81,7 @@ function deriveTableDef(name: TableName, table: AnySQLiteTable): TableDef {
   };
 }
 
-function deriveTableDefaults(table: AnySQLiteTable): Readonly<Record<string, unknown>> {
+function deriveTableDefaults(table: AnyPgTable): Readonly<Record<string, unknown>> {
   const defaults: Record<string, unknown> = {};
   for (const [jsName, col] of Object.entries(getTableColumns(table))) {
     if (col.hasDefault && col.default !== undefined) {
@@ -91,35 +92,37 @@ function deriveTableDefaults(table: AnySQLiteTable): Readonly<Record<string, unk
 }
 
 export const tables: { readonly [Name in TableName]: TableDef } = {
-  kernel_state: deriveTableDef("kernel_state", harnessSqliteSchema.kernel_state),
-  projects: deriveTableDef("projects", harnessSqliteSchema.projects),
-  connections: deriveTableDef("connections", harnessSqliteSchema.connections),
-  scope_nodes: deriveTableDef("scope_nodes", harnessSqliteSchema.scope_nodes),
-  sessions: deriveTableDef("sessions", harnessSqliteSchema.sessions),
-  pending_approvals: deriveTableDef("pending_approvals", harnessSqliteSchema.pending_approvals),
-  grants: deriveTableDef("grants", harnessSqliteSchema.grants),
-  session_turns: deriveTableDef("session_turns", harnessSqliteSchema.session_turns),
-  session_nodes: deriveTableDef("session_nodes", harnessSqliteSchema.session_nodes),
-  session_effects: deriveTableDef("session_effects", harnessSqliteSchema.session_effects),
-  session_blobs: deriveTableDef("session_blobs", harnessSqliteSchema.session_blobs),
-  scm_resources: deriveTableDef("scm_resources", harnessSqliteSchema.scm_resources),
-  plugin_state_logs: deriveTableDef("plugin_state_logs", harnessSqliteSchema.plugin_state_logs),
+  kernel_state: deriveTableDef("kernel_state", harnessPgSchema.kernel_state),
+  projects: deriveTableDef("projects", harnessPgSchema.projects),
+  connections: deriveTableDef("connections", harnessPgSchema.connections),
+  scope_nodes: deriveTableDef("scope_nodes", harnessPgSchema.scope_nodes),
+  sessions: deriveTableDef("sessions", harnessPgSchema.sessions),
+  pending_approvals: deriveTableDef("pending_approvals", harnessPgSchema.pending_approvals),
+  grants: deriveTableDef("grants", harnessPgSchema.grants),
+  session_turns: deriveTableDef("session_turns", harnessPgSchema.session_turns),
+  session_nodes: deriveTableDef("session_nodes", harnessPgSchema.session_nodes),
+  session_effects: deriveTableDef("session_effects", harnessPgSchema.session_effects),
+  session_blobs: deriveTableDef("session_blobs", harnessPgSchema.session_blobs),
+  scm_resources: deriveTableDef("scm_resources", harnessPgSchema.scm_resources),
+  plugin_state_logs: deriveTableDef("plugin_state_logs", harnessPgSchema.plugin_state_logs),
+  ui_slots: deriveTableDef("ui_slots", harnessPgSchema.ui_slots),
 };
 
 export const HARNESS_ROW_DEFAULTS: Record<TableName, Readonly<Record<string, unknown>>> = {
-  kernel_state: deriveTableDefaults(harnessSqliteSchema.kernel_state),
-  projects: deriveTableDefaults(harnessSqliteSchema.projects),
-  connections: deriveTableDefaults(harnessSqliteSchema.connections),
-  scope_nodes: deriveTableDefaults(harnessSqliteSchema.scope_nodes),
-  sessions: deriveTableDefaults(harnessSqliteSchema.sessions),
-  pending_approvals: deriveTableDefaults(harnessSqliteSchema.pending_approvals),
-  grants: deriveTableDefaults(harnessSqliteSchema.grants),
-  session_turns: deriveTableDefaults(harnessSqliteSchema.session_turns),
-  session_nodes: deriveTableDefaults(harnessSqliteSchema.session_nodes),
-  session_effects: deriveTableDefaults(harnessSqliteSchema.session_effects),
-  session_blobs: deriveTableDefaults(harnessSqliteSchema.session_blobs),
-  scm_resources: deriveTableDefaults(harnessSqliteSchema.scm_resources),
-  plugin_state_logs: deriveTableDefaults(harnessSqliteSchema.plugin_state_logs),
+  kernel_state: deriveTableDefaults(harnessPgSchema.kernel_state),
+  projects: deriveTableDefaults(harnessPgSchema.projects),
+  connections: deriveTableDefaults(harnessPgSchema.connections),
+  scope_nodes: deriveTableDefaults(harnessPgSchema.scope_nodes),
+  sessions: deriveTableDefaults(harnessPgSchema.sessions),
+  pending_approvals: deriveTableDefaults(harnessPgSchema.pending_approvals),
+  grants: deriveTableDefaults(harnessPgSchema.grants),
+  session_turns: deriveTableDefaults(harnessPgSchema.session_turns),
+  session_nodes: deriveTableDefaults(harnessPgSchema.session_nodes),
+  session_effects: deriveTableDefaults(harnessPgSchema.session_effects),
+  session_blobs: deriveTableDefaults(harnessPgSchema.session_blobs),
+  scm_resources: deriveTableDefaults(harnessPgSchema.scm_resources),
+  plugin_state_logs: deriveTableDefaults(harnessPgSchema.plugin_state_logs),
+  ui_slots: deriveTableDefaults(harnessPgSchema.ui_slots),
 };
 
 export function columnOf(table: TableName, name: string): Column | undefined {

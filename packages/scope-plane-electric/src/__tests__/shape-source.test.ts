@@ -42,7 +42,7 @@ function sessionRow(sessionId: string, overrides: Partial<Record<string, unknown
 }
 
 describe("ElectricShapeSource", () => {
-  it("compiles all 11 canonical lane predicates and optional filters for Electric /v1/shape", () => {
+  it("compiles all 12 canonical lane predicates and optional filters for Electric /v1/shape", () => {
     expect({
       kernelMeta: compileElectricLaneQuery(
         { kind: "shape/subscribe", subscriptionId: "s-meta", lane: "kernel_meta", params: { kernelId: "t1" } },
@@ -118,6 +118,12 @@ describe("ElectricShapeSource", () => {
         subscriptionId: "s-scm",
         lane: "scm_resources",
         params: { kernelId: "t1", scope: "project", scopeId: "p1", kind: "skill" },
+      }),
+      uiSlots: compileElectricLaneQuery({
+        kind: "shape/subscribe",
+        subscriptionId: "s-ui",
+        lane: "ui_slots",
+        params: { kernelId: "t1", sessionId: "sess-1", slotId: "statusline_left" },
       }),
     }).toEqual({
       kernelMeta: {
@@ -208,6 +214,13 @@ describe("ElectricShapeSource", () => {
         params: ["t1", "project", "p1", "skill"],
         schema: undefined,
         orderBy: [{ column: "name", direction: "asc" }],
+      },
+      uiSlots: {
+        table: "ui_slots",
+        where: "kernel_id = $1 AND session_id = $2 AND slot_id = $3",
+        params: ["t1", "sess-1", "statusline_left"],
+        schema: undefined,
+        orderBy: [{ column: "id", direction: "asc" }],
       },
     });
   });
@@ -1201,6 +1214,49 @@ describe("ElectricShapeSource", () => {
         updatedAtMs: 200,
       });
 
+      await client.query(
+        `INSERT INTO "${schema}"."ui_slots" (id, kernel_id, session_id, slot_id, owner_id, revision, node_json, updated_at_ms)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8), ($9, $10, $11, $12, $13, $14, $15, $16)`,
+        [
+          "s-run:statusline_left:todo",
+          "t1",
+          "s-run",
+          "statusline_left",
+          "todo",
+          1,
+          '{"type":"empty"}',
+          100,
+          "s-run:sidebar_panel:todo",
+          "t1",
+          "s-run",
+          "sidebar_panel",
+          "todo",
+          1,
+          '{"type":"empty"}',
+          101,
+        ],
+      );
+      await mem.set("ui_slots", {
+        id: "s-run:statusline_left:todo",
+        kernelId: "t1",
+        sessionId: "s-run",
+        slotId: "statusline_left",
+        ownerId: "todo",
+        revision: 1,
+        nodeJson: '{"type":"empty"}',
+        updatedAtMs: 100,
+      });
+      await mem.set("ui_slots", {
+        id: "s-run:sidebar_panel:todo",
+        kernelId: "t1",
+        sessionId: "s-run",
+        slotId: "sidebar_panel",
+        ownerId: "todo",
+        revision: 1,
+        nodeJson: '{"type":"empty"}',
+        updatedAtMs: 101,
+      });
+
       const laneCases: readonly {
         readonly sub: ShapeSubscribeFrame;
         readonly pgPk: string;
@@ -1301,6 +1357,16 @@ describe("ElectricShapeSource", () => {
           pgPk: "id",
           jsPk: "id",
         },
+        {
+          sub: {
+            kind: "shape/subscribe",
+            subscriptionId: "12",
+            lane: "ui_slots",
+            params: { kernelId: "t1", sessionId: "s-run", slotId: "statusline_left" },
+          },
+          pgPk: "id",
+          jsPk: "id",
+        },
       ];
 
       const mismatches: string[] = [];
@@ -1334,7 +1400,7 @@ describe("ElectricShapeSource", () => {
         }
       }
 
-      expect({ checkedLanes: laneCases.length, mismatches }).toEqual({ checkedLanes: 11, mismatches: [] });
+      expect({ checkedLanes: laneCases.length, mismatches }).toEqual({ checkedLanes: 12, mismatches: [] });
     } finally {
       client.release();
     }

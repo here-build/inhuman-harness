@@ -53,7 +53,7 @@ If the control socket drops, every call riding it fails; the relay does not retr
 
 - Path: `/d/<id>/room` + the daemon's upgrade path and query (`/kernel`, `/project?path=...`, `/session?...`). Other paths are closed `4400`.
 - Room identity: path plus query sorted by name. `/session?sessionId=s&path=p` and `/session?path=p&sessionId=s` are one room. `/session?sessionId=s` and `/session?sessionId=s&path=p` are two.
-- Keepalive on relay sockets uses `" ping"` / `" pong"` (handled by Durable Object auto-response without waking the DO), while local UDS sockets use RFC 6455 `ws.ping()`. Room sockets bridge ONLY UTF-8 JSON reactivity plane frames (`shape/*` across the 11 Electric lanes, `presence/*`, and `ping`/`pong`). Browser `{"kind":"ping"}` frames are answered with `{"kind":"pong"}` directly by the relay; daemon JSON `ping`/`pong` frames are dropped at the connector and `routeDaemonPlaneRecord` so idle browsers do not wake. Legacy WS-RPC frames (`i`/`t`/`p`), `pending_asks`, `stream/delta`, and unrecognized frames are dropped.
+- Keepalive on relay sockets uses `" ping"` / `" pong"` (handled by Durable Object auto-response without waking the DO), while local UDS sockets use RFC 6455 `ws.ping()`. Room sockets bridge ONLY UTF-8 JSON reactivity plane frames (`shape/*` across the 12 Electric lanes, `presence/*`, and `ping`/`pong`). Browser `{"kind":"ping"}` frames are answered with `{"kind":"pong"}` directly by the relay; daemon JSON `ping`/`pong` frames are dropped at the connector and `routeDaemonPlaneRecord` so idle browsers do not wake. Legacy WS-RPC frames (`i`/`t`/`p`), `pending_asks`, `stream/delta`, and unrecognized frames are dropped.
 - Close the room socket when the daemon socket closes. Pass the cause in the close code:
   - daemon refused the upgrade (404 / 400 / 500): close `4000 + status` (`4404`, `4400`, `4500`) with a short reason. The relay forwards that code and reason to the browsers.
   - anything else: any code; browsers get `4504`.
@@ -70,9 +70,9 @@ If the control socket drops, every call riding it fails; the relay does not retr
 | `4413` | browser exceeded per-socket subscription/presence/attachment limits (explicit error, never silently dropped) |
 | `4404`, `4400`, `4500` | refusal passed through from the connector |
 
-## Shape Subscriptions (`LiveShape` / 11 Electric Lanes)
+## Shape Subscriptions (`LiveShape` / 12 Electric Lanes)
 
-Room WebSockets support the 11 canonical Electric/LiveShape lanes (`kernel_meta`, `projects`, `connections`, `scope_nodes`, `session_nodes`, `active_sessions`, `recent_sessions`, `child_sessions`, `pending_approvals`, `grants`, `scm_resources`) validated by `shapeSubscribeFrameSchema`. Requests for non-canonical lanes (such as `pending_asks`) or invalid parameters are dropped.
+Room WebSockets support the 12 canonical Electric/LiveShape lanes (`kernel_meta`, `projects`, `connections`, `scope_nodes`, `session_nodes`, `active_sessions`, `recent_sessions`, `child_sessions`, `pending_approvals`, `grants`, `scm_resources`, `ui_slots`) validated by `shapeSubscribeFrameSchema`. Requests for non-canonical lanes (such as `pending_asks`) or invalid parameters are dropped.
 
 Because the daemon sees one socket per room, the relay prefixes each browser's `subscriptionId` with `<clientTag>:` (`clientTag` is 12 random hex characters per browser socket) on outbound `shape/subscribe` and `shape/unsubscribe` frames, and strips the prefix when routing inbound `shape/delta` frames back to the owning browser.
 

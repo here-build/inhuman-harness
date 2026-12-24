@@ -358,6 +358,12 @@ describe("hosted extraction", { timeout: 90_000 }, () => {
       });
       await when(() => offload!.completed, { timeout: TIMEOUT });
       expect(JSON.parse(offload!.receiptJson ?? "{}")).toMatchObject({ ok: true });
+      // Drain s1's completion-notice wake turn so it does not consume replies from the shared scripted model queue.
+      if (s1.root.pendingNotices.length > 0 || s1.root.findRunningTurn() != null) {
+        await when(() => orchestratorCompletions(s1.root).some((c) => c.outcome == null), { timeout: TIMEOUT });
+        model.reply({ text: "noted" });
+        await when(() => s1.root.findRunningTurn() == null, { timeout: TIMEOUT });
+      }
 
       // Verify project Scheme state (`offload-tingle`) received the mirrored fact so `fusion` search finds it!
       const schemeHit = await kernel.behavior.callState({

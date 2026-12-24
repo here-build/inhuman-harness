@@ -92,7 +92,7 @@ export function runHarnessKvComplianceSuite(
   factory: HarnessKvComplianceFactory,
 ): void {
   runner.describe(`${adapterName} — HarnessKvStore compliance`, () => {
-    runner.it("normalizes defaults and preserves types across all 13 tables", async () => {
+    runner.it("normalizes defaults and preserves types across all 14 tables", async () => {
       await withStore(factory, async ({ store }) => {
         await store.set("kernel_state", { id: "k1", updatedAtMs: 100 });
         assertDeepEqual(
@@ -362,6 +362,29 @@ export function runHarnessKvComplianceSuite(
             updatedAtMs: 1000,
           },
           "plugin_state_logs",
+        );
+
+        await store.set("ui_slots", {
+          id: "s1:statusline_left:todo",
+          sessionId: "s1",
+          slotId: "statusline_left",
+          ownerId: "todo",
+          nodeJson: '{"type":"text","content":"2 tasks"}',
+          updatedAtMs: 1100,
+        });
+        assertDeepEqual(
+          await store.get("ui_slots", "s1:statusline_left:todo"),
+          {
+            id: "s1:statusline_left:todo",
+            kernelId: "local",
+            sessionId: "s1",
+            slotId: "statusline_left",
+            ownerId: "todo",
+            revision: 0,
+            nodeJson: '{"type":"text","content":"2 tasks"}',
+            updatedAtMs: 1100,
+          },
+          "ui_slots",
         );
 
         assertEqual(await store.get("sessions", "does-not-exist"), undefined, "missing key");

@@ -8,3 +8,4 @@ export * from "./schema/postgres.js";
 export * from "./schema/presence.js";
 export * from "./schema/rows.js";
 export * from "./schema/tables.js";
+export * from "./schema/ui.js";

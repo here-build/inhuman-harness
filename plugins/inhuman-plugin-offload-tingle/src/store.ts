@@ -1,232 +1,219 @@
 /**
- * Workspace SQLite store. Imported only by the memory MCP child process.
+ * Workspace memory store backed by `PostgresUniversalStore` over embedded PGlite
+ * (`@inhuman.tools/scope-plane-postgres/pglite`) or any caller-supplied `PgExecutorPort`.
  */
-import { randomUUID } from "node:crypto";
-
-import Database from "better-sqlite3";
+import { openPgliteDriver } from "@inhuman.tools/scope-plane-postgres/pglite";
 import { z } from "zod";
 
 import {
   PACK_TOKEN_CEILING,
   citationsSupported,
   filterPromotableFacts,
+  refKey,
   retainedRefKeys,
   validatePack,
 } from "./extraction.js";
 import {
   coreRowSchema,
-  episodeRowSchema,
-  memoryCommitRowSchema,
   sourceRefSchema,
-  sourceSliceSchema,
   type CitedPack,
   type CoreRow,
   type EpisodeRow,
   type MemoryCommitRow,
   type RetentionCandidate,
 } from "./schemas/memory.js";
-import type { MemoryStoreBackend } from "./store-backend.js";
-import { assertWorkspaceDirectory, memoryDbPath, workspaceId } from "./workspace.js";
+import { assertValidPgSchema, PostgresUniversalStore } from "./storage/postgres-store.js";
+import type { CreateNoteInput, PgExecutorPort, PgQueryExecutor } from "./storage/types.js";
+import { assertWorkspaceDirectory, memoryDataDir, resolveMemoryDataDir, workspaceId } from "./workspace.js";
 
-const sourceSlicesSchema = z.array(sourceSliceSchema);
 const sourceRefsSchema = z.array(sourceRefSchema);
-const idListSchema = z.array(z.string());
 
-function parseJsonColumn<T>(text: string, schema: z.ZodType<T>): T | null {
+function quoteIdent(ident: string): string {
+  assertValidPgSchema(ident);
+  return `"${ident}"`;
+}
+
+function parseJsonOrObject<T>(raw: unknown, schema: z.ZodType<T>): T | null {
   try {
-    const parsed = schema.safeParse(JSON.parse(text));
+    const value = typeof raw === "string" ? JSON.parse(raw) : raw;
+    const parsed = schema.safeParse(value);
     return parsed.success ? parsed.data : null;
   } catch {
     return null;
   }
 }
 
-export class MemoryStore implements MemoryStoreBackend {
-  readonly #db: Database.Database;
-  readonly workspaceId: string;
-  readonly #readDb: Database.Database;
+export interface MemoryStoreOptions {
+  readonly workspacePath?: string;
+  readonly dataDir?: string;
+  readonly workspaceId?: string;
+  readonly tenantId?: string;
+  readonly kernelId?: string;
+  readonly schema?: string;
+  readonly executor?: PgExecutorPort;
+  readonly closeExecutorOnClose?: boolean;
+  readonly enablePgVector?: boolean;
+  readonly pgVectorDimensions?: number;
+}
 
-  constructor(workspacePath: string) {
-    assertWorkspaceDirectory(workspacePath);
-    this.workspaceId = workspaceId(workspacePath);
-    const dbPath = memoryDbPath(workspacePath);
-    this.#db = new Database(dbPath);
-    this.#readDb = new Database(dbPath, { readonly: true });
-    this.#migrate();
-    this.#ensureMetadata(workspacePath);
+export class MemoryStore {
+  readonly workspaceId: string;
+  readonly dataDir: string | null;
+  readonly universal: PostgresUniversalStore;
+  readonly #executor: PgExecutorPort;
+  readonly #qSchema: string;
+  #bootstrapped = false;
+
+  constructor(workspacePathOrOptions: string | MemoryStoreOptions) {
+    if (typeof workspacePathOrOptions === "string") {
+      assertWorkspaceDirectory(workspacePathOrOptions);
+      this.workspaceId = workspaceId(workspacePathOrOptions);
+      this.dataDir = memoryDataDir(workspacePathOrOptions);
+      this.#executor = openPgliteDriver(this.dataDir);
+      this.#qSchema = quoteIdent("public");
+      this.universal = new PostgresUniversalStore(this.#executor, {
+        workspaceId: this.workspaceId,
+        schema: "public",
+        closeExecutorOnClose: true,
+      });
+      return;
+    }
+
+    const opts = workspacePathOrOptions;
+    if (opts.workspacePath !== undefined) {
+      assertWorkspaceDirectory(opts.workspacePath);
+    }
+    this.workspaceId =
+      opts.workspaceId?.trim() ||
+      (opts.workspacePath !== undefined ? workspaceId(opts.workspacePath) : "memory:default");
+    const schema = assertValidPgSchema(opts.schema ?? "public");
+    this.#qSchema = quoteIdent(schema);
+
+    if (opts.executor !== undefined) {
+      this.dataDir = null;
+      this.#executor = opts.executor;
+      this.universal = new PostgresUniversalStore(this.#executor, {
+        tenantId: opts.tenantId,
+        kernelId: opts.kernelId,
+        workspaceId: this.workspaceId,
+        schema,
+        enablePgVector: opts.enablePgVector,
+        pgVectorDimensions: opts.pgVectorDimensions,
+        closeExecutorOnClose: opts.closeExecutorOnClose ?? false,
+      });
+    } else {
+      const rawTarget =
+        opts.dataDir ?? (opts.workspacePath !== undefined ? memoryDataDir(opts.workspacePath) : ":memory:");
+      this.dataDir = resolveMemoryDataDir(rawTarget);
+      this.#executor = openPgliteDriver(this.dataDir);
+      this.universal = new PostgresUniversalStore(this.#executor, {
+        tenantId: opts.tenantId,
+        kernelId: opts.kernelId,
+        workspaceId: this.workspaceId,
+        schema,
+        enablePgVector: opts.enablePgVector,
+        pgVectorDimensions: opts.pgVectorDimensions,
+        closeExecutorOnClose: opts.closeExecutorOnClose ?? true,
+      });
+    }
   }
 
   get databasePid(): number {
     return process.pid;
   }
 
-  close(): void {
-    this.#readDb.close();
-    this.#db.close();
+  #tbl(name: string): string {
+    return `${this.#qSchema}.${quoteIdent(name)}`;
   }
 
-  find(query: string, limit: number, tokenCeiling = PACK_TOKEN_CEILING): CitedPack {
-    const rows = this.#readDb
-      .prepare(
-        `SELECT f.id AS factId, f.episode_id AS episodeId, f.body, f.valid_at AS validAt,
-                f.invalid_at AS invalidAt, f.citations_json AS citationsJson,
-                e.slices_json AS slicesJson
-         FROM facts_fts fts
-         JOIN facts f ON f.id = fts.fact_id
-         JOIN episodes e ON e.id = f.episode_id
-         WHERE facts_fts MATCH ? AND f.invalid_at IS NULL
-         ORDER BY rank
-         LIMIT ?`,
+  async bootstrap(): Promise<void> {
+    if (this.#bootstrapped) return;
+    await this.universal.bootstrap();
+    await this.#executor.query(`
+      CREATE TABLE IF NOT EXISTS ${this.#tbl("core_rows")} (
+        tenant_id TEXT NOT NULL,
+        kernel_id TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
+        scope_session_id TEXT NOT NULL,
+        revision INTEGER NOT NULL,
+        body TEXT NOT NULL,
+        source_request_id TEXT NOT NULL,
+        citations_json JSONB NOT NULL,
+        PRIMARY KEY (tenant_id, kernel_id, workspace_id, scope_session_id)
       )
-      .all(query, limit * 3) as Array<{
-      factId: string;
-      episodeId: string;
-      body: string;
-      validAt: number;
-      invalidAt: number | null;
-      citationsJson: string;
-      slicesJson: string;
-    }>;
-    const revision = this.snapshotRevision();
+    `);
+    this.#bootstrapped = true;
+  }
+
+  async close(): Promise<void> {
+    await this.universal.close();
+  }
+
+  async find(query: string, limit: number, tokenCeiling = PACK_TOKEN_CEILING): Promise<CitedPack> {
+    await this.bootstrap();
+    const searchPack = await this.universal.find({ query, limit, tokenCeiling });
     const items: CitedPack["items"] = [];
     let tokenCount = 0;
-    for (const row of rows) {
-      const slices = parseJsonColumn(row.slicesJson, sourceSlicesSchema);
-      if (slices == null) continue;
-      const allowed = retainedRefKeys(slices);
-      const citations = parseJsonColumn(row.citationsJson, sourceRefsSchema);
-      if (citations == null) continue;
-      if (
-        !citations.every((ref) =>
-          allowed.has(
-            `${ref.sessionId}:${ref.turnId}:${ref.completionId}:${ref.entityId}:${ref.field}:${ref.start}:${ref.end}`,
-          ),
-        )
-      ) {
-        continue;
-      }
-      const snippet = row.body.slice(0, 400);
+    for (const card of searchPack.items) {
+      const snippet = card.snippet.slice(0, 400);
       const itemTokens = Math.ceil(snippet.length / 4);
       if (tokenCount + itemTokens > tokenCeiling) break;
       tokenCount += itemTokens;
       items.push({
-        factId: row.factId,
-        episodeId: row.episodeId,
+        factId: card.noteId,
+        episodeId: card.episodeId ?? "",
         snippet,
-        validAt: row.validAt,
-        invalidAt: row.invalidAt,
-        citations,
+        validAt: card.validAt,
+        invalidAt: card.invalidAt,
+        citations: card.citations,
       });
       if (items.length >= limit) break;
     }
-    const pack = { snapshotRevision: revision, items, tokenCount };
+    const pack: CitedPack = { snapshotRevision: searchPack.snapshotRevision, items, tokenCount };
     return (
       validatePack(
         pack,
-        new Set(
-          items.flatMap((item) =>
-            item.citations.map(
-              (ref) =>
-                `${ref.sessionId}:${ref.turnId}:${ref.completionId}:${ref.entityId}:${ref.field}:${ref.start}:${ref.end}`,
-            ),
-          ),
-        ),
-      ) ?? { snapshotRevision: revision, items: [], tokenCount: 0 }
+        new Set(items.flatMap((item) => item.citations.map((ref) => refKey(ref)))),
+        tokenCeiling,
+      ) ?? { snapshotRevision: searchPack.snapshotRevision, items: [], tokenCount: 0 }
     );
   }
 
-  readEpisode(episodeId: string): EpisodeRow | null {
-    const row = this.#readDb
-      .prepare(
-        `SELECT id, request_id AS requestId, workspace_id AS workspaceId, source_digest AS sourceDigest,
-                slices_json AS slicesJson, created_at AS createdAt
-         FROM episodes WHERE id = ?`,
-      )
-      .get(episodeId) as
-      | {
-          id: string;
-          requestId: string;
-          workspaceId: string;
-          sourceDigest: string;
-          slicesJson: string;
-          createdAt: number;
-        }
-      | undefined;
-    if (row == null) return null;
-    const slices = parseJsonColumn(row.slicesJson, sourceSlicesSchema);
-    if (slices == null) return null;
-    const parsed = episodeRowSchema.safeParse({
-      id: row.id,
-      requestId: row.requestId,
-      workspaceId: row.workspaceId,
-      sourceDigest: row.sourceDigest,
-      slices,
-      createdAt: row.createdAt,
-    });
-    return parsed.success ? parsed.data : null;
+  async readEpisode(episodeId: string): Promise<EpisodeRow | null> {
+    await this.bootstrap();
+    return this.universal.readEpisode(episodeId);
   }
 
-  readCommit(requestId: string): MemoryCommitRow | null {
-    const row = this.#readDb
-      .prepare(
-        `SELECT request_id AS requestId, input_digest AS inputDigest, contribution_revision AS contributionRevision,
-                kind, episode_ids_json AS episodeIdsJson, fact_ids_json AS factIdsJson,
-                core_revision AS coreRevision, reason, committed_at AS committedAt
-         FROM memory_commits WHERE request_id = ?`,
-      )
-      .get(requestId) as
-      | {
-          requestId: string;
-          inputDigest: string;
-          contributionRevision: string;
-          kind: "retained" | "empty";
-          episodeIdsJson: string;
-          factIdsJson: string;
-          coreRevision: number | null;
-          reason: string | null;
-          committedAt: number;
-        }
-      | undefined;
-    if (row == null) return null;
-    const episodeIds = parseJsonColumn(row.episodeIdsJson, idListSchema);
-    const factIds = parseJsonColumn(row.factIdsJson, idListSchema);
-    if (episodeIds == null || factIds == null) return null;
-    const parsed = memoryCommitRowSchema.safeParse({
-      requestId: row.requestId,
-      inputDigest: row.inputDigest,
-      contributionRevision: row.contributionRevision,
-      kind: row.kind,
-      episodeIds,
-      factIds,
-      coreRevision: row.coreRevision,
-      reason: row.reason,
-      committedAt: row.committedAt,
-    });
-    return parsed.success ? parsed.data : null;
+  async readCommit(requestId: string): Promise<MemoryCommitRow | null> {
+    await this.bootstrap();
+    return this.universal.readCommit(requestId);
   }
 
-  getCore(scopeSessionId: string): CoreRow | null {
-    const row = this.#readDb
-      .prepare(
-        `SELECT scope_session_id AS scopeSessionId, revision, body, source_request_id AS sourceRequestId,
-                citations_json AS citationsJson
-         FROM core_rows WHERE scope_session_id = ?`,
-      )
-      .get(scopeSessionId) as
-      | {
-          scopeSessionId: string;
-          revision: number;
-          body: string;
-          sourceRequestId: string;
-          citationsJson: string;
-        }
-      | undefined;
-    if (row == null) return null;
-    const citations = parseJsonColumn(row.citationsJson, sourceRefsSchema);
+  async getCore(scopeSessionId: string, q: PgQueryExecutor = this.#executor): Promise<CoreRow | null> {
+    await this.bootstrap();
+    const res = await q.query<{
+      scopeSessionId: string;
+      revision: number | string;
+      body: string;
+      sourceRequestId: string;
+      citationsJson: unknown;
+    }>(
+      `SELECT scope_session_id AS "scopeSessionId",
+              revision,
+              body,
+              source_request_id AS "sourceRequestId",
+              citations_json AS "citationsJson"
+       FROM ${this.#tbl("core_rows")}
+       WHERE tenant_id = $1 AND kernel_id = $2 AND workspace_id = $3 AND scope_session_id = $4`,
+      [this.universal.scope.tenantId, this.universal.scope.kernelId, this.universal.scope.workspaceId, scopeSessionId],
+    );
+    const row = res.rows[0];
+    if (row === undefined) return null;
+    const citations = parseJsonOrObject(row.citationsJson, sourceRefsSchema);
     if (citations == null) return null;
     const parsed = coreRowSchema.safeParse({
       scopeSessionId: row.scopeSessionId,
-      revision: row.revision,
+      revision: Number(row.revision),
       body: row.body,
       sourceRequestId: row.sourceRequestId,
       citations,
@@ -234,13 +221,62 @@ export class MemoryStore implements MemoryStoreBackend {
     return parsed.success ? parsed.data : null;
   }
 
-  commit(
+  async #upsertCore(
+    q: PgQueryExecutor,
+    expectedRevision: number,
+    next: NonNullable<RetentionCandidate["core"]>["next"],
+    allowedRefs: ReadonlySet<string>,
+  ): Promise<number> {
+    if (next.citations.length > 0 && !citationsSupported(next.citations, allowedRefs)) {
+      throw new Error("core citations must resolve against retained source refs");
+    }
+    const { tenantId, kernelId, workspaceId: wsId } = this.universal.scope;
+    const current = await this.getCore(next.scopeSessionId, q);
+    if (current != null && current.revision !== expectedRevision) {
+      throw new Error(`stale core revision for ${next.scopeSessionId}`);
+    }
+    if (current == null && expectedRevision !== 0) {
+      throw new Error(`stale core revision for ${next.scopeSessionId}`);
+    }
+    const nextRevision = (current?.revision ?? 0) + 1;
+    const res = await q.query<{ revision: number | string }>(
+      `INSERT INTO ${this.#tbl("core_rows")} (
+         tenant_id, kernel_id, workspace_id, scope_session_id, revision, body, source_request_id, citations_json
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)
+       ON CONFLICT (tenant_id, kernel_id, workspace_id, scope_session_id) DO UPDATE SET
+         revision = EXCLUDED.revision,
+         body = EXCLUDED.body,
+         source_request_id = EXCLUDED.source_request_id,
+         citations_json = EXCLUDED.citations_json
+       WHERE ${this.#tbl("core_rows")}.revision = $9
+       RETURNING revision`,
+      [
+        tenantId,
+        kernelId,
+        wsId,
+        next.scopeSessionId,
+        nextRevision,
+        next.body,
+        next.sourceRequestId,
+        JSON.stringify(next.citations),
+        expectedRevision,
+      ],
+    );
+    if (res.rows.length === 0) {
+      throw new Error(`stale core revision for ${next.scopeSessionId}`);
+    }
+    return nextRevision;
+  }
+
+  async commit(
     requestId: string,
     inputDigest: string,
     contributionRevision: string,
     candidate: RetentionCandidate,
-  ): MemoryCommitRow {
-    const existing = this.readCommit(requestId);
+  ): Promise<MemoryCommitRow> {
+    await this.bootstrap();
+    const existing = await this.universal.readCommit(requestId);
     if (existing != null) {
       if (existing.inputDigest !== inputDigest) {
         throw new Error(`commit digest conflict for request ${requestId}`);
@@ -250,251 +286,121 @@ export class MemoryStore implements MemoryStoreBackend {
     if (candidate.emptyReason != null && (candidate.facts.length > 0 || candidate.core != null)) {
       throw new Error("empty candidate cannot contain facts or core update");
     }
-    let sanitized: RetentionCandidate;
-    if (candidate.episode == null) {
-      sanitized =
-        candidate.emptyReason != null
-          ? { ...candidate, facts: [], core: null }
-          : candidate.core != null
-            ? { ...candidate, facts: [] }
-            : candidate;
-    } else {
-      const allowed = retainedRefKeys(candidate.episode.slices);
-      sanitized = {
-        episode: candidate.episode,
-        facts: filterPromotableFacts(candidate.facts, allowed),
-        core:
-          candidate.core != null && citationsSupported(candidate.core.next.citations, allowed) ? candidate.core : null,
-        emptyReason: candidate.emptyReason,
-      };
-    }
-    this.#db.prepare("BEGIN IMMEDIATE").run();
-    try {
-      const row = this.#commitImmediate(requestId, inputDigest, contributionRevision, sanitized);
-      this.#db.prepare("COMMIT").run();
-      return row;
-    } catch (error) {
-      this.#db.prepare("ROLLBACK").run();
-      throw error;
-    }
-  }
 
-  #invalidateFact(factId: string, invalidAt: number): void {
-    this.#db.prepare(`UPDATE facts SET invalid_at = ? WHERE id = ? AND invalid_at IS NULL`).run(invalidAt, factId);
-  }
+    const allowed = candidate.episode == null ? new Set<string>() : retainedRefKeys(candidate.episode.slices);
+    const promotableFacts = candidate.episode == null ? [] : filterPromotableFacts(candidate.facts, allowed);
+    const effectiveCore =
+      candidate.core != null && (candidate.episode == null || citationsSupported(candidate.core.next.citations, allowed))
+        ? candidate.core
+        : null;
 
-  #commitImmediate(
-    requestId: string,
-    inputDigest: string,
-    contributionRevision: string,
-    candidate: RetentionCandidate,
-  ): MemoryCommitRow {
-    const episodeIds: string[] = [];
-    const factIds: string[] = [];
-    let coreRevision: number | null = null;
-    let kind: "retained" | "empty";
-    let reason: string | null = candidate.emptyReason;
-
-    if (candidate.episode != null) {
-      const episodeId = randomUUID();
-      const createdAt = Date.now();
-      const allowed = retainedRefKeys(candidate.episode.slices);
-      const promotableFacts = filterPromotableFacts(candidate.facts, allowed);
-      this.#db
-        .prepare(
-          `INSERT INTO episodes (id, request_id, workspace_id, source_digest, slices_json, created_at)
-           VALUES (?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
-          episodeId,
-          candidate.episode.requestId,
-          candidate.episode.workspaceId,
-          candidate.episode.sourceDigest,
-          JSON.stringify(candidate.episode.slices),
-          createdAt,
-        );
-      episodeIds.push(episodeId);
-      for (const fact of promotableFacts) {
-        const factId = randomUUID();
-        const recordedAt = Date.now();
-        if (fact.supersedesId != null) {
-          this.#invalidateFact(fact.supersedesId, fact.validAt);
-        }
-        this.#db
-          .prepare(
-            `INSERT INTO facts (id, episode_id, body, valid_at, invalid_at, recorded_at, supersedes_id,
-                                confidence, citations_json, tags_json)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          )
-          .run(
-            factId,
-            episodeId,
-            fact.body,
-            fact.validAt,
-            fact.invalidAt,
-            recordedAt,
-            fact.supersedesId,
-            fact.confidence,
-            JSON.stringify(fact.citations),
-            JSON.stringify(fact.tags),
-          );
-        this.#db.prepare(`INSERT INTO facts_fts(fact_id, body) VALUES (?, ?)`).run(factId, fact.body);
-        factIds.push(factId);
-      }
-      kind = factIds.length > 0 || episodeIds.length > 0 ? "retained" : "empty";
-      if (kind === "empty" && reason == null) reason = "episode_without_facts";
-    } else if (candidate.emptyReason != null) {
-      kind = "empty";
-    } else if (candidate.core == null) {
+    if (candidate.episode == null && candidate.emptyReason == null && effectiveCore == null) {
       throw new Error("commit requires episode, emptyReason, or core");
-    } else {
-      kind = "retained";
     }
 
-    if (candidate.core != null) {
-      const allowed =
-        candidate.episode == null
-          ? candidate.core.next.citations.length === 0
-            ? new Set<string>()
-            : new Set<string>()
-          : retainedRefKeys(candidate.episode.slices);
-      if (
-        candidate.core.next.citations.length > 0 &&
-        !candidate.core.next.citations.every((ref) =>
-          allowed.has(
-            `${ref.sessionId}:${ref.turnId}:${ref.completionId}:${ref.entityId}:${ref.field}:${ref.start}:${ref.end}`,
-          ),
-        )
-      ) {
-        throw new Error("core citations must resolve against retained source refs");
-      }
-      const current = this.getCore(candidate.core.next.scopeSessionId);
-      if (current != null && current.revision !== candidate.core.expectedRevision) {
-        throw new Error(`stale core revision for ${candidate.core.next.scopeSessionId}`);
-      }
-      const nextRevision = (current?.revision ?? 0) + 1;
-      this.#db
-        .prepare(
-          `INSERT INTO core_rows (scope_session_id, revision, body, source_request_id, citations_json)
-           VALUES (?, ?, ?, ?, ?)
-           ON CONFLICT(scope_session_id) DO UPDATE SET
-             revision = excluded.revision,
-             body = excluded.body,
-             source_request_id = excluded.source_request_id,
-             citations_json = excluded.citations_json
-           WHERE core_rows.revision = ?`,
-        )
-        .run(
-          candidate.core.next.scopeSessionId,
-          nextRevision,
-          candidate.core.next.body,
-          candidate.core.next.sourceRequestId,
-          JSON.stringify(candidate.core.next.citations),
-          candidate.core.expectedRevision,
+    // Core-only commit: atomically update `core_rows` and record `memory_commits`.
+    if (candidate.episode == null && effectiveCore != null) {
+      const committedAt = Date.now();
+      const { tenantId, kernelId, workspaceId: wsId } = this.universal.scope;
+      return this.#executor.transaction(async (tx) => {
+        const coreRevision = await this.#upsertCore(tx, effectiveCore.expectedRevision, effectiveCore.next, allowed);
+        const row: MemoryCommitRow = {
+          requestId,
+          inputDigest,
+          contributionRevision,
+          kind: "retained",
+          episodeIds: [],
+          factIds: [],
+          coreRevision,
+          reason: candidate.emptyReason ?? null,
+          committedAt,
+        };
+        await tx.query(
+          `INSERT INTO ${this.#tbl("memory_commits")} (
+             tenant_id, kernel_id, workspace_id, request_id, input_digest, contribution_revision,
+             kind, episode_ids_json, fact_ids_json, core_revision, reason, committed_at
+           )
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10, $11, $12)`,
+          [
+            tenantId,
+            kernelId,
+            wsId,
+            row.requestId,
+            row.inputDigest,
+            row.contributionRevision,
+            row.kind,
+            JSON.stringify(row.episodeIds),
+            JSON.stringify(row.factIds),
+            row.coreRevision,
+            row.reason,
+            row.committedAt,
+          ],
         );
-      if ((this.#db.prepare(`SELECT changes() AS n`).get() as { n: number }).n === 0) {
-        throw new Error(`stale core revision for ${candidate.core.next.scopeSessionId}`);
-      }
-      coreRevision = nextRevision;
+        return row;
+      });
     }
 
-    const committedAt = Date.now();
-    const row: MemoryCommitRow = {
+    const notes: CreateNoteInput[] = promotableFacts.map((fact) => ({
+      kind: "fact",
+      priority: "medium",
+      summary: fact.body.trim().split(/\r?\n/, 1)[0]?.slice(0, 140) || "Memory note",
+      body: fact.body,
+      citations: fact.citations,
+      tags: fact.tags,
+      confidence: fact.confidence,
+      validAt: fact.validAt,
+      invalidAt: fact.invalidAt,
+      supersedesId: fact.supersedesId,
+    }));
+
+    const committed = await this.universal.commit({
       requestId,
       inputDigest,
       contributionRevision,
-      kind,
-      episodeIds,
-      factIds,
-      coreRevision,
-      reason,
-      committedAt,
-    };
-    this.#db
-      .prepare(
-        `INSERT INTO memory_commits (request_id, input_digest, contribution_revision, kind,
-                                    episode_ids_json, fact_ids_json, core_revision, reason, committed_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        row.requestId,
-        row.inputDigest,
-        row.contributionRevision,
-        row.kind,
-        JSON.stringify(row.episodeIds),
-        JSON.stringify(row.factIds),
-        row.coreRevision,
-        row.reason,
-        row.committedAt,
+      episode:
+        candidate.episode == null
+          ? null
+          : {
+              id: candidate.episode.id,
+              requestId: candidate.episode.requestId,
+              workspaceId: candidate.episode.workspaceId,
+              callerSessionId: candidate.episode.callerSessionId ?? null,
+              originTurnId: candidate.episode.originTurnId ?? null,
+              headCommit: candidate.episode.headCommit ?? null,
+              sourceDigest: candidate.episode.sourceDigest,
+              slices: candidate.episode.slices,
+            },
+      notes,
+      emptyReason: candidate.emptyReason,
+    });
+
+    if (effectiveCore == null) {
+      return committed;
+    }
+
+    const { tenantId, kernelId, workspaceId: wsId } = this.universal.scope;
+    const coreRevision = await this.#executor.transaction(async (tx) => {
+      const nextRev = await this.#upsertCore(tx, effectiveCore.expectedRevision, effectiveCore.next, allowed);
+      await tx.query(
+        `UPDATE ${this.#tbl("memory_commits")}
+         SET core_revision = $1
+         WHERE tenant_id = $2 AND kernel_id = $3 AND workspace_id = $4 AND request_id = $5`,
+        [nextRev, tenantId, kernelId, wsId, requestId],
       );
-    return row;
+      return nextRev;
+    });
+
+    return { ...committed, coreRevision };
   }
 
-  snapshotRevision(): number {
-    const row = this.#readDb.prepare(`SELECT MAX(committed_at) AS n FROM memory_commits`).get() as {
-      n: number | null;
-    };
-    return row.n ?? 0;
-  }
-
-  #migrate(): void {
-    this.#db.pragma("journal_mode = WAL");
-    this.#db.exec(`
-      CREATE TABLE IF NOT EXISTS store_metadata (
-        workspace_id TEXT PRIMARY KEY,
-        workspace_path TEXT NOT NULL,
-        created_at INTEGER NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS episodes (
-        id TEXT PRIMARY KEY,
-        request_id TEXT NOT NULL,
-        workspace_id TEXT NOT NULL,
-        source_digest TEXT NOT NULL,
-        slices_json TEXT NOT NULL,
-        created_at INTEGER NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS facts (
-        id TEXT PRIMARY KEY,
-        episode_id TEXT NOT NULL,
-        body TEXT NOT NULL,
-        valid_at INTEGER NOT NULL,
-        invalid_at INTEGER,
-        recorded_at INTEGER NOT NULL,
-        supersedes_id TEXT,
-        confidence REAL NOT NULL,
-        citations_json TEXT NOT NULL,
-        tags_json TEXT NOT NULL
-      );
-      CREATE VIRTUAL TABLE IF NOT EXISTS facts_fts USING fts5(fact_id UNINDEXED, body);
-      CREATE TABLE IF NOT EXISTS core_rows (
-        scope_session_id TEXT PRIMARY KEY,
-        revision INTEGER NOT NULL,
-        body TEXT NOT NULL,
-        source_request_id TEXT NOT NULL,
-        citations_json TEXT NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS memory_commits (
-        request_id TEXT PRIMARY KEY,
-        input_digest TEXT NOT NULL,
-        contribution_revision TEXT NOT NULL,
-        kind TEXT NOT NULL,
-        episode_ids_json TEXT NOT NULL,
-        fact_ids_json TEXT NOT NULL,
-        core_revision INTEGER,
-        reason TEXT,
-        committed_at INTEGER NOT NULL
-      );
-    `);
-  }
-
-  #ensureMetadata(workspacePath: string): void {
-    const createdAt = Date.now();
-    this.#db
-      .prepare(
-        `INSERT INTO store_metadata (workspace_id, workspace_path, created_at)
-         VALUES (?, ?, ?)
-         ON CONFLICT(workspace_id) DO UPDATE SET workspace_path = excluded.workspace_path`,
-      )
-      .run(this.workspaceId, workspacePath, createdAt);
+  async snapshotRevision(): Promise<number> {
+    await this.bootstrap();
+    const res = await this.#executor.query<{ n: string | number | null }>(
+      `SELECT MAX(committed_at) AS n
+       FROM ${this.#tbl("memory_commits")}
+       WHERE tenant_id = $1 AND kernel_id = $2 AND workspace_id = $3`,
+      [this.universal.scope.tenantId, this.universal.scope.kernelId, this.universal.scope.workspaceId],
+    );
+    return Number(res.rows[0]?.n ?? 0);
   }
 }

@@ -29,6 +29,13 @@
       "when": 1795650000000,
       "tag": "0003_cqrs_rpc_v2",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1795750000000,
+      "tag": "0004_ui_slots",
+      "breakpoints": true
     }
   ]
 }

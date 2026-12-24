@@ -679,12 +679,13 @@ export type PostgresKvStoreOptions = {
 };
 
 const LEGACY_BASELINE_TAGS = new Set(["0000_initial", "0001_replica_identity_full"]);
-const CURRENT_DDL_BASELINE_TAGS = new Set([
+const V2_13_TABLE_BASELINE_TAGS = new Set([
   "0000_initial",
   "0001_replica_identity_full",
   "0002_projects_unique_and_views",
   "0003_cqrs_rpc_v2",
 ]);
+const CURRENT_DDL_BASELINE_TAGS = new Set([...V2_13_TABLE_BASELINE_TAGS, "0004_ui_slots"]);
 
 export class PostgresKvStore extends AsyncDisposableClass implements HarnessKvStore {
   readonly #driver: PgDriverPort;
@@ -808,9 +809,11 @@ export class PostgresKvStore extends AsyncDisposableClass implements HarnessKvSt
               created_at bigint
             )`,
           );
-          const baselineTags = existingTables.has("pending_approvals")
+          const baselineTags = existingTables.has("ui_slots")
             ? CURRENT_DDL_BASELINE_TAGS
-            : LEGACY_BASELINE_TAGS;
+            : existingTables.has("pending_approvals")
+              ? V2_13_TABLE_BASELINE_TAGS
+              : LEGACY_BASELINE_TAGS;
           const journalRaw = readFileSync(join(this.#migrationsFolder, "meta/_journal.json"), "utf8");
           const journal = JSON.parse(journalRaw) as { readonly entries?: readonly { readonly tag: string }[] };
           const entries = journal.entries ?? [];

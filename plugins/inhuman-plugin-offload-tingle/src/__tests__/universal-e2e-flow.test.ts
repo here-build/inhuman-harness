@@ -343,6 +343,12 @@ describe("universal memory end-to-end flows", { timeout: 90_000 }, () => {
       });
       await when(() => offloadCall!.completed, { timeout: TIMEOUT });
       expect(auxServer.embedCalls.length).toBeGreaterThanOrEqual(1);
+      // Drain s1's completion-notice wake turn so it does not consume replies from the shared scripted model queue.
+      if (s1.root.pendingNotices.length > 0 || s1.root.findRunningTurn() != null) {
+        await when(() => orchestratorCompletions(s1.root).some((c) => c.outcome == null), { timeout: TIMEOUT });
+        model.reply({ text: "noted" });
+        await when(() => s1.root.findRunningTurn() == null, { timeout: TIMEOUT });
+      }
 
       // Session 2: tingle with a purely semantic query ("wind-breaker-cache") that shares ZERO words with "Zephyr-Mesh"!
       await s2.startTurn({ prompt: "Check memory for wind-breaker-cache architecture" });

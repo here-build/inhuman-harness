@@ -656,18 +656,13 @@ export class PostgresUniversalStore implements UniversalMemoryStore {
          hop_walk(note_id, depth, weight) AS (
            SELECT id, 0, 0 FROM seed_ids
            UNION ALL
-           SELECT l.to_note_id, h.depth + 1, 2
+           SELECT CASE WHEN l.from_note_id = h.note_id THEN l.to_note_id ELSE l.from_note_id END,
+                  h.depth + 1,
+                  2
            FROM hop_walk h
            JOIN ${this.#tbl("memory_note_links")} l
              ON l.tenant_id = $1 AND l.kernel_id = $2 AND l.workspace_id = $3
-            AND l.from_note_id = h.note_id
-           WHERE h.depth < 1
-           UNION ALL
-           SELECT l.from_note_id, h.depth + 1, 2
-           FROM hop_walk h
-           JOIN ${this.#tbl("memory_note_links")} l
-             ON l.tenant_id = $1 AND l.kernel_id = $2 AND l.workspace_id = $3
-            AND l.to_note_id = h.note_id
+            AND (l.from_note_id = h.note_id OR l.to_note_id = h.note_id)
            WHERE h.depth < 1
          ),
          shared_anchor_neighbors(note_id, weight) AS (

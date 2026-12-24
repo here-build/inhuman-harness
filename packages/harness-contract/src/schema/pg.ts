@@ -18,9 +18,10 @@ import {
 } from "drizzle-orm/pg-core";
 
 import { buildTableDdlStatements, buildViewDdlStatement, extractColumnNameList, type TableDdlSpec } from "./ddl.js";
+import { SLOT_IDS } from "./ui.js";
 
 /**
- * Canonical Drizzle PostgreSQL schema factory for the Harness Agent DB runtime (13 tables + 2 views).
+ * Canonical Drizzle PostgreSQL schema factory for the Harness Agent DB runtime (14 tables + 2 views).
  * Uses `pgTable` for `"public"` and `pgSchema(name).table` for tenant-isolated schemas.
  */
 export function createHarnessPgTables(schemaName = "public") {
@@ -314,6 +315,25 @@ export function createHarnessPgTables(schemaName = "public") {
     (t) => [index("idx_plugin_state_logs_kernel_scope").on(t.kernelId, t.plugin, t.scope, t.scopeId)],
   );
 
+  const ui_slots = table(
+    "ui_slots",
+    {
+      /** Canonical key: `${sessionId}:${slotId}:${ownerId}`. */
+      id: text("id").primaryKey(),
+      kernelId: text("kernel_id").notNull().default("local"),
+      sessionId: text("session_id").notNull(),
+      slotId: text("slot_id", { enum: SLOT_IDS }).notNull(),
+      ownerId: text("owner_id").notNull(),
+      revision: integer("revision").notNull().default(0),
+      nodeJson: text("node_json").notNull(),
+      updatedAtMs: bigint("updated_at_ms", { mode: "number" }).notNull(),
+    },
+    (t) => [
+      index("idx_ui_slots_kernel_session").on(t.kernelId, t.sessionId),
+      index("idx_ui_slots_session_slot").on(t.sessionId, t.slotId),
+    ],
+  );
+
   return {
     kernel_state,
     projects,
@@ -328,6 +348,7 @@ export function createHarnessPgTables(schemaName = "public") {
     session_blobs,
     scm_resources,
     plugin_state_logs,
+    ui_slots,
   } as const;
 }
 
@@ -348,6 +369,7 @@ export const sessionEffectsPgTable = harnessPgSchema.session_effects;
 export const sessionBlobsPgTable = harnessPgSchema.session_blobs;
 export const scmResourcesPgTable = harnessPgSchema.scm_resources;
 export const pluginStateLogsPgTable = harnessPgSchema.plugin_state_logs;
+export const uiSlotsPgTable = harnessPgSchema.ui_slots;
 
 export const ALL_PG_TABLES = [
   kernelStatePgTable,
@@ -363,6 +385,7 @@ export const ALL_PG_TABLES = [
   sessionBlobsPgTable,
   scmResourcesPgTable,
   pluginStateLogsPgTable,
+  uiSlotsPgTable,
 ] as const;
 
 export function pgTableDdlSpec(table: AnyPgTable): TableDdlSpec {
@@ -399,7 +422,7 @@ export function pgTableDdlSpec(table: AnyPgTable): TableDdlSpec {
 
 /** Generate `CREATE TABLE IF NOT EXISTS`, `CREATE INDEX IF NOT EXISTS`, and `ALTER TABLE ... REPLICA IDENTITY FULL;` for a Drizzle PostgreSQL table. */
 export function buildPostgresTableDdl(table: AnyPgTable): string[] {
-  return buildTableDdlStatements(pgTableDdlSpec(table), "postgresql", { replicaIdentityFull: true });
+  return buildTableDdlStatements(pgTableDdlSpec(table), { replicaIdentityFull: true });
 }
 
 export function createHarnessPgViews(schemaName = "public") {
@@ -522,7 +545,7 @@ export function buildPostgresViewDdl(view: PgView): string {
     throw new TypeError(`PostgreSQL view ${cfg.name} is marked existing and has no SQL definition`);
   }
   const query = pgDialect.sqlToQuery(cfg.query);
-  return buildViewDdlStatement(cfg.name, query.sql, "postgresql");
+  return buildViewDdlStatement(cfg.name, query.sql);
 }
 
 export const HARNESS_POSTGRES_VIEW_DDL: readonly string[] = ALL_PG_VIEWS.map((view) => buildPostgresViewDdl(view));

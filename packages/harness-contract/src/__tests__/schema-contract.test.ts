@@ -1,18 +1,17 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
-import {
-  generateDrizzleJson,
-  generateMigration,
-  generateSQLiteDrizzleJson,
-  generateSQLiteMigration,
-} from "drizzle-kit/api";
-import type { InferInsertModel, InferSelectModel } from "drizzle-orm";
+import type {
+  SlotId as CoreSlotId,
+  UiActionTarget as CoreUiActionTarget,
+  UiNode as CoreUiNode,
+  UiStatus as CoreUiStatus,
+  UiTone as CoreUiTone,
+} from "@inhuman.tools/harness-core";
+import { generateDrizzleJson, generateMigration } from "drizzle-kit/api";
 import { getTableConfig as getPgTableConfig } from "drizzle-orm/pg-core";
-import { getTableConfig } from "drizzle-orm/sqlite-core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, expectTypeOf, it } from "vitest";
 
 import {
   activeSessionsLaneParamsSchema,
@@ -35,289 +34,126 @@ import {
   shapeDeltaFrameSchema,
   shapeSubscribeFrameSchema,
   shapeUnsubscribeFrameSchema,
+  SLOT_IDS,
+  slotIdSchema,
   splitRowPairId,
   tables,
+  uiActionTargetSchema,
+  uiNodeSchema,
+  uiSlotRowSchema,
+  uiSlotsLaneParamsSchema,
+  uiStatusSchema,
+  uiToneSchema,
+  type SlotId,
+  type UiActionTarget,
+  type UiNode,
+  type UiSlotRow,
+  type UiStatus,
+  type UiTone,
 } from "../index.js";
 import {
   ALL_PG_TABLES,
-  ALL_SQLITE_TABLES,
-  bootstrapHarnessSqliteSql,
-  connectionsPgTable,
-  connectionsTable,
   createHarnessPgTables,
-  grantsPgTable,
-  grantsTable,
   HARNESS_POSTGRES_VIEW_DDL,
   HARNESS_ROW_DEFAULTS,
-  HARNESS_SQLITE_DDL,
-  HARNESS_SQLITE_VIEW_DDL,
   HARNESS_TABLE_NAMES,
   HARNESS_VIEW_NAMES,
   harnessPgSchema,
   harnessPgViews,
-  harnessSqliteSchema,
-  harnessSqliteViews,
-  kernelStatePgTable,
-  kernelStateTable,
-  pendingApprovalsPgTable,
-  pendingApprovalsTable,
-  pluginStateLogsPgTable,
-  pluginStateLogsTable,
-  projectsPgTable,
-  projectsTable,
-  scmResourcesPgTable,
-  scmResourcesTable,
-  scopeNodesPgTable,
-  scopeNodesTable,
-  sessionBlobsPgTable,
-  sessionBlobsTable,
-  sessionEffectsPgTable,
-  sessionEffectsTable,
-  sessionNodesPgTable,
-  sessionNodesTable,
-  sessionsPgTable,
-  sessionsTable,
-  sessionTurnsPgTable,
-  sessionTurnsTable,
 } from "../schema/index.js";
-
-type AssertExact<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never;
-
-const _pgSqliteParity: [
-  AssertExact<InferSelectModel<typeof kernelStatePgTable>, InferSelectModel<typeof kernelStateTable>>,
-  AssertExact<InferInsertModel<typeof kernelStatePgTable>, InferInsertModel<typeof kernelStateTable>>,
-  AssertExact<InferSelectModel<typeof projectsPgTable>, InferSelectModel<typeof projectsTable>>,
-  AssertExact<InferInsertModel<typeof projectsPgTable>, InferInsertModel<typeof projectsTable>>,
-  AssertExact<InferSelectModel<typeof connectionsPgTable>, InferSelectModel<typeof connectionsTable>>,
-  AssertExact<InferInsertModel<typeof connectionsPgTable>, InferInsertModel<typeof connectionsTable>>,
-  AssertExact<InferSelectModel<typeof scopeNodesPgTable>, InferSelectModel<typeof scopeNodesTable>>,
-  AssertExact<InferInsertModel<typeof scopeNodesPgTable>, InferInsertModel<typeof scopeNodesTable>>,
-  AssertExact<InferSelectModel<typeof sessionsPgTable>, InferSelectModel<typeof sessionsTable>>,
-  AssertExact<InferInsertModel<typeof sessionsPgTable>, InferInsertModel<typeof sessionsTable>>,
-  AssertExact<InferSelectModel<typeof pendingApprovalsPgTable>, InferSelectModel<typeof pendingApprovalsTable>>,
-  AssertExact<InferInsertModel<typeof pendingApprovalsPgTable>, InferInsertModel<typeof pendingApprovalsTable>>,
-  AssertExact<InferSelectModel<typeof grantsPgTable>, InferSelectModel<typeof grantsTable>>,
-  AssertExact<InferInsertModel<typeof grantsPgTable>, InferInsertModel<typeof grantsTable>>,
-  AssertExact<InferSelectModel<typeof sessionTurnsPgTable>, InferSelectModel<typeof sessionTurnsTable>>,
-  AssertExact<InferInsertModel<typeof sessionTurnsPgTable>, InferInsertModel<typeof sessionTurnsTable>>,
-  AssertExact<InferSelectModel<typeof sessionNodesPgTable>, InferSelectModel<typeof sessionNodesTable>>,
-  AssertExact<InferInsertModel<typeof sessionNodesPgTable>, InferInsertModel<typeof sessionNodesTable>>,
-  AssertExact<InferSelectModel<typeof sessionEffectsPgTable>, InferSelectModel<typeof sessionEffectsTable>>,
-  AssertExact<InferInsertModel<typeof sessionEffectsPgTable>, InferInsertModel<typeof sessionEffectsTable>>,
-  AssertExact<InferSelectModel<typeof sessionBlobsPgTable>, InferSelectModel<typeof sessionBlobsTable>>,
-  AssertExact<InferInsertModel<typeof sessionBlobsPgTable>, InferInsertModel<typeof sessionBlobsTable>>,
-  AssertExact<InferSelectModel<typeof scmResourcesPgTable>, InferSelectModel<typeof scmResourcesTable>>,
-  AssertExact<InferInsertModel<typeof scmResourcesPgTable>, InferInsertModel<typeof scmResourcesTable>>,
-  AssertExact<InferSelectModel<typeof pluginStateLogsPgTable>, InferSelectModel<typeof pluginStateLogsTable>>,
-  AssertExact<InferInsertModel<typeof pluginStateLogsPgTable>, InferInsertModel<typeof pluginStateLogsTable>>,
-] = [
-  true,
-  true,
-  true,
-  true,
-  true,
-  true,
-  true,
-  true,
-  true,
-  true,
-  true,
-  true,
-  true,
-  true,
-  true,
-  true,
-  true,
-  true,
-  true,
-  true,
-  true,
-  true,
-  true,
-  true,
-  true,
-  true,
-];
-void _pgSqliteParity;
 
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
 
 describe("schema and wire contract", () => {
-  it("keeps SQLite & Postgres Drizzle metadata, DDL, REPLICA IDENTITY FULL, views, and rowPairId in parity", () => {
-    const db = new DatabaseSync(":memory:");
-    db.exec(bootstrapHarnessSqliteSql);
-    const actualTableNames = (
-      db
-        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
-        .all() as { name: string }[]
-    ).map((r) => r.name);
-
-    const sqliteCfgs = ALL_SQLITE_TABLES.map((t) => getTableConfig(t));
+  it("keeps Postgres Drizzle metadata, DDL, REPLICA IDENTITY FULL, views, and rowPairId in parity", () => {
     const pgCfgs = ALL_PG_TABLES.map((t) => getPgTableConfig(t));
-    const expectedTableNames = sqliteCfgs.map((c) => c.name).toSorted();
+    const expectedTableNames = pgCfgs.map((c) => c.name).toSorted();
     const pgCreatedTables = [...bootstrapHarnessPostgresSql.matchAll(/CREATE TABLE IF NOT EXISTS ([a-z_]+)/g)]
       .map((m) => m[1]!)
       .toSorted();
 
     const misses: string[] = [];
-    for (let i = 0; i < sqliteCfgs.length; i += 1) {
-      const sCfg = sqliteCfgs[i]!;
-      const pCfg = pgCfgs[i]!;
-      const columnsInfo = db.prepare(`PRAGMA table_info(${sCfg.name})`).all() as { name: string; pk: number }[];
-      const actualColNames = columnsInfo.map((c) => c.name);
-      const expectedColNames = sCfg.columns.map((c) => c.name);
-      if (JSON.stringify(actualColNames) !== JSON.stringify(expectedColNames)) {
-        misses.push(`sqlite cols ${sCfg.name}`);
-      }
-      const actualPkCols = columnsInfo
-        .filter((c) => c.pk > 0)
-        .toSorted((a, b) => a.pk - b.pk)
-        .map((c) => c.name);
-      const singlePkCols = sCfg.columns.filter((c) => c.primary).map((c) => c.name);
-      if (singlePkCols.length !== 1 || JSON.stringify(actualPkCols) !== JSON.stringify(singlePkCols)) {
-        misses.push(`sqlite pk ${sCfg.name}`);
-      }
-      const userIndexes = (
-        db.prepare(`PRAGMA index_list(${sCfg.name})`).all() as { name: string; origin: string }[]
-      ).filter((idx) => idx.origin === "c");
-      const actualIndexes = userIndexes
-        .map((idx) => ({
-          name: idx.name,
-          columns: (db.prepare(`PRAGMA index_info(${idx.name})`).all() as { name: string; seqno: number }[])
-            .toSorted((a, b) => a.seqno - b.seqno)
-            .map((c) => c.name),
-        }))
-        .toSorted((a, b) => a.name.localeCompare(b.name));
-      const expectedIndexes = sCfg.indexes
-        .map((idx) => ({
-          name: idx.config.name,
-          columns: idx.config.columns.map((c) => ("name" in c ? c.name : String(c))),
-        }))
-        .toSorted((a, b) => a.name.localeCompare(b.name));
-      if (JSON.stringify(actualIndexes) !== JSON.stringify(expectedIndexes)) {
-        misses.push(`sqlite indexes ${sCfg.name}`);
-      }
-
-      const def = tables[sCfg.name as keyof typeof tables];
+    for (const pCfg of pgCfgs) {
+      const singlePkCols = pCfg.columns.filter((c) => c.primary).map((c) => c.name);
+      const def = tables[pCfg.name as keyof typeof tables];
       if (
         def === undefined ||
-        def.sql !== sCfg.name ||
+        def.sql !== pCfg.name ||
+        singlePkCols.length !== 1 ||
         def.keySql !== singlePkCols[0] ||
         JSON.stringify(def.columns.map((col) => col.sql)) !==
-          JSON.stringify(sCfg.columns.filter((col) => !col.primary).map((col) => col.name))
+          JSON.stringify(pCfg.columns.filter((col) => !col.primary).map((col) => col.name))
       ) {
-        misses.push(`tables metadata ${sCfg.name}`);
+        misses.push(`tables metadata ${pCfg.name}`);
       }
-      if (!bootstrapHarnessPostgresSql.includes(`ALTER TABLE ${sCfg.name} REPLICA IDENTITY FULL;`)) {
-        misses.push(`pg replica identity ${sCfg.name}`);
-      }
-      if (
-        pCfg.name !== sCfg.name ||
-        JSON.stringify(pCfg.columns.map((c) => c.name)) !== JSON.stringify(expectedColNames) ||
-        JSON.stringify(pCfg.columns.map((c) => c.notNull)) !== JSON.stringify(sCfg.columns.map((c) => c.notNull)) ||
-        JSON.stringify(pCfg.columns.filter((c) => c.primary).map((c) => c.name)) !== JSON.stringify(singlePkCols) ||
-        JSON.stringify(pCfg.indexes.map((idx) => idx.config.name)) !==
-          JSON.stringify(sCfg.indexes.map((idx) => idx.config.name))
-      ) {
-        misses.push(`pg/sqlite drift ${sCfg.name}`);
+      if (!bootstrapHarnessPostgresSql.includes(`ALTER TABLE ${pCfg.name} REPLICA IDENTITY FULL;`)) {
+        misses.push(`pg replica identity ${pCfg.name}`);
       }
     }
 
     for (const view of HARNESS_VIEW_NAMES) {
-      if (!bootstrapHarnessSqliteSql.includes(`CREATE VIEW IF NOT EXISTS ${view}`)) misses.push(`sqlite view ${view}`);
       if (!bootstrapHarnessPostgresSql.includes(`CREATE OR REPLACE VIEW ${view}`)) misses.push(`pg view ${view}`);
     }
 
     const pairId = rowPairId("sess-1", "node-abc");
     expect(() => rowPairId("bad\0id", "node")).toThrow(/NUL/);
     expect({
-      ddlNonEmpty: HARNESS_SQLITE_DDL.length > 0 && HARNESS_POSTGRES_DDL.length > 0,
-      sqliteTablesMatch: JSON.stringify(actualTableNames) === JSON.stringify(expectedTableNames),
+      ddlNonEmpty: HARNESS_POSTGRES_DDL.length > 0,
       pgTablesMatch: JSON.stringify(pgCreatedTables) === JSON.stringify(expectedTableNames),
       canonicalNamesMatch: JSON.stringify([...HARNESS_TABLE_NAMES].toSorted()) === JSON.stringify(expectedTableNames),
       schemaSqlMatches: schemaSql() === bootstrapHarnessPostgresSql,
-      viewDdlCounts: [HARNESS_SQLITE_VIEW_DDL.length, HARNESS_POSTGRES_VIEW_DDL.length],
+      viewDdlCount: HARNESS_POSTGRES_VIEW_DDL.length,
       tenantPgSchema: getPgTableConfig(createHarnessPgTables("tenant_alpha").sessions).schema,
       defaults: [HARNESS_ROW_DEFAULTS.kernel_state.id, HARNESS_ROW_DEFAULTS.session_effects.phase],
-      uniqueWorkspaceIdx: [
-        sqliteCfgs
-          .find((c) => c.name === "projects")
-          ?.indexes.find((idx) => idx.config.name === "idx_projects_kernel_workspace")?.config.unique,
-        pgCfgs
-          .find((c) => c.name === "projects")
-          ?.indexes.find((idx) => idx.config.name === "idx_projects_kernel_workspace")?.config.unique,
-      ],
+      uniqueWorkspaceIdx: pgCfgs
+        .find((c) => c.name === "projects")
+        ?.indexes.find((idx) => idx.config.name === "idx_projects_kernel_workspace")?.config.unique,
       pair: { hasNul: pairId.includes("\0"), split: splitRowPairId(pairId) },
       misses,
     }).toEqual({
       ddlNonEmpty: true,
-      sqliteTablesMatch: true,
       pgTablesMatch: true,
       canonicalNamesMatch: true,
       schemaSqlMatches: true,
-      viewDdlCounts: [HARNESS_VIEW_NAMES.length, HARNESS_VIEW_NAMES.length],
+      viewDdlCount: HARNESS_VIEW_NAMES.length,
       tenantPgSchema: "tenant_alpha",
       defaults: ["local", "committed"],
-      uniqueWorkspaceIdx: [true, true],
+      uniqueWorkspaceIdx: true,
       pair: { hasNul: false, split: ["sess-1", "node-abc"] },
       misses: [],
     });
   });
 
-  it("keeps drizzle-kit SQLite & Postgres migrations in sync with Drizzle tables/views and applies sequential SQLite upgrades", async () => {
-    const sqliteSnapshot = JSON.parse(
-      readFileSync(join(packageRoot, "drizzle/sqlite/meta/0002_snapshot.json"), "utf8"),
-    ) as Parameters<typeof generateSQLiteMigration>[0];
-    const pendingSqlite = await generateSQLiteMigration(
-      sqliteSnapshot,
-      await generateSQLiteDrizzleJson({ ...harnessSqliteSchema, ...harnessSqliteViews }),
-    );
-    const sqliteMig2 = readFileSync(join(packageRoot, "drizzle/sqlite/0002_cqrs_rpc_v2.sql"), "utf8");
-
+  it("keeps drizzle-kit Postgres migrations in sync with Drizzle tables/views", async () => {
     const pgSnapshot = JSON.parse(
-      readFileSync(join(packageRoot, "drizzle/pg/meta/0003_snapshot.json"), "utf8"),
+      readFileSync(join(packageRoot, "drizzle/pg/meta/0004_snapshot.json"), "utf8"),
     ) as Parameters<typeof generateMigration>[0];
     const pendingPg = await generateMigration(
       pgSnapshot,
       generateDrizzleJson({ ...harnessPgSchema, ...harnessPgViews }),
     );
     const pgMig3 = readFileSync(join(packageRoot, "drizzle/pg/0003_cqrs_rpc_v2.sql"), "utf8");
-
-    const db = new DatabaseSync(":memory:");
-    for (const file of ["0000_initial.sql", "0001_projects_unique_and_views.sql", "0002_cqrs_rpc_v2.sql"]) {
-      const raw = readFileSync(join(packageRoot, "drizzle/sqlite", file), "utf8");
-      for (const stmt of raw.split("--> statement-breakpoint")) {
-        const trimmed = stmt.trim();
-        if (trimmed !== "") db.exec(trimmed);
-      }
-    }
-    const migratedSqliteTables = (
-      db
-        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
-        .all() as { name: string }[]
-    ).map((r) => r.name);
+    const pgMig4 = readFileSync(join(packageRoot, "drizzle/pg/0004_ui_slots.sql"), "utf8");
 
     expect({
-      pendingSqlite,
       pendingPg,
-      sqliteMig2CoversTablesAndViews: ["connections", "pending_approvals", "grants", ...HARNESS_VIEW_NAMES].every(
-        (token) => sqliteMig2.includes(token),
-      ),
       pgMig3CoversReplicaAndViews:
         ["connections", "pending_approvals", "grants"].every((table) =>
           pgMig3.includes(`ALTER TABLE "${table}" REPLICA IDENTITY FULL;`),
         ) && HARNESS_VIEW_NAMES.every((view) => pgMig3.includes(view)),
-      migratedSqliteTables,
+      pgMig4CoversUiSlots:
+        pgMig4.includes('CREATE TABLE IF NOT EXISTS "ui_slots"') &&
+        pgMig4.includes('CREATE INDEX IF NOT EXISTS "idx_ui_slots_kernel_session"') &&
+        pgMig4.includes('CREATE INDEX IF NOT EXISTS "idx_ui_slots_session_slot"') &&
+        pgMig4.includes('ALTER TABLE "ui_slots" REPLICA IDENTITY FULL;'),
     }).toEqual({
-      pendingSqlite: [],
       pendingPg: [],
-      sqliteMig2CoversTablesAndViews: true,
       pgMig3CoversReplicaAndViews: true,
-      migratedSqliteTables: [...HARNESS_TABLE_NAMES].toSorted(),
+      pgMig4CoversUiSlots: true,
     });
   });
 
-  it("validates all 11 lane parameter schemas, rejects invalid inputs, and parses shape/presence/keepalive frames", () => {
+  it("validates all 12 lane parameter schemas, rejects invalid inputs, and parses shape/presence/keepalive frames", () => {
     expect({
       validParams: {
         kernelMeta: kernelMetaLaneParamsSchema.parse({}),
@@ -341,6 +177,11 @@ describe("schema and wire contract", () => {
         pendingApprovals: pendingApprovalsLaneParamsSchema.parse({ kernelId: "tenant-a", sessionId: "sess-456" }),
         grants: grantsLaneParamsSchema.parse({ kind: "ack", scope: "project", scopeKey: "/p" }),
         scmResources: scmResourcesLaneParamsSchema.parse({ scope: "project", scopeId: "proj-1", kind: "skill" }),
+        uiSlots: uiSlotsLaneParamsSchema.parse({
+          kernelId: "tenant-a",
+          sessionId: "sess-1",
+          slotId: "statusline_left",
+        }),
       },
       invalidParamsAccepted: [
         kernelMetaLaneParamsSchema.safeParse({ unexpected: 1 }).success,
@@ -349,6 +190,9 @@ describe("schema and wire contract", () => {
         recentSessionsLaneParamsSchema.safeParse({ limit: 0 }).success,
         recentSessionsLaneParamsSchema.safeParse({}).success,
         childSessionsLaneParamsSchema.safeParse({}).success,
+        uiSlotsLaneParamsSchema.safeParse({}).success,
+        uiSlotsLaneParamsSchema.safeParse({ sessionId: "  " }).success,
+        uiSlotsLaneParamsSchema.safeParse({ sessionId: "sess-1", slotId: "not_a_slot" }).success,
       ],
       frames: {
         subscribe: shapeSubscribeFrameSchema.parse({
@@ -357,6 +201,12 @@ describe("schema and wire contract", () => {
           lane: "pending_approvals",
           params: { sessionId: "sess-1" },
           offset: 12,
+        }),
+        uiSubscribe: shapeSubscribeFrameSchema.parse({
+          kind: "shape/subscribe",
+          subscriptionId: "sub-ui",
+          lane: "ui_slots",
+          params: { sessionId: "sess-1", slotId: "sidebar_panel" },
         }),
         unsubscribe: shapeUnsubscribeFrameSchema.parse({ kind: "shape/unsubscribe", subscriptionId: "sub-1" }),
         delta: shapeDeltaFrameSchema.parse({
@@ -388,8 +238,9 @@ describe("schema and wire contract", () => {
         pendingApprovals: { kernelId: "tenant-a", sessionId: "sess-456" },
         grants: { kind: "ack", scope: "project", scopeKey: "/p" },
         scmResources: { scope: "project", scopeId: "proj-1", kind: "skill" },
+        uiSlots: { kernelId: "tenant-a", sessionId: "sess-1", slotId: "statusline_left" },
       },
-      invalidParamsAccepted: [false, false, false, false, false, false],
+      invalidParamsAccepted: [false, false, false, false, false, false, false, false, false],
       frames: {
         subscribe: {
           kind: "shape/subscribe",
@@ -397,6 +248,12 @@ describe("schema and wire contract", () => {
           lane: "pending_approvals",
           params: { sessionId: "sess-1" },
           offset: 12,
+        },
+        uiSubscribe: {
+          kind: "shape/subscribe",
+          subscriptionId: "sub-ui",
+          lane: "ui_slots",
+          params: { sessionId: "sess-1", slotId: "sidebar_panel" },
         },
         unsubscribe: { kind: "shape/unsubscribe", subscriptionId: "sub-1" },
         delta: {
@@ -412,5 +269,70 @@ describe("schema and wire contract", () => {
         pong: { kind: "pong", ts: 123 },
       },
     });
+  });
+
+  it("keeps UI slot Zod schemas aligned 1:1 with @inhuman.tools/harness-core types", () => {
+    expectTypeOf<SlotId>().toEqualTypeOf<CoreSlotId>();
+    expectTypeOf<UiTone>().toEqualTypeOf<CoreUiTone>();
+    expectTypeOf<UiStatus>().toEqualTypeOf<CoreUiStatus>();
+    expectTypeOf<UiActionTarget>().toEqualTypeOf<CoreUiActionTarget>();
+    expectTypeOf<UiNode>().toEqualTypeOf<CoreUiNode>();
+    expectTypeOf<(typeof uiSlotRowSchema)["_output"]>().toEqualTypeOf<UiSlotRow>();
+
+    expect(SLOT_IDS).toEqual([
+      "statusline_left",
+      "statusline_right",
+      "session_header",
+      "turn_progress",
+      "composer_cover",
+      "approval_card",
+      "sidebar_panel",
+      "transcript_inline",
+    ]);
+    for (const id of SLOT_IDS) {
+      expect(slotIdSchema.parse(id)).toBe(id);
+    }
+    expect(uiToneSchema.parse("warning")).toBe("warning");
+    expect(uiStatusSchema.parse("limbo")).toBe("limbo");
+    expect(
+      uiActionTargetSchema.parse({ type: "plugin_invoke", plugin: "todo", action: "toggle", args_json: '{"id":1}' }),
+    ).toEqual({ type: "plugin_invoke", plugin: "todo", action: "toggle", args_json: '{"id":1}' });
+
+    const tree: UiNode = {
+      type: "stack",
+      direction: "vertical",
+      gap: "tight",
+      children: [
+        { type: "empty" },
+        { type: "text", content: "hello", tone: "neutral" },
+        { type: "badge", label: "beta", tone: "info" },
+        { type: "status_item", label: "Build", status: "active", detail: "compiling" },
+        { type: "key_value", key: "branch", value: "main", tone: "muted" },
+        { type: "progress", label: "Tests", current: 3, total: 5, status: "pending" },
+        { type: "list", ordered: true, items: [{ type: "text", content: "item 1" }] },
+        { type: "diff", before: "a", after: "b", label: "patch" },
+        {
+          type: "action",
+          label: "Approve",
+          tone: "success",
+          disabled: false,
+          target: { type: "approval_decide", approval_id: "appr-1", decision: "allow_once" },
+        },
+      ],
+    };
+    expect(uiNodeSchema.parse(tree)).toEqual(tree);
+    expect(uiNodeSchema.safeParse({ type: "unknown" }).success).toBe(false);
+
+    const row: UiSlotRow = {
+      id: "s1:statusline_left:todo",
+      kernelId: "local",
+      sessionId: "s1",
+      slotId: "statusline_left",
+      ownerId: "todo",
+      revision: 2,
+      nodeJson: JSON.stringify(tree),
+      updatedAtMs: 1_700_000_000_000,
+    };
+    expect(uiSlotRowSchema.parse(row)).toEqual(row);
   });
 });

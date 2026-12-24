@@ -1,3 +1,5 @@
+import type { SlotId } from "./ui.js";
+
 export type KernelStateRow = {
   id: string;
   kernelId: string;
@@ -374,5 +376,28 @@ export type PluginStateLogRowInsert = {
   scopeId: string;
   namespace?: string | undefined;
   logJson?: string | undefined;
+  updatedAtMs: number;
+};
+
+export type UiSlotRow = {
+  /** Canonical primary key: `${sessionId}:${slotId}:${ownerId}`. */
+  id: string;
+  kernelId: string;
+  sessionId: string;
+  slotId: SlotId;
+  ownerId: string;
+  revision: number;
+  nodeJson: string;
+  updatedAtMs: number;
+};
+
+export type UiSlotRowInsert = {
+  id: string;
+  kernelId?: string | undefined;
+  sessionId: string;
+  slotId: SlotId;
+  ownerId: string;
+  revision?: number | undefined;
+  nodeJson: string;
   updatedAtMs: number;
 };

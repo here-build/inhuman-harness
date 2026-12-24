@@ -29,12 +29,11 @@ export type TableDdlSpec = {
   readonly indexes: readonly TableDdlIndex[];
 };
 
-function formatSqlDefault(value: unknown, dialect: "sqlite" | "postgresql"): string {
+function formatSqlDefault(value: unknown): string {
   if (typeof value === "string") {
     return `'${value.replaceAll("'", "''")}'`;
   }
   if (typeof value === "boolean") {
-    if (dialect === "sqlite") return value ? "1" : "0";
     return value ? "TRUE" : "FALSE";
   }
   if (typeof value === "number") {
@@ -44,13 +43,11 @@ function formatSqlDefault(value: unknown, dialect: "sqlite" | "postgresql"): str
 }
 
 /**
- * Render idempotent `CREATE TABLE IF NOT EXISTS`, `CREATE INDEX IF NOT EXISTS`,
- * and (for PostgreSQL) `ALTER TABLE ... REPLICA IDENTITY FULL;` statements
- * directly from Drizzle table metadata.
+ * Render idempotent PostgreSQL `CREATE TABLE IF NOT EXISTS`, `CREATE INDEX IF NOT EXISTS`,
+ * and `ALTER TABLE ... REPLICA IDENTITY FULL;` statements directly from Drizzle table metadata.
  */
 export function buildTableDdlStatements(
   spec: TableDdlSpec,
-  dialect: "sqlite" | "postgresql",
   options?: { readonly replicaIdentityFull?: boolean },
 ): string[] {
   const fkByCol = new Map<string, TableDdlForeignKey>();
@@ -71,7 +68,7 @@ export function buildTableDdlStatements(
       parts.push(`REFERENCES ${fk.foreignTableName}(${fk.foreignColumnName})${onDelete}`);
     }
     if (col.hasDefault && col.defaultValue !== undefined) {
-      parts.push(`DEFAULT ${formatSqlDefault(col.defaultValue, dialect)}`);
+      parts.push(`DEFAULT ${formatSqlDefault(col.defaultValue)}`);
     }
     return `  ${parts.join(" ")}`;
   });
@@ -83,19 +80,16 @@ export function buildTableDdlStatements(
       `CREATE ${uniqueKw}INDEX IF NOT EXISTS ${idx.name} ON ${spec.name} (${idx.columnNames.join(", ")});`,
     );
   }
-  if (dialect === "postgresql" && options?.replicaIdentityFull === true) {
+  if (options?.replicaIdentityFull === true) {
     statements.push(`ALTER TABLE ${spec.name} REPLICA IDENTITY FULL;`);
   }
   return statements;
 }
 
-/** Render an idempotent SQLite or PostgreSQL `CREATE VIEW` statement from a Drizzle view definition. */
-export function buildViewDdlStatement(name: string, selectSql: string, dialect: "sqlite" | "postgresql"): string {
+/** Render an idempotent PostgreSQL `CREATE OR REPLACE VIEW` statement from a Drizzle view definition. */
+export function buildViewDdlStatement(name: string, selectSql: string): string {
   const normalizedSql = selectSql.trim().replace(/;+\s*$/, "");
-  if (dialect === "postgresql") {
-    return `CREATE OR REPLACE VIEW ${name} AS\n${normalizedSql};`;
-  }
-  return `CREATE VIEW IF NOT EXISTS ${name} AS\n${normalizedSql};`;
+  return `CREATE OR REPLACE VIEW ${name} AS\n${normalizedSql};`;
 }
 
 export function extractColumnNameList(columns: readonly ({ name: string } | AnyColumn | unknown)[]): string[] {

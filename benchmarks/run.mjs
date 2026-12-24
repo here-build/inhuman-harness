@@ -43,7 +43,7 @@ function printRatioRow(label, ratio) {
   );
 }
 
-console.log("\n=== 1. Storage Flush (Actual vs Raw better-sqlite3 Ceiling) ===");
+console.log("\n=== 1. Storage Flush (Actual vs Raw PostgreSQL/PGlite Ceiling) ===");
 printRatioRow("Initial Commit (201 nodes)", s1.initialCommit.ratio);
 printRatioRow("Incremental Turn Flush (delta)", s1.incrementalTurnFlush.ratio);
 

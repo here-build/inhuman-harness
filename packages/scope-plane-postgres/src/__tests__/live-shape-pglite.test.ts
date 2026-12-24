@@ -1,9 +1,9 @@
 import type { SessionRowInsert } from "@inhuman.tools/harness-contract/schema";
 import { CommitDiffShapeSource, createLocalShapeTransport, LiveShape } from "@inhuman.tools/scope-plane";
-import { autorun, makeAutoObservable } from "mobx";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { SqliteKvStore } from "../sqlite-kv-store.js";
+import { createSharedPgliteKvStore } from "../pglite-driver.js";
+import type { PostgresKvStore } from "../postgres-kv-store.js";
 
 class SessionModel {
   sessionId = "";
@@ -12,7 +12,6 @@ class SessionModel {
   lastActiveAtMs = 0;
 
   constructor(row?: Record<string, unknown>) {
-    makeAutoObservable(this);
     if (row) this.applyRow(row);
   }
 
@@ -21,6 +20,30 @@ class SessionModel {
     this.title = String(row["title"] ?? "");
     this.running = row["running"] === true;
     this.lastActiveAtMs = Number(row["lastActiveAtMs"] ?? 0);
+  }
+}
+
+class UiSlotModel {
+  id = "";
+  sessionId = "";
+  slotId = "";
+  ownerId = "";
+  revision = 0;
+  nodeJson = "";
+  updatedAtMs = 0;
+
+  constructor(row?: Record<string, unknown>) {
+    if (row) this.applyRow(row);
+  }
+
+  applyRow(row: Record<string, unknown>): void {
+    this.id = String(row["id"] ?? "");
+    this.sessionId = String(row["sessionId"] ?? "");
+    this.slotId = String(row["slotId"] ?? "");
+    this.ownerId = String(row["ownerId"] ?? "");
+    this.revision = Number(row["revision"] ?? 0);
+    this.nodeJson = String(row["nodeJson"] ?? "");
+    this.updatedAtMs = Number(row["updatedAtMs"] ?? 0);
   }
 }
 
@@ -50,12 +73,12 @@ function makeSessionRow(sessionId: string, overrides: Partial<SessionRowInsert> 
   };
 }
 
-describe("SqliteKvStore + CommitDiffShapeSource + LiveShape", () => {
-  let store: SqliteKvStore;
+describe("PostgresKvStore (PGlite) + CommitDiffShapeSource + LiveShape", () => {
+  let store: PostgresKvStore;
   let hub: CommitDiffShapeSource;
 
-  beforeEach(() => {
-    store = new SqliteKvStore(":memory:");
+  beforeEach(async () => {
+    store = await createSharedPgliteKvStore("pglite_live_shape");
     hub = new CommitDiffShapeSource(store);
   });
 
@@ -64,7 +87,7 @@ describe("SqliteKvStore + CommitDiffShapeSource + LiveShape", () => {
     await store.close();
   });
 
-  it("handles 1,000 sessions with bounded window sliding and graceMs lifecycle", async () => {
+  it("handles 1,000 sessions with bounded window sliding and subscribe/reconnect lifecycle", async () => {
     const transport = createLocalShapeTransport(hub);
     const batch: SessionRowInsert[] = [];
     for (let i = 1; i <= 1000; i++) {
@@ -76,9 +99,7 @@ describe("SqliteKvStore + CommitDiffShapeSource + LiveShape", () => {
     const shape = new LiveShape("recent_sessions", { limit: 50 }, "sessionId", SessionModel, transport, {
       graceMs: 30,
     });
-    const stop = autorun(() => {
-      void shape.list;
-    });
+    const stop = shape.connect();
     await shape.ready();
 
     expect(shape.list).toHaveLength(50);
@@ -94,10 +115,10 @@ describe("SqliteKvStore + CommitDiffShapeSource + LiveShape", () => {
     stop();
     await waitFor(() => !shape.isSubscribed && hub.subscriptionCount === 0);
 
-    const stop2 = autorun(() => {
-      void shape.list;
-    });
+    const stop2 = shape.connect();
     await shape.ready();
+    expect(shape.isSubscribed).toBe(true);
+    expect(hub.subscriptionCount).toBe(1);
     expect(shape.list).toHaveLength(50);
     stop2();
     shape.dispose();
@@ -119,10 +140,8 @@ describe("SqliteKvStore + CommitDiffShapeSource + LiveShape", () => {
       transport,
     );
     const activeShape = new LiveShape("active_sessions", {}, "sessionId", SessionModel, transport);
-    const s1 = autorun(() => {
-      void childShape.list;
-      void activeShape.list;
-    });
+    const stopChild = childShape.connect();
+    const stopActive = activeShape.connect();
     await Promise.all([childShape.ready(), activeShape.ready()]);
 
     expect(childShape.list.map((r) => r.sessionId)).toEqual(["child-1", "child-2"]);
@@ -142,8 +161,81 @@ describe("SqliteKvStore + CommitDiffShapeSource + LiveShape", () => {
     await store.delete("pending_approvals", "ask-1");
     await waitFor(() => !activeShape.rows.has("child-1"));
 
-    s1();
+    stopChild();
+    stopActive();
     childShape.dispose();
     activeShape.dispose();
+  });
+
+  it("streams ui_slots deltas filtered by sessionId and optional slotId", async () => {
+    const transport = createLocalShapeTransport(hub);
+    const allShape = new LiveShape("ui_slots", { sessionId: "s-ui" }, "id", UiSlotModel, transport);
+    const leftShape = new LiveShape(
+      "ui_slots",
+      { sessionId: "s-ui", slotId: "statusline_left" },
+      "id",
+      UiSlotModel,
+      transport,
+    );
+    const stopAll = allShape.connect();
+    const stopLeft = leftShape.connect();
+    await Promise.all([allShape.ready(), leftShape.ready()]);
+
+    expect(allShape.list).toHaveLength(0);
+    expect(leftShape.list).toHaveLength(0);
+
+    await store.setMany("ui_slots", [
+      {
+        id: "s-ui:statusline_left:todo",
+        sessionId: "s-ui",
+        slotId: "statusline_left",
+        ownerId: "todo",
+        revision: 1,
+        nodeJson: '{"type":"badge","label":"2 open"}',
+        updatedAtMs: 1000,
+      },
+      {
+        id: "s-ui:sidebar_panel:todo",
+        sessionId: "s-ui",
+        slotId: "sidebar_panel",
+        ownerId: "todo",
+        revision: 1,
+        nodeJson: '{"type":"text","content":"panel"}',
+        updatedAtMs: 1001,
+      },
+      {
+        id: "other:statusline_left:todo",
+        sessionId: "other",
+        slotId: "statusline_left",
+        ownerId: "todo",
+        revision: 1,
+        nodeJson: '{"type":"empty"}',
+        updatedAtMs: 1002,
+      },
+    ]);
+
+    await waitFor(() => allShape.rows.size === 2 && leftShape.rows.size === 1);
+    expect(allShape.list.map((r) => r.id)).toEqual(["s-ui:sidebar_panel:todo", "s-ui:statusline_left:todo"]);
+    expect(leftShape.list.map((r) => r.id)).toEqual(["s-ui:statusline_left:todo"]);
+
+    await store.set("ui_slots", {
+      id: "s-ui:statusline_left:todo",
+      sessionId: "s-ui",
+      slotId: "statusline_left",
+      ownerId: "todo",
+      revision: 2,
+      nodeJson: '{"type":"badge","label":"1 open"}',
+      updatedAtMs: 2000,
+    });
+    await waitFor(() => leftShape.rows.get("s-ui:statusline_left:todo")?.revision === 2);
+    expect(leftShape.rows.get("s-ui:statusline_left:todo")?.nodeJson).toBe('{"type":"badge","label":"1 open"}');
+
+    await store.delete("ui_slots", "s-ui:statusline_left:todo");
+    await waitFor(() => !leftShape.rows.has("s-ui:statusline_left:todo") && allShape.rows.size === 1);
+
+    stopAll();
+    stopLeft();
+    allShape.dispose();
+    leftShape.dispose();
   });
 });

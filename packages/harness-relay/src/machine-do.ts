@@ -102,7 +102,7 @@ const offline = (): Response =>
 /**
  * One per (sub, machineId). Holds the daemon's control socket (room open signals and the HTTP
  * tunnel for `/app*`, `/file`, `/rpc/*`, `/assets/*`), and per room the daemon's room socket plus
- * any browsers, routing UTF-8 JSON reactivity plane frames (`shape/*` across the 11 Electric lanes,
+ * any browsers, routing UTF-8 JSON reactivity plane frames (`shape/*` across the 12 Electric lanes,
  * `presence/*`, `ping`/`pong`). Active shape subscriptions are stored in Durable Object SQLite
  * (`ws_subscriptions`), keeping socket attachments minimal without silent eviction.
  */

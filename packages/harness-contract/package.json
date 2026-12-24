@@ -42,6 +42,7 @@
     "test": "tsc -p tsconfig.json --noEmit && vitest run"
   },
   "dependencies": {
+    "@inhuman.tools/harness-core": "workspace:^",
     "@inhuman.tools/rpc-control": "workspace:^",
     "@inhuman.tools/rpc-core": "workspace:^",
     "@inhuman.tools/rpc-runtime": "workspace:^",
@@ -54,9 +55,9 @@
     "@inhuman.tools/rpc-local": "workspace:*",
     "@orpc/openapi": "^1.17.4",
     "@orpc/zod": "^1.17.4",
-    "@types/node": "^24.19.2",
+    "@types/node": "^24.19.5",
     "drizzle-kit": "0.31.11",
-    "eslint": "10.13.0",
+    "eslint": "^10.17.0",
     "typescript": "7.1.2",
     "vitest": "^5.1.2"
   },

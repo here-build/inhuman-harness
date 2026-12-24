@@ -118,7 +118,7 @@ describe("PostgresSecretsBackend", () => {
 });
 
 describe("PostgresKvStore bootstrap & ElectricSQL REPLICA IDENTITY FULL", () => {
-  it("runs versioned Drizzle migrations, creates __drizzle_migrations, and sets REPLICA IDENTITY FULL on all 13 tables", async () => {
+  it("runs versioned Drizzle migrations, creates __drizzle_migrations, and sets REPLICA IDENTITY FULL on all 14 tables", async () => {
     const schema = `replica_test_${randomUUID().replaceAll("-", "_")}`;
     const store = new PostgresKvStore(pgPoolDriver(sharedPool), { schema });
     try {
@@ -230,7 +230,7 @@ describe("PostgresKvStore bootstrap & ElectricSQL REPLICA IDENTITY FULL", () => 
       }).toEqual({
         tables: [...HARNESS_TABLE_NAMES].sort(),
         nonFullReplica: [],
-        migrationCount: 4,
+        migrationCount: 5,
         survivingProject: {
           projectId: "proj-legacy-0000",
           title: "Pre-v2 Project",
@@ -264,7 +264,7 @@ describe("PostgresKvStore bootstrap & ElectricSQL REPLICA IDENTITY FULL", () => 
       const migRes = await sharedPool.query<{ readonly id: number }>(
         `SELECT id FROM "${schema}"."__drizzle_migrations" ORDER BY id`,
       );
-      expect(migRes.rows.length).toBe(4);
+      expect(migRes.rows.length).toBe(5);
 
       // Subsequent reads/writes work seamlessly against the adopted schema.
       await store.set("projects", {
@@ -367,7 +367,7 @@ describe("PostgresKvStore bootstrap & ElectricSQL REPLICA IDENTITY FULL", () => 
         migrationCount: migRes.rows.length,
         secretKid: (await secrets[1]!.getRecord("t1", "k1", "c1"))?.kid,
       }).toEqual({
-        migrationCount: 4,
+        migrationCount: 5,
         secretKid: "k1",
       });
     } finally {

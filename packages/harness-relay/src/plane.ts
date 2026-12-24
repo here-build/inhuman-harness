@@ -6,7 +6,7 @@
  * `subscriptionId` with `<clientTag>:` on the way to the daemon and restores the
  * original `subscriptionId` on inbound `shape/delta` frames addressed to that browser.
  *
- * Room sockets strictly relay Electric LiveShape (`shape/*` across the 11 canonical
+ * Room sockets strictly relay Electric LiveShape (`shape/*` across the 12 canonical
  * update lanes), `presence/*`, and `ping`/`pong`. Legacy WS-RPC frames, unsupported
  * lanes (such as `pending_asks`), and browser-forged server frames (`shape/delta`,
  * `presence/state`) are dropped.

@@ -9,6 +9,7 @@ import type {
   SessionRow,
   ShapeDeltaFrame,
   StoredGrantRow,
+  UiSlotRow,
   UpdateLaneName,
 } from "@inhuman.tools/harness-contract/schema";
 import { DocumentContainer, Model, model } from "@inhuman.tools/model";
@@ -38,7 +39,7 @@ export function createDoc(options?: CreateDocOptions): DocumentContainer<DocRoot
   });
 }
 
-/** Canonical Electric / LiveShape row type for each of the 11 update lanes. */
+/** Canonical Electric / LiveShape row type for each of the 12 update lanes. */
 export type UpdateLaneRowMap = {
   kernel_meta: KernelStateRow;
   projects: ProjectRow;
@@ -51,9 +52,10 @@ export type UpdateLaneRowMap = {
   pending_approvals: PendingApprovalRow;
   grants: StoredGrantRow;
   scm_resources: ScmResourceRow;
+  ui_slots: UiSlotRow;
 };
 
-/** Primary key property name on normalized rows for each of the 11 Electric lanes. */
+/** Primary key property name on normalized rows for each of the 12 Electric lanes. */
 export const ELECTRIC_LANE_PRIMARY_KEYS: Readonly<Record<UpdateLaneName, string>> = {
   kernel_meta: "id",
   projects: "projectId",
@@ -66,6 +68,7 @@ export const ELECTRIC_LANE_PRIMARY_KEYS: Readonly<Record<UpdateLaneName, string>
   pending_approvals: "approvalId",
   grants: "id",
   scm_resources: "id",
+  ui_slots: "id",
 };
 
 export type ElectricNodeLane = "scope_nodes" | "session_nodes";
@@ -85,13 +88,14 @@ export function isNodeLane(lane: UpdateLaneName): lane is ElectricNodeLane {
     case "pending_approvals":
     case "grants":
     case "scm_resources":
+    case "ui_slots":
       return false;
   }
 }
 
 /**
  * Apply a `shape/delta` frame to `container` when `lane` is one of the two document-node lanes
- * (`scope_nodes` or `session_nodes`). Returns `false` for the 9 relational table/view lanes.
+ * (`scope_nodes` or `session_nodes`). Returns `false` for the 10 relational table/view lanes.
  */
 export function applyDocumentLaneDelta<TRoot extends Model>(
   container: DocumentContainer<TRoot, any>,

@@ -31,7 +31,7 @@ describe("room keys", () => {
 describe("plane routing and presence codec", () => {
   const tag = "abcdef012345";
 
-  it("prefixes shape/subscribe & shape/unsubscribe across all 11 Electric lanes and restores shape/delta", () => {
+  it("prefixes shape/subscribe & shape/unsubscribe across all 12 Electric lanes and restores shape/delta", () => {
     expect(UPDATE_LANE_NAMES).toEqual([
       "kernel_meta",
       "projects",
@@ -44,6 +44,7 @@ describe("plane routing and presence codec", () => {
       "pending_approvals",
       "grants",
       "scm_resources",
+      "ui_slots",
     ]);
 
     const subscriptions = [
@@ -58,6 +59,7 @@ describe("plane routing and presence codec", () => {
       { subscriptionId: "sub:9", lane: "pending_approvals", params: { sessionId: "s1" } },
       { subscriptionId: "sub:10", lane: "grants", params: { scope: "session", sessionId: "s1" } },
       { subscriptionId: "sub:11", lane: "scm_resources", params: { scope: "kernel", kind: "bot" } },
+      { subscriptionId: "sub:12", lane: "ui_slots", params: { sessionId: "s1", slotId: "statusline_left" } },
     ] as const;
 
     for (const item of subscriptions) {

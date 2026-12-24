@@ -15,7 +15,7 @@ See [`openapi.json`](./openapi.json) for the full OpenAPI 3.1 HTTP specification
 ## Architecture (Strict CQRS over 3 Channels)
 
 1. **HTTP oRPC v2 (`/rpc/*`):** Control commands and direct action feedback only. Runs identically over server HTTP, Relay tunnel, loopback proxy, and UNIX domain sockets via `createUnixSocketFetch`.
-2. **Electric / `LiveShape` (WS `shape/*`):** All durable state reads (`kernel_meta`, `projects`, `connections`, `scope_nodes`, `session_nodes`, `active_sessions`, `recent_sessions`, `child_sessions`, `pending_approvals`, `grants`, `scm_resources`).
+2. **Electric / `LiveShape` (WS `shape/*`):** All durable state reads (`kernel_meta`, `projects`, `connections`, `scope_nodes`, `session_nodes`, `active_sessions`, `recent_sessions`, `child_sessions`, `pending_approvals`, `grants`, `scm_resources`, `ui_slots`).
 3. **Ephemeral Presence (WS `presence/*`) & HTTP Assets:** Viewers/seats over WebSocket; immutable binaries over `GET /assets/sessions/{sessionId}/blobs/{sha256}`, `GET /assets/sessions/{sessionId}/visuals/{visualId}`, and `GET /assets/sessions/{sessionId}/attachments/{attachmentId}`.
 
 ## Errors

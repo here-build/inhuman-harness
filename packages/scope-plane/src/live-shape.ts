@@ -6,7 +6,16 @@ import {
   type UpdateLaneName,
 } from "@inhuman.tools/harness-contract";
 import type { DocumentContainer, Model, SerializedModelRow } from "@inhuman.tools/model";
-import { createAtom, observable, runInAction, when, type IAtom, type ObservableMap } from "mobx";
+import {
+  createAtom,
+  observable,
+  runInAction,
+  when,
+  type IAtom,
+  type IObservableValue,
+  type ObservableMap,
+  type ObservableSet,
+} from "mobx";
 
 import type { ShapeSource } from "./shape-source.js";
 
@@ -31,12 +40,96 @@ export function createLocalShapeTransport(hub: Pick<ShapeSource, "subscribe">, c
   };
 }
 
-export interface LiveShapeOptions {
+export type IndexExtractor<TRow extends Record<string, unknown>> = (
+  row: TRow,
+) => string | readonly string[] | null | undefined;
+
+export interface LiveShapeOptions<
+  TRow extends Record<string, unknown> = Record<string, unknown>,
+  TIndexes extends string = never,
+> {
   readonly graceMs?: number;
   readonly onDelta?: (delta: ShapeDeltaFrame) => void;
+  readonly indexes?: Readonly<Record<TIndexes, IndexExtractor<TRow>>>;
 }
 
-export class LiveShape<TKey = string, TRow extends Record<string, unknown> = Record<string, unknown>, TModel = TRow> {
+export interface ReadonlyTableProjection<TModel, TIndexes extends string = never> {
+  readonly lane: UpdateLaneName | undefined;
+  readonly rows: ReadonlyMap<string, TModel>;
+  readonly list: readonly TModel[];
+  readonly size: number;
+  readonly synced: boolean;
+  readonly upToDate: boolean;
+  readonly error: Error | null;
+  readonly offset: number;
+  get(key: string): TModel | undefined;
+  has(key: string): boolean;
+  by(index: TIndexes, value: string): readonly TModel[];
+  ready(signal?: AbortSignal): Promise<void>;
+}
+
+function normalizeIndexValues(raw: string | readonly string[] | null | undefined): readonly string[] {
+  if (raw === null || raw === undefined) return [];
+  if (typeof raw === "string") return [raw];
+  if (raw.length === 0) return [];
+  if (raw.length === 1) return [raw[0]!];
+  return [...new Set(raw)];
+}
+
+function sameStringList(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function createReadonlyMapView<K, V>(source: ObservableMap<K, V>, onObserve: () => void): ReadonlyMap<K, V> {
+  const view: ReadonlyMap<K, V> = {
+    get size(): number {
+      onObserve();
+      return source.size;
+    },
+    get(key: K): V | undefined {
+      onObserve();
+      return source.get(key);
+    },
+    has(key: K): boolean {
+      onObserve();
+      return source.has(key);
+    },
+    entries() {
+      onObserve();
+      return source.entries();
+    },
+    keys() {
+      onObserve();
+      return source.keys();
+    },
+    values() {
+      onObserve();
+      return source.values();
+    },
+    forEach(callbackfn: (value: V, key: K, map: ReadonlyMap<K, V>) => void, thisArg?: unknown): void {
+      onObserve();
+      source.forEach((value, key) => {
+        callbackfn.call(thisArg, value, key, view);
+      });
+    },
+    [Symbol.iterator]() {
+      onObserve();
+      return source[Symbol.iterator]();
+    },
+  };
+  return Object.freeze(view);
+}
+
+export class LiveShape<
+  TKey = string,
+  TRow extends Record<string, unknown> = Record<string, unknown>,
+  TModel = TRow,
+  TIndexes extends string = never,
+> {
   readonly #lane?: UpdateLaneName;
   readonly #params?: Record<string, unknown>;
   readonly #keyField?: keyof TRow & string;
@@ -45,49 +138,65 @@ export class LiveShape<TKey = string, TRow extends Record<string, unknown> = Rec
   readonly #transport?: ShapeTransport;
   readonly #graceMs: number;
   readonly #onDelta?: (delta: ShapeDeltaFrame) => void;
-  readonly #atom: IAtom;
+  readonly #lifecycleAtom: IAtom;
   readonly #items: ObservableMap<string, TModel>;
+  readonly #readonlyRows: ReadonlyMap<string, TModel>;
   readonly #synced = observable.box(false);
   readonly #error = observable.box<Error | null>(null, { deep: false });
-  #offset = 0;
+  readonly #offset: IObservableValue<number> = observable.box(0);
+  readonly #indexExtractors: readonly (readonly [TIndexes, IndexExtractor<TRow>])[];
+  readonly #indexes = new Map<TIndexes, ObservableMap<string, ObservableSet<string>>>();
+  readonly #rowIndexValues = new Map<string, Map<TIndexes, readonly string[]>>();
   readonly #subscriptionId: string;
+  #readonlyFacade: ReadonlyTableProjection<TModel, TIndexes> | null = null;
   #unsubscribe: (() => void) | null = null;
   #stopTimer: ReturnType<typeof setTimeout> | null = null;
 
-  constructor(keyFn: (row: TRow) => unknown, options?: LiveShapeOptions);
+  constructor(keyFn: (row: TRow) => unknown, options?: LiveShapeOptions<TRow, TIndexes>);
   constructor(
     lane: UpdateLaneName,
     params: Record<string, unknown>,
     keyField: keyof TRow & string,
     ModelCtor: (new (row: TRow) => TModel) | undefined,
     transport: ShapeTransport,
-    options?: LiveShapeOptions,
+    options?: LiveShapeOptions<TRow, TIndexes>,
   );
   constructor(
     laneOrKeyFn: UpdateLaneName | ((row: TRow) => unknown),
-    paramsOrOptions?: Record<string, unknown> | LiveShapeOptions,
+    paramsOrOptions?: Record<string, unknown> | LiveShapeOptions<TRow, TIndexes>,
     keyField?: keyof TRow & string,
     ModelCtor?: new (row: TRow) => TModel,
     transport?: ShapeTransport,
-    options?: LiveShapeOptions,
+    options?: LiveShapeOptions<TRow, TIndexes>,
   ) {
     this.#items = observable.map<string, TModel>([], { deep: false });
     this.#subscriptionId = crypto.randomUUID();
+    const resolvedOptions =
+      typeof laneOrKeyFn === "function" ? (paramsOrOptions as LiveShapeOptions<TRow, TIndexes> | undefined) : options;
+
+    this.#graceMs = resolvedOptions?.graceMs ?? 3_000;
+    this.#onDelta = resolvedOptions?.onDelta;
+
+    const indexEntries: Array<readonly [TIndexes, IndexExtractor<TRow>]> = [];
+    if (resolvedOptions?.indexes !== undefined) {
+      for (const name of Object.keys(resolvedOptions.indexes) as TIndexes[]) {
+        const extractor = resolvedOptions.indexes[name];
+        indexEntries.push([name, extractor]);
+        this.#indexes.set(name, observable.map<string, ObservableSet<string>>([], { deep: false }));
+      }
+    }
+    this.#indexExtractors = indexEntries;
+
     if (typeof laneOrKeyFn === "function") {
-      const clientOpts = paramsOrOptions as LiveShapeOptions | undefined;
       this.#keyFn = laneOrKeyFn;
-      this.#graceMs = clientOpts?.graceMs ?? 3_000;
-      this.#onDelta = clientOpts?.onDelta;
-      this.#atom = createAtom("LiveShape:client");
+      this.#lifecycleAtom = createAtom("LiveShape:client");
     } else {
       this.#lane = laneOrKeyFn;
       this.#params = (paramsOrOptions as Record<string, unknown> | undefined) ?? {};
       this.#keyField = keyField;
       this.#ModelCtor = ModelCtor;
       this.#transport = transport;
-      this.#graceMs = options?.graceMs ?? 3_000;
-      this.#onDelta = options?.onDelta;
-      this.#atom = createAtom(
+      this.#lifecycleAtom = createAtom(
         `LiveShape:${laneOrKeyFn}`,
         () => this.#onBecomeObserved(),
         () => this.#onBecomeUnobserved(),
@@ -96,6 +205,7 @@ export class LiveShape<TKey = string, TRow extends Record<string, unknown> = Rec
         this.#connect();
       }
     }
+    this.#readonlyRows = createReadonlyMapView(this.#items, () => this.#lifecycleAtom.reportObserved());
   }
 
   get lane(): UpdateLaneName | undefined {
@@ -107,17 +217,22 @@ export class LiveShape<TKey = string, TRow extends Record<string, unknown> = Rec
   }
 
   get rows(): ReadonlyMap<string, TModel> {
-    this.#atom.reportObserved();
-    return this.#items;
+    this.#lifecycleAtom.reportObserved();
+    return this.#readonlyRows;
   }
 
   get list(): readonly TModel[] {
-    this.#atom.reportObserved();
+    this.#lifecycleAtom.reportObserved();
     return [...this.#items.values()];
   }
 
+  get size(): number {
+    this.#lifecycleAtom.reportObserved();
+    return this.#items.size;
+  }
+
   get synced(): boolean {
-    this.#atom.reportObserved();
+    this.#lifecycleAtom.reportObserved();
     return this.#synced.get();
   }
 
@@ -126,13 +241,13 @@ export class LiveShape<TKey = string, TRow extends Record<string, unknown> = Rec
   }
 
   get error(): Error | null {
-    this.#atom.reportObserved();
+    this.#lifecycleAtom.reportObserved();
     return this.#error.get();
   }
 
   get offset(): number {
-    this.#atom.reportObserved();
-    return this.#offset;
+    this.#lifecycleAtom.reportObserved();
+    return this.#offset.get();
   }
 
   get isSubscribed(): boolean {
@@ -140,20 +255,66 @@ export class LiveShape<TKey = string, TRow extends Record<string, unknown> = Rec
   }
 
   get(key: string | TKey): TModel | undefined {
-    this.#atom.reportObserved();
+    this.#lifecycleAtom.reportObserved();
     return this.#items.get(String(key));
   }
 
   has(key: string | TKey): boolean {
-    this.#atom.reportObserved();
+    this.#lifecycleAtom.reportObserved();
     return this.#items.has(String(key));
+  }
+
+  by(index: TIndexes, value: string): readonly TModel[] {
+    this.#lifecycleAtom.reportObserved();
+    const buckets = this.#indexes.get(index);
+    if (buckets === undefined) return [];
+    const bucket = buckets.get(value);
+    if (bucket === undefined || bucket.size === 0) return [];
+    const result: TModel[] = [];
+    for (const id of bucket) {
+      const item = this.#items.get(id);
+      if (item !== undefined) {
+        result.push(item);
+      }
+    }
+    return result;
+  }
+
+  asReadonly(): ReadonlyTableProjection<TModel, TIndexes> {
+    if (this.#readonlyFacade !== null) return this.#readonlyFacade;
+    const rowsView = this.#readonlyRows;
+    const facade = Object.defineProperties(
+      {
+        get: (key: string): TModel | undefined => this.get(key),
+        has: (key: string): boolean => this.has(key),
+        by: (index: TIndexes, value: string): readonly TModel[] => this.by(index, value),
+        ready: (signal?: AbortSignal): Promise<void> => this.ready(signal),
+      },
+      {
+        lane: { enumerable: true, get: () => this.#lane },
+        rows: {
+          enumerable: true,
+          get: () => {
+            this.#lifecycleAtom.reportObserved();
+            return rowsView;
+          },
+        },
+        list: { enumerable: true, get: () => this.list },
+        size: { enumerable: true, get: () => this.size },
+        synced: { enumerable: true, get: () => this.synced },
+        upToDate: { enumerable: true, get: () => this.upToDate },
+        error: { enumerable: true, get: () => this.error },
+        offset: { enumerable: true, get: () => this.offset },
+      },
+    ) as ReadonlyTableProjection<TModel, TIndexes>;
+    this.#readonlyFacade = Object.freeze(facade);
+    return this.#readonlyFacade;
   }
 
   reportError(cause: unknown): void {
     const err = cause instanceof Error ? cause : new Error(String(cause));
     runInAction(() => {
       this.#error.set(err);
-      this.#atom.reportChanged();
     });
   }
 
@@ -193,6 +354,85 @@ export class LiveShape<TKey = string, TRow extends Record<string, unknown> = Rec
     return String(candidate);
   }
 
+  #clearIndexes(): void {
+    for (const buckets of this.#indexes.values()) {
+      buckets.clear();
+    }
+    this.#rowIndexValues.clear();
+  }
+
+  #removeFromIndexes(id: string): void {
+    const prevByIndex = this.#rowIndexValues.get(id);
+    if (prevByIndex === undefined) return;
+    for (const [name, prevValues] of prevByIndex) {
+      const buckets = this.#indexes.get(name);
+      if (buckets === undefined) continue;
+      for (const value of prevValues) {
+        const bucket = buckets.get(value);
+        if (bucket === undefined) continue;
+        bucket.delete(id);
+        if (bucket.size === 0) {
+          buckets.delete(value);
+        }
+      }
+    }
+    this.#rowIndexValues.delete(id);
+  }
+
+  #updateIndexes(id: string, row: TRow): void {
+    if (this.#indexExtractors.length === 0) return;
+    let prevByIndex = this.#rowIndexValues.get(id);
+    if (prevByIndex === undefined) {
+      prevByIndex = new Map();
+      this.#rowIndexValues.set(id, prevByIndex);
+    }
+
+    for (const [name, extractor] of this.#indexExtractors) {
+      const buckets = this.#indexes.get(name);
+      if (buckets === undefined) continue;
+      const prevValues = prevByIndex.get(name) ?? [];
+      const nextValues = normalizeIndexValues(extractor(row));
+      if (sameStringList(prevValues, nextValues)) continue;
+
+      if (prevValues.length > 0) {
+        const nextSet = new Set(nextValues);
+        for (const value of prevValues) {
+          if (nextSet.has(value)) continue;
+          const bucket = buckets.get(value);
+          if (bucket === undefined) continue;
+          bucket.delete(id);
+          if (bucket.size === 0) {
+            buckets.delete(value);
+          }
+        }
+      }
+
+      if (nextValues.length > 0) {
+        const prevSet = new Set(prevValues);
+        for (const value of nextValues) {
+          if (prevSet.has(value)) continue;
+          let bucket = buckets.get(value);
+          if (bucket === undefined) {
+            bucket = observable.set<string>([id], { deep: false });
+            buckets.set(value, bucket);
+          } else {
+            bucket.add(id);
+          }
+        }
+      }
+
+      if (nextValues.length === 0) {
+        prevByIndex.delete(name);
+      } else {
+        prevByIndex.set(name, nextValues);
+      }
+    }
+
+    if (prevByIndex.size === 0) {
+      this.#rowIndexValues.delete(id);
+    }
+  }
+
   #upsertModelRow(id: string, row: TRow): void {
     const existing = this.#items.get(id);
     if (hasApplyRow<TRow>(existing)) {
@@ -202,6 +442,7 @@ export class LiveShape<TKey = string, TRow extends Record<string, unknown> = Rec
     } else {
       this.#items.set(id, row as unknown as TModel);
     }
+    this.#updateIndexes(id, row);
   }
 
   applyFrame(frame: unknown): void {
@@ -209,17 +450,19 @@ export class LiveShape<TKey = string, TRow extends Record<string, unknown> = Rec
       if (!frame || typeof frame !== "object") return;
       const obj = frame as Record<string, unknown>;
       if (typeof obj.offset === "number") {
-        this.#offset = obj.offset;
+        this.#offset.set(obj.offset);
       }
       const isReset = obj.reset === true;
       if (isReset) {
         this.#items.clear();
+        this.#clearIndexes();
       }
       const deletedIds: string[] = [];
       if (Array.isArray(obj.deletes)) {
         for (const id of obj.deletes) {
           const strId = String(id);
           deletedIds.push(strId);
+          this.#removeFromIndexes(strId);
           this.#items.delete(strId);
         }
       }
@@ -247,13 +490,12 @@ export class LiveShape<TKey = string, TRow extends Record<string, unknown> = Rec
       }
       this.#error.set(null);
       this.#synced.set(true);
-      this.#atom.reportChanged();
 
       if (this.#onDelta) {
         this.#onDelta({
           kind: "shape/delta",
           subscriptionId: this.#subscriptionId,
-          offset: this.#offset,
+          offset: this.#offset.get(),
           upserts: upsertedRecords,
           deletes: deletedIds,
           reset: isReset,
@@ -274,8 +516,8 @@ export class LiveShape<TKey = string, TRow extends Record<string, unknown> = Rec
     this.#disconnect();
     runInAction(() => {
       this.#items.clear();
+      this.#clearIndexes();
       this.#synced.set(false);
-      this.#atom.reportChanged();
     });
   }
 
@@ -316,12 +558,13 @@ export class LiveShape<TKey = string, TRow extends Record<string, unknown> = Rec
 
   #connect(): void {
     if (!this.#transport || !this.#lane) return;
+    const currentOffset = this.#offset.get();
     const frame = shapeSubscribeFrameSchema.parse({
       kind: "shape/subscribe",
       subscriptionId: this.#subscriptionId,
       lane: this.#lane,
       params: this.#params,
-      offset: this.#offset > 0 ? this.#offset : undefined,
+      offset: currentOffset > 0 ? currentOffset : undefined,
     });
 
     this.#unsubscribe = this.#transport.subscribe(frame, (delta) => {

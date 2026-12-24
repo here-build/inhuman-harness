@@ -8,7 +8,6 @@ export const REPO_ROOT = resolve(here, "../..");
 const scopeRequire = createRequire(resolve(REPO_ROOT, "packages/scope-plane/package.json"));
 const harnessRequire = createRequire(resolve(REPO_ROOT, "packages/harness/package.json"));
 
-export const Database = scopeRequire("better-sqlite3");
 export const mobx = scopeRequire("mobx");
 export const wsPkg = harnessRequire("ws");
 export const WebSocketServer = wsPkg.WebSocketServer;
@@ -19,5 +18,6 @@ function importDist(relPath) {
 }
 
 export const modelPkg = await importDist("packages/model/dist/index.js");
-export const sqlitePkg = await importDist("packages/scope-plane/dist/sqlite.js");
+export const postgresPkg = await importDist("packages/scope-plane-postgres/dist/index.js");
+export const pglitePkg = await importDist("packages/scope-plane-postgres/dist/pglite-driver.js");
 export const liveShapePkg = await importDist("packages/scope-plane/dist/live-shape.js");

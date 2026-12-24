@@ -67,7 +67,25 @@ export {
   LiveShape,
   applyNodeShapeDelta,
   createLocalShapeTransport,
+  type IndexExtractor,
   type LiveShapeOptions,
+  type ReadonlyTableProjection,
   type ShapeTransport,
 } from "./live-shape.js";
+export {
+  createReadonlyPlane,
+  reconcileProjection,
+  type ActiveSessionIndexName,
+  type GrantIndexName,
+  type PendingApprovalIndexName,
+  type ProjectIndexName,
+  type ReadonlyHarnessPlane,
+  type ReadonlyPlaneOptions,
+  type RecentSessionIndexName,
+  type ReconcileHandle,
+  type ReconcileHandlers,
+  type ReconcileOptions,
+  type ScmResourceIndexName,
+  type UiSlotIndexName,
+} from "./readonly-plane.js";
 export type { AsyncSecretsStoreBackend, EncryptedSecretRecord, SecretsStoreBackend } from "./secrets.js";

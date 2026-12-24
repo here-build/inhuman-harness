@@ -1,9 +1,10 @@
 import { z } from "zod";
 
 import { pingFrameSchema, pongFrameSchema, presenceFrameSchema } from "./presence.js";
+import { slotIdSchema } from "./ui.js";
 
 /**
- * Durable Electric / LiveShape Update Lanes (11 lanes).
+ * Durable Electric / LiveShape Update Lanes (12 lanes).
  * Presence and keepalive frames live separately in `./presence.js`.
  */
 
@@ -19,6 +20,7 @@ export const UPDATE_LANE_NAMES = [
   "pending_approvals",
   "grants",
   "scm_resources",
+  "ui_slots",
 ] as const;
 
 export const updateLaneNameSchema = z.enum(UPDATE_LANE_NAMES);
@@ -103,6 +105,14 @@ export const scmResourcesLaneParams = z.object({
 export const scmResourcesLaneParamsSchema = scmResourcesLaneParams;
 export type ScmResourcesLaneParams = z.infer<typeof scmResourcesLaneParams>;
 
+export const uiSlotsLaneParams = z.object({
+  kernelId: optKernel,
+  sessionId: z.string().trim().min(1, "sessionId is required"),
+  slotId: slotIdSchema.optional(),
+});
+export const uiSlotsLaneParamsSchema = uiSlotsLaneParams;
+export type UiSlotsLaneParams = z.infer<typeof uiSlotsLaneParams>;
+
 export type UpdateLaneParamsMap = {
   kernel_meta: KernelMetaLaneParams;
   projects: ProjectsLaneParams;
@@ -115,6 +125,7 @@ export type UpdateLaneParamsMap = {
   pending_approvals: PendingApprovalsLaneParams;
   grants: GrantsLaneParams;
   scm_resources: ScmResourcesLaneParams;
+  ui_slots: UiSlotsLaneParams;
 };
 
 const subId = z.string().trim().min(1);
@@ -219,6 +230,15 @@ export const scmResourcesSubscribeFrameSchema = z.object({
 });
 export type ScmResourcesSubscribeFrame = z.infer<typeof scmResourcesSubscribeFrameSchema>;
 
+export const uiSlotsSubscribeFrameSchema = z.object({
+  kind: z.literal("shape/subscribe"),
+  subscriptionId: subId,
+  lane: z.literal("ui_slots"),
+  params: uiSlotsLaneParams,
+  offset: optOffset,
+});
+export type UiSlotsSubscribeFrame = z.infer<typeof uiSlotsSubscribeFrameSchema>;
+
 export const shapeSubscribeFrameSchema = z.discriminatedUnion("lane", [
   kernelMetaSubscribeFrameSchema,
   projectsSubscribeFrameSchema,
@@ -231,6 +251,7 @@ export const shapeSubscribeFrameSchema = z.discriminatedUnion("lane", [
   pendingApprovalsSubscribeFrameSchema,
   grantsSubscribeFrameSchema,
   scmResourcesSubscribeFrameSchema,
+  uiSlotsSubscribeFrameSchema,
 ]);
 export type ShapeSubscribeFrame = z.infer<typeof shapeSubscribeFrameSchema>;
 

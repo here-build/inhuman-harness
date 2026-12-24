@@ -69,7 +69,7 @@ class FakeWebSocket {
 }
 
 describe("peer frames roundtrip", () => {
-  it("roundtrips all 11 Electric lanes + presence/ping/pong, rejects legacy frames, and converges camelCase/snake_case node deltas", () => {
+  it("roundtrips all 12 Electric lanes + presence/ping/pong, rejects legacy frames, and converges camelCase/snake_case node deltas", () => {
     const author = new DocumentContainer(new FrameRoot());
     const replica = new DocumentContainer(new FrameRoot());
     const electricReplica = new DocumentContainer(new FrameRoot());
@@ -134,6 +134,12 @@ describe("peer frames roundtrip", () => {
           subscriptionId: "sub-11",
           lane: "scm_resources",
           params: { scope: "kernel", kind: "bot" },
+        },
+        {
+          kind: "shape/subscribe",
+          subscriptionId: "sub-12",
+          lane: "ui_slots",
+          params: { sessionId: "s1", slotId: "statusline_left" },
         },
       ];
 
@@ -200,6 +206,7 @@ describe("peer frames roundtrip", () => {
           "pending_approvals",
           "grants",
           "scm_resources",
+          "ui_slots",
         ],
         laneMisses: [],
         controlFrames: {
@@ -321,6 +328,84 @@ describe("peer frames roundtrip", () => {
       conn.destroy();
       author.destroy();
       replica.destroy();
+    }
+  });
+
+  it("supports subscribeRoomNodes: false and routes relational lanes through asShapeTransport()", () => {
+    const doc = new DocumentContainer(new FrameRoot());
+    const conn = new RoomConnection("ws://127.0.0.1:9999", "session", doc, {
+      params: { sessionId: "s1" },
+      subscribeRoomNodes: false,
+      WebSocketPolyfill: FakeWebSocket as unknown as typeof WebSocket,
+    });
+    const ws = FakeWebSocket.latest;
+    if (ws == null) throw new Error("expected socket");
+
+    const received: ShapeDeltaFrame[] = [];
+    const transport = conn.asShapeTransport();
+    const unsub = transport.subscribe(
+      { kind: "shape/subscribe", subscriptionId: "sub-ui", lane: "ui_slots", params: { sessionId: "s1" } },
+      (delta) => received.push(delta),
+    );
+
+    try {
+      ws.triggerOpen();
+      const openFrames = ws.sent.map((raw) => decodePlaneFrame(raw)).filter((frame) => frame !== null);
+      expect(
+        openFrames.some((frame) => frame.kind === "shape/subscribe" && frame.subscriptionId === "room:nodes"),
+      ).toBe(false);
+      expect(openFrames).toContainEqual({
+        kind: "shape/subscribe",
+        subscriptionId: "sub-ui",
+        lane: "ui_slots",
+        params: { sessionId: "s1" },
+      });
+
+      // Stray room:nodes deltas must be ignored in projection-only mode.
+      const rootRow = doc.toNodeRows()[0]!;
+      ws.deliver(
+        encodeShapeDelta({
+          kind: "shape/delta",
+          subscriptionId: "room:nodes",
+          offset: 1,
+          reset: true,
+          upserts: [
+            {
+              id: rowPairId("s1", doc.root.uuid),
+              sessionId: "s1",
+              nodeId: doc.root.uuid,
+              isRoot: true,
+              tag: rootRow.tag,
+              revision: 2,
+              rowJson: JSON.stringify({ ...rootRow, state: { k: "mutated" } }),
+              updatedAtMs: 1_700_000_000_000,
+            },
+          ],
+          deletes: [],
+        }),
+      );
+      expect(conn.synced).toBe(false);
+      expect(doc.root.k).toBe("");
+
+      // Relational lane deltas route cleanly to the transport subscriber.
+      const delta: ShapeDeltaFrame = {
+        kind: "shape/delta",
+        subscriptionId: "sub-ui",
+        offset: 4,
+        reset: true,
+        upserts: [{ id: "s1:turn_progress:core", sessionId: "s1", slotId: "turn_progress", ownerId: "core" }],
+        deletes: [],
+      };
+      ws.deliver(encodeShapeDelta(delta));
+      expect(received).toEqual([delta]);
+
+      const sentBeforeUnsub = ws.sent.length;
+      unsub();
+      const unsubFrames = ws.sent.slice(sentBeforeUnsub).map((raw) => decodePlaneFrame(raw));
+      expect(unsubFrames).toEqual([{ kind: "shape/unsubscribe", subscriptionId: "sub-ui" }]);
+    } finally {
+      conn.destroy();
+      doc.destroy();
     }
   });
 });

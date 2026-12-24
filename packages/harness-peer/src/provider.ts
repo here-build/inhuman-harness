@@ -28,6 +28,7 @@ export type RoomConnectionOptions = {
   readonly awareness?: ReactiveAwareness<any>;
   readonly shouldReconnect?: (event: CloseEvent) => boolean;
   readonly maxBackoffTime?: number;
+  readonly subscribeRoomNodes?: boolean;
 };
 
 export type OptionalParamsLane =
@@ -204,6 +205,19 @@ export class RoomConnection {
       params: rawFrame.params ?? {},
       kind: "shape/subscribe",
     });
+    return this.#subscribeFrame(frame, onDelta);
+  }
+
+  asShapeTransport(): {
+    subscribe(frame: ShapeSubscribeFrame, onDelta: (delta: ShapeDeltaFrame) => void): () => void;
+  } {
+    return {
+      subscribe: (frame: ShapeSubscribeFrame, onDelta: (delta: ShapeDeltaFrame) => void): (() => void) =>
+        this.#subscribeFrame(shapeSubscribeFrameSchema.parse({ ...frame, kind: "shape/subscribe" }), onDelta),
+    };
+  }
+
+  #subscribeFrame(frame: ShapeSubscribeFrame, onDelta?: (delta: ShapeDeltaFrame) => void): () => void {
     if (frame.subscriptionId === ROOM_NODES_SUBSCRIPTION_ID) {
       throw new Error(`subscriptionId "${ROOM_NODES_SUBSCRIPTION_ID}" is reserved for the room node lane`);
     }
@@ -274,9 +288,11 @@ export class RoomConnection {
       this.emit("status", { status: "connected" });
       if (this.ws !== ws || ws.readyState !== WS_OPEN) return;
 
-      const nodeFrame = defaultNodeLaneFrame(this.roomname, this.params, this.#nodeLaneOffset);
-      if (nodeFrame !== null) {
-        ws.send(encodeShapeSubscribe(nodeFrame));
+      if (this.options.subscribeRoomNodes !== false) {
+        const nodeFrame = defaultNodeLaneFrame(this.roomname, this.params, this.#nodeLaneOffset);
+        if (nodeFrame !== null) {
+          ws.send(encodeShapeSubscribe(nodeFrame));
+        }
       }
       for (const sub of this.#laneSubscriptions.values()) {
         const resumeFrame: ShapeSubscribeFrame = sub.offset > 0 ? { ...sub.frame, offset: sub.offset } : sub.frame;
@@ -327,6 +343,9 @@ export class RoomConnection {
       switch (frame.kind) {
         case "shape/delta": {
           if (frame.subscriptionId === ROOM_NODES_SUBSCRIPTION_ID) {
+            if (this.options.subscribeRoomNodes === false) {
+              break;
+            }
             try {
               applyNodeShapeDelta(this.doc, frame);
               this.#nodeLaneOffset = frame.offset;

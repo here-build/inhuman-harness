@@ -1,7 +1,7 @@
 {
   "name": "@inhuman.tools/plugin-offload-tingle",
   "version": "0.5.4",
-  "description": "Cited project memory. Writer and scout behaviors, with an optional SQLite MCP adapter.",
+  "description": "Cited project memory. Writer and scout behaviors, with a PostgreSQL/PGlite MCP adapter.",
   "type": "module",
   "exports": {
     ".": {
@@ -26,20 +26,21 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@electric-sql/pglite": "^0.6.3",
     "@inhuman.tools/harness-commons": "workspace:^",
     "@inhuman.tools/plugin-sdk": "workspace:^",
+    "@inhuman.tools/scope-plane-postgres": "workspace:^",
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "better-sqlite3": "^13.2.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@-internal-/eslint-configs": "workspace:*",
-    "@inhuman.tools/harness-model": "workspace:^",
+    "@electric-sql/pglite-pgvector": "^0.1.3",
     "@inhuman.tools/expectations": "workspace:^",
+    "@inhuman.tools/harness-model": "workspace:^",
     "mobx": "6.16.1",
-    "@types/better-sqlite3": "^9.6.0",
-    "@types/node": "^24.19.2",
-    "eslint": "10.13.0",
+    "@types/node": "^24.19.5",
+    "eslint": "^10.17.0",
     "typescript": "7.1.2",
     "vitest": "^5.1.2"
   },

@@ -2,7 +2,7 @@
  * Contour-agnostic MCP tool dispatcher over `UniversalMemoryStore`.
  *
  * Shared by:
- * 1. `memory-mcp.ts` (`"local"` stdio child process backed by `SqliteUniversalStore`).
+ * 1. `memory-mcp.ts` (`"local"` stdio child process backed by `PostgresUniversalStore` over PGlite).
  * 2. In-process `"server"` contour execution (`PostgresUniversalStore` / `InMemoryUniversalStore`)
  *    where spawning `stdio` child processes is forbidden.
  */

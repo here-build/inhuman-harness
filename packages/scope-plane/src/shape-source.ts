@@ -22,6 +22,7 @@ export const LANE_SOURCE_TABLES: Record<UpdateLaneName, readonly TableName[]> = 
   pending_approvals: ["pending_approvals"],
   grants: ["grants"],
   scm_resources: ["scm_resources"],
+  ui_slots: ["ui_slots"],
 };
 
 export const LANE_PRIMARY_KEYS: Record<UpdateLaneName, string> = {
@@ -36,6 +37,7 @@ export const LANE_PRIMARY_KEYS: Record<UpdateLaneName, string> = {
   pending_approvals: "approvalId",
   grants: "id",
   scm_resources: "id",
+  ui_slots: "id",
 };
 
 export interface ShapeSource extends Disposable {
@@ -382,6 +384,18 @@ export class CommitDiffShapeSource extends DisposableClass implements ShapeSourc
             ...(frame.params.kind ? { kind: frame.params.kind } : {}),
           },
           orderBy: [{ column: "name", direction: "asc" }],
+        });
+        return [...rows];
+      }
+
+      case "ui_slots": {
+        const rows = await this.#store.scan("ui_slots", {
+          where: {
+            kernelId: targetKernelId,
+            sessionId: frame.params.sessionId,
+            ...(frame.params.slotId ? { slotId: frame.params.slotId } : {}),
+          },
+          orderBy: [{ column: "id", direction: "asc" }],
         });
         return [...rows];
       }
