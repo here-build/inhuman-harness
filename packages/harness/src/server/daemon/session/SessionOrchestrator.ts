@@ -147,11 +147,7 @@ import { CompletionFlights } from "./completion-flight.js";
 import { PROJECT_LAYER_POLL_MS, readProjectAuthorization } from "./project-authorization.js";
 import type { SessionDaemon } from "./SessionDaemon.js";
 import { resolveCompactStrategyPath } from "../../defaults/index.js";
-import {
-  internedComplete,
-  internedDecideChoice,
-  internedDecideYesno,
-} from "../../drivers/interned-complete.js";
+import { internedComplete, internedDecideChoice, internedDecideYesno } from "../../drivers/interned-complete.js";
 import { pickWebExtractConnection, pickWebSearchConnection } from "../../drivers/web-search/pick.js";
 import { KernelToolCatalog, sessionCatalog } from "../../toolkit/tool-table.js";
 import type { KernelDaemon } from "../kernel/KernelDaemon.js";
@@ -394,15 +390,13 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
       autorun(() => {
         if (!this.activated || this.#closed || !this.canApplyResults) return;
         for (const job of this.#reachableJobs) {
-          if (
-            !(
-              job instanceof BotCallJob ||
-              job instanceof AgentCallJob ||
-              job instanceof AgentCallbackJob ||
-              job instanceof AgentNotifyJob ||
-              job instanceof AgentMessageJob
-            )
-          ) {
+          if (!(
+            job instanceof BotCallJob ||
+            job instanceof AgentCallJob ||
+            job instanceof AgentCallbackJob ||
+            job instanceof AgentNotifyJob ||
+            job instanceof AgentMessageJob
+          )) {
             continue;
           }
           if (job.completed || job.cancelled) continue;
@@ -607,7 +601,8 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
   #canSpeculatePolicy(job: ToolCallJob): boolean {
     if (job.commFirst || job.isSideChannel || job.policyResult !== null) return false;
     if (job.name === "job_stop" || job.name === "context_recall") return false;
-    if (job instanceof AgentCallbackJob || job instanceof AgentNotifyJob || job instanceof AgentMessageJob) return false;
+    if (job instanceof AgentCallbackJob || job instanceof AgentNotifyJob || job instanceof AgentMessageJob)
+      return false;
     if (
       job instanceof SystemToolJob &&
       behaviorEntriesThatRun(behaviorEntriesOf(this.session.root), (wire) =>
@@ -1028,11 +1023,18 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
         return;
       }
     }
-    if (!this.canApplyResults || turn.orchestrationResult !== true || turn.completed || turn.cancelled || turn.reducerExited) {
+    if (
+      !this.canApplyResults ||
+      turn.orchestrationResult !== true ||
+      turn.completed ||
+      turn.cancelled ||
+      turn.reducerExited
+    ) {
       return;
     }
     this.#startedTurns.add(turn);
     this.#bodyStarted.add(turn);
+    this.sessionDaemon.coreFsm.ensureTurn(turn.uuid);
     action(() => {
       turn.markStarted();
     })();
@@ -1140,6 +1142,14 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
               : (broke || turn.broke) === ""
                 ? { kind: "finish" }
                 : { kind: "broke", detail: broke || turn.broke };
+            this.sessionDaemon.coreFsm.finishTurn(
+              turn.uuid,
+              ending.kind === "cancel"
+                ? { kind: "cancelled", reason: "user" }
+                : ending.kind === "finish"
+                  ? { kind: "completed" }
+                  : { kind: "failed", message: ending.detail },
+            );
             closeTurn(turn, ending, this.#closeOptions());
             this.#releaseUnansweredCall(turn);
             void this.sessionDaemon.drainPromptQueue();
@@ -1916,7 +1926,7 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
     },
     run: (signal: AbortSignal) => Promise<T>,
   ): Promise<T> {
-    if (!this.canApplyResults) return Promise.reject(new SessionOwnershipError());
+    if (!this.canApplyResults) throw new SessionOwnershipError();
     const ownership = this.sessionDaemon.sessionRuntime.ownershipSignal;
     const abort = new AbortController();
     this.#decisionAborts.add(abort);
@@ -1949,10 +1959,7 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
     if (round != null) this.originCompletions.add(round);
 
     try {
-      return await this.sessionDaemon.kernel.runInStoreContext(
-        () => run(abort.signal),
-        this.session.root.sessionId,
-      );
+      return await this.sessionDaemon.kernel.runInStoreContext(() => run(abort.signal), this.session.root.sessionId);
     } catch (error) {
       if (error instanceof ConnectionMiss && round != null) this.originCompletions.delete(round);
       throw error;
@@ -2246,6 +2253,7 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
   cancelOwned(turn: SessionTurn): void {
     const catalog = this.sessionDaemon.kernel.catalog;
     turn.cancelRequested = true;
+    this.sessionDaemon.coreFsm.requestCancel(turn.uuid, "user");
     for (const node of walkWork(turn)) {
       if (node instanceof CallJob && !node.completed) {
         if (shouldSkipTurnCancel(node, catalog)) continue;
@@ -2390,8 +2398,8 @@ async function waitUntil(pred: () => boolean, signal: AbortSignal): Promise<"set
   if (signal.aborted) return "aborted";
   if (pred()) return "settled";
   let onAbort: (() => void) | undefined;
-  const aborted = new Promise<"aborted">((resolve) => {
-    onAbort = () => resolve("aborted");
+  const aborted = new Promise<"aborted">((_resolve) => {
+    onAbort = () => _resolve("aborted");
     signal.addEventListener("abort", onAbort, { once: true });
   });
   const joined = when(pred);

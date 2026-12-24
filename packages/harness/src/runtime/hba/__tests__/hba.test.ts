@@ -96,10 +96,20 @@ describe("DisposableBag", () => {
     expect(bag.size).toBe(0);
 
     const timerFn = vi.fn();
-    bag.setTimeout(timerFn, 50);
+    bag.setTimeout(timerFn, 50, { unref: true });
     bag.dispose();
     vi.advanceTimersByTime(100);
     expect(timerFn).not.toHaveBeenCalled();
+
+    const first = vi.fn();
+    const second = vi.fn();
+    const handles = new KeyedHandles<string, () => void>(() => () => {});
+    handles.set("a", first);
+    handles.set("a", second);
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(second).not.toHaveBeenCalled();
+    handles.delete("a");
+    expect(second).toHaveBeenCalledTimes(1);
   });
 
   it("rethrows a single error directly and wraps multiple errors in AggregateError", () => {

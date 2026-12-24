@@ -2,9 +2,13 @@
  * Catalog dispatch. Registered tools work through CatalogEntry.execute
  * (InhumanTool.execute). Failures are doors except ToolError containment throws.
  */
+import {
+  asToolOutcome as asToolResult,
+  type ToolOutcomeSnap as ToolResult,
+} from "@inhuman.tools/harness-model/schemas";
 import { z } from "@inhuman.tools/plugin-sdk";
+import { ToolError } from "@inhuman.tools/turn/tool-runtime";
 
-import { ToolError, asToolResult, type ToolResult } from "#harness/builtin-tools/index.js";
 import { requireCatalog } from "#harness/tool-catalog/index.js";
 
 import { type KernelToolCatalog } from "./tool-table.js";

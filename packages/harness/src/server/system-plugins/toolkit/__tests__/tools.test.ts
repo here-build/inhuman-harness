@@ -34,12 +34,12 @@ import {
 import type { ToolCall } from "@inhuman.tools/tool-call-normalize";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 
-import { catalogEntryFromTool } from "#harness/builtin-tools/catalog-entry.js";
 import { McpConnectionToolCatalogHost } from "#harness/runtime/index.js";
 import { bindSessionCatalog } from "#harness/tool-catalog/index.js";
 import { bindWorkspaceEnv, ToolCallHandler, executeSystemTool } from "#harness/tool-runtime/index.js";
 
 import { runTool } from "../../../toolkit/executor.js";
+import { catalogEntryFromTool } from "../../../toolkit/tool-entry.js";
 import { KernelToolCatalog } from "../../../toolkit/tool-table.js";
 
 function parseArgs(name: string, raw: unknown): unknown {

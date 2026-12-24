@@ -43,12 +43,15 @@ describe("core metadata and utility exports", () => {
 
     await expect(
       Promise.resolve().then(() =>
-        updateMetadataTool.execute({ current_turn_title: "Working", current_turn_description: "Checking host core" }, {}),
+        updateMetadataTool.execute(
+          { current_turn_title: "Working", current_turn_description: "Checking host core" },
+          {},
+        ),
       ),
     ).rejects.toThrow(TypeError);
-    await expect(Promise.resolve().then(() => contextNeedTool.execute({ min_remaining_tokens: 1000 }, {}))).rejects.toThrow(
-      TypeError,
-    );
+    await expect(
+      Promise.resolve().then(() => contextNeedTool.execute({ min_remaining_tokens: 1000 }, {})),
+    ).rejects.toThrow(TypeError);
 
     const completion = new CompletionExpectation({
       connectionId: "test",

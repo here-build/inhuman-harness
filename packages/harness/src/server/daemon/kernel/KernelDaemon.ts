@@ -131,7 +131,7 @@ import {
 } from "@inhuman.tools/turn/session-runtime";
 import { bindWorkerSessionLoader, runWithBlobWriter } from "@inhuman.tools/turn/tool-runtime";
 import fs from "fs-extra";
-import { autorun, comparer, observable, reaction, runInAction, type IReactionDisposer } from "mobx";
+import { autorun, comparer, observable, reaction, runInAction } from "mobx";
 import type { WebSocketServer } from "ws";
 
 import { allocateConnectionId, openDriverRegistry, type DriverRegistry } from "#harness/connections/index.js";
@@ -159,6 +159,7 @@ import {
   searchOfficialRegistry,
 } from "#harness/providers/mcp/index.js";
 import { currentEgressPolicy, publicHttpUrl, runWithEgressPolicy, type EgressPolicy } from "#harness/providers/ssrf.js";
+import { DisposableBag, KeyedHandles, type Disposer } from "#harness/runtime/hba/index.js";
 import {
   graphEligibleSessionIds,
   isConversationSession,
@@ -474,18 +475,20 @@ export class KernelDaemon extends PlaneHost {
   doc!: KernelDocument;
   #room!: PresenceRoom;
   #rpc: KernelHttpRpc | null = null;
-  readonly #flushStops = new Map<string, () => void>();
+  readonly #flushStops = new KeyedHandles<string, Disposer>(() => () => {});
   /** In-flight document writers; shutdown waits for them before releasing. */
   readonly #drains = new Set<Promise<void>>();
   readonly #sessionRooms = new Map<string, PresenceRoom>();
   readonly #projectDocs = new Map<string, ProjectDocument>();
-  readonly #glanceWatch = new Map<string, () => void>();
-  readonly #occupancyWatch = new Map<string, () => void>();
+  readonly #glanceWatch = new KeyedHandles<string, Disposer>(() => () => {});
+  readonly #occupancyWatch = new KeyedHandles<string, Disposer>(() => () => {});
+  readonly #liveWatchBag = new DisposableBag();
+  readonly #pluginWatchBag = new DisposableBag();
   readonly #attaching = new Set<string>();
   readonly #reservations = observable.set<string>();
   readonly #sessionSocketSeats = observable.map<string, number>();
   readonly #eligibilityEpoch = observable.box(0);
-  #eligibilityWatch: IReactionDisposer | null = null;
+  #eligibilityWatched = false;
   #globalHost: ProjectDaemon | undefined;
   readonly #projects = new DefaultedMap((path: string) => new ProjectDaemon(this, path));
   #homeWatcher: BotsWatcher | null = null;
@@ -509,11 +512,6 @@ export class KernelDaemon extends PlaneHost {
   #activated = false;
   #reflector: KernelReflector | null = null;
   #packPluginHost: PackPluginCatalogHost | null = null;
-  #disposePackPluginWatch: IReactionDisposer | null = null;
-  #disposePluginBots: IReactionDisposer | null = null;
-  #disposeBotRevisions: IReactionDisposer | null = null;
-  #disposeLookedAt: IReactionDisposer | null = null;
-  #disposeConnectionSync: IReactionDisposer | null = null;
   #botRevisionEpoch = 0;
   #pluginBotErrors = "";
   /** Bot-load, ABI-load, and pack-load text stay apart. `plugin.problem` is the merge. */
@@ -1072,7 +1070,6 @@ export class KernelDaemon extends PlaneHost {
       }
       const doc = this.#projectDocs.get(workspaceKey);
       if (doc !== undefined) {
-        this.#flushStops.get(`scope:${projectScopeId(workspaceKey)}`)?.();
         this.#flushStops.delete(`scope:${projectScopeId(workspaceKey)}`);
         this.#projectDocs.delete(workspaceKey);
         doc.awareness.destroy();
@@ -2492,45 +2489,52 @@ export class KernelDaemon extends PlaneHost {
         });
       },
     });
-    this.#disposePackPluginWatch = autorun(() => {
-      const rows: PackPluginRow[] = [];
-      for (const [key, spec] of Object.entries(this.doc.root.plugins)) {
-        rows.push({
-          pluginName: spec.pluginName.trim() === "" ? key : spec.pluginName,
-          enabled: spec.enabled,
-          rootPath: spec.rootPath,
-          modules: [...spec.modules],
-        });
-      }
-      void runWithPluginArtifactCache(this.pluginCache, () => this.#packPluginHost?.sync(rows));
-    });
-    this.#disposeLookedAt = internLookedAt(this, this);
+    this.#pluginWatchBag.add(this.#packPluginHost);
+    this.#pluginWatchBag.add(
+      autorun(() => {
+        const rows: PackPluginRow[] = [];
+        for (const [key, spec] of Object.entries(this.doc.root.plugins)) {
+          rows.push({
+            pluginName: spec.pluginName.trim() === "" ? key : spec.pluginName,
+            enabled: spec.enabled,
+            rootPath: spec.rootPath,
+            modules: [...spec.modules],
+          });
+        }
+        void runWithPluginArtifactCache(this.pluginCache, () => this.#packPluginHost?.sync(rows));
+      }),
+    );
+    this.#pluginWatchBag.add(internLookedAt(this, this));
     let initialAbi: Promise<void> = Promise.resolve();
-    this.#disposePluginBots = autorun(() => {
-      void this.catalog.compiledRecipes;
-      runWithPluginArtifactCache(this.pluginCache, () => {
-        this.#syncPluginBots();
-        initialAbi = this.#syncPluginAbi();
-      });
-    });
+    this.#pluginWatchBag.add(
+      autorun(() => {
+        void this.catalog.compiledRecipes;
+        runWithPluginArtifactCache(this.pluginCache, () => {
+          this.#syncPluginBots();
+          initialAbi = this.#syncPluginAbi();
+        });
+      }),
+    );
     let initialRevisions: Promise<void> = Promise.resolve();
-    this.#disposeBotRevisions = reaction(
-      () => this.behavior.packages().map((plugin) => `${plugin.name}\0${plugin.root}`),
-      (keys) => {
-        const enabled = new Set(keys);
-        const packages = this.behavior.packages().filter((plugin) => enabled.has(`${plugin.name}\0${plugin.root}`));
-        const epoch = ++this.#botRevisionEpoch;
-        initialRevisions = runWithPluginArtifactCache(this.pluginCache, () => botRevisions(packages))
-          .then((revisions) => {
-            if (this.closed || epoch !== this.#botRevisionEpoch) return;
-            runInAction(() => {
-              this.catalog.botRevisions = revisions;
-            });
-            return undefined;
-          })
-          .catch((error: unknown) => fail("plugin bot revisions", error));
-      },
-      { fireImmediately: true },
+    this.#pluginWatchBag.add(
+      reaction(
+        () => this.behavior.packages().map((plugin) => `${plugin.name}\0${plugin.root}`),
+        (keys) => {
+          const enabled = new Set(keys);
+          const packages = this.behavior.packages().filter((plugin) => enabled.has(`${plugin.name}\0${plugin.root}`));
+          const epoch = ++this.#botRevisionEpoch;
+          initialRevisions = runWithPluginArtifactCache(this.pluginCache, () => botRevisions(packages))
+            .then((revisions) => {
+              if (this.closed || epoch !== this.#botRevisionEpoch) return;
+              runInAction(() => {
+                this.catalog.botRevisions = revisions;
+              });
+              return undefined;
+            })
+            .catch((error: unknown) => fail("plugin bot revisions", error));
+        },
+        { fireImmediately: true },
+      ),
     );
     if (this.contour === "local") {
       this.#reflector = new KernelReflector(this.root, kernel.root, this.runtime.registry, () => {
@@ -2539,6 +2543,7 @@ export class KernelDaemon extends PlaneHost {
           void this.#reconcileOpenProjects().catch((error: unknown) => fail("plugin reflect reconcile", error));
         });
       });
+      this.#pluginWatchBag.add(this.#reflector);
       await this.#reflector.ready;
       if (this.closed) return;
       await Promise.all([initialAbi, initialRevisions, this.#packPluginHost.flush()]);
@@ -2547,6 +2552,7 @@ export class KernelDaemon extends PlaneHost {
       this.#bootHomeBots();
       warmCompletionCatalog(this, this);
       this.#homeWatcher = new BotsWatcher(defaultBotsHome(this.root), () => this.#syncHomeBots(true));
+      this.#pluginWatchBag.add(this.#homeWatcher);
     } else {
       await Promise.all([initialAbi, initialRevisions, this.#packPluginHost.flush()]);
       if (this.closed) return;
@@ -2557,26 +2563,28 @@ export class KernelDaemon extends PlaneHost {
     this.#syncLocalHomeSkillsScm();
     await this.#syncConnectionsToDbAsync();
     this.#syncPersistentGrantsToDb();
-    this.#disposeConnectionSync = autorun(() => {
-      // Touch reactive connection & live catalog fields so Electric `connections` tracks updates.
-      const entries = Object.entries(this.doc.root.connections);
-      for (const [, spec] of entries) {
-        if (spec == null) continue;
-        void spec.name;
-        void spec.driver.name;
-        void spec.readyState;
-        void spec.issue;
-        void spec.error;
-        void spec.configuration;
-        void spec.live.tools;
-        void spec.live.models;
-        void spec.live.modelCapabilities;
-        void spec.live.modelsError;
-      }
-      if (!this.closed) {
-        void this.#syncConnectionsToDbAsync().catch((error: unknown) => fail("connections sync", error));
-      }
-    });
+    this.#liveWatchBag.add(
+      autorun(() => {
+        // Touch reactive connection & live catalog fields so Electric `connections` tracks updates.
+        const entries = Object.entries(this.doc.root.connections);
+        for (const [, spec] of entries) {
+          if (spec == null) continue;
+          void spec.name;
+          void spec.driver.name;
+          void spec.readyState;
+          void spec.issue;
+          void spec.error;
+          void spec.configuration;
+          void spec.live.tools;
+          void spec.live.models;
+          void spec.live.modelCapabilities;
+          void spec.live.modelsError;
+        }
+        if (!this.closed) {
+          void this.#syncConnectionsToDbAsync().catch((error: unknown) => fail("connections sync", error));
+        }
+      }),
+    );
     this.#globalHost = new ProjectDaemon(this, this.root, true);
     await this.#globalHost.ready;
     if (this.closed) return;
@@ -3874,9 +3882,10 @@ export class KernelDaemon extends PlaneHost {
   #bindSessionFlush(sessionId: string, session: SessionDocument): void {
     const slot = `session:${sessionId}`;
     if (this.#flushStops.has(slot)) return;
-    let timer: NodeJS.Timeout | undefined;
+    const bag = new DisposableBag();
+    let timerActive = false;
     const flushNow = (): void => {
-      timer = undefined;
+      timerActive = false;
       if (this.closed) return;
       const delta = session.peekNodeDelta();
       if (delta.upserts.length === 0 && delta.deletes.length === 0) return;
@@ -3884,18 +3893,14 @@ export class KernelDaemon extends PlaneHost {
         fail("session flush", error);
       });
     };
-    const unsub = session.onPatch(() => {
-      if (timer !== undefined || this.closed) return;
-      timer = setTimeout(flushNow, 50);
-      timer.unref();
-    });
-    this.#flushStops.set(slot, () => {
-      if (timer !== undefined) {
-        clearTimeout(timer);
-        timer = undefined;
-      }
-      unsub();
-    });
+    bag.add(
+      session.onPatch(() => {
+        if (timerActive || this.closed) return;
+        timerActive = true;
+        bag.setTimeout(flushNow, 50, { unref: true });
+      }),
+    );
+    this.#flushStops.set(slot, () => bag.dispose());
   }
 
   /**
@@ -5018,38 +5023,41 @@ export class KernelDaemon extends PlaneHost {
 
   /** Delegated grants: attach newly eligible workers; park those that lost every root. */
   #watchEligibility(): void {
-    if (this.#eligibilityWatch != null) return;
-    this.#eligibilityWatch = reaction(
-      () => {
-        const snap = this.#eligibilitySnapshot();
-        return [...graphEligibleSessionIds(snap)].sort();
-      },
-      (now, prev) => {
-        if (this.closed) return;
-        const graph = new Set(now);
-        const wasGraph = new Set(prev);
-        for (const id of graph) {
-          if (this.closed || this.liveSession(id) != null || this.#attaching.has(id)) continue;
-          this.#attaching.add(id);
-          void this.attachSession(id)
-            .catch((error) => {
-              if (!this.closed) fail("eligibility attach", error);
-            })
-            .finally(() => this.#attaching.delete(id));
-        }
-        for (const id of wasGraph) {
-          if (this.closed || graph.has(id)) continue;
-          if (this.#reservations.has(id)) {
-            const root = this.sessionDoc(id)?.root;
-            if (root != null && !isConversationSession(root)) {
-              this.dropReservation(id);
-              continue;
-            }
+    if (this.#eligibilityWatched) return;
+    this.#eligibilityWatched = true;
+    this.#liveWatchBag.add(
+      reaction(
+        () => {
+          const snap = this.#eligibilitySnapshot();
+          return [...graphEligibleSessionIds(snap)].sort();
+        },
+        (now, prev) => {
+          if (this.closed) return;
+          const graph = new Set(now);
+          const wasGraph = new Set(prev);
+          for (const id of graph) {
+            if (this.closed || this.liveSession(id) != null || this.#attaching.has(id)) continue;
+            this.#attaching.add(id);
+            void this.attachSession(id)
+              .catch((error) => {
+                if (!this.closed) fail("eligibility attach", error);
+              })
+              .finally(() => this.#attaching.delete(id));
           }
-          this.#parkIfIneligible(id);
-        }
-      },
-      { fireImmediately: true, equals: comparer.structural },
+          for (const id of wasGraph) {
+            if (this.closed || graph.has(id)) continue;
+            if (this.#reservations.has(id)) {
+              const root = this.sessionDoc(id)?.root;
+              if (root != null && !isConversationSession(root)) {
+                this.dropReservation(id);
+                continue;
+              }
+            }
+            this.#parkIfIneligible(id);
+          }
+        },
+        { fireImmediately: true, equals: comparer.structural },
+      ),
     );
   }
 
@@ -5187,13 +5195,16 @@ export class KernelDaemon extends PlaneHost {
    */
   protected override async disposeAsync(): Promise<void> {
     let expired = false;
-    let timer: NodeJS.Timeout | undefined;
+    const deadlineBag = new DisposableBag();
     const deadline = new Promise<void>((resolve) => {
-      timer = setTimeout(() => {
-        expired = true;
-        resolve();
-      }, this.#shutdownDeadlineMs);
-      timer.unref();
+      deadlineBag.setTimeout(
+        () => {
+          expired = true;
+          resolve();
+        },
+        this.#shutdownDeadlineMs,
+        { unref: true },
+      );
     });
     try {
       const stopConnector = this.#connector?.stop().catch(() => undefined) ?? Promise.resolve();
@@ -5260,7 +5271,7 @@ export class KernelDaemon extends PlaneHost {
         }
       }
     } finally {
-      clearTimeout(timer);
+      deadlineBag.dispose();
     }
     await super.disposeAsync();
   }
@@ -5275,25 +5286,20 @@ export class KernelDaemon extends PlaneHost {
     this.#syncCleaned = true;
     this.#rpc?.dispose();
     this.#rpc = null;
-    this.#disposeConnectionSync?.();
-    this.#disposeConnectionSync = null;
+    this.#liveWatchBag.dispose();
+    this.#eligibilityWatched = false;
     void this.#connector?.stop();
-    this.#eligibilityWatch?.();
-    this.#eligibilityWatch = null;
     this.#room?.close(1001, "kernel disposed");
     for (const room of this.#sessionRooms.values()) room.close(1001, "kernel disposed");
     this.#sessionRooms.clear();
-    for (const stop of this.#glanceWatch.values()) stop();
-    this.#glanceWatch.clear();
-    for (const stop of this.#occupancyWatch.values()) stop();
-    this.#occupancyWatch.clear();
+    this.#glanceWatch.dispose();
+    this.#occupancyWatch.dispose();
     for (const daemon of this.#daemons.values()) daemon[Symbol.dispose]();
     this.#globalHost?.[Symbol.dispose]();
     this.#globalHost = undefined;
     for (const project of this.#projects.values()) project[Symbol.dispose]();
     this.#projects.clear();
-    for (const stop of this.#flushStops.values()) stop();
-    this.#flushStops.clear();
+    this.#flushStops.dispose();
     if (!skipAsyncOwnedClose) {
       this.#flushAllDirtyBeforeClose();
     }
@@ -5322,19 +5328,9 @@ export class KernelDaemon extends PlaneHost {
     this.#reservations.clear();
     this.#sessionSocketSeats.clear();
     this.#activated = false;
-    this.#disposePackPluginWatch?.();
-    this.#disposePackPluginWatch = null;
-    this.#disposePluginBots?.();
-    this.#disposePluginBots = null;
-    this.#disposeBotRevisions?.();
-    this.#disposeBotRevisions = null;
-    this.#disposeLookedAt?.();
-    this.#disposeLookedAt = null;
-    this.#packPluginHost?.[Symbol.dispose]();
+    this.#pluginWatchBag.dispose();
     this.#packPluginHost = null;
-    this.#homeWatcher?.[Symbol.dispose]();
     this.#homeWatcher = null;
-    this.#reflector?.[Symbol.dispose]();
     this.#reflector = null;
     for (const storePromise of this.#universalMemoryStores.values()) {
       void storePromise.then((s) => s.close()).catch(() => undefined);

@@ -12,12 +12,12 @@ import {
 } from "@inhuman.tools/plugin-machine-runtime";
 import { describe, expect, it, onTestFinished } from "vitest";
 
-import { catalogEntryFromTool } from "#harness/builtin-tools/catalog-entry.js";
-import { namedAgentInventory } from "#harness/builtin-tools/index.js";
 import { bindSessionCatalog, catalogRecipe } from "#harness/tool-catalog/index.js";
 
 import { localRuntimePlugins } from "../../../__tests__/helpers/local-plugins.js";
+import { namedAgentInventory } from "../../../system-plugins/index.js";
 import { compilePluginInstall } from "../../../toolkit/plugin-registry.js";
+import { catalogEntryFromTool } from "../../../toolkit/tool-entry.js";
 import {
   bindProjectRecipes,
   KernelToolCatalog,

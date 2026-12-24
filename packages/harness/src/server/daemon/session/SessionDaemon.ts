@@ -6,6 +6,7 @@ import type { Duplex } from "node:stream";
 import { clampChars, SESSION_TITLE_MAX_CHARS } from "@inhuman.tools/activity";
 import { asUserPrompt, asSystemPrompt } from "@inhuman.tools/harness-commons";
 import type { ShapeSubscribeFrame, SlotId, UiNode, UiSlotRowInsert } from "@inhuman.tools/harness-contract/schema";
+import type { ParkReason } from "@inhuman.tools/harness-core";
 import { fail, step, trace } from "@inhuman.tools/harness-diagnostics";
 import {
   SCHEME_REPL_TOOL_NAME,
@@ -83,10 +84,8 @@ import { behaviorEntriesOf, bindSessionCatalog, type KernelToolCatalog } from "#
 import { bindWorkspaceEnv, resolveEvalPermissionMode, unattendedFailureText } from "#harness/tool-runtime/index.js";
 
 import { completeCallExceptionally } from "./agent-runtime.js";
-import {
-  formatBlobAttachmentId,
-  validateAndClassifyAttachment,
-} from "./attachment-host.js";
+import { formatBlobAttachmentId, validateAndClassifyAttachment } from "./attachment-host.js";
+import { SessionCoreFsm } from "./session-core-fsm.js";
 import { SessionOrchestrator } from "./SessionOrchestrator.js";
 import {
   decodeVisualBytes,
@@ -160,9 +159,8 @@ export class SessionDaemon extends PlaneHost {
   readonly evalAdmissionHeld = observable.box(false);
   readonly #room: PresenceRoom;
   readonly #seenTurns = new Map<string, SessionTurn>();
-  readonly #stopSeenTurns: () => void;
+  readonly #dropBag = new DisposableBag();
   #parkDropped = false;
-  #parked = false;
   #parkWait: Promise<void> | null = null;
   #runtimeDispose: Promise<void> | null = null;
   readonly #statuslineBag = new DisposableBag();
@@ -185,7 +183,7 @@ export class SessionDaemon extends PlaneHost {
           changed = true;
         }
       });
-      if (changed && !this.#parked) {
+      if (changed && !this.coreFsm.parked) {
         await this.syncUiSlots();
       }
       return left;
@@ -194,15 +192,18 @@ export class SessionDaemon extends PlaneHost {
   );
   readonly #uiSlotsIntent = asyncIntent(
     async (ctx) => {
-      if (this.closed || this.#parked) return undefined;
+      if (this.closed || this.coreFsm.parked) return undefined;
       const projection = await this.kernel.behavior.projectUiSlots({
         sessionId: this.sessionId,
         agent: this.orchestrator.behaviorAgent,
         signal: ctx.signal,
       });
-      if (ctx.signal.aborted || this.closed || this.#parked) return undefined;
+      if (ctx.signal.aborted || this.closed || this.coreFsm.parked) return undefined;
       const left = this.root.statuslineLeft;
-      const nextMap = new Map<string, { readonly slotId: SlotId; readonly ownerId: string; readonly nodeJson: string }>();
+      const nextMap = new Map<
+        string,
+        { readonly slotId: SlotId; readonly ownerId: string; readonly nodeJson: string }
+      >();
       for (const entry of projection.entries) {
         const id = `${this.sessionId}:${entry.slotId}:${entry.ownerId}`;
         nextMap.set(id, {
@@ -230,16 +231,14 @@ export class SessionDaemon extends PlaneHost {
       evaluatedOwners.add("core");
 
       const pruneUnowned = this.#behaviorsAttached;
-      const enabledPlugins = pruneUnowned
-        ? new Set(this.kernel.behavior.packages().map((pkg) => pkg.name))
-        : null;
+      const enabledPlugins = pruneUnowned ? new Set(this.kernel.behavior.packages().map((pkg) => pkg.name)) : null;
 
       const write = async (): Promise<void> => {
-        if (ctx.signal.aborted || this.closed || this.#parked) return;
+        if (ctx.signal.aborted || this.closed || this.coreFsm.parked) return;
         const existingRows = await this.kernel.db.scan("ui_slots", {
           where: { kernelId: this.kernel.kernelId, sessionId: this.sessionId },
         });
-        if (ctx.signal.aborted || this.closed || this.#parked) return;
+        if (ctx.signal.aborted || this.closed || this.coreFsm.parked) return;
         const existingById = new Map(existingRows.map((row) => [row.id, row]));
         const now = Date.now();
         const upserts: UiSlotRowInsert[] = [];
@@ -304,8 +303,7 @@ export class SessionDaemon extends PlaneHost {
   #behaviorStamp = "";
   #actionChain: Promise<void> = Promise.resolve();
   readonly #hydrated: boolean;
-  #recovered = false;
-  #activated = false;
+  readonly coreFsm: SessionCoreFsm;
   #resolveReady = (): void => undefined;
 
   async #live(): Promise<SessionDaemon> {
@@ -409,6 +407,12 @@ export class SessionDaemon extends PlaneHost {
         if (result.invalid) throw rpcBadRequest(result.reason);
         return { accepted: false, reason: result.reason };
       }
+      const admitted = this.coreFsm.admitCommand(`compact:${randomUUID()}`, input.focus ?? "", {
+        kind: "compact",
+        turn_id: this.root.head?.uuid ?? "",
+        result_json: JSON.stringify({ accepted: true }),
+      });
+      this.coreFsm.ackCheckpoint(admitted.checkpoint);
       return { accepted: true };
     });
   }
@@ -433,7 +437,8 @@ export class SessionDaemon extends PlaneHost {
         bytes,
       });
       const finalMime = enriched?.mime ?? validated.mime;
-      let previewMeta: { blobId: string; mime: "image/webp" | "image/png" | "image/jpeg"; width: number; height: number } | undefined;
+      let previewMeta:
+        { blobId: string; mime: "image/webp" | "image/png" | "image/jpeg"; width: number; height: number } | undefined;
       const candidatePreview = enriched?.preview;
       if (
         candidatePreview !== undefined &&
@@ -556,6 +561,19 @@ export class SessionDaemon extends PlaneHost {
         throw error;
       }
       if (!result.ok) this.#throwCommandFail(result);
+      const admitted = this.coreFsm.admitCommand(
+        input.idempotencyKey ?? `start-turn:${result.turnId}`,
+        idempotencyInput ?? input.prompt,
+        {
+          kind: "start_turn",
+          turn_id: result.turnId,
+          result_json: JSON.stringify({ turnId: result.turnId }),
+        },
+      );
+      if (admitted.rejected?.code === "command_id_conflict") {
+        throw rpcConflict(`command id '${input.idempotencyKey}' already used for different input`);
+      }
+      this.coreFsm.ackCheckpoint(admitted.checkpoint);
       if (attachments !== undefined) {
         runInAction(() => {
           for (const att of attachments) {
@@ -580,6 +598,11 @@ export class SessionDaemon extends PlaneHost {
         prompt: input.prompt,
       });
       if (!result.ok) this.#throwCommandFail(result);
+      const admitted = this.coreFsm.admitCommand(`steer:${input.turnId}:${randomUUID()}`, input.prompt, {
+        kind: "steer",
+        result_json: JSON.stringify({ ok: true }),
+      });
+      this.coreFsm.ackCheckpoint(admitted.checkpoint);
       trace("harness:turn", `admit steer chars=${input.prompt.trim().length}`);
       return { ok: true as const };
     });
@@ -606,6 +629,8 @@ export class SessionDaemon extends PlaneHost {
       rpcInvariant(target != null, `unknown turn ${turnId}`, "NOT_FOUND");
       const result = await this.sessionRuntime.cancel(this.#commandHost(), { turnId });
       await this.kernel.flushSession(this.doc);
+      this.coreFsm.requestCancel(turnId, "user");
+      this.coreFsm.ackCheckpoint(null);
       return result;
     });
   }
@@ -614,8 +639,18 @@ export class SessionDaemon extends PlaneHost {
     const live = await this.#live();
     if (live !== this) return live.rewindTurn(turnId);
     return this.#runSerialized(async () => {
+      const invalidated: string[] = [];
+      let cursor = this.root.head;
+      const seen = new Set<SessionTurn>();
+      while (cursor instanceof SessionTurn && cursor.uuid !== turnId && !seen.has(cursor)) {
+        seen.add(cursor);
+        invalidated.push(cursor.uuid);
+        cursor = cursor.turnTail instanceof SessionTurn ? cursor.turnTail : null;
+      }
       const result = await this.sessionRuntime.rewind(this.#commandHost(), turnId);
       if (!result.ok) this.#throwCommandFail(result);
+      const rewound = this.coreFsm.rewind(turnId, invalidated);
+      this.coreFsm.ackCheckpoint(rewound.checkpoint);
       await this.syncUiSlots();
       return { turnId: result.turnId };
     });
@@ -638,6 +673,11 @@ export class SessionDaemon extends PlaneHost {
     return this.#runSerialized(async () => {
       const result = await this.sessionRuntime.enqueue(this.#commandHost(), { prompt });
       if (!result.ok) this.#throwCommandFail(result);
+      const admitted = this.coreFsm.admitCommand(`enqueue:${result.itemId}`, inputPromptDigest(prompt), {
+        kind: "enqueue",
+        result_json: JSON.stringify({ itemId: result.itemId }),
+      });
+      this.coreFsm.ackCheckpoint(admitted.checkpoint);
       trace("harness:turn", `admit queue chars=${prompt.trim().length}`);
       return { itemId: result.itemId };
     });
@@ -650,6 +690,13 @@ export class SessionDaemon extends PlaneHost {
     if (live !== this) return live.steerQueued(input);
     return this.#runSerialized(async () => {
       const result = await this.sessionRuntime.steerQueued(this.#commandHost(), input);
+      if (result.ok) {
+        const admitted = this.coreFsm.admitCommand(`steer-queued:${input.itemId}:${randomUUID()}`, input.itemId, {
+          kind: "steer",
+          result_json: JSON.stringify({ promoted: true }),
+        });
+        this.coreFsm.ackCheckpoint(admitted.checkpoint);
+      }
       return { promoted: result.ok };
     });
   }
@@ -923,12 +970,23 @@ export class SessionDaemon extends PlaneHost {
       });
       const previousHead = this.root.head;
       const previousTip = this.root.tip;
+      let evalAdmit = this.coreFsm.admitCommand(
+        `eval:${input.requestId}`,
+        JSON.stringify({ expr: input.expr, source: input.source ?? "", sourcePath: input.sourcePath ?? "", policy }),
+        {
+          kind: "start_turn",
+          turn_id: turn.uuid,
+          result_json: JSON.stringify({ ok: true, turnId: turn.uuid, programId: program.uuid }),
+        },
+      );
       try {
         await this.kernel.flushSession(this.doc);
-      } catch {
+      } catch (error) {
+        this.coreFsm.storageFailed(evalAdmit.checkpoint, error instanceof Error ? error.message : String(error));
         throw rpcBadRequest("eval admission could not be persisted");
       }
       if (isEvalRequestCancelled(this.root, input.requestId)) {
+        this.coreFsm.ackCheckpoint(evalAdmit.checkpoint);
         throw rpcConflict("eval request was cancelled");
       }
       try {
@@ -945,7 +1003,9 @@ export class SessionDaemon extends PlaneHost {
           await this.sessionRuntime.cancel(this.#commandHost(), { requestId: input.requestId });
         }
         await this.kernel.flushSession(this.doc);
-      } catch {
+        evalAdmit = this.coreFsm.ackCheckpoint(null);
+      } catch (error) {
+        this.coreFsm.storageFailed(evalAdmit.checkpoint, error instanceof Error ? error.message : String(error));
         runInAction(() => this.#abandonAdmission(turn, previousHead, previousTip, input.requestId));
         throw rpcBadRequest("eval admission could not be persisted");
       } finally {
@@ -968,6 +1028,10 @@ export class SessionDaemon extends PlaneHost {
       const alreadyCancelled = isEvalRequestCancelled(this.root, requestId);
       await this.sessionRuntime.cancel(this.#commandHost(), { requestId });
       await this.kernel.flushSession(this.doc);
+      if (existing != null) {
+        this.coreFsm.requestCancel(existing.uuid, "user");
+        this.coreFsm.ackCheckpoint(null);
+      }
       return { cancelled: existing != null || !alreadyCancelled };
     });
   }
@@ -1082,7 +1146,10 @@ export class SessionDaemon extends PlaneHost {
       }
     };
     recordSeenTurns();
-    this.#stopSeenTurns = this.doc.onPatch(recordSeenTurns);
+    this.#dropBag.add(this.doc.onPatch(recordSeenTurns));
+    this.#statuslineBag.add(() => this.#statuslineClockBag.dispose());
+    this.#statuslineBag.add(this.#statuslineIntent);
+    this.#uiSlotsBag.add(this.#uiSlotsIntent);
     if (!this.#hydrated) {
       runInAction(() => {
         if (!project.globalHost && this.doc.root.projectId === "") {
@@ -1135,6 +1202,15 @@ export class SessionDaemon extends PlaneHost {
         };
       },
     });
+    this.coreFsm = new SessionCoreFsm(this.doc, this.sessionRuntime.incarnation);
+    const ownershipSignal = this.sessionRuntime.ownershipSignal;
+    const onOwnershipAbort = (): void => {
+      const raw = ownershipSignal.reason;
+      const reason: ParkReason = raw === "replaced" || raw === "destroyed" ? raw : "ownership_lost";
+      this.coreFsm.park(reason);
+    };
+    ownershipSignal.addEventListener("abort", onOwnershipAbort, { once: true });
+    this.#dropBag.add(() => ownershipSignal.removeEventListener("abort", onOwnershipAbort));
     this.orchestrator = new SessionOrchestrator(this);
     bindSessionCatalog(this.doc.root, project.effectiveCatalog);
     bindWorkspaceEnv(this.doc.root, project.workspaceEnv);
@@ -1176,7 +1252,7 @@ export class SessionDaemon extends PlaneHost {
    * for {@link activate}.
    */
   async recover(): Promise<void> {
-    if (this.#recovered) return;
+    if (this.coreFsm.recovered) return;
     if (this.#hydrated) {
       this.sessionRuntime.recover(
         { kind: "resume" },
@@ -1211,7 +1287,7 @@ export class SessionDaemon extends PlaneHost {
       }
     }
     await this.sessionRuntime.flush();
-    this.#recovered = true;
+    this.coreFsm.recover("resume");
   }
 
   /** Recovered replica is interned; honor stays off until {@link activate}. */
@@ -1225,14 +1301,13 @@ export class SessionDaemon extends PlaneHost {
       this.#resolveReady();
       return;
     }
-    if (this.#activated) {
+    if (this.coreFsm.activated) {
       this.#resolveReady();
       return;
     }
-    this.#activated = true;
+    this.coreFsm.activate();
     this.sessionRuntime.activate();
     this.orchestrator.activate();
-    this.#uiSlotsBag.add(this.#uiSlotsIntent);
     this.#uiSlotsBag.add(
       this.kernel.behavior.directory.onCommit((owner) => {
         const parts = this.kernel.behavior.directory.parts(owner.id);
@@ -1257,8 +1332,6 @@ export class SessionDaemon extends PlaneHost {
       void this.syncUiSlots();
     }
     if (this.kernel.contour === "local" && this.project.kind === "local") {
-      this.#statuslineBag.add(() => this.#statuslineClockBag.dispose());
-      this.#statuslineBag.add(this.#statuslineIntent);
       this.#statuslineBag.add(
         reaction(
           () => `${this.kernel.doc.root.statusline}\0${this.kernel.doc.root.statuslineRefresh}`,
@@ -1295,7 +1368,7 @@ export class SessionDaemon extends PlaneHost {
 
   /** Re-project declared `ui_slots` and `statusline_left` into the LiveShape table. */
   async syncUiSlots(): Promise<void> {
-    if (this.closed || this.#parked) return;
+    if (this.closed || this.coreFsm.parked) return;
     try {
       await this.#uiSlotsIntent.run();
     } catch (error) {
@@ -1363,7 +1436,7 @@ export class SessionDaemon extends PlaneHost {
   /** Serialized with the door so a concurrent `turn` cannot twin-mint. */
   drainPromptQueue(): Promise<void> {
     return this.#serialize(async () => {
-      if (this.closed || this.#parked || this.root.promptQueue.length === 0) return;
+      if (this.closed || this.coreFsm.parked || this.root.promptQueue.length === 0) return;
       if (this.root.findRunningTurn() != null || this.root.kvs.connection.trim() === "") return;
       await this.sessionRuntime.drain(this.#commandHost());
     });
@@ -1372,7 +1445,7 @@ export class SessionDaemon extends PlaneHost {
   /** Serialized with the door so a notice wake cannot twin-mint beside a user turn. */
   drainPendingNotices(): Promise<void> {
     return this.#serialize(async () => {
-      if (this.closed || this.#parked || this.root.pendingNotices.length === 0) return;
+      if (this.closed || this.coreFsm.parked || this.root.pendingNotices.length === 0) return;
       if (this.root.findRunningTurn() != null || this.root.promptQueue.length > 0) return;
       const head = this.root.head;
       if (head == null || !isAtTip(head, this.root.tip)) return;
@@ -1466,7 +1539,7 @@ export class SessionDaemon extends PlaneHost {
 
   /** A second project must not wrap a live daemon. Live eval hold still counts; on-wire MCP hold does not. */
   get interpreting(): boolean {
-    return this.#activated && !this.closed && (!this.#parked || this.orchestrator.holdingEval);
+    return this.coreFsm.activated && !this.closed && (!this.coreFsm.parked || this.orchestrator.holdingEval);
   }
 
   override get closed(): boolean {
@@ -1557,15 +1630,12 @@ export class SessionDaemon extends PlaneHost {
   park(): Promise<void> {
     if (this.#parkDropped) return Promise.resolve();
     if (this.#parkWait != null) return this.#parkWait;
-    if (this.#parked) return Promise.resolve();
+    if (this.coreFsm.parked) return Promise.resolve();
     this.#resolveReady();
     this.#statuslineBag.dispose();
-    this.#statuslineClockBag.dispose();
-    this.#statuslineIntent.dispose();
     this.#uiSlotsBag.dispose();
-    this.#uiSlotsIntent.dispose();
     this.kernel.dropReservation(this.sessionId);
-    this.#parked = true;
+    this.coreFsm.park("host_park");
     const honor = this.orchestrator.park();
     if (!this.orchestrator.holdingEval) {
       this.sessionRuntime.park();
@@ -1598,8 +1668,9 @@ export class SessionDaemon extends PlaneHost {
   #dropParked(): void {
     if (this.#parkDropped) return;
     this.#parkDropped = true;
-    this.#stopSeenTurns();
+    this.#dropBag.dispose();
     this.#seenTurns.clear();
+    this.coreFsm.dispose();
     this.project.dropReadySession(this.sessionId, this);
     runInAction(() => {
       delete this.project.sessions[this.sessionId];
@@ -1663,9 +1734,7 @@ export class SessionDaemon extends PlaneHost {
     }
   }
 
-  async #resolveAttachments(
-    refs: readonly { readonly id: string }[],
-  ): Promise<UserAttachmentIdentity[]> {
+  async #resolveAttachments(refs: readonly { readonly id: string }[]): Promise<UserAttachmentIdentity[]> {
     const resolved: UserAttachmentIdentity[] = [];
     const seen = new Set<string>();
     for (const ref of refs) {
@@ -1818,20 +1887,19 @@ export class SessionDaemon extends PlaneHost {
   }
 
   async #warmMcpConnections(timeoutMs = 5_000): Promise<void> {
-    if (this.closed || this.#parked) return;
+    if (this.closed || this.coreFsm.parked) return;
     const ids = this.#mcpConnectionIds().filter((id) => this.kernel.doc.root.connections[id] != null);
     if (ids.length === 0) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timerBag = new DisposableBag();
     try {
       await Promise.race([
         Promise.allSettled(ids.map((id) => this.orchestrator.ensure(id))),
         new Promise<void>((resolve) => {
-          timer = setTimeout(resolve, timeoutMs);
-          timer.unref?.();
+          timerBag.setTimeout(resolve, timeoutMs, { unref: true });
         }),
       ]);
     } finally {
-      if (timer !== undefined) clearTimeout(timer);
+      timerBag.dispose();
     }
   }
 
@@ -2037,6 +2105,10 @@ export class SessionDaemon extends PlaneHost {
     this.project.writeDefaultPermissionMode(policy);
     this.kernel.writeDefaultPermissionMode(policy);
   }
+}
+
+function inputPromptDigest(prompt: string): string {
+  return `sha256:${createHash("sha256").update(prompt).digest("hex")}`;
 }
 
 function seatedVisual(head: SessionTurn | null, id: string): UserVisualIdentity | null {

@@ -9,7 +9,7 @@ import {
 } from "@inhuman.tools/harness-scheme";
 import { describe, expect, it } from "vitest";
 
-import { schemeWatchTool } from "#harness/builtin-tools/index.js";
+import { schemeWatchTool } from "../../system-plugins/index.js";
 
 import { localToolCatalog } from "../../__tests__/helpers/local-plugins.js";
 import { openAiTools } from "../../toolkit/catalog.js";

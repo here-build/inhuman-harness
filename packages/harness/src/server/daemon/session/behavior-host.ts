@@ -38,6 +38,7 @@ import {
   type Settle,
   type ToolOutcome,
 } from "#harness/extensions/index.js";
+import { DisposableBag, KeyedHandles } from "#harness/runtime/hba/index.js";
 import { isWorkReachable } from "#harness/session/index.js";
 import { bindBehaviorEntries } from "#harness/tool-catalog/index.js";
 import { guardedOutcomeJson } from "#harness/tool-runtime/index.js";
@@ -125,7 +126,8 @@ export class SessionBehavior extends DisposableClass {
     { readonly owner: SessionTurn | null; readonly promise: Promise<ToolOutcome | null> }
   >();
   /** Pending job-ending releases of {@link holdTool}. */
-  readonly #releases = new Map<ToolCallJob, () => void>();
+  readonly #releases = new KeyedHandles<ToolCallJob, () => void>(() => () => {});
+  readonly #bag = new DisposableBag();
 
   constructor(
     private readonly kernel: BehaviorKernel,
@@ -136,6 +138,19 @@ export class SessionBehavior extends DisposableClass {
     private readonly hooks: SessionBehaviorHooks,
   ) {
     super();
+    this.#bag.add(() => {
+      this.#signals.clear();
+      this.#tools.clear();
+      if (this.hooks.canApplyResults?.() !== false) bindBehaviorEntries(this.session, []);
+    });
+    this.#bag.add(this.#releases);
+    this.#bag.add(() => {
+      for (const turn of this.#turns.keys()) this.dropTurn(turn);
+      for (const held of this.#tools.values()) held.opened.abandon();
+    });
+    this.#bag.add(() => {
+      this.#lifetime.abort(new Error("plugin behavior disposed"));
+    });
   }
 
   #resolveProjectId(): string {
@@ -524,7 +539,6 @@ export class SessionBehavior extends DisposableClass {
     }
     const { opened } = held;
     this.#tools.delete(job);
-    this.#releases.get(job)?.();
     this.#releases.delete(job);
     if (isParkAbort(signal)) {
       opened.abandon();
@@ -547,7 +561,6 @@ export class SessionBehavior extends DisposableClass {
     }
     const { opened } = held;
     this.#tools.delete(job);
-    this.#releases.get(job)?.();
     this.#releases.delete(job);
     if (isParkAbort(signal)) {
       opened.abandon();
@@ -616,13 +629,6 @@ export class SessionBehavior extends DisposableClass {
   }
 
   protected override dispose(): void {
-    this.#lifetime.abort(new Error("plugin behavior disposed"));
-    for (const turn of this.#turns.keys()) this.dropTurn(turn);
-    for (const held of this.#tools.values()) held.opened.abandon();
-    for (const release of this.#releases.values()) release();
-    this.#releases.clear();
-    this.#tools.clear();
-    this.#signals.clear();
-    if (this.hooks.canApplyResults?.() !== false) bindBehaviorEntries(this.session, []);
+    this.#bag.dispose();
   }
 }

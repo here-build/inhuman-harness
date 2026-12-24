@@ -14,7 +14,7 @@ import { describe, expect, it } from "vitest";
 
 import { KernelToolCatalog } from "#harness/tool-catalog/index.js";
 
-import { catalogEntryFromTool } from "../catalog-entry.js";
+import { catalogEntryFromTool } from "../../toolkit/tool-entry.js";
 import { SYSTEM_ENTRIES, peelAgentCallArgs } from "../index.js";
 import { buildHarnessToolkitCalibratedServer } from "../pretty-mcp-toolkit.js";
 

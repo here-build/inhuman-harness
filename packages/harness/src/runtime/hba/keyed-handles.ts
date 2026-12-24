@@ -28,6 +28,15 @@ export class KeyedHandles<K, V extends object = object> implements HbaDisposable
     return this.#map.has(key);
   }
 
+  set(key: K, value: V): V {
+    const existing = this.#map.get(key);
+    if (existing !== undefined && existing !== value) {
+      invokeDisposable(existing);
+    }
+    this.#map.set(key, value);
+    return value;
+  }
+
   delete(key: K): boolean {
     const existing = this.#map.get(key);
     if (existing === undefined) return false;

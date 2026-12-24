@@ -28,10 +28,10 @@ import { recallContext } from "@inhuman.tools/turn/tool-runtime";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
-import { catalogEntryFromTool } from "#harness/builtin-tools/catalog-entry.js";
-import { asToolResult, SYSTEM_ENTRIES, ToolError, type ToolResult } from "#harness/builtin-tools/index.js";
 import { historyBehind, policyOfTurn, stampJobRetention, stampRetentionClock, turnRetentionJson } from "#harness/context/index.js";
 import { readConnectionSecrets } from "#harness/server/secrets.js";
+import { asToolResult, SYSTEM_ENTRIES, ToolError, type ToolResult } from "#harness/server/system-plugins/index.js";
+import { catalogEntryFromTool } from "#harness/server/toolkit/tool-entry.js";
 import { bindSessionCatalog, KernelToolCatalog } from "#harness/tool-catalog/index.js";
 
 import { viewWire, type ChatMessage } from "../actor.js";

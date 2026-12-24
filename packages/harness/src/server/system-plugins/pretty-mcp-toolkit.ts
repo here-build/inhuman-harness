@@ -43,7 +43,7 @@ function defaultTasksPluginRoot(): string {
     return path.dirname(req.resolve("@inhuman.tools/plugin-tasks/package.json"));
   } catch {
     const here = path.dirname(fileURLToPath(import.meta.url));
-    return path.resolve(here, "../../../../plugins/inhuman-plugin-tasks");
+    return path.resolve(here, "../../../../../plugins/inhuman-plugin-tasks");
   }
 }
 

@@ -91,13 +91,14 @@ export class DisposableBag implements HbaDisposable, Disposable {
     return entry;
   }
 
-  setTimeout(callback: () => void, ms: number): Disposer {
+  setTimeout(callback: () => void, ms: number, options?: { readonly unref?: boolean }): Disposer {
     if (this.#disposed) return noop;
     let remove: Disposer = noop;
     const id = globalThis.setTimeout(() => {
       remove();
       callback();
     }, ms);
+    if (options?.unref) id.unref?.();
     remove = this.add(() => {
       globalThis.clearTimeout(id);
     });

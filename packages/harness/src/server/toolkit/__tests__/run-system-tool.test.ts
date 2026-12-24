@@ -13,7 +13,7 @@ import {
 } from "@inhuman.tools/harness-model";
 import { expect, it, onTestFinished } from "vitest";
 
-import { asToolResult, contextRecallTool } from "#harness/builtin-tools/index.js";
+import { asToolResult, contextRecallTool } from "../../system-plugins/index.js";
 import { bindSessionCatalog } from "#harness/tool-catalog/index.js";
 import { executeSystemTool } from "#harness/tool-runtime/index.js";
 
@@ -96,7 +96,11 @@ it("failed, blank, dropped, filtered, and imperative metadata calls cannot chang
       dropReason: "truncated",
     }),
   ]);
-  round([responseCall("m-filtered", "update_metadata", JSON.stringify({ current_turn_title: "Filtered" }))], turn, "content_filter");
+  round(
+    [responseCall("m-filtered", "update_metadata", JSON.stringify({ current_turn_title: "Filtered" }))],
+    turn,
+    "content_filter",
+  );
 
   const imperative = call("update_metadata", { current_turn_title: "Imperative" });
   expect(await execute(imperative)).toMatchObject({ ok: false });
