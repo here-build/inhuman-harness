@@ -3,16 +3,15 @@ import {
   type BlobPeek,
   BotCallJob,
   CallJob,
-  clampChars,
   CONTEXT_NEED_TOOL_NAME,
   CompletionJob,
   FailureOutcome,
   FileMutateToolJob,
   MCPToolJob,
+  parseUpdateMetadataArgs,
+  roundFactsOfCompletion,
   SuccessfulOutcome,
   ProgrammaticJob,
-  SESSION_DESCRIPTION_MAX_CHARS,
-  SESSION_TITLE_MAX_CHARS,
   SessionTurn,
   type SessionRoot,
   ToolCallJob,
@@ -286,6 +285,10 @@ export function projectUserTurn(turn: SessionTurn, projectPath: string, blobs?: 
       if (text !== "" || thought !== "") {
         roundCells.push({ kind: "speech", id: chunk.uuid, text, thought });
       }
+      const meta = roundFactsOfCompletion(expectation).metadata;
+      if (meta !== null) {
+        roundCells.push({ kind: "progress", id: `${chunk.uuid}:meta`, ...meta, items: [] });
+      }
       if (expectation.outcome === "failed") {
         const interrupted = expectation.endCause === "crash";
         const defaultBodyFallback = !expectation.endDetail && !expectation.failReason;
@@ -311,9 +314,10 @@ export function projectUserTurn(turn: SessionTurn, projectPath: string, blobs?: 
       const nested = schemeProgramCells(chunk, projectPath, tools, blobs, turn);
       // A program that only signals context_need, suppressed context_recall, or completed schema/model queries has no tape row.
       if (
-        chunk.toolCalls.length > 0 &&
+        (chunk.toolCalls.length > 0 || chunk.declaredFacts.length > 0) &&
         nested.length === 0 &&
-        chunk.toolCalls.every((tool) => tool.name === CONTEXT_NEED_TOOL_NAME || tool.name === CONTEXT_RECALL_TOOL_NAME)
+        chunk.toolCalls.every((tool) => tool.name === CONTEXT_NEED_TOOL_NAME || tool.name === CONTEXT_RECALL_TOOL_NAME) &&
+        chunk.declaredFacts.every((fact) => fact.type === "context-need")
       ) {
         return;
       }
@@ -376,6 +380,17 @@ export function schemeProgramCells(
 ): TapeCell[] {
   const nested: TapeCell[] = [];
   for (const tool of program.toolCalls) pushTool(nested, tool, tools, projectPath, blobs, turn);
+  for (const [index, fact] of program.declaredFacts.entries()) {
+    if (fact.type === "metadata-updated") {
+      nested.push({
+        kind: "progress",
+        id: `${program.uuid}:meta:${index}`,
+        title: fact.title,
+        description: fact.description,
+        items: [],
+      });
+    }
+  }
   return nested;
 }
 
@@ -383,24 +398,17 @@ export function tapeCells(root: SessionRoot, blobs?: BlobPeek): TapeCell[] {
   return turnsOldestFirst(root).flatMap((turn) => projectUserTurn(turn, root.path, blobs));
 }
 
-/** Metadata annotates its round. Task and goal transitions come from plugin state in sessionBeats. */
+/** Metadata annotates its round (legacy ToolCallJob fallback). */
 export function metadataMark(job: ToolCallJob): {
   readonly title: string;
   readonly description: string;
   readonly items: readonly ProgressItem[];
 } | null {
   if (job.name !== UPDATE_METADATA_TOOL_NAME) return null;
-  const args = job.args;
-  if (args == null || typeof args.current_turn_title !== "string") return null;
-  const title = clampChars(args.current_turn_title.trim(), SESSION_TITLE_MAX_CHARS);
-  if (title === "") return null;
-  const raw = args.current_turn_description;
-  const description = typeof raw === "string" ? clampChars(raw.trim(), SESSION_DESCRIPTION_MAX_CHARS) : "";
-  return { title, description, items: [] };
+  const parsed = parseUpdateMetadataArgs(job.args);
+  return parsed === null ? null : { ...parsed, items: [] };
 }
 
-const TASK_TOOLS = new Set(["task__create", "task__start", "task__drop", "task__after", "task__validate"]);
-const GOAL_TOOLS = new Set(["goal__set", "goal__clear"]);
 const CONTEXT_RECALL_TOOL_NAME = "context_recall";
 const READ_FAMILY_TOOLS = new Set(["read_file", "list_dir", "grep", "glob", "fff_search"]);
 const REVISIT_PROMPT_MAX_CHARS = 96;
@@ -681,11 +689,7 @@ function pushTool(
       return;
     }
   }
-  if (
-    job.name === UPDATE_METADATA_TOOL_NAME ||
-    job.name === CONTEXT_NEED_TOOL_NAME ||
-    ((TASK_TOOLS.has(job.name) || GOAL_TOOLS.has(job.name)) && !["failed", "cancelled"].includes(outcome))
-  ) {
+  if (job.name === UPDATE_METADATA_TOOL_NAME || job.name === CONTEXT_NEED_TOOL_NAME) {
     return;
   }
   const look = lookOf(job);

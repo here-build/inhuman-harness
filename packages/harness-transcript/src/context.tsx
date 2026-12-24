@@ -1,5 +1,7 @@
 import { createContext, useContext, type ReactNode } from "react";
 import type { RegionGraph } from "@here.build/arrival-provenance";
+import type { UiSlotRow } from "@inhuman.tools/harness-contract";
+import type { UiActionTarget } from "@inhuman.tools/harness-core";
 import type {
   KernelRoot,
   SessionDocument,
@@ -67,6 +69,10 @@ export interface TranscriptHost {
   readonly visuals?: VisualAssetPort | null;
   /** HTTP asset loader / downloader for session file attachments (`/assets/sessions/:sessionId/attachments/:id`). */
   readonly attachments?: AttachmentAssetPort | null;
+  /** Declarative plugin UI slot rows for the active session. */
+  readonly uiSlots?: readonly UiSlotRow[];
+  /** Dispatches typed interactive actions emitted by `UiNodeView`. */
+  onUiAction?(target: UiActionTarget): void;
   peek(
     sessionId: string,
     signal: AbortSignal,

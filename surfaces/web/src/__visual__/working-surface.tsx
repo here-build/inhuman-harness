@@ -1,5 +1,8 @@
 import { createElement } from "react";
 import { createRoot } from "react-dom/client";
+import { initArrivalWasm } from "@here.build/arrival";
+import { initSyntaxWasm } from "@here.build/arrival-syntax";
+import { initHarnessCoreWasm } from "@inhuman.tools/harness-core";
 import { parseColor } from "react-aria-components";
 import {
   Button,
@@ -88,6 +91,7 @@ async function cdpClick(node: Element) {
 }
 
 async function approve() {
+  await Promise.all([initArrivalWasm(), initSyntaxWasm(), initHarnessCoreWasm()]);
   const query = new URL(location.href).searchParams;
   const scenario = query.get("scene") ?? "composer";
   const scheme = query.get("scheme") ?? (scenario === "design-system-light" ? "light" : "dark");

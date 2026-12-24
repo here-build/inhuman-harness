@@ -2,6 +2,7 @@
 
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import type { UiSlotRow } from "@inhuman.tools/harness-contract";
 import {
   CompletionExpectation,
   CompletionJob,
@@ -12,7 +13,7 @@ import {
 } from "@inhuman.tools/harness-model";
 import { Tape } from "@inhuman.tools/harness-transcript";
 import * as tapeRead from "@inhuman.tools/harness-transcript/tape-read";
-import { runInAction } from "mobx";
+import { observable, runInAction } from "mobx";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { FilePreviewProvider } from "../file-sidebar.js";
@@ -43,8 +44,27 @@ const state = vi.hoisted(() => ({
     session: null as { root: SessionRoot } | null,
     follow: () => undefined,
     requestedTarget: { kind: "kernel" as const },
+    readUiSlots: () => [] as readonly UiSlotRow[],
+    get uiSlots(): readonly UiSlotRow[] {
+      return this.readUiSlots();
+    },
   },
 }));
+
+const uiSlotsBox = observable.box<readonly UiSlotRow[]>([], { deep: false });
+
+function goalSlotRow(status: "active" | "exhausted", detail: string, revision: number): UiSlotRow {
+  return {
+    id: "s:turn_progress:goal",
+    kernelId: "k",
+    sessionId: "s",
+    slotId: "turn_progress",
+    ownerId: "goal",
+    revision,
+    nodeJson: JSON.stringify({ type: "status_item", label: "Goal", status, detail }),
+    updatedAtMs: revision * 100,
+  };
+}
 
 function completion(text: string): CompletionJob {
   const expectation = new CompletionExpectation({ connectionId: "test" });
@@ -65,6 +85,10 @@ describe("tape projection", () => {
     (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     seen.texts = [];
     state.dial.session = null;
+    runInAction(() => {
+      uiSlotsBox.set([]);
+    });
+    state.dial.readUiSlots = () => uiSlotsBox.get();
     container = document.createElement("div");
     document.body.append(container);
     view = createRoot(container);
@@ -79,7 +103,7 @@ describe("tape projection", () => {
     release = null;
   });
 
-  it("updates goal notes from plugin state without another completion", async () => {
+  it("updates turn_progress ui_slots live without another completion and clears on rewind", async () => {
     const speech = completion("Working");
     const turn = new SessionTurn({
       turnTail: new SessionSystemPrompt(),
@@ -95,45 +119,47 @@ describe("tape projection", () => {
     await act(async () => {
       view.render(createElement(FilePreviewProvider, { resetKey: "s" }, createElement(Tape)));
     });
+    expect(container.querySelector('[data-slot-id="turn_progress"]')).toBeNull();
 
-    const actions: object[] = [{ type: "set", text: "Ship the sidebar", loops: 1 }];
     await act(async () => {
       runInAction(() => {
-        root.writePluginLog("goal:state", JSON.stringify(actions));
+        uiSlotsBox.set([goalSlotRow("active", "1 loop left · Ship the sidebar", 1)]);
       });
     });
-    expect(container.querySelector(".side-right .progress-items")?.textContent).toContain("Ship the sidebar");
+    expect(container.querySelector('[data-slot-id="turn_progress"]')?.textContent).toContain("Ship the sidebar");
 
-    actions.push({ type: "tick" });
     await act(async () => {
       runInAction(() => {
-        root.writePluginLog("goal:state", JSON.stringify(actions));
+        uiSlotsBox.set([goalSlotRow("exhausted", "0 loops left · Ship the sidebar", 2)]);
       });
     });
-    expect(container.querySelector(".side-right .progress-items")?.textContent).toMatch(/exhausted|limit reached/i);
+    expect(container.querySelector('[data-slot-id="turn_progress"] [data-status="exhausted"]')).not.toBeNull();
+    expect(container.querySelector('[data-slot-id="turn_progress"]')?.textContent).toContain("0 loops left");
     expect(container.textContent).toContain("Working");
 
     await act(async () => {
       runInAction(() => {
-        root.writePluginLog("goal:state", "[]");
+        uiSlotsBox.set([]);
       });
     });
-    expect(container.querySelector(".side-right .progress-items")?.textContent ?? "").not.toContain("Ship the sidebar");
+    expect(container.querySelector('[data-slot-id="turn_progress"]')).toBeNull();
   });
 
-  it("gives a status-only round a body anchor before any completion", async () => {
+  it("renders turn_progress ui_slots on a fresh session before any completion", async () => {
     const turn = new SessionTurn({ turnTail: new SessionSystemPrompt(), queue: [], doneWork: [] });
     const root = new SessionRoot({ sessionId: "s", path: "/tmp/web" });
     root.head = turn;
-    root.writePluginLog("goal:state", JSON.stringify([{ type: "set", text: "Early goal", loops: 2 }]));
+    runInAction(() => {
+      uiSlotsBox.set([goalSlotRow("active", "2 loops left · Early goal", 1)]);
+    });
     const booted = SessionDocument.bootstrap(root);
     release = () => booted.destroy();
     state.dial.session = { root };
     await act(async () => {
       view.render(createElement(FilePreviewProvider, { resetKey: "s" }, createElement(Tape)));
     });
-    expect(container.querySelector(".side-right .progress-items")?.textContent).toContain("Early goal");
-    expect(container.querySelector<HTMLElement>(".timeline-main .beat")?.dataset.beatRow).toBe("1");
+    expect(container.querySelector('[data-slot-id="turn_progress"]')?.textContent).toContain("Early goal");
+    expect(container.querySelector(".transcript-fresh")).not.toBeNull();
   });
 
   it("reparses only the speech whose text changed", async () => {

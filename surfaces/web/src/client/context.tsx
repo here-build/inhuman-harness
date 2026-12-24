@@ -62,6 +62,12 @@ export function createDialTranscriptHost(dial: Dial): TranscriptHost {
         ? dial.attachmentPort()
         : null;
     },
+    get uiSlots() {
+      return dial.uiSlots;
+    },
+    onUiAction: (target) => {
+      void dial.dispatchUiAction(target);
+    },
     peek: (sessionId, signal) => dial.peek(sessionId, signal),
     ...(typeof maybeWorkflow === "function"
       ? {

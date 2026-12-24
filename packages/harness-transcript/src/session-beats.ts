@@ -1,51 +1,10 @@
-import type { SessionOverview, SessionRoot, SessionTurn } from "@inhuman.tools/harness-model";
+import type { SessionOverview, SessionRoot } from "@inhuman.tools/harness-model";
 import { readListParts, type ReadPart } from "@inhuman.tools/harness-ui/blocks/read-line";
 
 import type { TranscriptHost } from "./context.js";
-import { pluginProgress, type PluginProgressCopy, type PluginSnapshot } from "./plugin-progress.js";
 import { agentSpans, modelSpans, stickyBeats } from "./tape-beats.js";
-import { beatBodyShape, turnOutline } from "./tape-live.js";
+import { turnOutline } from "./tape-live.js";
 import { turnsOldestFirst, type LookItem, type LookVerb } from "./tape-read.js";
-
-// Keep cumulative historical logs out of the streaming render hot path. Cache only
-// strings and projected items; this must not retain the session document.
-const progressByTurn = new WeakMap<
-  SessionTurn,
-  {
-    readonly keys: readonly (string | undefined)[];
-    readonly items: ReturnType<typeof pluginProgress>;
-  }
->();
-
-function progressCacheKey(copy: PluginProgressCopy | undefined): string {
-  if (copy === undefined) return "";
-  return JSON.stringify([
-    copy.goalProgressLabel,
-    copy.goalClearedStatus,
-    copy.goalLoopsLeftSuffix,
-    copy.taskPendingStatus,
-    copy.taskActiveStatus,
-    copy.taskLimboStatus,
-    copy.taskCompletedStatus,
-    copy.taskDroppedStatus,
-    copy.taskAfterPrefix,
-  ]);
-}
-
-function turnProgress(turn: SessionTurn, previous: PluginSnapshot, current: PluginSnapshot, copy?: PluginProgressCopy) {
-  const keys = [
-    previous["tasks:state"],
-    previous["goal:state"] ?? previous["inhuman-plugin-goal:state"],
-    current["tasks:state"],
-    current["goal:state"] ?? current["inhuman-plugin-goal:state"],
-    progressCacheKey(copy),
-  ];
-  const cached = progressByTurn.get(turn);
-  if (cached != null && keys.every((key, index) => key === cached.keys[index])) return cached.items;
-  const items = pluginProgress(previous, current, copy);
-  progressByTurn.set(turn, { keys, items });
-  return items;
-}
 
 function outlineThoughts(id: string, hasThoughts: boolean): { readonly id: string; readonly text: string }[] {
   if (!hasThoughts) return [];
@@ -53,46 +12,12 @@ function outlineThoughts(id: string, hasThoughts: boolean): { readonly id: strin
 }
 
 /** A session's rounds laid out for both lanes. Spans cross turns; a turn alone cannot see the round before it. */
-export function sessionBeats(root: SessionRoot, copy?: PluginProgressCopy) {
-  let previous: PluginSnapshot = {};
+export function sessionBeats(root: SessionRoot) {
   return stickyBeats(
     agentSpans(
       modelSpans(
-        turnsOldestFirst(root).flatMap((turn) => {
-          // End snapshots cannot locate actions within historical rounds. Keep every
-          // transition, but place this turn's delta on its last round. The head uses
-          // live state so hooks and /goal update even without a tool or completion.
-          const snapshot = turn === root.head ? root.pluginState : turn.pluginState;
-          const items = snapshot == null ? [] : turnProgress(turn, previous, snapshot, copy);
-          if (snapshot != null) previous = snapshot;
-          const outlines = [...turnOutline(turn, root.path)];
-          if (items.length > 0) {
-            let last = outlines.at(-1);
-            if (last == null || last.id === `${turn.uuid}:user`) {
-              last = {
-                id: `${turn.uuid}:round`,
-                mark: null,
-                model: "",
-                connection: "",
-                hasThoughts: false,
-                memories: [],
-                ask: false,
-                bodyShape: beatBodyShape([]),
-                agents: [],
-                settles: [],
-              };
-              outlines.push(last);
-            }
-            outlines[outlines.length - 1] = {
-              ...last,
-              mark: {
-                title: last.mark?.title ?? "",
-                description: last.mark?.description ?? "",
-                items: [...(last.mark?.items ?? []), ...items],
-              },
-            };
-          }
-          return outlines.map((outline) => ({
+        turnsOldestFirst(root).flatMap((turn) =>
+          turnOutline(turn, root.path).map((outline) => ({
             id: outline.id,
             mark: outline.mark,
             model: outline.model,
@@ -104,8 +29,8 @@ export function sessionBeats(root: SessionRoot, copy?: PluginProgressCopy) {
             agents: outline.agents,
             settles: outline.settles,
             turn,
-          }));
-        }),
+          })),
+        ),
       ),
     ),
   );

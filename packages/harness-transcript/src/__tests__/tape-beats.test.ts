@@ -2,6 +2,7 @@ import {
   CompletionExpectation,
   CompletionJob,
   ProgrammaticJob,
+  responseCall,
   SessionDocument,
   SessionRoot,
   SessionSystemPrompt,
@@ -149,6 +150,51 @@ describe("progress marks", () => {
     doc.destroy();
   });
 
+  it("projects declarative metadata from responseCalls and ProgrammaticJob.declaredFacts with no ToolCallJobs", async () => {
+    const expr = '(update_metadata "Declared")';
+    const root = new SessionRoot({ sessionId: "s", path: "/tmp/web" });
+    const first = completion("From wire");
+    first.expectation.setResponseCalls([
+      responseCall("m1", "update_metadata", JSON.stringify({ current_turn_title: "Wire title", current_turn_description: "d1" })),
+    ]);
+    const second = completion("From repl");
+    const program = new ProgrammaticJob({
+      toolCallId: "p-decl",
+      toolName: "scheme_repl",
+      argsJson: JSON.stringify({ expr }),
+      outcomeJson: JSON.stringify({ ok: true, value: ["#t"] }),
+      completed: true,
+      declaredFacts: [{ type: "metadata-updated", title: "Declared", description: "d2" }],
+    });
+    const onlyNeedProgram = new ProgrammaticJob({
+      toolCallId: "p-need",
+      toolName: "scheme_repl",
+      argsJson: JSON.stringify({ expr: "(context_need :min_remaining_tokens 500)" }),
+      outcomeJson: JSON.stringify({ ok: true, value: ["#t"] }),
+      completed: true,
+      declaredFacts: [{ type: "context-need", need: { min_remaining_tokens: 500 } }],
+    });
+    const turn = new SessionTurn({
+      turnTail: new SessionSystemPrompt(),
+      queue: [],
+      doneWork: [first, second, program, onlyNeedProgram],
+      reducerExited: true,
+    });
+    for (const chunk of turn.doneWork) turn.pushChild(chunk);
+    root.head = turn;
+    const doc = SessionDocument.bootstrap(root);
+    await schemeExprReady(expr);
+    expect(tapeCells(root).map(face)).toEqual([
+      "round",
+      "progress:Wire title:d1",
+      "speech",
+      "round",
+      "progress:Declared:d2",
+      "speech",
+    ]);
+    doc.destroy();
+  });
+
   it("does not turn task and goal tool intentions into progress", () => {
     const root = new SessionRoot({ sessionId: "s", path: "/tmp/web" });
     const spoken = completion("Working.");
@@ -179,8 +225,16 @@ describe("progress marks", () => {
     root.head = turn;
     const doc = SessionDocument.bootstrap(root);
     const cells = tapeCells(root);
-    expect(cells.map(face)).toEqual(["round", "progress:Ship the bar:Left pane", "speech", "reads"]);
-    expect(cells.some((cell) => cell.kind === "tool" && /task__|goal__/.test(cell.summary))).toBe(false);
+    expect(cells.filter((cell) => cell.kind === "progress").map(face)).toEqual(["progress:Ship the bar:Left pane"]);
+    expect(cells.map(face)).toEqual([
+      "round",
+      "progress:Ship the bar:Left pane",
+      "speech",
+      "tool:task__create",
+      "tool:task__start",
+      "tool:goal__set",
+      "reads",
+    ]);
     doc.destroy();
   });
 });

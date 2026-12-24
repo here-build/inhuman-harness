@@ -61,10 +61,12 @@ const ANSWER = `The left lane now carries **task and goal progress** beside the 
 | \`goal__clear\` | cleared |
 
 \`\`\`ts
-export function progressItem(job: ToolCallJob): ProgressItem | null {
-  if (TASK_TOOLS.has(job.name)) return taskItem(job);
-  return GOAL_TOOLS.has(job.name) ? goalItem(job) : null;
-}
+const slotNode: UiNode = {
+  type: "status_item",
+  label: "Goal",
+  status: "active",
+  detail: "Keep the left pane current",
+};
 \`\`\`
 
 - [x] Render the items

@@ -74,16 +74,17 @@
   },
   "dependencies": {
     "@floating-ui/react-dom": "^2.1.9",
+    "@inhuman.tools/harness-core": "workspace:^",
     "@inhuman.tools/rpc-core": "workspace:^",
-    "@tabler/icons-react": "^3.49.0",
+    "@tabler/icons-react": "^3.59.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
-    "react-aria": "3.53.1",
-    "react-aria-components": "1.22.1",
+    "react-aria": "^3.54.0",
+    "react-aria-components": "^1.23.0",
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
-    "remend": "^1.4.0",
-    "unbash": "4.0.12"
+    "remend": "^1.5.2",
+    "unbash": "^4.0.12"
   },
   "peerDependencies": {
     "react": "^19.0.0",
@@ -92,14 +93,14 @@
   "devDependencies": {
     "@-internal-/eslint-configs": "workspace:*",
     "@internationalized/date": "^3.12.4",
-    "@storybook/react-vite": "10.6.3",
-    "@types/react": "^19.3.0",
+    "@storybook/react-vite": "^11.0.7",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
-    "eslint": "10.13.0",
+    "eslint": "^10.17.0",
     "happy-dom": "^21.0.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "storybook": "10.6.3",
+    "storybook": "^11.0.7",
     "typescript": "7.1.2",
     "vitest": "^5.1.2"
   },

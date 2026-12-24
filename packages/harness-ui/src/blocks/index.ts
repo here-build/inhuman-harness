@@ -26,3 +26,4 @@ export * from "./confirm-delete-button.js";
 export * from "./syntax.js";
 export * from "./terminal-block.js";
 export * from "./transcript-disclosure.js";
+export * from "./ui-node-view.js";

@@ -7,7 +7,12 @@
  * and `[]`). A `let` or `define` around a call is still one statement and
  * stays in the batch.
  */
-import { SCHEME_REPL_TOOL_NAME, type ProgrammaticJob } from "@inhuman.tools/harness-model";
+import {
+  CONTEXT_NEED_TOOL_NAME,
+  SCHEME_REPL_TOOL_NAME,
+  UPDATE_METADATA_TOOL_NAME,
+  type ProgrammaticJob,
+} from "@inhuman.tools/harness-model";
 import { observable, runInAction } from "mobx";
 
 /** Keep the program until at least one visible call exists and the async reader settles. */
@@ -15,7 +20,15 @@ export function schemeProgramUnwrap(program: ProgrammaticJob, visibleCalls: numb
   return (
     program.toolName === SCHEME_REPL_TOOL_NAME &&
     visibleCalls > 0 &&
-    schemeHostCallsOnly(program.expr, new Set(program.toolCalls.map((tool) => tool.name)))
+    schemeHostCallsOnly(
+      program.expr,
+      new Set([
+        ...program.toolCalls.map((tool) => tool.name),
+        ...program.declaredFacts.map((fact) =>
+          fact.type === "metadata-updated" ? UPDATE_METADATA_TOOL_NAME : CONTEXT_NEED_TOOL_NAME,
+        ),
+      ]),
+    )
   );
 }
 
@@ -39,6 +52,7 @@ const HOST_SYMBOLS = new Set([
   "tool/describe",
   "connection/models",
   "update_metadata",
+  "context_need",
   "context_recall",
   "bot/send",
   "bot/ask",

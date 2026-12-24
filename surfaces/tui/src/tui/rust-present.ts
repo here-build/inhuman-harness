@@ -114,8 +114,21 @@ export function startRustPresent(opts: {
   const output = child.stdout;
   let cols = 80;
   let rows = 24;
+  let childQuit = false;
   let restoring: Promise<void> | null = null;
   const pending = { buf: Buffer.alloc(0) };
+
+  const isClosing = () => childQuit || restoring !== null || child.exitCode !== null || child.signalCode !== null;
+
+  input.on("error", (error: NodeJS.ErrnoException) => {
+    if (
+      isClosing() &&
+      (error.code === "EPIPE" || error.code === "ERR_STREAM_DESTROYED" || error.code === "ERR_STREAM_WRITE_AFTER_END")
+    ) {
+      return;
+    }
+    opts.onFailed(error.message);
+  });
 
   output.on("data", (chunk: Buffer) => {
     pending.buf = Buffer.concat([pending.buf, chunk]);
@@ -141,6 +154,7 @@ export function startRustPresent(opts: {
         rows = message.rows;
       }
       if (message.kind === "quit") {
+        childQuit = true;
         opts.onQuit();
         return;
       }
@@ -165,24 +179,30 @@ export function startRustPresent(opts: {
   });
   child.on("error", (error) => opts.onFailed(error.message));
   child.on("exit", (code) => {
-    if (restoring === null && code !== 0 && code !== null) opts.onFailed(`qd exit ${code}`);
+    if (restoring === null && !childQuit && code !== 0 && code !== null) opts.onFailed(`qd exit ${code}`);
   });
 
   return {
     writeDown(message) {
+      if (isClosing() || input.destroyed || !input.writable) return;
       writeFrame(input, Buffer.from(JSON.stringify(message)));
     },
     geometry() {
       return { cols, rows };
     },
     restore() {
-      restoring ??= shutdownChild(child, input, held);
+      restoring ??= shutdownChild(child, input, held, childQuit);
       return restoring;
     },
   };
 }
 
-function shutdownChild(child: ChildProcess, input: Writable, held: { release(): void }): Promise<void> {
+function shutdownChild(
+  child: ChildProcess,
+  input: Writable,
+  held: { release(): void },
+  childQuit: boolean,
+): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) {
     held.release();
     return Promise.resolve();
@@ -203,6 +223,9 @@ function shutdownChild(child: ChildProcess, input: Writable, held: { release(): 
       setTimeout(finish, SHUTDOWN_GRACE_MS);
     }, SHUTDOWN_GRACE_MS * 2);
     child.once("exit", finish);
+    if (childQuit || input.destroyed || !input.writable) {
+      return;
+    }
     try {
       writeFrame(input, Buffer.from(JSON.stringify({ kind: "shutdown" })));
     } catch {

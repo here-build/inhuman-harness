@@ -9,6 +9,7 @@ import {
   type PendingApprovalRow,
   projectScopeId,
   type ScmResourceRow,
+  type ShapeDeltaFrame,
   type StoredGrantRow,
 } from "@inhuman.tools/harness-contract";
 import {
@@ -253,6 +254,15 @@ describe("HTTP oRPC v2 + Electric lanes TUI parity (#34 string-width, #35 featur
 
   function openHarness(deps: TeaDeps = {}) {
     const mock = createFakeRpc();
+    const laneCallbacks = new Map<string, (delta: ShapeDeltaFrame) => void>();
+    const kernelProvider = {
+      on: () => undefined,
+      off: () => undefined,
+      subscribeLane: (request: { lane: string }, onDelta?: (delta: ShapeDeltaFrame) => void) => {
+        if (onDelta !== undefined) laneCallbacks.set(request.lane, onDelta);
+        return () => undefined;
+      },
+    } as unknown as Client["kernelProvider"];
     const projectDoc = ProjectDocument.create("/tmp/p");
     const client = new Client(
       "/tmp/k",
@@ -262,7 +272,7 @@ describe("HTTP oRPC v2 + Electric lanes TUI parity (#34 string-width, #35 featur
       projectDoc,
       SessionDocument.create("s", "/tmp/p"),
       null,
-      null,
+      kernelProvider,
       null,
       mock.rpc,
     );
@@ -276,8 +286,13 @@ describe("HTTP oRPC v2 + Electric lanes TUI parity (#34 string-width, #35 featur
       },
       { open: openSpy, ...deps },
     );
+    const emitLaneDelta = (lane: string, delta: ShapeDeltaFrame) => {
+      const onDelta = laneCallbacks.get(lane);
+      if (onDelta === undefined) throw new Error(`lane ${lane} was not subscribed`);
+      onDelta(delta);
+    };
     disposables.push({ dispose: () => tea[Symbol.dispose]() }, { dispose: () => client[Symbol.asyncDispose]() });
-    return { client, tea, reader, watchAskSpy, openSpy, ...mock };
+    return { client, tea, reader, watchAskSpy, openSpy, emitLaneDelta, ...mock };
   }
 
   function runSlash(tea: Tea, command: string): void {
@@ -386,7 +401,7 @@ describe("HTTP oRPC v2 + Electric lanes TUI parity (#34 string-width, #35 featur
   });
 
   it("/permissions supports mode, session/project class overrides, Electric grants lane, explain, and grants.revoke", async () => {
-    const { tea, reader, runtime, control } = openHarness();
+    const { tea, reader, runtime, control, emitLaneDelta } = openHarness();
     const expectedProjectId = projectScopeId("/tmp/p");
 
     runSlash(tea, "/permissions mode yolo");
@@ -442,7 +457,7 @@ describe("HTTP oRPC v2 + Electric lanes TUI parity (#34 string-width, #35 featur
       createdAtMs: 1,
       expiresAtMs: null,
     };
-    tea.lanes.grants.applyDelta({
+    emitLaneDelta("grants", {
       kind: "shape/delta",
       subscriptionId: "test-grants",
       offset: 1,
@@ -469,7 +484,7 @@ describe("HTTP oRPC v2 + Electric lanes TUI parity (#34 string-width, #35 featur
   });
 
   it("/skills reads Electric scm_resources lane and dispatches control.{skills,projects.skills}.{upsert,delete}", async () => {
-    const { tea, reader, control } = openHarness();
+    const { tea, reader, control, emitLaneDelta } = openHarness();
     const expectedProjectId = projectScopeId("/tmp/p");
 
     runSlash(tea, "/skills write project deploy | Deploy app | run deploy");
@@ -495,7 +510,7 @@ describe("HTTP oRPC v2 + Electric lanes TUI parity (#34 string-width, #35 featur
       sha256: "abc",
       updatedAtMs: 1,
     };
-    tea.lanes.scmResources.applyDelta({
+    emitLaneDelta("scm_resources", {
       kind: "shape/delta",
       subscriptionId: "test-scm",
       offset: 1,

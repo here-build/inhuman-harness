@@ -32,10 +32,6 @@
       "types": "./dist/outcome.d.ts",
       "import": "./dist/outcome.js"
     },
-    "./plugin-progress": {
-      "types": "./dist/plugin-progress.d.ts",
-      "import": "./dist/plugin-progress.js"
-    },
     "./pretty-tool": {
       "types": "./dist/pretty-tool.d.ts",
       "import": "./dist/pretty-tool.js"
@@ -79,6 +75,10 @@
     "./tool-receipt": {
       "types": "./dist/tool-receipt.d.ts",
       "import": "./dist/tool-receipt.js"
+    },
+    "./ui-slots": {
+      "types": "./dist/ui-slots.d.ts",
+      "import": "./dist/ui-slots.js"
     },
     "./workflow/causal": {
       "types": "./dist/workflow/causal.d.ts",
@@ -162,6 +162,7 @@
   "dependencies": {
     "@here.build/arrival-provenance": "^0.14.1",
     "@inhuman.tools/harness-contract": "workspace:^",
+    "@inhuman.tools/harness-core": "workspace:^",
     "@inhuman.tools/harness-model": "workspace:^",
     "@inhuman.tools/harness-peer": "workspace:^",
     "@inhuman.tools/harness-scheme": "workspace:^",
@@ -170,8 +171,8 @@
     "@inhuman.tools/pretty-mcp": "workspace:^",
     "@inhuman.tools/rpc-core": "workspace:^",
     "@pierre/diffs": "^1.7.3",
-    "@tabler/icons-react": "^3.49.0",
-    "elkjs": "0.12.0",
+    "@tabler/icons-react": "^3.59.0",
+    "elkjs": "^0.12.2",
     "mobx": "^6.16.0",
     "mobx-react-lite": "^4.1.1"
   },
@@ -184,14 +185,14 @@
     "@here.build/arrival": "^0.14.6",
     "@inhuman.tools/expectations": "workspace:^",
     "@inhuman.tools/harness-commons": "workspace:^",
-    "@storybook/react-vite": "10.6.3",
-    "@types/react": "^19.3.0",
+    "@storybook/react-vite": "^11.0.7",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
-    "eslint": "10.13.0",
+    "eslint": "^10.17.0",
     "happy-dom": "^21.0.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "storybook": "10.6.3",
+    "storybook": "^11.0.7",
     "typescript": "7.1.2",
     "vitest": "^5.1.2"
   },

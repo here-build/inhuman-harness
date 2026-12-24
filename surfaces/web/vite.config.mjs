@@ -12,6 +12,11 @@ export default defineConfig({
   resolve: {
     dedupe: ["@inhuman.tools/model", "react", "react-dom", "mobx-react-lite"],
   },
+  // Keep WASM-bearing packages out of Vite dev pre-bundling so their relative
+  // `new URL("../wasm/*.wasm", import.meta.url)` lookups resolve on disk.
+  optimizeDeps: {
+    exclude: ["@here.build/arrival", "@here.build/arrival-syntax", "@inhuman.tools/harness-core"],
+  },
   // Pierre's diff worker dynamically imports its highlighter. An IIFE worker cannot split.
   worker: { format: "es" },
   esbuild: {

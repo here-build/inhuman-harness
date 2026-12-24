@@ -7,15 +7,13 @@ import {
 } from "@inhuman.tools/harness-client";
 import { DisposableClass } from "@inhuman.tools/harness-commons";
 import type {
-  ConnectionRow,
-  KernelRow,
-  PendingApprovalRow,
-  ProjectRow,
-  ScmResourceRow,
   SessionSummaryRow,
   ShapeDeltaFrame,
-  StoredGrantRow,
+  ShapeSubscribeFrame,
+  UiSlotRow,
+  UpdateLaneName,
 } from "@inhuman.tools/harness-contract";
+import type { UiActionTarget } from "@inhuman.tools/harness-core";
 import {
   bindRoomAwareness,
   createDoc,
@@ -34,13 +32,20 @@ import {
 } from "@inhuman.tools/harness-peer";
 import type { AttachmentAssetPort, VisualAssetPort } from "@inhuman.tools/harness-ui";
 import { localContract, type LocalContract } from "@inhuman.tools/rpc-local";
-import { LiveShape } from "@inhuman.tools/scope-plane";
-import { observable, runInAction } from "mobx";
+import {
+  createReadonlyPlane,
+  LiveShape,
+  type ReadonlyHarnessPlane,
+  type ReadonlyTableProjection,
+  type ShapeTransport,
+  type UiSlotIndexName,
+} from "@inhuman.tools/scope-plane";
+import { autorun, observable, runInAction } from "mobx";
 
+import type { RouteTarget } from "../shell/path.js";
 import { appLocation, type AppLocation } from "./location.js";
 import { bindRelayFrames, isRefusal, linkForClose, startPing } from "./remote.js";
 import { createBrowserSnapshotStore, type DialCacheSnapshot, type SnapshotStore } from "./snapshot-store.js";
-import type { RouteTarget } from "../shell/path.js";
 
 const MAX_HELD_PROJECTS = 2;
 const DEFAULT_PEEK_TTL_MS = 5 * 60_000;
@@ -107,6 +112,102 @@ type Staged = {
   sessions: Map<string, SessionDocument>;
 };
 
+type TransportEntry = {
+  readonly frame: ShapeSubscribeFrame;
+  readonly onDelta: (delta: ShapeDeltaFrame) => void;
+  unsub: (() => void) | null;
+};
+
+/**
+ * Multiplexes `ReadonlyHarnessPlane` and active-session `ui_slots` subscriptions
+ * onto the currently committed kernel and session `RoomConnection` transports.
+ */
+class DialShapeTransport implements ShapeTransport {
+  readonly #subs = new Map<string, TransportEntry>();
+  readonly #onKernelDelta: () => void;
+  #kernel: ShapeTransport | null = null;
+  #session: { readonly id: string; readonly transport: ShapeTransport; unsub: () => void } | null = null;
+
+  constructor(onKernelDelta: () => void) {
+    this.#onKernelDelta = onKernelDelta;
+  }
+
+  subscribe(frame: ShapeSubscribeFrame, onDelta: (delta: ShapeDeltaFrame) => void): () => void {
+    const entry: TransportEntry = { frame, onDelta, unsub: null };
+    this.#subs.set(frame.subscriptionId, entry);
+    this.#attach(entry);
+    return () => {
+      if (!this.#subs.delete(frame.subscriptionId)) return;
+      entry.unsub?.();
+      entry.unsub = null;
+    };
+  }
+
+  attachKernel(transport: ShapeTransport): void {
+    if (this.#kernel === transport) return;
+    this.detachKernel();
+    this.#kernel = transport;
+    for (const entry of this.#subs.values()) this.#attach(entry);
+  }
+
+  detachKernel(transport?: ShapeTransport): void {
+    if (transport !== undefined && this.#kernel !== transport) return;
+    this.#kernel = null;
+    for (const entry of this.#subs.values()) {
+      entry.unsub?.();
+      entry.unsub = null;
+    }
+  }
+
+  setSession(
+    sessionId: string | null,
+    transport: ShapeTransport | null,
+    subscriptionId?: string,
+    onDelta?: (delta: ShapeDeltaFrame) => void,
+  ): void {
+    if (this.#session?.id === sessionId && this.#session?.transport === transport) return;
+    this.#session?.unsub();
+    this.#session = null;
+    if (sessionId === null || transport === null || subscriptionId === undefined || onDelta === undefined) return;
+    const active = { id: sessionId, transport, unsub: (): void => undefined };
+    this.#session = active;
+    active.unsub = transport.subscribe(
+      {
+        kind: "shape/subscribe",
+        subscriptionId,
+        lane: "ui_slots",
+        params: { sessionId },
+      },
+      (delta) => {
+        if (this.#session === active) onDelta(delta);
+      },
+    );
+  }
+
+  seed(lane: UpdateLaneName, rows: readonly object[] | undefined): void {
+    if (rows == null) return;
+    for (const entry of this.#subs.values()) {
+      if (entry.frame.lane !== lane) continue;
+      entry.onDelta({
+        kind: "shape/delta",
+        subscriptionId: entry.frame.subscriptionId,
+        offset: 0,
+        reset: true,
+        upserts: rows as unknown as Record<string, unknown>[],
+        deletes: [],
+      });
+    }
+  }
+
+  #attach(entry: TransportEntry): void {
+    if (entry.unsub !== null || this.#kernel === null) return;
+    entry.unsub = this.#kernel.subscribe(entry.frame, (delta) => {
+      entry.onDelta(delta);
+      if (entry.frame.lane !== "child_sessions") this.#onKernelDelta();
+    });
+  }
+}
+
 export class Dial extends DisposableClass {
   @observable.ref accessor kernel: KernelDocument | null = null;
   /** Active + recently visited project rooms (bounded LRU). */
@@ -119,15 +220,24 @@ export class Dial extends DisposableClass {
   @observable.ref accessor attaching = true;
   @observable accessor hydratedFromCache = false;
 
-  readonly kernelMeta = new LiveShape<string, KernelRow>((row) => row.id);
-  readonly projectRows = new LiveShape<string, ProjectRow>((row) => row.projectId);
-  readonly connectionRows = new LiveShape<string, ConnectionRow>((row) => row.id);
-  readonly activeSessions = new LiveShape<string, SessionSummaryRow>((row) => row.sessionId);
-  readonly recentSessions = new LiveShape<string, SessionSummaryRow>((row) => row.sessionId);
-  readonly pendingApprovals = new LiveShape<string, PendingApprovalRow>((row) => row.approvalId);
-  readonly grants = new LiveShape<string, StoredGrantRow>((row) => row.id);
-  readonly scmResources = new LiveShape<string, ScmResourceRow>((row) => row.id);
-  readonly childSessions = new Map<string, LiveShape<string, SessionSummaryRow>>();
+  readonly #transport = new DialShapeTransport(() => this.#schedulePersistSnapshot());
+  readonly #plane: ReadonlyHarnessPlane = createReadonlyPlane(this.#transport, { connectAll: true });
+  readonly #uiSlotsShape = new LiveShape<string, UiSlotRow, UiSlotRow, UiSlotIndexName>((row) => row.id, {
+    indexes: {
+      slotId: (row) => row.slotId,
+      ownerId: (row) => row.ownerId,
+    },
+  });
+
+  readonly kernelMeta = this.#plane.kernelMeta;
+  readonly projectRows = this.#plane.projects;
+  readonly connectionRows = this.#plane.connections;
+  readonly activeSessions = this.#plane.activeSessions;
+  readonly recentSessions = this.#plane.recentSessions;
+  readonly pendingApprovals = this.#plane.pendingApprovals;
+  readonly grants = this.#plane.grants;
+  readonly scmResources = this.#plane.scmResources;
+  readonly uiSlotsProjection: ReadonlyTableProjection<UiSlotRow, UiSlotIndexName> = this.#uiSlotsShape.asReadonly();
 
   readonly where: AppLocation;
   readonly client: HarnessClient;
@@ -147,6 +257,8 @@ export class Dial extends DisposableClass {
   readonly #rooms = new Map<string, Held>();
   readonly #projects = new Map<string, ProjectDocument>();
   readonly #sessions = new Map<string, SessionDocument>();
+  #stopKeepAlive: (() => void) | null = null;
+  #uiSlotsSessionId: string | null = null;
   /** The last relay close code each room's socket saw, cleared when it connects. */
   readonly #closeCodes = new WeakMap<RoomConnection, number>();
 
@@ -185,6 +297,17 @@ export class Dial extends DisposableClass {
           ? createBrowserSnapshotStore()
           : null
         : options.snapshotStore;
+    // Keep core projections observed so LiveShape's idle grace timer never drops active room lanes on unmount.
+    this.#stopKeepAlive = autorun(() => {
+      void this.kernelMeta.synced;
+      void this.projectRows.synced;
+      void this.connectionRows.synced;
+      void this.activeSessions.synced;
+      void this.recentSessions.synced;
+      void this.pendingApprovals.synced;
+      void this.grants.synced;
+      void this.scmResources.synced;
+    });
   }
 
   /** Effective deployment contour detected from options, relay location, or `kernel_meta`. */
@@ -220,6 +343,54 @@ export class Dial extends DisposableClass {
     return this.session.root.sessionId || this.session.root.uuid || null;
   }
 
+  /** Strictly read-only projection of child sessions for a given parent session ID. */
+  childSessionsOf(parentId: string): ReadonlyTableProjection<SessionSummaryRow> {
+    return this.#plane.childSessions(parentId);
+  }
+
+  /** Declarative plugin UI slot rows for the active session. */
+  get uiSlots(): readonly UiSlotRow[] {
+    return this.uiSlotsProjection.list;
+  }
+
+  /** Dispatch a typed interactive action emitted by a declarative `UiNodeView`. */
+  async dispatchUiAction(target: UiActionTarget): Promise<void> {
+    const sessionId = this.attachedSessionId ?? this.session?.root.sessionId ?? this.session?.root.uuid ?? null;
+    if (sessionId == null) return;
+    switch (target.type) {
+      case "plugin_invoke": {
+        let input: Record<string, unknown> = {};
+        if (target.args_json !== undefined && target.args_json.trim() !== "") {
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(target.args_json);
+          } catch {
+            return;
+          }
+          if (parsed == null || typeof parsed !== "object" || Array.isArray(parsed)) return;
+          input = parsed as Record<string, unknown>;
+        }
+        await this.runtime.plugins.invoke({
+          sessionId,
+          plugin: target.plugin,
+          action: target.action,
+          input,
+        });
+        return;
+      }
+      case "approval_decide": {
+        // rpc-runtime's approvalDecideInput accepts only "allow" | "deny";
+        // UiActionTarget's finer allow_once/allow_session/allow_always collapse to "allow".
+        await this.runtime.approvals.decide({
+          sessionId,
+          approvalId: target.approval_id,
+          decision: target.decision === "deny" ? "deny" : "allow",
+        });
+        return;
+      }
+    }
+  }
+
   /** Create a session over HTTP oRPC v2 BEFORE opening its WebSocket room. */
   async createSession(
     input: Parameters<HarnessClient["runtime"]["sessions"]["create"]>[0],
@@ -233,7 +404,12 @@ export class Dial extends DisposableClass {
     return this.client.assetUrl(sessionId, kind, id);
   }
 
-  fetchAsset(sessionId: string, kind: "blobs" | "visuals" | "attachments", id: string, init?: RequestInit): Promise<Response> {
+  fetchAsset(
+    sessionId: string,
+    kind: "blobs" | "visuals" | "attachments",
+    id: string,
+    init?: RequestInit,
+  ): Promise<Response> {
     return this.client.fetchAsset(sessionId, kind, id, init);
   }
 
@@ -344,6 +520,11 @@ export class Dial extends DisposableClass {
     }
     for (const release of Array.from(this.#peeks)) release();
     this.#peeks.clear();
+    this.#stopKeepAlive?.();
+    this.#stopKeepAlive = null;
+    this.#uiSlotsSessionId = null;
+    this.#transport.setSession(null, null);
+    this.#transport.detachKernel();
     for (const room of this.#rooms.values()) this.#destroyRoom(room);
     this.#rooms.clear();
     this.#projects.clear();
@@ -356,7 +537,8 @@ export class Dial extends DisposableClass {
     }
     runInAction(() => {
       this.projects.clear();
-      this.childSessions.clear();
+      this.#plane.dispose();
+      this.#uiSlotsShape.dispose();
       this.kernel = null;
       this.project = null;
       this.session = null;
@@ -444,6 +626,9 @@ export class Dial extends DisposableClass {
         this.target = target;
         this.project = project;
         this.session = session;
+        this.#setUiSlotsSession(
+          session != null && (target.kind === "session" || target.kind === "project-session") ? target.sessionId : null,
+        );
         publishKernelSeat(
           kernel.awareness,
           target.kind === "session" || target.kind === "project-session" ? target.sessionId : null,
@@ -471,52 +656,11 @@ export class Dial extends DisposableClass {
     staged.rooms.set("kernel", room);
     const doc = KernelDocument.connect(room.doc, { readOnly: true });
     const stopAwareness = bindRoomAwareness(doc.awareness, room.connection);
-
-    const sub = <TRow extends Record<string, unknown>>(
-      frame: Parameters<RoomConnection["subscribeLane"]>[0],
-      shape: LiveShape<string, TRow>,
-    ): (() => void) =>
-      room.connection.subscribeLane(frame, (delta) => {
-        shape.applyDelta(delta);
-        this.#schedulePersistSnapshot();
-      });
-
-    const stopLanes = [
-      sub({ subscriptionId: "dial:kernel_meta", lane: "kernel_meta", params: {} }, this.kernelMeta),
-      sub({ subscriptionId: "dial:projects", lane: "projects", params: {} }, this.projectRows),
-      sub({ subscriptionId: "dial:connections", lane: "connections", params: {} }, this.connectionRows),
-      sub({ subscriptionId: "dial:active_sessions", lane: "active_sessions", params: {} }, this.activeSessions),
-      sub(
-        { subscriptionId: "dial:recent_sessions", lane: "recent_sessions", params: { limit: 100 } },
-        this.recentSessions,
-      ),
-      sub({ subscriptionId: "dial:pending_approvals", lane: "pending_approvals", params: {} }, this.pendingApprovals),
-      sub({ subscriptionId: "dial:grants", lane: "grants", params: {} }, this.grants),
-      sub({ subscriptionId: "dial:scm_resources", lane: "scm_resources", params: {} }, this.scmResources),
-    ];
-
-    const handleChildShape = (frame: ShapeDeltaFrame): void => {
-      const prefix = "dial:child_sessions:";
-      if (!frame.subscriptionId.startsWith(prefix)) return;
-      const parentId = frame.subscriptionId.slice(prefix.length);
-      if (!parentId) return;
-      runInAction(() => {
-        let childShape = this.childSessions.get(parentId);
-        if (!childShape) {
-          childShape = new LiveShape<string, SessionSummaryRow>((row) => row.sessionId);
-          this.childSessions.set(parentId, childShape);
-        }
-        childShape.applyDelta(frame);
-      });
-    };
-    room.connection.on("shape", handleChildShape);
-
+    const transport = room.connection.asShapeTransport();
     room.stop = () => {
-      room.connection.off("shape", handleChildShape);
-      for (const stopLane of stopLanes) stopLane();
+      this.#transport.detachKernel(transport);
       stopAwareness();
     };
-
     return doc;
   }
 
@@ -691,6 +835,10 @@ export class Dial extends DisposableClass {
       staged.rooms.delete("kernel");
       this.#rooms.set("kernel", room);
     }
+    const liveKernelRoom = this.#rooms.get("kernel");
+    if (liveKernelRoom != null) {
+      this.#transport.attachKernel(liveKernelRoom.connection.asShapeTransport());
+    }
     if (this.kernel === kernel) return;
     const staleCached = this.#cachedKernelDoc;
     this.#cachedKernelDoc = null;
@@ -742,29 +890,23 @@ export class Dial extends DisposableClass {
       } else {
         cachedKernel?.destroy();
       }
-      const hydrateShape = <TRow extends Record<string, unknown>>(
-        shape: LiveShape<string, TRow>,
-        rows: readonly TRow[] | undefined,
+      const seedIfUnsynced = (
+        lane: UpdateLaneName,
+        projection: { readonly synced: boolean },
+        rows: readonly object[] | undefined,
       ): void => {
-        if (!shape.synced && rows != null) {
-          shape.applyDelta({
-            kind: "shape/delta",
-            subscriptionId: shape.subscriptionId,
-            offset: 0,
-            reset: true,
-            upserts: rows as unknown as Record<string, unknown>[],
-            deletes: [],
-          });
+        if (!projection.synced && rows != null) {
+          this.#transport.seed(lane, rows);
         }
       };
-      hydrateShape(this.kernelMeta, snap.kernelMeta);
-      hydrateShape(this.projectRows, snap.projects);
-      hydrateShape(this.connectionRows, snap.connections);
-      hydrateShape(this.activeSessions, snap.activeSessions);
-      hydrateShape(this.recentSessions, snap.recentSessions);
-      hydrateShape(this.pendingApprovals, snap.pendingApprovals);
-      hydrateShape(this.grants, snap.grants);
-      hydrateShape(this.scmResources, snap.scmResources);
+      seedIfUnsynced("kernel_meta", this.kernelMeta, snap.kernelMeta);
+      seedIfUnsynced("projects", this.projectRows, snap.projects);
+      seedIfUnsynced("connections", this.connectionRows, snap.connections);
+      seedIfUnsynced("active_sessions", this.activeSessions, snap.activeSessions);
+      seedIfUnsynced("recent_sessions", this.recentSessions, snap.recentSessions);
+      seedIfUnsynced("pending_approvals", this.pendingApprovals, snap.pendingApprovals);
+      seedIfUnsynced("grants", this.grants, snap.grants);
+      seedIfUnsynced("scm_resources", this.scmResources, snap.scmResources);
       if (this.kernel != null || snap.activeSessions != null || snap.recentSessions != null) {
         this.hydratedFromCache = true;
       }
@@ -804,6 +946,19 @@ export class Dial extends DisposableClass {
       };
       void store.set(this.#snapshotKey, snapshot);
     }, SNAPSHOT_PERSIST_DEBOUNCE_MS);
+  }
+
+  #setUiSlotsSession(sessionId: string | null): void {
+    if (sessionId === this.#uiSlotsSessionId) return;
+    this.#uiSlotsSessionId = sessionId;
+    this.#uiSlotsShape.dispose();
+    const room = sessionId == null ? undefined : this.#rooms.get(`session:${sessionId}`);
+    this.#transport.setSession(
+      sessionId,
+      room?.connection.asShapeTransport() ?? null,
+      this.#uiSlotsShape.subscriptionId,
+      (delta) => this.#uiSlotsShape.applyDelta(delta),
+    );
   }
 
   #dropExcept(keys: ReadonlySet<string>): void {

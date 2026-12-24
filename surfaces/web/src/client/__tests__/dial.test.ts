@@ -1,4 +1,5 @@
-import { isObservableProp, observable, reaction, runInAction } from "mobx";
+import type { ShapeDeltaFrame, ShapeSubscribeFrame } from "@inhuman.tools/harness-contract";
+import { computed, isObservableProp, observable, reaction, runInAction } from "mobx";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { Dial } from "../dial.js";
@@ -18,6 +19,9 @@ type FakeConnection = {
   shouldConnect: boolean;
   wsconnected: boolean;
   subscribeLane: ReturnType<typeof vi.fn>;
+  asShapeTransport(): {
+    subscribe(frame: ShapeSubscribeFrame, onDelta: (delta: ShapeDeltaFrame) => void): () => void;
+  };
   on(event: string, fn: (...args: unknown[]) => void): void;
   off(event: string, fn: (...args: unknown[]) => void): void;
   emit(event: string, ...args: unknown[]): void;
@@ -31,7 +35,13 @@ const peer = vi.hoisted(() => {
     ws = null;
     shouldConnect = true;
     wsconnected = true;
-    subscribeLane = vi.fn(() => () => undefined);
+    subscribeLane = vi.fn((_frame: ShapeSubscribeFrame, _onDelta: (delta: ShapeDeltaFrame) => void) => vi.fn());
+    asShapeTransport() {
+      return {
+        subscribe: (frame: ShapeSubscribeFrame, onDelta: (delta: ShapeDeltaFrame) => void) =>
+          this.subscribeLane(frame, onDelta) as () => void,
+      };
+    }
     readonly #listeners = new Map<string, ((...args: unknown[]) => void)[]>();
     constructor(
       _origin: string,
@@ -180,6 +190,25 @@ function latestConnection() {
   return peer.connections[peer.connections.length - 1]!;
 }
 
+function laneSubCall(
+  connection: FakeConnection,
+  lane: string,
+): {
+  readonly frame: ShapeSubscribeFrame;
+  readonly handler: (delta: ShapeDeltaFrame) => void;
+  readonly unsub: ReturnType<typeof vi.fn>;
+} {
+  const index = connection.subscribeLane.mock.calls.findIndex(
+    (call) => (call[0] as { readonly lane?: string }).lane === lane,
+  );
+  if (index === -1) throw new Error(`Missing ${lane} subscription on ${connection.roomname}`);
+  return {
+    frame: connection.subscribeLane.mock.calls[index]![0] as ShapeSubscribeFrame,
+    handler: connection.subscribeLane.mock.calls[index]![1] as (delta: ShapeDeltaFrame) => void,
+    unsub: connection.subscribeLane.mock.results[index]!.value as ReturnType<typeof vi.fn>,
+  };
+}
+
 function expectAlive(connections: typeof peer.connections) {
   for (const connection of connections) {
     expect(peer.destroyRoomConnection).not.toHaveBeenCalledWith(connection);
@@ -251,7 +280,7 @@ describe("Dial HTTP v2 client, contour detection, and Electric lanes", () => {
     );
   });
 
-  it("attaches local plane on local contour and drops it on server contour or kernel_meta server marker", () => {
+  it("attaches local plane on local contour and drops it on server contour or kernel_meta server marker", async () => {
     const localDial = new Dial("ws://127.0.0.1:4000");
     expect(localDial.contour).toBe("local");
     expect(localDial.local).not.toBeNull();
@@ -260,9 +289,12 @@ describe("Dial HTTP v2 client, contour detection, and Electric lanes", () => {
     expect(serverDial.contour).toBe("server");
     expect(serverDial.local).toBeNull();
 
-    localDial.kernelMeta.applyDelta({
+    await localDial.follow({ kind: "kernel" });
+    const kernelConnection = peer.connections.find((conn) => conn.roomname === "kernel")!;
+    const metaSub = laneSubCall(kernelConnection, "kernel_meta");
+    metaSub.handler({
       kind: "shape/delta",
-      subscriptionId: localDial.kernelMeta.subscriptionId,
+      subscriptionId: metaSub.frame.subscriptionId,
       offset: 1,
       reset: true,
       upserts: [
@@ -836,11 +868,16 @@ describe("Dial attachment safety", () => {
     expect(dial.link).toBeNull();
   });
 
-  it("keys pendingApprovals strictly by approvalId and connectionRows by id across upserts and deletes", () => {
+  it("keys pendingApprovals strictly by approvalId and connectionRows by id across upserts and deletes", async () => {
     const dial = new Dial("ws://localhost");
-    dial.pendingApprovals.applyDelta({
+    await dial.follow({ kind: "kernel" });
+    const kernelConnection = peer.connections.find((conn) => conn.roomname === "kernel")!;
+    const approvalsSub = laneSubCall(kernelConnection, "pending_approvals");
+    const connectionsSub = laneSubCall(kernelConnection, "connections");
+
+    approvalsSub.handler({
       kind: "shape/delta",
-      subscriptionId: dial.pendingApprovals.subscriptionId,
+      subscriptionId: approvalsSub.frame.subscriptionId,
       offset: 1,
       reset: true,
       upserts: [
@@ -887,9 +924,9 @@ describe("Dial attachment safety", () => {
     });
     expect(dial.pendingApprovals.list.map((row) => row.approvalId)).toEqual(["app-1", "app-2"]);
 
-    dial.pendingApprovals.applyDelta({
+    approvalsSub.handler({
       kind: "shape/delta",
-      subscriptionId: dial.pendingApprovals.subscriptionId,
+      subscriptionId: approvalsSub.frame.subscriptionId,
       offset: 2,
       reset: false,
       upserts: [],
@@ -897,9 +934,9 @@ describe("Dial attachment safety", () => {
     });
     expect(dial.pendingApprovals.list.map((row) => row.approvalId)).toEqual(["app-2"]);
 
-    dial.connectionRows.applyDelta({
+    connectionsSub.handler({
       kind: "shape/delta",
-      subscriptionId: dial.connectionRows.subscriptionId,
+      subscriptionId: connectionsSub.frame.subscriptionId,
       offset: 1,
       reset: true,
       upserts: [
@@ -924,6 +961,158 @@ describe("Dial attachment safety", () => {
       deletes: [],
     });
     expect(dial.connectionRows.list.map((row) => row.id)).toEqual(["local\u0000openai"]);
+  });
+
+  it("exposes strictly frozen readonly projections with isolated secondary indexes", async () => {
+    const dial = new Dial("ws://localhost", { snapshotStore: null });
+    for (const projection of [dial.projectRows, dial.pendingApprovals, dial.uiSlotsProjection]) {
+      expect(Object.isFrozen(projection)).toBe(true);
+      expect(Object.isFrozen(projection.rows)).toBe(true);
+      const record = projection as unknown as Record<string, unknown>;
+      expect(record.applyDelta).toBeUndefined();
+      expect(record.applyFrame).toBeUndefined();
+      expect(record.dispose).toBeUndefined();
+      expect(record.connect).toBeUndefined();
+    }
+
+    await dial.follow({ kind: "kernel" });
+    await dial.follow(target("s1"));
+    const kernelConnection = peer.connections.find((conn) => conn.roomname === "kernel")!;
+    const s1Connection = peer.connections.find(
+      (conn) => conn.roomname === "session" && conn.params.sessionId === "s1",
+    )!;
+    const approvalsSub = laneSubCall(kernelConnection, "pending_approvals");
+    const uiSub = laneSubCall(s1Connection, "ui_slots");
+
+    let s1ApprovalRuns = 0;
+    const s1Approvals = computed(() => {
+      s1ApprovalRuns += 1;
+      return dial.pendingApprovals.by("sessionId", "s1").map((row) => row.approvalId);
+    });
+    let progressSlotRuns = 0;
+    const progressSlots = computed(() => {
+      progressSlotRuns += 1;
+      return dial.uiSlotsProjection.by("slotId", "turn_progress").map((row) => row.id);
+    });
+
+    const stopApprovals = reaction(
+      () => s1Approvals.get(),
+      () => undefined,
+      { fireImmediately: true },
+    );
+    const stopSlots = reaction(
+      () => progressSlots.get(),
+      () => undefined,
+      { fireImmediately: true },
+    );
+    try {
+      expect(s1ApprovalRuns).toBe(1);
+      expect(progressSlotRuns).toBe(1);
+
+      approvalsSub.handler({
+        kind: "shape/delta",
+        subscriptionId: approvalsSub.frame.subscriptionId,
+        offset: 1,
+        reset: false,
+        upserts: [
+          {
+            approvalId: "app-other",
+            kernelId: "local",
+            sessionId: "s-other",
+            turnId: "t-other",
+            kind: "ask",
+            tool: "shell",
+            object: "shell",
+            summary: "unrelated",
+            detail: "",
+            verdictJson: "{}",
+            flagsJson: "[]",
+            grantOptionsJson: "[]",
+            ackOptionsJson: "[]",
+            widenPath: null,
+            escalatedFromSessionId: null,
+            createdAtMs: 1,
+          },
+        ],
+        deletes: [],
+      });
+      uiSub.handler({
+        kind: "shape/delta",
+        subscriptionId: uiSub.frame.subscriptionId,
+        offset: 1,
+        reset: false,
+        upserts: [
+          {
+            id: "s1:statusline_left:todo",
+            kernelId: "k1",
+            sessionId: "s1",
+            slotId: "statusline_left",
+            ownerId: "todo",
+            revision: 1,
+            nodeJson: JSON.stringify({ type: "badge", label: "unrelated" }),
+            updatedAtMs: 1,
+          },
+        ],
+        deletes: [],
+      });
+      expect(s1ApprovalRuns).toBe(1);
+      expect(progressSlotRuns).toBe(1);
+
+      approvalsSub.handler({
+        kind: "shape/delta",
+        subscriptionId: approvalsSub.frame.subscriptionId,
+        offset: 2,
+        reset: false,
+        upserts: [
+          {
+            approvalId: "app-s1",
+            kernelId: "local",
+            sessionId: "s1",
+            turnId: "t-1",
+            kind: "ask",
+            tool: "shell",
+            object: "shell",
+            summary: "matched",
+            detail: "",
+            verdictJson: "{}",
+            flagsJson: "[]",
+            grantOptionsJson: "[]",
+            ackOptionsJson: "[]",
+            widenPath: null,
+            escalatedFromSessionId: null,
+            createdAtMs: 2,
+          },
+        ],
+        deletes: [],
+      });
+      uiSub.handler({
+        kind: "shape/delta",
+        subscriptionId: uiSub.frame.subscriptionId,
+        offset: 2,
+        reset: false,
+        upserts: [
+          {
+            id: "s1:turn_progress:goal",
+            kernelId: "k1",
+            sessionId: "s1",
+            slotId: "turn_progress",
+            ownerId: "goal",
+            revision: 1,
+            nodeJson: JSON.stringify({ type: "status_item", label: "Goal", status: "active" }),
+            updatedAtMs: 2,
+          },
+        ],
+        deletes: [],
+      });
+      expect(s1ApprovalRuns).toBe(2);
+      expect(s1Approvals.get()).toEqual(["app-s1"]);
+      expect(progressSlotRuns).toBe(2);
+      expect(progressSlots.get()).toEqual(["s1:turn_progress:goal"]);
+    } finally {
+      stopApprovals();
+      stopSlots();
+      dial.close();
+    }
   });
 
   it("bounds peek() lifetime via AbortSignal, TTL timeout, and dial.close()", async () => {
@@ -1003,5 +1192,129 @@ describe("Dial attachment safety", () => {
       },
       { timeout: 1_500 },
     );
+  });
+
+  it("subscribes to session ui_slots lane, rewinds atomically, unsubscribes on switch/detach, and dispatches UI actions", async () => {
+    const rpcCalls: Array<{ path: string; body: unknown }> = [];
+    const customFetch = vi.fn(async (req: Request) => {
+      const body = req.body == null ? null : await req.clone().json();
+      rpcCalls.push({ path: new URL(req.url).pathname, body });
+      if (new URL(req.url).pathname.endsWith("/decide")) {
+        return Response.json({ settled: true });
+      }
+      return Response.json({ ok: true, value: null });
+    });
+
+    const dial = new Dial("ws://localhost", { fetch: customFetch });
+    await dial.follow({ kind: "kernel" });
+
+    await dial.follow(target("s1"));
+    const s1Conn = peer.connections.find((conn) => conn.roomname === "session" && conn.params.sessionId === "s1")!;
+    const s1Ui = laneSubCall(s1Conn, "ui_slots");
+    expect(s1Ui.frame).toEqual({
+      kind: "shape/subscribe",
+      subscriptionId: expect.any(String),
+      lane: "ui_slots",
+      params: { sessionId: "s1" },
+    });
+
+    s1Ui.handler({
+      kind: "shape/delta",
+      subscriptionId: s1Ui.frame.subscriptionId,
+      offset: 1,
+      reset: true,
+      upserts: [
+        {
+          id: "s1:turn_progress:goal",
+          kernelId: "k1",
+          sessionId: "s1",
+          slotId: "turn_progress",
+          ownerId: "goal",
+          revision: 1,
+          nodeJson: JSON.stringify({ type: "status_item", label: "Goal", status: "active" }),
+          updatedAtMs: 100,
+        },
+      ],
+      deletes: [],
+    });
+    expect(dial.uiSlots.map((row) => row.id)).toEqual(["s1:turn_progress:goal"]);
+
+    // Dispatch plugin_invoke and approval_decide against the attached session.
+    await dial.dispatchUiAction({
+      type: "plugin_invoke",
+      plugin: "tasks",
+      action: "toggle",
+      args_json: JSON.stringify({ id: "t-1" }),
+    });
+    await dial.dispatchUiAction({
+      type: "approval_decide",
+      approval_id: "appr-1",
+      decision: "allow_session",
+    });
+    await dial.dispatchUiAction({
+      type: "approval_decide",
+      approval_id: "appr-2",
+      decision: "deny",
+    });
+    // Malformed args_json is ignored without issuing an RPC call.
+    await dial.dispatchUiAction({
+      type: "plugin_invoke",
+      plugin: "tasks",
+      action: "bad",
+      args_json: "{not-json",
+    });
+
+    expect(rpcCalls).toEqual([
+      {
+        path: "/rpc/runtime/sessions/s1/plugins/tasks/actions/toggle",
+        body: { input: { id: "t-1" } },
+      },
+      {
+        path: "/rpc/runtime/sessions/s1/approvals/appr-1/decide",
+        body: { decision: "allow" },
+      },
+      {
+        path: "/rpc/runtime/sessions/s1/approvals/appr-2/decide",
+        body: { decision: "deny" },
+      },
+    ]);
+
+    // Switching sessions unsubscribes from s1, clears s1 rows, and subscribes to s2.
+    await dial.follow(target("s2"));
+    expect(s1Ui.unsub).toHaveBeenCalledTimes(1);
+    expect(dial.uiSlots).toEqual([]);
+    const s2Conn = peer.connections.find((conn) => conn.roomname === "session" && conn.params.sessionId === "s2")!;
+    const s2Ui = laneSubCall(s2Conn, "ui_slots");
+    expect(s2Ui.frame).toEqual({
+      kind: "shape/subscribe",
+      subscriptionId: expect.any(String),
+      lane: "ui_slots",
+      params: { sessionId: "s2" },
+    });
+    s2Ui.handler({
+      kind: "shape/delta",
+      subscriptionId: s2Ui.frame.subscriptionId,
+      offset: 1,
+      reset: true,
+      upserts: [
+        {
+          id: "s2:session_header:info",
+          kernelId: "k1",
+          sessionId: "s2",
+          slotId: "session_header",
+          ownerId: "info",
+          revision: 1,
+          nodeJson: JSON.stringify({ type: "badge", label: "S2" }),
+          updatedAtMs: 200,
+        },
+      ],
+      deletes: [],
+    });
+    expect(dial.uiSlots.map((row) => row.id)).toEqual(["s2:session_header:info"]);
+
+    // Returning to kernel unsubscribes and clears uiSlots.
+    await dial.follow({ kind: "kernel" });
+    expect(s2Ui.unsub).toHaveBeenCalledTimes(1);
+    expect(dial.uiSlots).toEqual([]);
   });
 });

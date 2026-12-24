@@ -1,4 +1,6 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import type { SlotId } from "@inhuman.tools/harness-contract";
+import { parseUiSlots } from "@inhuman.tools/harness-transcript/ui-slots";
 import {
   ConversationStage,
   SessionSidebar,
@@ -6,6 +8,7 @@ import {
   WorkspaceShell,
   resolveOnboardingStage,
 } from "@inhuman.tools/harness-ui";
+import { UiNodeView } from "@inhuman.tools/harness-ui/blocks/ui-node-view";
 import { Button } from "@inhuman.tools/harness-ui/primitives/button";
 import { glyph } from "@inhuman.tools/harness-ui/primitives/glyph";
 import { Link } from "@inhuman.tools/harness-ui/primitives/navigation";
@@ -28,6 +31,31 @@ import { appLocation } from "../client/location.js";
 const LazySettingsDialog = lazy(() => import("./settings.js").then((mod) => ({ default: mod.SettingsDialog })));
 
 const remote = appLocation(globalThis.location).remote;
+
+const ShellUiSlot = observer(function ShellUiSlotView({
+  slotId,
+  className,
+}: {
+  readonly slotId: SlotId;
+  readonly className: string;
+}) {
+  const dial = useDial();
+  const slots = parseUiSlots(dial.uiSlots, slotId);
+  if (slots.length === 0) return null;
+  return (
+    <div className={className} data-slot-id={slotId}>
+      {slots.map((slot) => (
+        <UiNodeView
+          key={slot.id}
+          node={slot.node}
+          onAction={(target) => {
+            void dial.dispatchUiAction(target);
+          }}
+        />
+      ))}
+    </div>
+  );
+});
 
 /** Reference operator workspace frame assembled from white-label Lego compositions. */
 export const Frame = observer(function Shell() {
@@ -168,6 +196,7 @@ export const Frame = observer(function Shell() {
             }
           >
             <SessionRail go={go} pane={pane} selectedSessionId={sessionId} onMint={openStage} />
+            <ShellUiSlot slotId="sidebar_panel" className="rail-ui-slots" />
           </SessionSidebar>
         }
         stage={
@@ -196,6 +225,7 @@ export const Frame = observer(function Shell() {
               onToggle: () => setRailOpen((open) => !open),
             }}
           >
+            <ShellUiSlot slotId="statusline_left" className="workspace-bar-ui-slots" />
             <ProjectTabs
               projectSessions={projectSessions}
               go={go}

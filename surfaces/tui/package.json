@@ -23,7 +23,8 @@
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "tsc -p tsconfig.json --noEmit && vitest run --project logic"
+    "test": "tsc -p tsconfig.json --noEmit && vitest run --project logic",
+    "test:visual": "pnpm build && vitest run --project visual"
   },
   "dependencies": {
     "@here.build/collections": "^0.10.0",
@@ -56,8 +57,9 @@
   "devDependencies": {
     "@-internal-/eslint-configs": "workspace:*",
     "@inhuman.tools/harness": "workspace:^",
-    "@types/node": "^24.19.2",
-    "eslint": "10.13.0",
+    "@microsoft/tui-test": "^0.1.2",
+    "@types/node": "^24.19.5",
+    "eslint": "^10.17.0",
     "typescript": "7.1.2",
     "vitest": "^5.1.2"
   },

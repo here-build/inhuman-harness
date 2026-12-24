@@ -1,148 +1,168 @@
-import { DisposableClass } from "@inhuman.tools/harness-commons";
 import type {
   ConnectionRow,
   KernelStateRow,
   ProjectRow,
   ScmResourceRow,
   SessionRow,
-  ShapeDeltaFrame,
   StoredGrantRow,
+  UiSlotRow,
 } from "@inhuman.tools/harness-contract";
 import { type GrantRow, grantSubjectSchema } from "@inhuman.tools/harness-model";
 import type { Client } from "@inhuman.tools/harness-sdk";
-import { observable, runInAction } from "mobx";
-
-export class LaneShape<TRow extends Record<string, unknown>> extends DisposableClass {
-  readonly #rows = observable.map<string, TRow>([], { deep: false });
-  @observable accessor synced = false;
-  @observable accessor offset = 0;
-  readonly #unsubscribe: () => void;
-  readonly #keyField: keyof TRow & string;
-
-  constructor(keyField: keyof TRow & string, subscribe: (onDelta: (delta: ShapeDeltaFrame) => void) => () => void) {
-    super();
-    this.#keyField = keyField;
-    this.#unsubscribe = subscribe((delta) => this.applyDelta(delta));
-  }
-
-  get list(): readonly TRow[] {
-    return [...this.#rows.values()];
-  }
-
-  get(key: string): TRow | undefined {
-    return this.#rows.get(key);
-  }
-
-  applyDelta(delta: ShapeDeltaFrame): void {
-    runInAction(() => {
-      if (delta.reset === true) {
-        this.#rows.clear();
-      }
-      for (const deletedKey of delta.deletes) {
-        this.#rows.delete(deletedKey);
-      }
-      for (const row of delta.upserts) {
-        const key = row[this.#keyField];
-        if (typeof key === "string" && key !== "") {
-          this.#rows.set(key, row as TRow);
-        }
-      }
-      this.offset = delta.offset;
-      this.synced = true;
-    });
-  }
-
-  protected override dispose(): void {
-    this.#unsubscribe();
-  }
-}
+import { LiveShape, type ReadonlyTableProjection, type ShapeTransport } from "@inhuman.tools/harness-sdk/readonly";
 
 export type TuiLanes = {
-  readonly kernelMeta: LaneShape<KernelStateRow>;
-  readonly projects: LaneShape<ProjectRow>;
-  readonly connections: LaneShape<ConnectionRow>;
-  readonly grants: LaneShape<StoredGrantRow>;
-  readonly scmResources: LaneShape<ScmResourceRow>;
-  readonly activeSessions: LaneShape<SessionRow>;
-  readonly recentSessions: LaneShape<SessionRow>;
+  readonly kernelMeta: ReadonlyTableProjection<KernelStateRow>;
+  readonly projects: ReadonlyTableProjection<ProjectRow>;
+  readonly connections: ReadonlyTableProjection<ConnectionRow>;
+  readonly grants: ReadonlyTableProjection<StoredGrantRow, "scope">;
+  readonly scmResources: ReadonlyTableProjection<ScmResourceRow, "kind">;
+  readonly activeSessions: ReadonlyTableProjection<SessionRow, "projectId">;
+  readonly recentSessions: ReadonlyTableProjection<SessionRow>;
+  readonly uiSlots: ReadonlyTableProjection<UiSlotRow, "slotId">;
 } & Disposable;
 
-let nextSubscriptionSeq = 0;
+const NOOP_TRANSPORT: ShapeTransport = {
+  subscribe: () => () => undefined,
+};
 
-function subId(lane: string): string {
-  return `tui-${lane}-${++nextSubscriptionSeq}`;
+function createClientTransport(client: Client): ShapeTransport {
+  return {
+    subscribe(frame, onDelta) {
+      return client.subscribeLane(frame, onDelta);
+    },
+  };
 }
 
 /**
- * Open MobX-backed Electric LiveShape subscriptions across the kernel & runtime
- * lanes consumed by Tea. Safe offline when unit tests construct `Client` without rooms.
+ * Open strictly read-only, MobX-backed Electric LiveShape projections across the
+ * kernel & runtime lanes consumed by Tea. Safe offline when unit tests construct
+ * `Client` without rooms.
  */
 export function openTuiLanes(client: Client): TuiLanes {
   const hasKernel = client.kernelProvider !== null;
   const hasSession = client.sessionProvider !== null;
+  const transport = createClientTransport(client);
 
-  const kernelMeta = new LaneShape<KernelStateRow>("kernelId", (onDelta) =>
-    hasKernel
-      ? client.subscribeLane({ subscriptionId: subId("kernel_meta"), lane: "kernel_meta", params: {} }, onDelta)
-      : () => undefined,
+  const kernelMetaShape = new LiveShape<string, KernelStateRow>(
+    "kernel_meta",
+    {},
+    "kernelId",
+    undefined,
+    hasKernel ? transport : NOOP_TRANSPORT,
   );
-  const projects = new LaneShape<ProjectRow>("projectId", (onDelta) =>
-    hasKernel
-      ? client.subscribeLane({ subscriptionId: subId("projects"), lane: "projects", params: {} }, onDelta)
-      : () => undefined,
+  const projectsShape = new LiveShape<string, ProjectRow>(
+    "projects",
+    {},
+    "projectId",
+    undefined,
+    hasKernel ? transport : NOOP_TRANSPORT,
   );
-  const connections = new LaneShape<ConnectionRow>("connectionId", (onDelta) =>
-    hasKernel
-      ? client.subscribeLane({ subscriptionId: subId("connections"), lane: "connections", params: {} }, onDelta)
-      : () => undefined,
+  const connectionsShape = new LiveShape<string, ConnectionRow>(
+    "connections",
+    {},
+    "connectionId",
+    undefined,
+    hasKernel ? transport : NOOP_TRANSPORT,
   );
-  const grants = new LaneShape<StoredGrantRow>("id", (onDelta) => {
-    if (hasKernel) {
-      return client.subscribeLane({ subscriptionId: subId("grants"), lane: "grants", params: {} }, onDelta);
-    }
-    if (hasSession) {
-      return client.subscribeLane(
-        { subscriptionId: subId("grants"), lane: "grants", params: { scope: "session", sessionId: client.sessionId } },
-        onDelta,
-      );
-    }
-    return () => undefined;
-  });
-  const scmResources = new LaneShape<ScmResourceRow>("id", (onDelta) =>
-    hasKernel
-      ? client.subscribeLane({ subscriptionId: subId("scm_resources"), lane: "scm_resources", params: {} }, onDelta)
-      : () => undefined,
+  const grantsActive = hasKernel || hasSession;
+  const grantsParams = hasKernel ? {} : hasSession ? { scope: "session", sessionId: client.sessionId } : {};
+  const grantsShape = new LiveShape<string, StoredGrantRow, StoredGrantRow, "scope">(
+    "grants",
+    grantsParams,
+    "id",
+    undefined,
+    grantsActive ? transport : NOOP_TRANSPORT,
+    {
+      indexes: {
+        scope: (row) => row.scope,
+      },
+    },
   );
-  const activeSessions = new LaneShape<SessionRow>("sessionId", (onDelta) =>
-    hasKernel
-      ? client.subscribeLane({ subscriptionId: subId("active_sessions"), lane: "active_sessions", params: {} }, onDelta)
-      : () => undefined,
+  const scmResourcesShape = new LiveShape<string, ScmResourceRow, ScmResourceRow, "kind">(
+    "scm_resources",
+    {},
+    "id",
+    undefined,
+    hasKernel ? transport : NOOP_TRANSPORT,
+    {
+      indexes: {
+        kind: (row) => row.kind,
+      },
+    },
   );
-  const recentSessions = new LaneShape<SessionRow>("sessionId", (onDelta) =>
-    hasKernel
-      ? client.subscribeLane(
-          { subscriptionId: subId("recent_sessions"), lane: "recent_sessions", params: { limit: 50 } },
-          onDelta,
-        )
-      : () => undefined,
+  const activeSessionsShape = new LiveShape<string, SessionRow, SessionRow, "projectId">(
+    "active_sessions",
+    {},
+    "sessionId",
+    undefined,
+    hasKernel ? transport : NOOP_TRANSPORT,
+    {
+      indexes: {
+        projectId: (row) => row.projectId,
+      },
+    },
   );
+  const recentSessionsShape = new LiveShape<string, SessionRow>(
+    "recent_sessions",
+    { limit: 50 },
+    "sessionId",
+    undefined,
+    hasKernel ? transport : NOOP_TRANSPORT,
+  );
+  const uiSlotsActive = (hasSession || hasKernel) && client.sessionId !== "";
+  const uiSlotsShape = new LiveShape<string, UiSlotRow, UiSlotRow, "slotId">(
+    "ui_slots",
+    uiSlotsActive ? { sessionId: client.sessionId } : {},
+    "id",
+    undefined,
+    uiSlotsActive ? transport : NOOP_TRANSPORT,
+    {
+      indexes: {
+        slotId: (row) => row.slotId,
+      },
+    },
+  );
+
+  const allShapes = [
+    kernelMetaShape,
+    projectsShape,
+    connectionsShape,
+    grantsShape,
+    scmResourcesShape,
+    activeSessionsShape,
+    recentSessionsShape,
+    uiSlotsShape,
+  ] as const;
+
+  if (hasKernel) {
+    kernelMetaShape.connect();
+    projectsShape.connect();
+    connectionsShape.connect();
+    scmResourcesShape.connect();
+    activeSessionsShape.connect();
+    recentSessionsShape.connect();
+  }
+  if (grantsActive) {
+    grantsShape.connect();
+  }
+  if (uiSlotsActive) {
+    uiSlotsShape.connect();
+  }
 
   return {
-    kernelMeta,
-    projects,
-    connections,
-    grants,
-    scmResources,
-    activeSessions,
-    recentSessions,
+    kernelMeta: kernelMetaShape.asReadonly(),
+    projects: projectsShape.asReadonly(),
+    connections: connectionsShape.asReadonly(),
+    grants: grantsShape.asReadonly(),
+    scmResources: scmResourcesShape.asReadonly(),
+    activeSessions: activeSessionsShape.asReadonly(),
+    recentSessions: recentSessionsShape.asReadonly(),
+    uiSlots: uiSlotsShape.asReadonly(),
     [Symbol.dispose](): void {
-      kernelMeta[Symbol.dispose]();
-      projects[Symbol.dispose]();
-      connections[Symbol.dispose]();
-      grants[Symbol.dispose]();
-      scmResources[Symbol.dispose]();
-      activeSessions[Symbol.dispose]();
-      recentSessions[Symbol.dispose]();
+      for (const shape of allShapes) {
+        shape.dispose();
+      }
     },
   };
 }

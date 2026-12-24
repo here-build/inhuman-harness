@@ -17,6 +17,8 @@ import {
   useRef,
   useState,
 } from "react";
+import type { SlotId, UiSlotRow } from "@inhuman.tools/harness-contract";
+import type { UiActionTarget } from "@inhuman.tools/harness-core";
 import {
   type ProgrammaticJob,
   type SessionOverview,
@@ -58,6 +60,7 @@ import {
   type VisualAssetPort,
   type VoiceCatalog,
 } from "@inhuman.tools/harness-ui";
+import { UiNodeView } from "@inhuman.tools/harness-ui/blocks/ui-node-view";
 import { IconBinaryTree2, IconFile, IconInfoCircle, IconX } from "@tabler/icons-react";
 import { observer } from "mobx-react-lite";
 import { createPortal } from "react-dom";
@@ -85,6 +88,7 @@ import {
 } from "./tape-read.js";
 import { toolLabel } from "./tool-label.js";
 import { outcomeOf, schemeHead, schemeSummary, type ToolOutcome } from "./tool-receipt.js";
+import { parseUiSlots } from "./ui-slots.js";
 
 const LazyWorkflowGraphBody = lazy(() =>
   import("./workflow/workflow-peek.js").then((mod) => ({ default: mod.WorkflowGraphBody })),
@@ -1975,7 +1979,7 @@ const AgentPeek = observer(function AgentPeekView({
   }, [host, cell.sessionId]);
   const face = agentFace(cell, glanceOf(host, cell.sessionId), agentStatusCopy(voice.transcript));
   const root = peeked == null || peeked === "failed" ? null : peeked.doc.root;
-  const beats = root == null ? [] : sessionBeats(root, voice.transcript);
+  const beats = root == null ? [] : sessionBeats(root);
   const resultHeading = face.state === "ok" ? voice.transcript.agentResultHeading : voice.transcript.agentReasonHeading;
   return (
     <PeekDialog
@@ -2705,6 +2709,32 @@ function SessionTimeline({
   );
 }
 
+function UiSlotRegion({
+  slotId,
+  rows,
+  onAction,
+  className,
+  label,
+}: {
+  readonly slotId: SlotId;
+  readonly rows: readonly UiSlotRow[] | undefined;
+  readonly onAction?: (target: UiActionTarget) => void;
+  readonly className: string;
+  readonly label: string;
+}) {
+  const slots = parseUiSlots(rows, slotId);
+  if (slots.length === 0) return null;
+  return (
+    <section className={`ui-slot-region ${className}`} data-slot-id={slotId} aria-label={label}>
+      {slots.map((slot) => (
+        <div className="ui-slot-entry" key={slot.id} data-owner-id={slot.ownerId} data-revision={slot.revision}>
+          <UiNodeView node={slot.node} onAction={onAction} />
+        </div>
+      ))}
+    </section>
+  );
+}
+
 export const Tape = observer(function TapeView() {
   const host = useTranscriptHost();
   const voice = useVoice();
@@ -2712,7 +2742,9 @@ export const Tape = observer(function TapeView() {
   const root = host.session?.root ?? null;
   const project = host.project?.root ?? null;
   const kvs: Readonly<Record<string, string | undefined>> = root?.kvs ?? {};
-  const laid = root == null ? [] : sessionBeats(root, voice.transcript);
+  const laid = root == null ? [] : sessionBeats(root);
+  const uiSlots = host.uiSlots;
+  const onUiAction = host.onUiAction;
   return (
     <div className="transcript">
       {root == null && host.kernel == null ? (
@@ -2732,33 +2764,79 @@ export const Tape = observer(function TapeView() {
         <WorkspaceHome host={host} project={project} />
       ) : laid.length === 0 ? (
         // Nothing to title yet. The page names where the work happens; the composer is the rest.
-        <section className="transcript-fresh transcript-column" aria-label={voice.transcript.newConversationLabel}>
-          <h2>
-            {root.title.trim() === ""
-              ? (projectNames(Object.keys(host.kernel?.root.projects ?? {})).get(root.path) ?? root.path)
-              : root.title}
-          </h2>
-          {/* Break only between segments. `<wbr>` adds no character, so a copied path stays exact. */}
-          <p className="mono">
-            {root.path.split("/").map((segment, index) => (
-              <Fragment key={index}>
-                {index === 0 ? null : (
-                  <>
-                    /<wbr />
-                  </>
-                )}
-                {segment}
-              </Fragment>
-            ))}
-          </p>
-        </section>
+        <>
+          <UiSlotRegion
+            slotId="session_header"
+            rows={uiSlots}
+            onAction={onUiAction}
+            className="transcript-column transcript-ui-header"
+            label="Session header"
+          />
+          <UiSlotRegion
+            slotId="turn_progress"
+            rows={uiSlots}
+            onAction={onUiAction}
+            className="transcript-column transcript-ui-progress"
+            label="Turn progress"
+          />
+          <section className="transcript-fresh transcript-column" aria-label={voice.transcript.newConversationLabel}>
+            <h2>
+              {root.title.trim() === ""
+                ? (projectNames(Object.keys(host.kernel?.root.projects ?? {})).get(root.path) ?? root.path)
+                : root.title}
+            </h2>
+            {/* Break only between segments. `<wbr>` adds no character, so a copied path stays exact. */}
+            <p className="mono">
+              {root.path.split("/").map((segment, index) => (
+                <Fragment key={index}>
+                  {index === 0 ? null : (
+                    <>
+                      /<wbr />
+                    </>
+                  )}
+                  {segment}
+                </Fragment>
+              ))}
+            </p>
+          </section>
+          <UiSlotRegion
+            slotId="transcript_inline"
+            rows={uiSlots}
+            onAction={onUiAction}
+            className="transcript-column transcript-ui-inline"
+            label="Inline transcript content"
+          />
+        </>
       ) : (
-        <SessionTimeline
-          beats={laid}
-          live={{ model: kvs.model ?? "", connection: kvs.connection ?? "" }}
-          onOpen={preview.open}
-          root={root}
-        />
+        <>
+          <UiSlotRegion
+            slotId="session_header"
+            rows={uiSlots}
+            onAction={onUiAction}
+            className="transcript-column transcript-ui-header"
+            label="Session header"
+          />
+          <UiSlotRegion
+            slotId="turn_progress"
+            rows={uiSlots}
+            onAction={onUiAction}
+            className="transcript-column transcript-ui-progress"
+            label="Turn progress"
+          />
+          <SessionTimeline
+            beats={laid}
+            live={{ model: kvs.model ?? "", connection: kvs.connection ?? "" }}
+            onOpen={preview.open}
+            root={root}
+          />
+          <UiSlotRegion
+            slotId="transcript_inline"
+            rows={uiSlots}
+            onAction={onUiAction}
+            className="transcript-column transcript-ui-inline"
+            label="Inline transcript content"
+          />
+        </>
       )}
     </div>
   );

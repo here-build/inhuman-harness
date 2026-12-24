@@ -19,6 +19,17 @@ export default defineConfig({
           ],
         },
       },
+      {
+        extends: false,
+        test: {
+          name: "visual",
+          environment: "node",
+          restoreMocks: true,
+          fileParallelism: false,
+          testTimeout: 30_000,
+          include: ["src/tui/__visual__/**/*.test.ts"],
+        },
+      },
     ],
   },
 });

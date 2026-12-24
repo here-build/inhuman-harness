@@ -118,6 +118,7 @@ import {
   type SubmitPart,
 } from "./input-primitives.js";
 import { grantsForSession, openTuiLanes, skillsFromScmRows, type TuiLanes } from "./lanes.js";
+import { projectStatuslineLeftSlot, projectTurnProgressSlot } from "./ui-slot-text.js";
 import {
   EMPTY_OMNIBOX,
   omniboxSeat,
@@ -337,18 +338,28 @@ export class Tea extends DisposableClass {
         { fireImmediately: true },
       ),
       reaction(
-        () => [this.client.sessionRoot.path, this.client.sessionRoot.statuslineLeft] as const,
-        ([path, left]) => {
+        () => [
+          this.client.sessionRoot.path,
+          this.client.sessionRoot.statuslineLeft,
+          projectStatuslineLeftSlot(this.#lanes.uiSlots.by("slotId", "statusline_left")),
+          projectTurnProgressSlot(this.#lanes.uiSlots.by("slotId", "turn_progress")),
+        ] as const,
+        ([path, fallbackLeft, slotLeft, turnProgress]) => {
           const parts = cwdParts(path);
-          const cut = left.indexOf(STATUSLINE_NOTE_SEP);
+          const rawLeft = slotLeft ?? fallbackLeft;
+          const cut = rawLeft.indexOf(STATUSLINE_NOTE_SEP);
+          const left = cut === -1 ? rawLeft : rawLeft.slice(0, cut);
+          const baseNote = cut === -1 ? "" : rawLeft.slice(cut + STATUSLINE_NOTE_SEP.length);
+          const note =
+            turnProgress === "" ? baseNote : baseNote === "" ? turnProgress : `${baseNote} · ${turnProgress}`;
           this.#paint.projectStatusline({
             cwd: `${parts.root}${parts.rest}`,
             cwdRoot: parts.root,
-            left: cut === -1 ? left : left.slice(0, cut),
-            note: cut === -1 ? "" : left.slice(cut + STATUSLINE_NOTE_SEP.length),
+            left,
+            note,
           });
         },
-        { fireImmediately: true },
+        { fireImmediately: true, equals: comparer.shallow },
       ),
       reaction(
         () => this.#paintTrackSpine(),
@@ -2203,7 +2214,7 @@ export class Tea extends DisposableClass {
     for (;;) {
       const items: readonly { readonly scope: CatalogScope; readonly name: string; readonly description: string }[] =
         this.#lanes.scmResources.synced
-          ? skillsFromScmRows(this.#lanes.scmResources.list, this.#projectKeys())
+          ? skillsFromScmRows(this.#lanes.scmResources.by("kind", "skill"), this.#projectKeys())
           : this.client.sessionRoot.skills.flatMap((skill) => {
               if (skill.name === "") return [];
               const inProject =

@@ -114,7 +114,8 @@ function toRacPlacement(
   }
 }
 
-export interface NativePopoverProps extends Omit<PopoverProps, "children" | "className" | "style" | "placement"> {
+export interface NativePopoverProps
+  extends Omit<PopoverProps, "children" | "className" | "style" | "placement" | "restoreFocus"> {
   children: ReactNode;
   className?: string;
   style?: CSSProperties;
