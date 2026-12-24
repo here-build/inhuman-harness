@@ -20,13 +20,14 @@
     "pretty-mcp:generate": "pnpm --filter @inhuman.tools/pretty-mcp generate",
     "pretty-mcp:uncovered": "pnpm --filter @inhuman.tools/pretty-mcp uncovered",
     "qd:prebuild": "node scripts/qd-prebuild.mjs",
+    "harness-core:prebuild": "node scripts/harness-core-prebuild.mjs",
     "doc-engine:prebuild": "node scripts/doc-engine-prebuild.mjs",
     "verify:logic": "pnpm test:boundaries && pnpm build && pnpm typecheck && pnpm lint && pnpm test"
   },
   "devDependencies": {
-    "turbo": "2.11.10",
+    "turbo": "^2.11.10",
     "typescript": "7.1.2",
-    "vite": "^7.3.7",
+    "vite": "^7.3.8",
     "vitest": "^5.1.2"
   },
   "packageManager": "pnpm@10.34.8+sha512.f627a8e971343afe49dfd0f63d028234201dfa831d5cb588733e1e5f8db26bf16989a32161ab5c1b4db3b1fdbc373160606b5b89e002df6dd19a85adf91fc5a8",

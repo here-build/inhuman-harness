@@ -11,7 +11,7 @@ Private config quasi-packages. Not product. Not published. Workspace-only.
 
 Copied from [here.build/commons](https://github.com/here-build/commons) (`packages/eslint-config`, `packages/tsconfig`). MIT.
 
-Every package pins TypeScript 6.0.2. `typescript-eslint` does not support the 7.x compiler API yet.
+Product packages pin TypeScript 7.1.2. Only `@-internal-/eslint-configs` pins TypeScript 6.0.3 so `typescript-eslint` can resolve the 6.x compiler API alongside TS 7.1.2.
 
 Every product package: `lint` → `eslint .`, `typecheck` → `tsc --noEmit`.
 

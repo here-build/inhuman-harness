@@ -34,15 +34,15 @@
     "@here.build/arrival": "^0.14.6",
     "@inhuman.tools/error-with-invariant": "workspace:^",
     "@inhuman.tools/policy-bash-disassembler": "workspace:^",
-    "brace-expansion": "5.0.12",
-    "minimatch": "10.2.6",
+    "brace-expansion": "^5.1.6",
+    "minimatch": "^11.0.15",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@-internal-/eslint-configs": "workspace:*",
     "@inhuman.tools/env-capability-decision-structured": "workspace:^",
-    "@types/node": "^24.19.2",
-    "eslint": "10.13.0",
+    "@types/node": "^24.19.5",
+    "eslint": "^10.17.0",
     "typescript": "7.1.2",
     "vitest": "^5.1.2"
   },

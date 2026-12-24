@@ -33,9 +33,9 @@
   },
   "devDependencies": {
     "@-internal-/eslint-configs": "workspace:*",
-    "@types/node": "^24.19.2",
+    "@types/node": "^24.19.5",
     "dedent": "^1.7.2",
-    "eslint": "10.13.0",
+    "eslint": "^10.17.0",
     "typescript": "7.1.2",
     "vitest": "^5.1.2"
   },

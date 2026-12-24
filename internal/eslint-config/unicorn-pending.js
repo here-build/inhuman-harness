@@ -1,8 +1,9 @@
 // Rules eslint-plugin-unicorn added to its "recommended" preset between v63 and v79.
 // They are off so the upgrade does not change what lint enforces. To adopt one,
 // delete it here, fix the reports, and commit both together.
-export const unicornPendingRules = Object.fromEntries(
-  [
+export const unicornPendingRules = {
+  ...Object.fromEntries(
+    [
     "better-dom-traversing",
     "class-reference-in-static-methods",
     "consistent-boolean-name",
@@ -208,6 +209,11 @@ export const unicornPendingRules = Object.fromEntries(
     "require-proxy-trap-boolean-return",
     "require-text-decoder-streaming",
     "single-line-block-comment-style",
-    "switch-case-break-position",
-  ].map((name) => [`unicorn/${name}`, "off"]),
-);
+      "switch-case-break-position",
+    ].map((name) => [`unicorn/${name}`, "off"]),
+  ),
+  // Rules unicorn added to "recommended" in v80–v81; warnings until adopted.
+  "unicorn/no-magic-escape-sequences": "warn",
+  "unicorn/prefer-options-parameter": "warn",
+  "unicorn/prefer-string-coercion": "warn",
+};
