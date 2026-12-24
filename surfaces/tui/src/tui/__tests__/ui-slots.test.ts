@@ -12,15 +12,24 @@ import { autorun, runInAction } from "mobx";
 import { describe, expect, it, vi } from "vitest";
 
 import { openTuiLanes } from "../lanes.js";
-import type { StatuslinePaintInstance } from "../paint-dom.js";
+import type { StatuslinePaintInstance, UiSlotPaintInstance } from "../paint-dom.js";
 import { createPaintReader } from "../paint-transport.js";
 import { Tea } from "../tea.js";
-import { projectStatuslineLeftSlot, projectTurnProgressSlot, renderUiNodeCompact } from "../ui-slot-text.js";
+import {
+  projectBlockUiSlots,
+  projectStatuslineLeftSlot,
+  projectTurnProgressSlot,
+  renderUiNodeCompact,
+} from "../ui-slot-text.js";
 
 function statuslineOf(reader: ReturnType<typeof createPaintReader>): StatuslinePaintInstance {
   const node = reader.root?.children.find((child): child is StatuslinePaintInstance => child.kind === "statusline");
   if (node === undefined) throw new Error("missing statusline node in paint tree");
   return node;
+}
+
+function uiSlotsOf(reader: ReturnType<typeof createPaintReader>): UiSlotPaintInstance[] {
+  return (reader.root?.children ?? []).filter((child): child is UiSlotPaintInstance => child.kind === "ui_slot");
 }
 
 function slotRow(overrides: Partial<UiSlotRow> & Pick<UiSlotRow, "slotId" | "ownerId" | "nodeJson">): UiSlotRow {
@@ -336,10 +345,48 @@ describe("ui-slot-text compact projection", () => {
     ];
     expect(projectTurnProgressSlot(afterRewind)).toBe("");
   });
+
+  it("projects block-level ui slots in deterministic order and drops statusline, empty, and malformed rows", () => {
+    const header = slotRow({
+      slotId: "session_header",
+      ownerId: "banner",
+      nodeJson: JSON.stringify({ type: "badge", label: "Header" }),
+    });
+    const goal = slotRow({
+      slotId: "turn_progress",
+      ownerId: "goal",
+      nodeJson: JSON.stringify({ type: "progress", label: "Build", current: 2, total: 5 }),
+    });
+    const inline = slotRow({
+      slotId: "transcript_inline",
+      ownerId: "patch",
+      nodeJson: JSON.stringify({ type: "diff", before: "a", after: "b", label: "x.ts" }),
+    });
+    const sidebar = slotRow({
+      slotId: "sidebar_panel",
+      ownerId: "metrics",
+      nodeJson: JSON.stringify({ type: "key_value", key: "queue", value: "0" }),
+    });
+    const rows = [
+      sidebar,
+      slotRow({
+        slotId: "statusline_left",
+        ownerId: "core",
+        nodeJson: JSON.stringify({ type: "text", content: "hi" }),
+      }),
+      slotRow({ slotId: "turn_progress", ownerId: "empty", nodeJson: JSON.stringify({ type: "empty" }) }),
+      slotRow({ slotId: "turn_progress", ownerId: "bad-json", nodeJson: "{" }),
+      slotRow({ slotId: "turn_progress", ownerId: "bad-schema", nodeJson: JSON.stringify({ type: "bogus" }) }),
+      inline,
+      goal,
+      header,
+    ];
+    expect(projectBlockUiSlots(rows)).toEqual([header, goal, inline, sidebar]);
+  });
 });
 
-describe("Tea statusline projection from ui_slots lane", () => {
-  it("falls back to sessionRoot.statuslineLeft and reactively projects statusline_left + turn_progress", async () => {
+describe("Tea ui_slots projection", () => {
+  it("keeps statusline_left compact and emits native ui_slot paint nodes for block slots", async () => {
     const callbacks = new Map<string, (delta: ShapeDeltaFrame) => void>();
     const sessionProvider = {
       on: () => undefined,
@@ -377,29 +424,55 @@ describe("Tea statusline projection from ui_slots lane", () => {
       tea.flushPaint();
       expect(statuslineOf(reader).left).toBe("fallback");
       expect(statuslineOf(reader).note).toBe("base note");
+      expect(uiSlotsOf(reader)).toEqual([]);
 
       const statusRow = slotRow({
         slotId: "statusline_left",
         ownerId: "core",
         nodeJson: JSON.stringify({ type: "text", content: `slot-left${STATUSLINE_NOTE_SEP}slot note` }),
       });
+      const goalNode = {
+        type: "stack",
+        direction: "vertical",
+        children: [
+          { type: "progress", label: "Build", current: 1, total: 4, status: "active" },
+          { type: "status_item", label: "Goal", status: "active", detail: "1 loop left" },
+        ],
+      };
       const goalRow = slotRow({
         slotId: "turn_progress",
         ownerId: "goal",
-        nodeJson: JSON.stringify({ type: "status_item", label: "Goal", status: "active", detail: "1 loop left" }),
+        nodeJson: JSON.stringify(goalNode),
+      });
+      const headerRow = slotRow({
+        slotId: "session_header",
+        ownerId: "banner",
+        nodeJson: JSON.stringify({ type: "badge", label: "Live", tone: "success" }),
       });
       emitSlots({
         kind: "shape/delta",
         subscriptionId: "ui",
         offset: 1,
-        upserts: [statusRow, goalRow],
+        upserts: [statusRow, goalRow, headerRow],
         deletes: [],
       });
       tea.flushPaint();
       expect(statuslineOf(reader).left).toBe("slot-left");
-      expect(statuslineOf(reader).note).toBe("slot note · ◐ Goal · 1 loop left");
+      expect(statuslineOf(reader).note).toBe("slot note");
+      const mounted = uiSlotsOf(reader);
+      expect(mounted).toHaveLength(2);
+      expect(mounted[0]).toMatchObject({ slotId: "session_header", ownerId: "banner", nodeJson: headerRow.nodeJson });
+      expect(mounted[1]).toMatchObject({ slotId: "turn_progress", ownerId: "goal", nodeJson: goalRow.nodeJson });
+      const goalPaintRef = mounted[1];
 
-      // Empty base note shows turn_progress alone.
+      // Updating nodeJson patches the existing ui_slot paint node in place.
+      const updatedGoalJson = JSON.stringify({
+        type: "progress",
+        label: "Build",
+        current: 4,
+        total: 4,
+        status: "completed",
+      });
       emitSlots({
         kind: "shape/delta",
         subscriptionId: "ui",
@@ -411,24 +484,51 @@ describe("Tea statusline projection from ui_slots lane", () => {
             revision: 2,
             nodeJson: JSON.stringify({ type: "text", content: "slot-only" }),
           }),
+          slotRow({
+            slotId: "turn_progress",
+            ownerId: "goal",
+            revision: 2,
+            nodeJson: updatedGoalJson,
+          }),
         ],
         deletes: [],
       });
       tea.flushPaint();
       expect(statuslineOf(reader).left).toBe("slot-only");
-      expect(statuslineOf(reader).note).toBe("◐ Goal · 1 loop left");
+      expect(statuslineOf(reader).note).toBe("");
+      expect(uiSlotsOf(reader)[1]).toBe(goalPaintRef);
+      expect(uiSlotsOf(reader)[1]?.nodeJson).toBe(updatedGoalJson);
 
-      // Deleting slots on rewind restores sessionRoot.statuslineLeft and clears turn_progress.
+      // Setting a block slot to empty removes its paint node cleanly.
       emitSlots({
         kind: "shape/delta",
         subscriptionId: "ui",
         offset: 3,
+        upserts: [
+          slotRow({
+            slotId: "session_header",
+            ownerId: "banner",
+            revision: 2,
+            nodeJson: JSON.stringify({ type: "empty" }),
+          }),
+        ],
+        deletes: [],
+      });
+      tea.flushPaint();
+      expect(uiSlotsOf(reader).map((node) => node.slotId)).toEqual(["turn_progress"]);
+
+      // Deleting slots on rewind restores sessionRoot.statuslineLeft and removes all ui_slot nodes.
+      emitSlots({
+        kind: "shape/delta",
+        subscriptionId: "ui",
+        offset: 4,
         upserts: [],
-        deletes: [statusRow.id, goalRow.id],
+        deletes: [statusRow.id, goalRow.id, headerRow.id],
       });
       tea.flushPaint();
       expect(statuslineOf(reader).left).toBe("fallback");
       expect(statuslineOf(reader).note).toBe("base note");
+      expect(uiSlotsOf(reader)).toEqual([]);
     } finally {
       tea[Symbol.dispose]();
       await client[Symbol.asyncDispose]();

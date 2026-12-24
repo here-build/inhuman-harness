@@ -261,3 +261,202 @@ fn paint_replica_renders_ratatui_scene_and_handles_phase_and_flags() {
     assert_eq!(qd_buf.area.width, 100);
     assert_eq!(qd_buf.area.height, 40);
 }
+
+#[test]
+fn paint_replica_renders_ui_slot_nodes_patches_in_place_and_handles_invalid_json() {
+    let mut replica = PaintReplica::new();
+    let header_json = serde_json::json!({
+        "type": "stack",
+        "direction": "horizontal",
+        "gap": "tight",
+        "children": [
+            {"type": "badge", "label": "Session", "tone": "success"},
+            {"type": "key_value", "key": "env", "value": "pilot", "tone": "info"}
+        ]
+    })
+    .to_string();
+    let progress_json = serde_json::json!({
+        "type": "stack",
+        "direction": "vertical",
+        "children": [
+            {"type": "progress", "label": "Build", "current": 3, "total": 6, "status": "active"},
+            {
+                "type": "stack",
+                "direction": "horizontal",
+                "gap": "tight",
+                "children": [
+                    {"type": "status_item", "label": "Goal", "status": "active", "detail": "Ship slots"},
+                    {"type": "badge", "label": "beta", "tone": "info"}
+                ]
+            }
+        ]
+    })
+    .to_string();
+    let tasks_json = serde_json::json!({
+        "type": "list",
+        "items": [
+            {"type": "status_item", "label": "Wire qd", "status": "completed"}
+        ]
+    })
+    .to_string();
+    let diff_json = serde_json::json!({
+        "type": "diff",
+        "label": "src/ui.rs",
+        "before": "old line",
+        "after": "new line"
+    })
+    .to_string();
+    let init = serde_json::json!({
+        "kind": "paint_init",
+        "epoch": "ui-1",
+        "snapshot": {
+            "kind": "root",
+            "children": [
+                {
+                    "kind": "stack",
+                    "children": [
+                        {
+                            "kind": "turn",
+                            "children": [
+                                {"kind": "speech", "voice": "assistant", "text": "Working on it"}
+                            ]
+                        }
+                    ]
+                },
+                {
+                    "kind": "ui_slot",
+                    "slotId": "session_header",
+                    "ownerId": "banner",
+                    "nodeJson": header_json
+                },
+                {
+                    "kind": "ui_slot",
+                    "slotId": "turn_progress",
+                    "ownerId": "goal",
+                    "nodeJson": progress_json
+                },
+                {
+                    "kind": "ui_slot",
+                    "slotId": "turn_progress",
+                    "ownerId": "tasks",
+                    "nodeJson": tasks_json
+                },
+                {
+                    "kind": "ui_slot",
+                    "slotId": "transcript_inline",
+                    "ownerId": "patch",
+                    "nodeJson": diff_json
+                },
+                {
+                    "kind": "ui_slot",
+                    "slotId": "sidebar_panel",
+                    "ownerId": "bad-plugin",
+                    "nodeJson": "{not valid json"
+                },
+                {
+                    "kind": "composer",
+                    "draft": "",
+                    "placeholder": "Type...",
+                    "interactive": true,
+                    "readOnly": false
+                },
+                {
+                    "kind": "statusline",
+                    "left": "main",
+                    "cwd": "/repo"
+                }
+            ]
+        }
+    });
+
+    let root = replica
+        .apply(serde_json::to_vec(&init).expect("encode init").as_slice())
+        .expect("init");
+    let stack = replica.child(root, 0).expect("stack");
+    let turn = replica.child(stack, 0).expect("turn");
+    let speech = replica.child(turn, 0).expect("speech");
+    let goal_slot = replica.child(root, 2).expect("goal slot");
+    let tasks_slot = replica.child(root, 3).expect("tasks slot");
+    let composer = replica.child(root, 6).expect("composer");
+    assert_eq!(replica.kind(goal_slot), Some("ui_slot"));
+
+    let rendered = buffer_text(&replica.render_to_buffer(100, 30, 5000.0));
+    assert!(rendered.contains("[Session] env: pilot"), "missing header:\n{rendered}");
+    assert!(rendered.contains("◐ Build [██████░░░░░░] 3/6"), "missing progress bar:\n{rendered}");
+    assert!(rendered.contains("◐ Goal · Ship slots [beta]"), "missing goal row:\n{rendered}");
+    assert!(rendered.contains("• ✓ Wire qd"), "missing tasks list:\n{rendered}");
+    assert!(rendered.contains("diff: src/ui.rs"), "missing diff header:\n{rendered}");
+    assert!(rendered.contains("- old line"), "missing diff del:\n{rendered}");
+    assert!(rendered.contains("+ new line"), "missing diff add:\n{rendered}");
+    assert!(rendered.contains("Working on it"), "missing tape speech:\n{rendered}");
+
+    // Replace nodeJson in-place; NodeRef identities stay intact and sibling speech stays cached.
+    let updated_progress = progress_json.replace("\"current\":3", "\"current\":6");
+    assert_ne!(updated_progress, progress_json);
+    let patch_1 = serde_json::json!({
+        "kind": "paint_patch",
+        "epoch": "ui-1",
+        "seq": 1,
+        "patches": [
+            {"op": "replace", "path": "/children/2/nodeJson", "value": updated_progress}
+        ]
+    });
+    replica
+        .apply(serde_json::to_vec(&patch_1).expect("encode patch 1").as_slice())
+        .expect("patch 1");
+    replica.note_replica(ReplicaNote::Patch);
+    assert_eq!(replica.child(root, 2), Some(goal_slot));
+    assert_eq!(replica.child(root, 3), Some(tasks_slot));
+    assert_eq!(replica.child(turn, 0), Some(speech));
+    assert_eq!(replica.child(root, 6), Some(composer));
+    let tally = replica.take_patch_tally().expect("tally");
+    assert!(tally.cached.contains(&"speech"), "speech should stay cached: {tally:?}");
+    assert!(tally.cached.contains(&"composer"), "composer should stay cached: {tally:?}");
+
+    let after_replace = buffer_text(&replica.render_to_buffer(100, 30, 5000.0));
+    assert!(after_replace.contains("◐ Build [████████████] 6/6"), "missing updated bar:\n{after_replace}");
+
+    // Splice nodeJson in-place (mirrors paint-transport.ts compression) and verify re-parse.
+    let idx = updated_progress.find("Ship slots").expect("detail offset");
+    let patch_2 = serde_json::json!({
+        "kind": "paint_patch",
+        "epoch": "ui-1",
+        "seq": 2,
+        "patches": [
+            {
+                "op": "splice",
+                "path": "/children/2/nodeJson",
+                "from": idx,
+                "deleteCount": "Ship slots".len(),
+                "insert": "All done!"
+            }
+        ]
+    });
+    replica
+        .apply(serde_json::to_vec(&patch_2).expect("encode patch 2").as_slice())
+        .expect("patch 2");
+    let after_splice = buffer_text(&replica.render_to_buffer(100, 30, 5000.0));
+    assert!(after_splice.contains("◐ Goal · All done! [beta]"), "missing spliced goal:\n{after_splice}");
+
+    // Over-deep payload falls back to Empty without crashing, and removing tasks clears it atomically.
+    let mut deep = serde_json::json!({"type": "text", "content": "too-deep"});
+    for _ in 0..9 {
+        deep = serde_json::json!({"type": "stack", "direction": "vertical", "children": [deep]});
+    }
+    let patch_3 = serde_json::json!({
+        "kind": "paint_patch",
+        "epoch": "ui-1",
+        "seq": 3,
+        "patches": [
+            {"op": "replace", "path": "/children/2/nodeJson", "value": deep.to_string()},
+            {"op": "remove", "path": "/children/3"}
+        ]
+    });
+    replica
+        .apply(serde_json::to_vec(&patch_3).expect("encode patch 3").as_slice())
+        .expect("patch 3");
+    let after_clear = buffer_text(&replica.render_to_buffer(100, 30, 5000.0));
+    assert!(!after_clear.contains("too-deep"), "oversized node should fall back to empty:\n{after_clear}");
+    assert!(!after_clear.contains("All done!"), "replaced slot should disappear:\n{after_clear}");
+    assert!(!after_clear.contains("Wire qd"), "removed slot should disappear:\n{after_clear}");
+}

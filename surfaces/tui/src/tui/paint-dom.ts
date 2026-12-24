@@ -413,6 +413,21 @@ const AgentsPaint = types
     },
   }));
 
+const UiSlotPaint = types
+  .model("UiSlotPaint", {
+    kind: types.literal("ui_slot"),
+    slotId: types.optional(types.string, ""),
+    ownerId: types.optional(types.string, ""),
+    nodeJson: types.optional(types.string, ""),
+  })
+  .actions((self) => ({
+    setFace(slotId: string, ownerId: string, nodeJson: string) {
+      if (self.slotId !== slotId) self.slotId = slotId;
+      if (self.ownerId !== ownerId) self.ownerId = ownerId;
+      if (self.nodeJson !== nodeJson) self.nodeJson = nodeJson;
+    },
+  }));
+
 export type ComposerPaintFace = {
   readonly draft: string;
   readonly cursor: number;
@@ -653,6 +668,7 @@ const KIND: Record<string, IAnyType> = {
   composer: ComposerPaint,
   statusline: StatuslinePaint,
   agents: AgentsPaint,
+  ui_slot: UiSlotPaint,
 };
 
 function dispatchPaint(snapshot: unknown): IAnyType {
@@ -682,6 +698,7 @@ export type RootPaintInstance = Instance<typeof RootPaint>;
 export type ComposerPaintInstance = Instance<typeof ComposerPaint>;
 export type StatuslinePaintInstance = Instance<typeof StatuslinePaint>;
 export type AgentsPaintInstance = Instance<typeof AgentsPaint>;
+export type UiSlotPaintInstance = Instance<typeof UiSlotPaint>;
 export type WorkCellPaintInstance = Instance<typeof WorkCellPaint>;
 export type PaintNodeInstance =
   | SpeechPaintInstance
@@ -697,6 +714,7 @@ export type PaintNodeInstance =
   | ComposerPaintInstance
   | StatuslinePaintInstance
   | AgentsPaintInstance
+  | UiSlotPaintInstance
   | WorkCellPaintInstance;
 export type PaintRootSnapshot = SnapshotOut<typeof RootPaint>;
 
@@ -770,6 +788,10 @@ export function createAgents(): AgentsPaintInstance {
   return AgentsPaint.create({ kind: "agents" });
 }
 
+export function createUiSlot(slotId = "", ownerId = "", nodeJson = ""): UiSlotPaintInstance {
+  return UiSlotPaint.create({ kind: "ui_slot", slotId, ownerId, nodeJson });
+}
+
 export function createRecall(text = ""): RecallPaintInstance {
   return RecallPaint.create({ kind: "recall", text });
 }
@@ -798,7 +820,8 @@ export function isPaintRootChrome(kind: string): boolean {
     kind === "statusline" ||
     kind === "agents" ||
     kind === "preview" ||
-    kind === "rewind"
+    kind === "rewind" ||
+    kind === "ui_slot"
   );
 }
 

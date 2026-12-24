@@ -13,7 +13,14 @@
 
 use std::collections::BTreeMap;
 
+use harness_core::ui::{validate_ui_node, UiNode};
+
 use crate::paint_replica::Json;
+
+/// Matches `UI_SLOT_MAX_DEPTH` in `packages/harness/src/extensions/state.ts`.
+pub(crate) const UI_SLOT_MAX_DEPTH: usize = 8;
+/// Matches `UI_SLOT_MAX_NODES` in `packages/harness/src/extensions/state.ts`.
+pub(crate) const UI_SLOT_MAX_NODES: usize = 128;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -36,6 +43,7 @@ pub(crate) enum Kind {
     Composer,
     Statusline,
     Agents,
+    UiSlot,
 }
 
 impl Kind {
@@ -60,6 +68,7 @@ impl Kind {
             Kind::Composer => "composer",
             Kind::Statusline => "statusline",
             Kind::Agents => "agents",
+            Kind::UiSlot => "ui_slot",
         }
     }
 
@@ -84,6 +93,7 @@ impl Kind {
             "composer" => Kind::Composer,
             "statusline" => Kind::Statusline,
             "agents" => Kind::Agents,
+            "ui_slot" => Kind::UiSlot,
             _ => return None,
         })
     }
@@ -152,6 +162,14 @@ pub(crate) struct Composer {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) struct UiSlot {
+    pub(crate) slot_id: String,
+    pub(crate) owner_id: String,
+    pub(crate) node_json: String,
+    pub(crate) parsed: UiNode,
+}
+
+#[derive(Clone, Debug)]
 pub(crate) enum Widget {
     Root,
     Turn,
@@ -188,6 +206,7 @@ pub(crate) enum Widget {
     Rewind {
         at_tip: bool,
     },
+    UiSlot(UiSlot),
 }
 
 pub(crate) struct Parsed {
@@ -220,6 +239,7 @@ impl Widget {
             Widget::Statusline { .. } => Kind::Statusline,
             Widget::Agents { .. } => Kind::Agents,
             Widget::Rewind { .. } => Kind::Rewind,
+            Widget::UiSlot(_) => Kind::UiSlot,
         }
     }
 
@@ -292,6 +312,19 @@ impl Widget {
         match self {
             Widget::Rewind { at_tip } => Some(*at_tip),
             _ => None,
+        }
+    }
+
+    pub(crate) fn ui_slot(&self) -> Option<&UiSlot> {
+        match self {
+            Widget::UiSlot(slot) => Some(slot),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn refresh_ui_slot(&mut self) {
+        if let Widget::UiSlot(slot) = self {
+            slot.parsed = parse_ui_node(&slot.node_json);
         }
     }
 
@@ -398,6 +431,12 @@ impl Widget {
                 _ => FieldMut::Tail,
             },
             (Widget::Rewind { at_tip }, Slot::Bool) => FieldMut::Bool(at_tip, true),
+            (Widget::UiSlot(body), Slot::Str) => match key {
+                "slotId" => FieldMut::Str(&mut body.slot_id),
+                "ownerId" => FieldMut::Str(&mut body.owner_id),
+                "nodeJson" => FieldMut::Str(&mut body.node_json),
+                _ => FieldMut::Tail,
+            },
             _ => FieldMut::Tail,
         }
     }
@@ -461,6 +500,11 @@ impl Widget {
                 put_str(&mut map, "meterRight", meter_right);
             }
             Widget::Rewind { at_tip } => put_bool(&mut map, "atTip", *at_tip),
+            Widget::UiSlot(body) => {
+                put_str(&mut map, "slotId", &body.slot_id);
+                put_str(&mut map, "ownerId", &body.owner_id);
+                put_str(&mut map, "nodeJson", &body.node_json);
+            }
         }
         map
     }
@@ -546,6 +590,18 @@ pub(crate) fn parse(kind_name: &str, mut fields: BTreeMap<String, Json>) -> Resu
         Kind::Rewind => Widget::Rewind {
             at_tip: take_bool(&mut fields, "atTip", true),
         },
+        Kind::UiSlot => {
+            let slot_id = take_string(&mut fields, "slotId", "");
+            let owner_id = take_string(&mut fields, "ownerId", "");
+            let node_json = take_string(&mut fields, "nodeJson", "");
+            let parsed = parse_ui_node(&node_json);
+            Widget::UiSlot(UiSlot {
+                slot_id,
+                owner_id,
+                node_json,
+                parsed,
+            })
+        }
     };
     // Keys the layout never reads. The old constructor inserted them, and a
     // remove of one still has to succeed when the snapshot omitted it.
@@ -584,6 +640,7 @@ fn known(kind: Kind, key: &str) -> Option<Slot> {
         (Kind::Statusline, "left" | "cwd") => Slot::Str,
         (Kind::Agents, "meterLeft" | "meterRight") => Slot::Str,
         (Kind::Rewind, "atTip") => Slot::Bool,
+        (Kind::UiSlot, "slotId" | "ownerId" | "nodeJson") => Slot::Str,
         _ => return None,
     })
 }
@@ -659,8 +716,24 @@ fn fill_tail(kind: Kind, fields: &mut BTreeMap<String, Json>) {
         | Kind::Thinking
         | Kind::Failure
         | Kind::Recall
-        | Kind::Compact => {}
+        | Kind::Compact
+        | Kind::UiSlot => {}
     }
+}
+
+/// Validate and parse plugin `UiNode` JSON. Any empty, malformed, or out-of-bounds
+/// payload falls back to [`UiNode::Empty`] so a bad plugin can never crash `qd`.
+pub(crate) fn parse_ui_node(node_json: &str) -> UiNode {
+    if node_json.trim().is_empty() {
+        return UiNode::Empty;
+    }
+    let Ok(node) = serde_json::from_str::<UiNode>(node_json) else {
+        return UiNode::Empty;
+    };
+    if validate_ui_node(&node, UI_SLOT_MAX_DEPTH, UI_SLOT_MAX_NODES).is_err() {
+        return UiNode::Empty;
+    }
+    node
 }
 
 fn put_str(map: &mut BTreeMap<String, Json>, key: &str, value: &str) {

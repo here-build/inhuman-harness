@@ -661,6 +661,9 @@ fn run() -> io::Result<ExitCode> {
                         _ => {}
                     },
                     Event::Key(ke) => {
+                        if matches!(ke.kind, crossterm::event::KeyEventKind::Release) {
+                            continue;
+                        }
                         let norm = normalize_cyrillic_chord(ke, layout_enabled);
                         if is_ctrl_c(&norm) {
                             if quit_armed {

@@ -125,7 +125,7 @@ import {
   type TuiLanes,
   type TuiProjectView,
 } from "./lanes.js";
-import { projectStatuslineLeftSlot, projectTurnProgressSlot } from "./ui-slot-text.js";
+import { BLOCK_UI_SLOT_IDS, projectBlockUiSlots, projectStatuslineLeftSlot } from "./ui-slot-text.js";
 import {
   EMPTY_OMNIBOX,
   omniboxSeat,
@@ -402,16 +402,13 @@ export class Tea extends DisposableClass {
             this.client.sessionRoot.path,
             this.client.sessionRoot.statuslineLeft,
             projectStatuslineLeftSlot(this.#lanes.uiSlots.by("slotId", "statusline_left")),
-            projectTurnProgressSlot(this.#lanes.uiSlots.by("slotId", "turn_progress")),
           ] as const,
-        ([path, fallbackLeft, slotLeft, turnProgress]) => {
+        ([path, fallbackLeft, slotLeft]) => {
           const parts = cwdParts(path);
           const rawLeft = slotLeft ?? fallbackLeft;
           const cut = rawLeft.indexOf(STATUSLINE_NOTE_SEP);
           const left = cut === -1 ? rawLeft : rawLeft.slice(0, cut);
-          const baseNote = cut === -1 ? "" : rawLeft.slice(cut + STATUSLINE_NOTE_SEP.length);
-          const note =
-            turnProgress === "" ? baseNote : baseNote === "" ? turnProgress : `${baseNote} · ${turnProgress}`;
+          const note = cut === -1 ? "" : rawLeft.slice(cut + STATUSLINE_NOTE_SEP.length);
           this.#paint.projectStatusline({
             cwd: `${parts.root}${parts.rest}`,
             cwdRoot: parts.root,
@@ -420,6 +417,22 @@ export class Tea extends DisposableClass {
           });
         },
         { fireImmediately: true, equals: comparer.shallow },
+      ),
+      reaction(
+        () => projectBlockUiSlots(BLOCK_UI_SLOT_IDS.flatMap((slotId) => this.#lanes.uiSlots.by("slotId", slotId))),
+        (slots) => this.#paint.projectUiSlots(slots),
+        {
+          fireImmediately: true,
+          equals: (a, b) =>
+            a.length === b.length &&
+            a.every(
+              (row, i) =>
+                row.id === b[i]?.id &&
+                row.slotId === b[i]?.slotId &&
+                row.ownerId === b[i]?.ownerId &&
+                row.nodeJson === b[i]?.nodeJson,
+            ),
+        },
       ),
       reaction(
         () => this.#paintTrackSpine(),

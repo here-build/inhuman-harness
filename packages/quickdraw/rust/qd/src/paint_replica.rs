@@ -626,12 +626,23 @@ impl PaintReplica {
                             return Err(fail("splice target is not a string"));
                         }
                     }
+                    if key == "nodeJson" {
+                        node.widget.refresh_ui_slot();
+                    }
                 }
                 Action::Replace(value) | Action::Add(value) => {
-                    assign_widget(&mut self.arena.data_mut(id)?.widget, key, Some(value))?;
+                    let widget = &mut self.arena.data_mut(id)?.widget;
+                    assign_widget(widget, key, Some(value))?;
+                    if key == "nodeJson" {
+                        widget.refresh_ui_slot();
+                    }
                 }
                 Action::Remove => {
-                    assign_widget(&mut self.arena.data_mut(id)?.widget, key, None)?;
+                    let widget = &mut self.arena.data_mut(id)?.widget;
+                    assign_widget(widget, key, None)?;
+                    if key == "nodeJson" {
+                        widget.refresh_ui_slot();
+                    }
                 }
             }
         } else {
@@ -792,6 +803,18 @@ impl PaintReplica {
             .find(|&id| self.arena.kind_of(id).ok() == Some(kind))
     }
 
+    fn ui_slot_nodes(&self, root: u32, slot_id: &str) -> Vec<&harness_core::ui::UiNode> {
+        let mut out = Vec::new();
+        for id in self.arena.child_ids(root) {
+            if let Some(slot) = self.arena.data(id).ok().and_then(|d| d.widget.ui_slot()) {
+                if slot.slot_id == slot_id && crate::ui_slot::ui_node_height(&slot.parsed) > 0 {
+                    out.push(&slot.parsed);
+                }
+            }
+        }
+        out
+    }
+
     /// Render the replicated paint tree into a Ratatui [`ratatui::buffer::Buffer`]
     /// using the native Ratatui custom widgets in [`crate::widgets`].
     pub fn render_ratatui(
@@ -839,6 +862,18 @@ impl PaintReplica {
                     .render(st_rect, buf);
                 top_y = top_y.saturating_add(1);
             }
+        }
+
+        // 1b. Native `session_header` UI slots below statusline
+        if top_y < bot_y {
+            let header_nodes = self.ui_slot_nodes(root, "session_header");
+            let used = render_ui_slot_band(
+                &header_nodes,
+                RRect::new(area.left(), top_y, area.width, bot_y - top_y),
+                buf,
+                &palette,
+            );
+            top_y = top_y.saturating_add(used);
         }
 
         // 2. Composer at bottom (when seat_rim is true)
@@ -948,6 +983,31 @@ impl PaintReplica {
                         fw.render(frect, buf);
                     }
                 }
+            }
+        }
+
+        // 5b. Native bottom UI slot bands: `turn_progress`, `sidebar_panel`, `transcript_inline`
+        for slot_id in ["turn_progress", "sidebar_panel", "transcript_inline"] {
+            if top_y >= bot_y {
+                break;
+            }
+            let nodes = self.ui_slot_nodes(root, slot_id);
+            if nodes.is_empty() {
+                continue;
+            }
+            let avail = bot_y.saturating_sub(top_y);
+            let band_h = nodes
+                .iter()
+                .fold(0u16, |acc, n| acc.saturating_add(crate::ui_slot::ui_node_height(n)))
+                .min(avail);
+            if band_h > 0 {
+                bot_y = bot_y.saturating_sub(band_h);
+                render_ui_slot_band(
+                    &nodes,
+                    RRect::new(area.left(), bot_y, area.width, band_h),
+                    buf,
+                    &palette,
+                );
             }
         }
 
@@ -1141,16 +1201,17 @@ impl PaintReplica {
             return;
         }
 
-        enum TapeRenderItem {
+        enum TapeRenderItem<'a> {
             Speech(SpeechWidget),
             Thinking(ReplicaThinkingBlock),
             Recall(String),
             Compact(CompactBlock),
             Failure(FailureBlock),
             WorkCell(ReplicaWorkCellItem),
+            UiSlot(&'a harness_core::ui::UiNode),
         }
 
-        impl TapeRenderItem {
+        impl TapeRenderItem<'_> {
             fn height(&self, width: u16, palette: &crate::widgets::WidgetPalette) -> u16 {
                 match self {
                     TapeRenderItem::Speech(w) => w.height_for_width(width),
@@ -1161,6 +1222,7 @@ impl PaintReplica {
                     TapeRenderItem::WorkCell(c) => ReplicaWorkCellWidget::new(c)
                         .with_palette(palette.clone())
                         .height_for_width(width),
+                    TapeRenderItem::UiSlot(node) => crate::ui_slot::ui_node_height(node),
                 }
             }
 
@@ -1187,6 +1249,9 @@ impl PaintReplica {
                     TapeRenderItem::WorkCell(c) => ReplicaWorkCellWidget::new(&c)
                         .with_palette(palette.clone())
                         .render(rect, target),
+                    TapeRenderItem::UiSlot(node) => {
+                        crate::ui_slot::render_ui_node(node, rect, target, palette);
+                    }
                 }
             }
         }
@@ -1342,6 +1407,14 @@ impl PaintReplica {
                             if h > 0 {
                                 items.push((h, item));
                             }
+                        }
+                    }
+                }
+                Kind::UiSlot => {
+                    if let Some(slot) = self.arena.data(id).ok().and_then(|d| d.widget.ui_slot()) {
+                        let h = crate::ui_slot::ui_node_height(&slot.parsed);
+                        if h > 0 {
+                            items.push((h, TapeRenderItem::UiSlot(&slot.parsed)));
                         }
                     }
                 }
@@ -1672,6 +1745,33 @@ fn json_i64(map: &BTreeMap<String, Json>, key: &str) -> i64 {
     }
 }
 
+fn render_ui_slot_band(
+    nodes: &[&harness_core::ui::UiNode],
+    area: ratatui::layout::Rect,
+    buf: &mut ratatui::buffer::Buffer,
+    palette: &crate::widgets::WidgetPalette,
+) -> u16 {
+    let mut y = area.top();
+    for node in nodes {
+        if y >= area.bottom() {
+            break;
+        }
+        let h = crate::ui_slot::ui_node_height(node);
+        if h == 0 {
+            continue;
+        }
+        let row_h = h.min(area.bottom().saturating_sub(y));
+        crate::ui_slot::render_ui_node(
+            node,
+            ratatui::layout::Rect::new(area.left(), y, area.width, row_h),
+            buf,
+            palette,
+        );
+        y = y.saturating_add(row_h);
+    }
+    y.saturating_sub(area.top())
+}
+
 fn is_root_chrome(kind: Kind) -> bool {
     matches!(
         kind,
@@ -1682,6 +1782,7 @@ fn is_root_chrome(kind: Kind) -> bool {
             | Kind::Agents
             | Kind::Preview
             | Kind::Rewind
+            | Kind::UiSlot
     )
 }
 

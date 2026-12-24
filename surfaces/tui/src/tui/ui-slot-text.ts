@@ -151,6 +151,30 @@ export function projectStatuslineLeftSlot(rows: readonly UiSlotRow[]): string | 
   return note === "" ? left : `${left}${STATUSLINE_NOTE_SEP}${note}`;
 }
 
+export const BLOCK_UI_SLOT_IDS = [
+  "session_header",
+  "turn_progress",
+  "transcript_inline",
+  "sidebar_panel",
+] as const satisfies readonly UiSlotRow["slotId"][];
+
+const BLOCK_UI_SLOT_ORDER = new Map<string, number>(BLOCK_UI_SLOT_IDS.map((id, index) => [id, index]));
+
+export function projectBlockUiSlots(rows: readonly UiSlotRow[]): UiSlotRow[] {
+  const out: UiSlotRow[] = [];
+  for (const row of rows) {
+    if (!BLOCK_UI_SLOT_ORDER.has(row.slotId)) continue;
+    if (parseUiSlotNode(row) === null) continue;
+    out.push(row);
+  }
+  return out.toSorted(
+    (a, b) =>
+      (BLOCK_UI_SLOT_ORDER.get(a.slotId) ?? 0) - (BLOCK_UI_SLOT_ORDER.get(b.slotId) ?? 0) ||
+      compareText(a.ownerId, b.ownerId) ||
+      compareText(a.id, b.id),
+  );
+}
+
 export function projectTurnProgressSlot(rows: readonly UiSlotRow[]): string {
   return projectSlotText(rows, "turn_progress").join(" · ");
 }

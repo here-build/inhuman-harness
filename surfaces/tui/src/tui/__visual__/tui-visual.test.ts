@@ -157,7 +157,7 @@ describe("Real Tea + real qd visual TUI pilot (@microsoft/tui-test)", () => {
     });
   });
 
-  it("applies live ui_slots deltas and clears them atomically on rewind", async () => {
+  it("applies live ui_slots deltas natively through qd ui_slot.rs and clears them atomically on rewind", async () => {
     await withPilot({ cols: 100, rows: 30 }, async ({ terminal, sessionId, postSlots }) => {
       await terminal.getByText("main").expect();
       await terminal.getByText("ready").expect();
@@ -166,27 +166,93 @@ describe("Real Tea + real qd visual TUI pilot (@microsoft/tui-test)", () => {
         type: "text",
         content: `slot-branch${STATUSLINE_NOTE_SEP}deploying`,
       });
+      const headerRow = makeSlotRow(sessionId, "session_header", "banner", {
+        type: "stack",
+        direction: "horizontal",
+        gap: "tight",
+        children: [
+          { type: "badge", label: "Session", tone: "success" },
+          { type: "key_value", key: "env", value: "pilot", tone: "info" },
+        ],
+      });
       const goalRow = makeSlotRow(sessionId, "turn_progress", "goal", {
-        type: "status_item",
-        label: "Goal",
-        status: "active",
-        detail: "Ship pilot",
+        type: "stack",
+        direction: "vertical",
+        children: [
+          { type: "progress", label: "Build", current: 3, total: 6, status: "active" },
+          {
+            type: "stack",
+            direction: "horizontal",
+            gap: "tight",
+            children: [
+              { type: "status_item", label: "Goal", status: "active", detail: "Ship pilot" },
+              { type: "badge", label: "beta", tone: "info" },
+            ],
+          },
+        ],
       });
       const tasksRow = makeSlotRow(sessionId, "turn_progress", "tasks", {
         type: "list",
         items: [{ type: "status_item", label: "Wire PTY", status: "active" }],
       });
+      const sidebarRow = makeSlotRow(sessionId, "sidebar_panel", "metrics", {
+        type: "key_value",
+        key: "queue",
+        value: "0 idle",
+      });
+      const inlineRow = makeSlotRow(sessionId, "transcript_inline", "summary", {
+        type: "badge",
+        label: "Verified",
+        tone: "success",
+      });
 
-      await postSlots({ upserts: [statusRow, goalRow, tasksRow] });
+      await postSlots({ upserts: [statusRow, headerRow, goalRow, tasksRow, sidebarRow, inlineRow] });
       await terminal.getByText("slot-branch").expect();
       await terminal.getByText("deploying").expect();
-      await terminal.getByText("Ship pilot").expect();
-      await terminal.getByText("Wire PTY").expect();
+      await terminal.getByText("[Session] env: pilot").expect();
+      await terminal.getByText("◐ Build [██████░░░░░░] 3/6").expect();
+      await terminal.getByText("◐ Goal · Ship pilot [beta]").expect();
+      await terminal.getByText("• ◐ Wire PTY").expect();
+      await terminal.getByText("queue: 0 idle").expect();
+      await terminal.getByText("[Verified]").expect();
 
-      await postSlots({ deletes: [statusRow.id, goalRow.id, tasksRow.id] });
+      // In-place progress update flows via paint_patch splice/replace into qd ui_slot.rs.
+      const updatedGoalRow = makeSlotRow(
+        sessionId,
+        "turn_progress",
+        "goal",
+        {
+          type: "stack",
+          direction: "vertical",
+          children: [
+            { type: "progress", label: "Build", current: 6, total: 6, status: "completed" },
+            {
+              type: "stack",
+              direction: "horizontal",
+              gap: "tight",
+              children: [
+                { type: "status_item", label: "Goal", status: "completed", detail: "Ship pilot" },
+                { type: "badge", label: "beta", tone: "info" },
+              ],
+            },
+          ],
+        },
+        2,
+      );
+      await postSlots({ upserts: [updatedGoalRow] });
+      await terminal.getByText("✓ Build [████████████] 6/6").expect();
+      await terminal.getByText("• ◐ Wire PTY").expect();
+
+      await postSlots({
+        deletes: [statusRow.id, headerRow.id, goalRow.id, tasksRow.id, sidebarRow.id, inlineRow.id],
+      });
       await terminal.getByText("slot-branch").expect({ not: true });
+      await terminal.getByText("[Session]").expect({ not: true });
+      await terminal.getByText("Build [").expect({ not: true });
       await terminal.getByText("Ship pilot").expect({ not: true });
       await terminal.getByText("Wire PTY").expect({ not: true });
+      await terminal.getByText("queue: 0 idle").expect({ not: true });
+      await terminal.getByText("[Verified]").expect({ not: true });
       await terminal.getByText("main").expect();
       await terminal.getByText("ready").expect();
     });

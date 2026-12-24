@@ -3,6 +3,7 @@
  * equality-before-write. Attach the writer after the first populate.
  */
 import { DefaultedMap } from "@here.build/collections";
+import type { UiSlotRow } from "@inhuman.tools/harness-contract";
 import { trace } from "@inhuman.tools/harness-diagnostics";
 import {
   type BlobPeek,
@@ -60,6 +61,7 @@ import {
   createSpeech,
   createStack,
   createTurn,
+  createUiSlot,
   createWorkCell,
   failureOf,
   speechOf,
@@ -74,6 +76,7 @@ import {
   type RootPaintInstance,
   type SpeechPaintInstance,
   type TurnPaintInstance,
+  type UiSlotPaintInstance,
   type WorkCellPaintInstance,
 } from "./paint-dom.js";
 import { createPaintWriter, type PaintDownMessage, type PaintWriter } from "./paint-transport.js";
@@ -407,6 +410,7 @@ export type PaintController = Disposable & {
   projectAsk(face: WorkCellFace | null): void;
   projectWait(chrome: WaitPinChrome | null): void;
   projectStatusline(face: StatuslineFace): void;
+  projectUiSlots(rows: readonly UiSlotRow[]): void;
   projectAgents(face: AgentsReplicaFace | null): void;
   projectRewind(face: {
     readonly atTip: boolean;
@@ -438,6 +442,7 @@ export function createPaintController(
   const writer: PaintWriter = createPaintWriter(epoch, post);
   const turns = new DefaultedMap<SessionTurn, TurnHandle>(mintTurnHandle);
   const previewTurns = new DefaultedMap<SessionTurn, TurnHandle>(mintTurnHandle);
+  const uiSlots = new Map<string, UiSlotPaintInstance>();
   let attached = false;
   let ask: WorkCellPaintInstance | null = null;
   let wait: WorkCellPaintInstance | null = null;
@@ -509,6 +514,29 @@ export function createPaintController(
       statusline.setCwdRoot(face.cwdRoot);
       statusline.setLeft(face.left);
       statusline.setNote(face.note);
+    },
+    projectUiSlots(rows) {
+      const wantedIds = new Set(rows.map((row) => row.id));
+      for (const [id, node] of uiSlots.entries()) {
+        if (wantedIds.has(id)) continue;
+        if (!isStateTreeNode(node) || isAlive(node)) {
+          const at = root.children.indexOf(node);
+          if (at !== -1) root.removeChildAt(at);
+        }
+        uiSlots.delete(id);
+      }
+      const tapeAt = root.children.indexOf(tape);
+      const base = tapeAt === -1 ? 0 : tapeAt + 1;
+      for (const [index, row] of rows.entries()) {
+        let node = uiSlots.get(row.id);
+        if (node === undefined || (isStateTreeNode(node) && !isAlive(node))) {
+          node = createUiSlot(row.slotId, row.ownerId, row.nodeJson);
+          uiSlots.set(row.id, node);
+        } else {
+          node.setFace(row.slotId, row.ownerId, row.nodeJson);
+        }
+        root.placeChild(base + index, node);
+      }
     },
     projectAgents(face: AgentsReplicaFace | null): void {
       if (face == null) {
@@ -625,6 +653,7 @@ export function createPaintController(
       for (const handle of previewTurns.values()) disposeHandle(handle);
       turns.clear();
       previewTurns.clear();
+      uiSlots.clear();
       destroy(root);
     },
   };
