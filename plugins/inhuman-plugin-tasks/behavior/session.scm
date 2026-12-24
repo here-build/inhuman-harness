@@ -151,6 +151,28 @@
                                    (if (:ok action) "completed" "pending"))
                           state)))))))
 
+(define (page-detail page)
+  (let* ((desc (text-or (:description page)))
+         (reason (text-or (:reason page)))
+         (preds (:preds page))
+         (parts (append (if (equal? desc "") '() (list desc))
+                        (if (equal? reason "") '() (list (string-append "reason: " reason)))
+                        (if (empty? preds) '() (list (string-append "after: " (string-join preds ", ")))))))
+    (string-join parts "; ")))
+
+(define (page-node page)
+  (let ((label (if (equal? (:subject page) "") (:id page) (:subject page)))
+        (detail (page-detail page)))
+    (if (equal? detail "")
+        (dict :type "status_item" :label label :status (:status page))
+        (dict :type "status_item" :label label :status (:status page) :detail detail))))
+
+(define/ui-slot 'turn_progress
+  (lambda (state)
+    (if (empty? (:pages state))
+        (dict :type "empty")
+        (dict :type "list" :items (map page-node (:pages state))))))
+
 (define/reducer
   :initial (lambda () (notebook '() ""))
   :reduce (lambda (state action) (apply-action state action))

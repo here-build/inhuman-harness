@@ -16,6 +16,23 @@
                                 (dict :text "" :status "none" :loops 0)
                                 state)))))))
 
+(define (goal-detail state)
+  (let ((loops (string-append (number->string (:loops state))
+                              (if (equal? (:loops state) 1) " loop left" " loops left")))
+        (text (if (string? (:text state)) (:text state) "")))
+    (if (equal? text "")
+        loops
+        (string-append loops " — " text))))
+
+(define/ui-slot 'turn_progress
+  (lambda (state)
+    (if (equal? (:status state) "none")
+        (dict :type "empty")
+        (dict :type "status_item"
+              :label "Goal"
+              :status (:status state)
+              :detail (goal-detail state)))))
+
 (define/method 'get
   :kind 'query
   :input (s/object)
