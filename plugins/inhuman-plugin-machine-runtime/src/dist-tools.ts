@@ -127,19 +127,6 @@ const editFileInput = z.object({
   replace_all: optionalBool("Replace every occurrence instead of failing when the old text is not unique."),
   description: optionalDescription("file"),
 });
-const multiEditItemSchema = z.object({
-  old_string: z.string().describe("The text to replace. Must not be empty."),
-  new_string: z.string().describe("The replacement text. Empty deletes the old text."),
-  replace_all: optionalBool("Replace every occurrence instead of failing when the old text is not unique."),
-});
-const multiEditInput = z.object({
-  path: z.string().describe("File path, relative to the project root."),
-  edits: z
-    .array(multiEditItemSchema)
-    .min(1)
-    .describe("Ordered list of edits to apply sequentially and atomically to the file."),
-  description: optionalDescription("file"),
-});
 
 type ReadFileInput = z.infer<typeof readFileInput>;
 type ListDirInput = z.infer<typeof listDirInput>;
@@ -148,7 +135,6 @@ type GlobInput = z.infer<typeof globInput>;
 type FffSearchInput = z.infer<typeof fffSearchInput>;
 type WriteFileInput = z.infer<typeof writeFileInput>;
 type EditFileInput = z.infer<typeof editFileInput>;
-type MultiEditInput = z.infer<typeof multiEditInput>;
 
 function requireRoot(ctx: { readonly root?: string }): string {
   const root = ctx.root;
@@ -671,93 +657,6 @@ async function editFileTool(args: EditFileInput, context: DistContext): Promise<
   });
 }
 
-async function multiEditTool(args: MultiEditInput, context: DistContext): Promise<ToolResult> {
-  const asWritten = args.path;
-  if (args.edits.length === 0) {
-    return {
-      ok: false,
-      text: `multi_edit: "edits" must contain at least one edit`,
-    };
-  }
-
-  for (let i = 0; i < args.edits.length; i++) {
-    const edit = args.edits[i]!;
-    if (edit.old_string === "") {
-      return {
-        ok: false,
-        text: `multi_edit: edit #${i + 1} (index ${i}) has empty "old_string" — use write_file to create ${asWritten} or replace all of it. No changes were written.`,
-      };
-    }
-    if (edit.old_string === edit.new_string) {
-      return {
-        ok: false,
-        text: `multi_edit: edit #${i + 1} (index ${i}) has identical "old_string" and "new_string" — the edit would change nothing. No changes were written.`,
-      };
-    }
-  }
-
-  const { target } = await resolveWriteTarget(context.root, asWritten);
-  return withFsLock(target, async () => {
-    const info = await statOrNull(target);
-    if (info === null) {
-      return {
-        ok: false,
-        text: `no such file under the project root: ${asWritten} — use write_file to create it`,
-      };
-    }
-    if (info.isDirectory()) return { ok: false, text: `${asWritten} is a directory, not a file` };
-    if (info.size > MAX_FILE_READ_BYTES) {
-      return {
-        ok: false,
-        text: `multi_edit: ${asWritten} is ${info.size} bytes, too large to edit in place`,
-      };
-    }
-
-    const before = await readFileBytes(target, "utf8");
-    context.onPriorContent?.(before);
-
-    let current = before;
-    let totalReplacements = 0;
-    for (let i = 0; i < args.edits.length; i++) {
-      const edit = args.edits[i]!;
-      const fuzzy = applyFuzzyEdit(current, edit.old_string, edit.new_string, edit.replace_all === true);
-      if (!fuzzy.ok) {
-        if (fuzzy.reason === "not_found") {
-          const elisionRef = elidedArgumentRef(edit.old_string);
-          if (elisionRef !== null) {
-            return {
-              ok: false,
-              code: "elided_match",
-              text: `multi_edit: edit #${i + 1} (index ${i}) old_string looks like a history elision marker and does not occur in ${asWritten}. No changes were written. Call read_file or context_recall with ${JSON.stringify({ ref: elisionRef })}.`,
-            };
-          }
-        }
-        return {
-          ok: false,
-          text: `multi_edit: edit #${i + 1} (index ${i}) failed in ${asWritten}: ${fuzzy.message} No changes were written.`,
-        };
-      }
-      current = fuzzy.content;
-      totalReplacements += fuzzy.occurrences;
-    }
-
-    const size = Buffer.byteLength(current, "utf8");
-    if (size > MAX_FILE_WRITE_BYTES) {
-      return {
-        ok: false,
-        text: `multi_edit: the result would be ${size} bytes, over the ${MAX_FILE_WRITE_BYTES}-byte limit. No changes were written.`,
-      };
-    }
-
-    await atomicWriteFile(target, current, asWritten);
-    const relative = path.relative(context.root, target) || asWritten;
-    return {
-      ok: true,
-      text: `edited ${relative} (${args.edits.length} edit${args.edits.length === 1 ? "" : "s"}, ${totalReplacements} replacement${totalReplacements === 1 ? "" : "s"}, ${size} bytes)`,
-    };
-  });
-}
-
 async function atomicWriteFile(target: string, content: string, asWritten: string): Promise<void> {
   const scratch = `${target}.harness-${process.pid}-${randomBytes(6).toString("hex")}.tmp`;
   try {
@@ -897,20 +796,4 @@ export const editFile = new InhumanTool({
     }),
 });
 
-export const multiEdit = new InhumanTool({
-  name: "multi_edit",
-  description:
-    "Apply multiple sequential edits to one file atomically (all-or-nothing; rolls back completely if any edit fails). Requires the user's confirmation.",
-  class: "write",
-  representation: "both",
-  input: multiEditInput,
-  output: toolResultSchema,
-  run: (input, ctx) =>
-    multiEditTool(input, {
-      root: requireRoot(ctx),
-      signal: ctx.signal,
-      onPriorContent: onPriorContentOf(ctx),
-    }),
-});
-
-export const DIST_TOOLS = [readFile, listDir, grep, glob, fffSearch, writeFile, editFile, multiEdit] as const;
+export const DIST_TOOLS = [readFile, listDir, grep, glob, fffSearch, writeFile, editFile] as const;

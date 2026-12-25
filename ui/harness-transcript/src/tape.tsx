@@ -94,12 +94,6 @@ import { toolLabel } from "./tool-label.js";
 import { outcomeOf, schemeHead, schemeSummary, type ToolOutcome } from "./tool-receipt.js";
 import { parseUiSlots } from "./ui-slots.js";
 
-export {
-  reduceSessionMutations,
-  type SessionMutatedFile,
-  type SessionMutationLedger,
-} from "./session-reducer.js";
-
 const LazyWorkflowGraphBody = lazy(() =>
   import("./workflow/workflow-peek.js").then((mod) => ({ default: mod.WorkflowGraphBody })),
 );

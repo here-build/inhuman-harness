@@ -1,5 +1,5 @@
 /**
- * 4-stage cascading fuzzy text replacement for `edit_file` and `multi_edit`.
+ * 4-stage cascading fuzzy text replacement for `edit_file`.
  *
  * Stages (tried in order; stops at the first stage that finds >= 1 match):
  * 1. Exact literal match (fast path, preserves exact semantics).

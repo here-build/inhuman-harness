@@ -168,7 +168,7 @@ describe("applyFuzzyEdit (4-stage cascading fuzzy matcher)", () => {
   });
 });
 
-describe("edit_file (fuzzy) and multi_edit (atomic) tools", () => {
+describe("edit_file (fuzzy) tool", () => {
   let root = "";
 
   beforeEach(() => {
@@ -195,76 +195,5 @@ describe("edit_file (fuzzy) and multi_edit (atomic) tools", () => {
     expect(res.ok).toBe(true);
     expect(res.text).toContain("via indent match");
     expect(readFileSync(file, "utf8")).toBe("export function f() {\r\n  const x = 42;\r\n  return x;\r\n}\r\n");
-  });
-
-  it("multi_edit applies multiple sequential edits atomically in a single write", async () => {
-    const file = path.join(root, "app.ts");
-    writeFileSync(file, "const a = 1;\nconst b = 2;\nconst c = a + b;\n");
-
-    const res = await runTool(
-      "multi_edit",
-      {
-        path: "app.ts",
-        edits: [
-          { old_string: "const a = 1;", new_string: "const a = 10;" },
-          { old_string: "const b = 2;", new_string: "const b = 20;" },
-          // Sequential: matches text already modified by earlier edits if needed.
-          { old_string: "const a = 10;\nconst b = 20;", new_string: "const a = 100;\nconst b = 200;" },
-        ],
-      },
-      root,
-    );
-
-    expect(res.ok).toBe(true);
-    expect(res.text).toContain("3 edits");
-    expect(readFileSync(file, "utf8")).toBe("const a = 100;\nconst b = 200;\nconst c = a + b;\n");
-  });
-
-  it("multi_edit rolls back completely when hunk #2 fails and reports exact hunk index and reason", async () => {
-    const file = path.join(root, "atomic.ts");
-    const original = "const first = 1;\nconst second = 2;\n";
-    writeFileSync(file, original);
-
-    const res = await runTool(
-      "multi_edit",
-      {
-        path: "atomic.ts",
-        edits: [
-          { old_string: "const first = 1;", new_string: "const first = 999;" },
-          { old_string: "DOES_NOT_EXIST", new_string: "boom" },
-        ],
-      },
-      root,
-    );
-
-    expect(res.ok).toBe(false);
-    expect(res.text).toContain("edit #2");
-    expect(res.text).toContain("index 1");
-    expect(res.text).toContain("No changes were written");
-    // Atomic rollback: hunk #1 MUST NOT have been persisted to disk!
-    expect(readFileSync(file, "utf8")).toBe(original);
-  });
-
-  it("multi_edit rolls back when hunk #2 is ambiguous", async () => {
-    const file = path.join(root, "dup.ts");
-    const original = "const x = 1;\nlog();\nlog();\n";
-    writeFileSync(file, original);
-
-    const res = await runTool(
-      "multi_edit",
-      {
-        path: "dup.ts",
-        edits: [
-          { old_string: "const x = 1;", new_string: "const x = 2;" },
-          { old_string: "log();", new_string: "trace();" },
-        ],
-      },
-      root,
-    );
-
-    expect(res.ok).toBe(false);
-    expect(res.text).toContain("edit #2");
-    expect(res.text).toContain("2 times");
-    expect(readFileSync(file, "utf8")).toBe(original);
   });
 });
