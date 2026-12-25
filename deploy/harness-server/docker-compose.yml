@@ -1,0 +1,77 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    command:
+      - postgres
+      - -c
+      - wal_level=logical
+      - -c
+      - max_replication_slots=10
+      - -c
+      - max_wal_senders=10
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-harness}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-harness}
+      POSTGRES_DB: ${POSTGRES_DB:-harness}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-harness} -d ${POSTGRES_DB:-harness}"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    networks:
+      - harness_internal
+
+  harness-server:
+    build:
+      context: ../..
+      dockerfile: deploy/harness-server/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      HOST: 0.0.0.0
+      PORT: ${PORT:-8798}
+      HARNESS_DATABASE_URL: ${HARNESS_DATABASE_URL:-postgres://${POSTGRES_USER:-harness}:${POSTGRES_PASSWORD:-harness}@postgres:5432/${POSTGRES_DB:-harness}}
+      HARNESS_SECRETS_MASTER_KEY: ${HARNESS_SECRETS_MASTER_KEY:?Set HARNESS_SECRETS_MASTER_KEY to a 64-char hex 32-byte key (openssl rand -hex 32)}
+      HARNESS_AUTH_TOKEN: ${HARNESS_AUTH_TOKEN:?Set HARNESS_AUTH_TOKEN to a strong bearer token (openssl rand -hex 24)}
+      HARNESS_SCHEMA: ${HARNESS_SCHEMA:-harness}
+      HARNESS_SECRETS_SCHEMA: ${HARNESS_SECRETS_SCHEMA:-vault}
+      HARNESS_AUTO_MIGRATE: ${HARNESS_AUTO_MIGRATE:-1}
+      HARNESS_IDLE_EVICT_MS: ${HARNESS_IDLE_EVICT_MS:-600000}
+      HARNESS_ALLOWED_ORIGINS: ${HARNESS_ALLOWED_ORIGINS:-}
+      HARNESS_EGRESS_ALLOWLIST: ${HARNESS_EGRESS_ALLOWLIST:-}
+      HARNESS_S3_ENDPOINT: ${HARNESS_S3_ENDPOINT:-}
+      HARNESS_S3_BUCKET: ${HARNESS_S3_BUCKET:-}
+      HARNESS_S3_REGION: ${HARNESS_S3_REGION:-us-east-1}
+      HARNESS_S3_ACCESS_KEY_ID: ${HARNESS_S3_ACCESS_KEY_ID:-}
+      HARNESS_S3_SECRET_ACCESS_KEY: ${HARNESS_S3_SECRET_ACCESS_KEY:-}
+      HARNESS_RUNNER_URL: ${HARNESS_RUNNER_URL:-}
+      HARNESS_RUNNER_TOKEN: ${HARNESS_RUNNER_TOKEN:-}
+    ports:
+      - "127.0.0.1:${PORT:-8798}:8798"
+    volumes:
+      - harness_blobs:/data/blobs
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:' + (process.env.PORT || '8798') + '/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      start_period: 10s
+      retries: 3
+    networks:
+      - harness_internal
+
+networks:
+  harness_internal:
+    driver: bridge
+
+volumes:
+  pg_data:
+  harness_blobs:
