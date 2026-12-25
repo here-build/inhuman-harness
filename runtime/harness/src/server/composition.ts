@@ -4,6 +4,7 @@
  */
 import { registerProviders } from "@inhuman.tools/harness-provider-sdk";
 
+import { anthropicProvider } from "#harness/providers/anthropic/index.js";
 import {
   auxiliaryApiProvider,
   auxiliaryApiServerProvider,
@@ -22,6 +23,7 @@ import { nousGatewayIntern } from "./provider-roster/nous.js";
 
 export const PRODUCT_PROVIDERS = registerProviders([
   openaiCompatProvider,
+  anthropicProvider,
   openrouterProvider,
   nousProvider,
   chatgptProvider,
@@ -36,6 +38,7 @@ export const PRODUCT_PROVIDERS = registerProviders([
 /** Server contour excludes local subprocess drivers, personal loopback OAuth providers, and localhost discovery (#01, #05, #06). */
 export const SERVER_PROVIDERS = registerProviders([
   openaiCompatServerProvider,
+  anthropicProvider,
   openrouterProvider,
   nousProvider,
   mcpServerProvider,
@@ -63,6 +66,7 @@ const DEDICATED_BY_FLAVOR: {
 };
 
 const NOUS_INFERENCE_HOST = "inference-api.nousresearch.com";
+const ANTHROPIC_API_HOST = "api.anthropic.com";
 
 function hostOf(baseUrl: string): string {
   const rest = baseUrl.trim().replace(/^[a-z][a-z+\-.]*:\/\//i, "");
@@ -74,6 +78,9 @@ export function dedicatedCompatDriver(baseUrl: string): string | null {
   const fromFlavor = DEDICATED_BY_FLAVOR[cacheFlavorFromBaseUrl(baseUrl)];
   if (fromFlavor != null) return fromFlavor;
   const host = hostOf(baseUrl);
+  if (host === ANTHROPIC_API_HOST || host.endsWith(`.${ANTHROPIC_API_HOST}`)) {
+    return "anthropic";
+  }
   if (host === NOUS_INFERENCE_HOST || host.endsWith(`.${NOUS_INFERENCE_HOST}`)) {
     return "nous";
   }
