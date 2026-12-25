@@ -105,6 +105,7 @@ describe("PGlite PostgresKvStore -> CommitDiffShapeSource -> createReadonlyPlane
       },
     );
 
+    await store.set("sessions", makeSessionRow("s-1", { title: "Session One", running: false, lastActiveAtMs: 1000 }));
     await Promise.all([plane.uiSlots("s-1").ready(), plane.activeSessions.ready()]);
     const runsAfterReady = progressDesiredRuns;
 

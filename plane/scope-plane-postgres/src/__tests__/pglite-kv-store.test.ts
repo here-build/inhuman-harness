@@ -137,7 +137,7 @@ describe("PGlite driver, migrations, views, secrets, concurrency & SIGKILL durab
     }
   });
 
-  it("runs drizzle-orm migrations idempotently, sets REPLICA IDENTITY FULL, adopts legacy 0000_initial.sql, and populates views", async () => {
+  it("runs drizzle-orm migrations idempotently, skips REPLICA IDENTITY FULL on PGlite, adopts legacy 0000_initial.sql, and populates views", async () => {
     const iso = await createIsolatedPgliteSchema(sharedMemoryDriver, "pglite_mig");
     const legacyIso = await createIsolatedPgliteSchema(sharedMemoryDriver, "pglite_legacy");
     const store = new PostgresKvStore(sharedMemoryDriver, { schema: iso.schema });
@@ -157,7 +157,8 @@ describe("PGlite driver, migrations, views, secrets, concurrency & SIGKILL durab
       const harnessTables = res.rows.filter((r) => r.relname !== "__drizzle_migrations");
       expect(res.rows.some((r) => r.relname === "__drizzle_migrations")).toBe(true);
       expect(harnessTables.map((r) => r.relname)).toEqual([...HARNESS_TABLE_NAMES].sort());
-      expect(harnessTables.filter((r) => r.relreplident !== "f").map((r) => r.relname)).toEqual([]);
+      // PGlite has no ElectricSQL replication server, so REPLICA IDENTITY FULL is skipped (remains default 'd').
+      expect(harnessTables.filter((r) => r.relreplident !== "d").map((r) => r.relname)).toEqual([]);
 
       await store.set("projects", {
         projectId: "p-1",
@@ -222,7 +223,7 @@ describe("PGlite driver, migrations, views, secrets, concurrency & SIGKILL durab
       const migCount = await sharedMemoryDriver.query<{ readonly id: number }>(
         `SELECT id FROM "${legacyIso.schema}"."__drizzle_migrations" ORDER BY id`,
       );
-      expect(migCount.rows).toHaveLength(6);
+      expect(migCount.rows).toHaveLength(7);
     } finally {
       await store.close();
       await legacyStore.close();
@@ -520,5 +521,98 @@ describe("PGlite driver, migrations, views, secrets, concurrency & SIGKILL durab
     );
     expect(finalCheck.rows).toEqual([]);
     expect(sharedDriver.client.closed).toBe(false);
+  });
+
+  it("skips REPLICA IDENTITY FULL as a no-op and runs vacuum() safely when idle after dirty writes", async () => {
+    const driver = openPgliteDriver(":memory:");
+    try {
+      // Clean driver: vacuum() is a no-op unless forced.
+      expect(await driver.vacuum()).toBe(false);
+      expect(await driver.vacuum({ force: true })).toBe(true);
+
+      await driver.query("CREATE TABLE hygiene_test (id text PRIMARY KEY, body text NOT NULL)");
+      await driver.query('ALTER TABLE "hygiene_test" REPLICA IDENTITY FULL;');
+      const replRes = await driver.query<{ readonly relreplident: string }>(
+        `SELECT relreplident::text FROM pg_class WHERE relname = 'hygiene_test'`,
+      );
+      expect(replRes.rows[0]?.relreplident).toBe("d");
+
+      await driver.query("INSERT INTO hygiene_test (id, body) VALUES ($1, $2)", ["k1", "v1"]);
+      // Cannot vacuum while a transaction is active.
+      const vacDuringTx = await driver.transaction(async (tx) => {
+        await tx.query("UPDATE hygiene_test SET body = $1 WHERE id = $2", ["v2", "k1"]);
+        return driver.vacuum();
+      });
+      expect(vacDuringTx).toBe(false);
+
+      // Once idle with dirty writes, vacuum() executes and clears dirty state.
+      expect(await driver.vacuum()).toBe(true);
+      expect(await driver.vacuum()).toBe(false);
+    } finally {
+      await driver.close();
+    }
+  });
+
+  it("isolates multi-tenant composite PKs (team01:userA vs team01:userB) and cascades ui_slots on session delete in PGlite", async () => {
+    const iso = await createIsolatedPgliteSchema(sharedMemoryDriver, "pglite_mt");
+    const sharedStore = new PostgresKvStore(sharedMemoryDriver, { schema: iso.schema });
+    const storeA = new PostgresKvStore(sharedMemoryDriver, { schema: iso.schema, kernelId: "team01:userA" });
+    const storeB = new PostgresKvStore(sharedMemoryDriver, { schema: iso.schema, kernelId: "team01:userB" });
+    try {
+      await sharedStore.bootstrap();
+      await storeA.set("projects", {
+        projectId: "b12345",
+        kernelId: "team01:userA",
+        title: "PGlite A",
+        kind: "virtual",
+        workspacePath: "/ws/b12345",
+        updatedAtMs: 1_000,
+      });
+      await storeB.set("projects", {
+        projectId: "b12345",
+        kernelId: "team01:userB",
+        title: "PGlite B",
+        kind: "virtual",
+        workspacePath: "/ws/b12345",
+        updatedAtMs: 1_001,
+      });
+      expect((await storeA.get("projects", "b12345"))?.title).toBe("PGlite A");
+      expect((await storeB.get("projects", "b12345"))?.title).toBe("PGlite B");
+
+      await sharedStore.batch((tx) => {
+        for (const kernelId of ["team01:userA", "team01:userB"]) {
+          tx.set("sessions", {
+            sessionId: "sess-mt",
+            kernelId,
+            projectId: "b12345",
+            createdAtMs: 100,
+            lastActiveAtMs: 100,
+          });
+          tx.set("ui_slots", {
+            id: "sess-mt:statusline_left:todo",
+            kernelId,
+            sessionId: "sess-mt",
+            slotId: "statusline_left",
+            ownerId: "todo",
+            nodeJson: '{"type":"text","content":"ok"}',
+            updatedAtMs: 101,
+          });
+        }
+      });
+
+      await storeA.delete("sessions", "sess-mt");
+      expect(await storeA.count("ui_slots")).toBe(0);
+      expect(await storeB.count("ui_slots")).toBe(1);
+
+      // Direct SQL delete on sessions verifies PostgreSQL ON DELETE CASCADE FK on ui_slots.
+      await sharedMemoryDriver.query(
+        `DELETE FROM "${iso.schema}"."sessions" WHERE kernel_id = $1 AND session_id = $2`,
+        ["team01:userB", "sess-mt"],
+      );
+      expect(await storeB.count("ui_slots")).toBe(0);
+    } finally {
+      await Promise.all([storeA.close(), storeB.close(), sharedStore.close()]);
+      await iso.cleanup();
+    }
   });
 });

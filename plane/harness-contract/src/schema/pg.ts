@@ -2,6 +2,7 @@ import { getTableName, sql } from "drizzle-orm";
 import {
   bigint,
   boolean,
+  foreignKey,
   getTableConfig,
   getViewConfig,
   index,
@@ -10,6 +11,7 @@ import {
   pgSchema,
   pgTable,
   pgView,
+  primaryKey,
   text,
   uniqueIndex,
   type AnyPgTable,
@@ -30,7 +32,7 @@ export function createHarnessPgTables(schemaName = "public") {
   const kernel_state = table(
     "kernel_state",
     {
-      id: text("id").primaryKey().default("local"),
+      id: text("id").notNull().default("local"),
       kernelId: text("kernel_id").notNull().default("local"),
       defaultModel: text("default_model").notNull().default(""),
       permissionMode: text("permission_mode").notNull().default("manual"),
@@ -41,13 +43,13 @@ export function createHarnessPgTables(schemaName = "public") {
       projectionJson: text("projection_json").notNull().default("{}"),
       updatedAtMs: bigint("updated_at_ms", { mode: "number" }).notNull(),
     },
-    (t) => [index("idx_kernel_state_kernel").on(t.kernelId)],
+    (t) => [primaryKey({ columns: [t.kernelId, t.id] }), index("idx_kernel_state_kernel").on(t.kernelId)],
   );
 
   const projects = table(
     "projects",
     {
-      projectId: text("project_id").primaryKey(),
+      projectId: text("project_id").notNull(),
       kernelId: text("kernel_id").notNull().default("local"),
       title: text("title").notNull().default(""),
       kind: text("kind", { enum: ["local", "remote", "virtual"] })
@@ -69,6 +71,7 @@ export function createHarnessPgTables(schemaName = "public") {
       updatedAtMs: bigint("updated_at_ms", { mode: "number" }).notNull(),
     },
     (t) => [
+      primaryKey({ columns: [t.kernelId, t.projectId] }),
       index("idx_projects_kernel").on(t.kernelId, t.updatedAtMs),
       uniqueIndex("idx_projects_kernel_workspace").on(t.kernelId, t.workspacePath),
     ],
@@ -77,7 +80,7 @@ export function createHarnessPgTables(schemaName = "public") {
   const connections = table(
     "connections",
     {
-      id: text("id").primaryKey(),
+      id: text("id").notNull(),
       kernelId: text("kernel_id").notNull().default("local"),
       connectionId: text("connection_id").notNull(),
       name: text("name").notNull(),
@@ -95,13 +98,16 @@ export function createHarnessPgTables(schemaName = "public") {
       modelsError: text("models_error").notNull().default(""),
       updatedAtMs: bigint("updated_at_ms", { mode: "number" }).notNull(),
     },
-    (t) => [index("idx_connections_kernel").on(t.kernelId, t.connectionId)],
+    (t) => [
+      primaryKey({ columns: [t.kernelId, t.id] }),
+      index("idx_connections_kernel").on(t.kernelId, t.connectionId),
+    ],
   );
 
   const scope_nodes = table(
     "scope_nodes",
     {
-      id: text("id").primaryKey(),
+      id: text("id").notNull(),
       kernelId: text("kernel_id").notNull().default("local"),
       scopeId: text("scope_id").notNull(),
       nodeId: text("node_id").notNull(),
@@ -111,6 +117,7 @@ export function createHarnessPgTables(schemaName = "public") {
       rowJson: text("row_json").notNull(),
     },
     (t) => [
+      primaryKey({ columns: [t.kernelId, t.id] }),
       index("idx_scope_nodes_scope").on(t.scopeId),
       index("idx_scope_nodes_kernel_scope").on(t.kernelId, t.scopeId),
     ],
@@ -119,7 +126,7 @@ export function createHarnessPgTables(schemaName = "public") {
   const sessions = table(
     "sessions",
     {
-      sessionId: text("session_id").primaryKey(),
+      sessionId: text("session_id").notNull(),
       kernelId: text("kernel_id").notNull().default("local"),
       projectId: text("project_id").notNull().default(""),
       title: text("title").notNull().default(""),
@@ -139,6 +146,7 @@ export function createHarnessPgTables(schemaName = "public") {
       archivedAtMs: bigint("archived_at_ms", { mode: "number" }),
     },
     (t) => [
+      primaryKey({ columns: [t.kernelId, t.sessionId] }),
       index("idx_sessions_active_recent").on(t.archivedAtMs, t.running, t.lastActiveAtMs),
       index("idx_sessions_kernel_active_recent").on(t.kernelId, t.archivedAtMs, t.running, t.lastActiveAtMs),
       index("idx_sessions_parent").on(t.parentSessionId, t.parentCallId),
@@ -150,11 +158,9 @@ export function createHarnessPgTables(schemaName = "public") {
   const pending_approvals = table(
     "pending_approvals",
     {
-      approvalId: text("approval_id").primaryKey(),
+      approvalId: text("approval_id").notNull(),
       kernelId: text("kernel_id").notNull().default("local"),
-      sessionId: text("session_id")
-        .notNull()
-        .references(() => sessions.sessionId, { onDelete: "cascade" }),
+      sessionId: text("session_id").notNull(),
       turnId: text("turn_id").notNull(),
       kind: text("kind", { enum: ["ask", "ack", "combined"] }).notNull(),
       tool: text("tool").notNull().default(""),
@@ -170,6 +176,12 @@ export function createHarnessPgTables(schemaName = "public") {
       createdAtMs: bigint("created_at_ms", { mode: "number" }).notNull(),
     },
     (t) => [
+      primaryKey({ columns: [t.kernelId, t.approvalId] }),
+      foreignKey({
+        columns: [t.kernelId, t.sessionId],
+        foreignColumns: [sessions.kernelId, sessions.sessionId],
+        name: "pending_approvals_kernel_id_session_id_sessions_fk",
+      }).onDelete("cascade"),
       index("idx_pending_approvals_session").on(t.sessionId),
       index("idx_pending_approvals_kernel_session").on(t.kernelId, t.sessionId),
     ],
@@ -178,14 +190,14 @@ export function createHarnessPgTables(schemaName = "public") {
   const grants = table(
     "grants",
     {
-      id: text("id").primaryKey(),
+      id: text("id").notNull(),
       kernelId: text("kernel_id").notNull().default("local"),
       kind: text("kind", { enum: ["grant", "ack"] })
         .notNull()
         .default("grant"),
       scope: text("scope", { enum: ["session", "project", "bot", "global"] }).notNull(),
       scopeKey: text("scope_key").notNull().default(""),
-      sessionId: text("session_id").references(() => sessions.sessionId, { onDelete: "cascade" }),
+      sessionId: text("session_id"),
       subjectJson: text("subject_json").notNull(),
       label: text("label").notNull().default(""),
       source: text("source", { enum: ["prompt", "settings"] })
@@ -195,6 +207,12 @@ export function createHarnessPgTables(schemaName = "public") {
       expiresAtMs: bigint("expires_at_ms", { mode: "number" }),
     },
     (t) => [
+      primaryKey({ columns: [t.kernelId, t.id] }),
+      foreignKey({
+        columns: [t.kernelId, t.sessionId],
+        foreignColumns: [sessions.kernelId, sessions.sessionId],
+        name: "grants_kernel_id_session_id_sessions_fk",
+      }).onDelete("cascade"),
       index("idx_grants_kernel_scope").on(t.kernelId, t.scope, t.scopeKey),
       index("idx_grants_kernel_session").on(t.kernelId, t.sessionId),
     ],
@@ -203,11 +221,9 @@ export function createHarnessPgTables(schemaName = "public") {
   const session_turns = table(
     "session_turns",
     {
-      turnId: text("turn_id").primaryKey(),
+      turnId: text("turn_id").notNull(),
       kernelId: text("kernel_id").notNull().default("local"),
-      sessionId: text("session_id")
-        .notNull()
-        .references(() => sessions.sessionId, { onDelete: "cascade" }),
+      sessionId: text("session_id").notNull(),
       ordinal: integer("ordinal").notNull(),
       prompt: text("prompt").notNull(),
       status: text("status", { enum: ["running", "completed", "cancelled", "failed", "interrupted"] }).notNull(),
@@ -217,6 +233,12 @@ export function createHarnessPgTables(schemaName = "public") {
       endedAtMs: bigint("ended_at_ms", { mode: "number" }),
     },
     (t) => [
+      primaryKey({ columns: [t.kernelId, t.turnId] }),
+      foreignKey({
+        columns: [t.kernelId, t.sessionId],
+        foreignColumns: [sessions.kernelId, sessions.sessionId],
+        name: "session_turns_kernel_id_session_id_sessions_fk",
+      }).onDelete("cascade"),
       index("idx_session_turns_order").on(t.sessionId, t.ordinal),
       index("idx_session_turns_kernel_order").on(t.kernelId, t.sessionId, t.ordinal),
     ],
@@ -225,11 +247,9 @@ export function createHarnessPgTables(schemaName = "public") {
   const session_nodes = table(
     "session_nodes",
     {
-      id: text("id").primaryKey(),
+      id: text("id").notNull(),
       kernelId: text("kernel_id").notNull().default("local"),
-      sessionId: text("session_id")
-        .notNull()
-        .references(() => sessions.sessionId, { onDelete: "cascade" }),
+      sessionId: text("session_id").notNull(),
       nodeId: text("node_id").notNull(),
       tag: text("tag").notNull(),
       isRoot: boolean("is_root").notNull().default(false),
@@ -237,6 +257,12 @@ export function createHarnessPgTables(schemaName = "public") {
       rowJson: text("row_json").notNull(),
     },
     (t) => [
+      primaryKey({ columns: [t.kernelId, t.id] }),
+      foreignKey({
+        columns: [t.kernelId, t.sessionId],
+        foreignColumns: [sessions.kernelId, sessions.sessionId],
+        name: "session_nodes_kernel_id_session_id_sessions_fk",
+      }).onDelete("cascade"),
       index("idx_session_nodes_session").on(t.sessionId),
       index("idx_session_nodes_kernel_session").on(t.kernelId, t.sessionId),
     ],
@@ -245,11 +271,9 @@ export function createHarnessPgTables(schemaName = "public") {
   const session_effects = table(
     "session_effects",
     {
-      id: text("id").primaryKey(),
+      id: text("id").notNull(),
       kernelId: text("kernel_id").notNull().default("local"),
-      sessionId: text("session_id")
-        .notNull()
-        .references(() => sessions.sessionId, { onDelete: "cascade" }),
+      sessionId: text("session_id").notNull(),
       effectKey: text("effect_key").notNull(),
       kind: text("kind", { enum: ["commit", "command", "effect"] }).notNull(),
       phase: text("phase", { enum: ["intent", "result", "committed"] })
@@ -261,6 +285,12 @@ export function createHarnessPgTables(schemaName = "public") {
       createdAtMs: bigint("created_at_ms", { mode: "number" }).notNull(),
     },
     (t) => [
+      primaryKey({ columns: [t.kernelId, t.id] }),
+      foreignKey({
+        columns: [t.kernelId, t.sessionId],
+        foreignColumns: [sessions.kernelId, sessions.sessionId],
+        name: "session_effects_kernel_id_session_id_sessions_fk",
+      }).onDelete("cascade"),
       index("idx_session_effects_session").on(t.sessionId),
       index("idx_session_effects_kernel_session").on(t.kernelId, t.sessionId),
     ],
@@ -269,16 +299,20 @@ export function createHarnessPgTables(schemaName = "public") {
   const session_blobs = table(
     "session_blobs",
     {
-      id: text("id").primaryKey(),
+      id: text("id").notNull(),
       kernelId: text("kernel_id").notNull().default("local"),
-      sessionId: text("session_id")
-        .notNull()
-        .references(() => sessions.sessionId, { onDelete: "cascade" }),
+      sessionId: text("session_id").notNull(),
       blobId: text("blob_id").notNull(),
       turnId: text("turn_id"),
       createdAtMs: bigint("created_at_ms", { mode: "number" }).notNull(),
     },
     (t) => [
+      primaryKey({ columns: [t.kernelId, t.id] }),
+      foreignKey({
+        columns: [t.kernelId, t.sessionId],
+        foreignColumns: [sessions.kernelId, sessions.sessionId],
+        name: "session_blobs_kernel_id_session_id_sessions_fk",
+      }).onDelete("cascade"),
       index("idx_session_blobs_session").on(t.sessionId),
       index("idx_session_blobs_kernel_session").on(t.kernelId, t.sessionId),
       index("idx_session_blobs_blob_id").on(t.blobId),
@@ -288,7 +322,7 @@ export function createHarnessPgTables(schemaName = "public") {
   const scm_resources = table(
     "scm_resources",
     {
-      id: text("id").primaryKey(),
+      id: text("id").notNull(),
       kernelId: text("kernel_id").notNull().default("local"),
       scope: text("scope", { enum: ["kernel", "project"] }).notNull(),
       scopeId: text("scope_id").notNull(),
@@ -298,13 +332,16 @@ export function createHarnessPgTables(schemaName = "public") {
       sha256: text("sha256").notNull(),
       updatedAtMs: bigint("updated_at_ms", { mode: "number" }).notNull(),
     },
-    (t) => [index("idx_scm_resources_kernel_scope").on(t.kernelId, t.scope, t.scopeId, t.kind)],
+    (t) => [
+      primaryKey({ columns: [t.kernelId, t.id] }),
+      index("idx_scm_resources_kernel_scope").on(t.kernelId, t.scope, t.scopeId, t.kind),
+    ],
   );
 
   const plugin_state_logs = table(
     "plugin_state_logs",
     {
-      id: text("id").primaryKey(),
+      id: text("id").notNull(),
       kernelId: text("kernel_id").notNull().default("local"),
       plugin: text("plugin").notNull(),
       scope: text("scope", { enum: ["global", "project"] }).notNull(),
@@ -313,14 +350,17 @@ export function createHarnessPgTables(schemaName = "public") {
       logJson: text("log_json").notNull().default("[]"),
       updatedAtMs: bigint("updated_at_ms", { mode: "number" }).notNull(),
     },
-    (t) => [index("idx_plugin_state_logs_kernel_scope").on(t.kernelId, t.plugin, t.scope, t.scopeId)],
+    (t) => [
+      primaryKey({ columns: [t.kernelId, t.id] }),
+      index("idx_plugin_state_logs_kernel_scope").on(t.kernelId, t.plugin, t.scope, t.scopeId),
+    ],
   );
 
   const ui_slots = table(
     "ui_slots",
     {
       /** Canonical key: `${sessionId}:${slotId}:${ownerId}`. */
-      id: text("id").primaryKey(),
+      id: text("id").notNull(),
       kernelId: text("kernel_id").notNull().default("local"),
       sessionId: text("session_id").notNull(),
       slotId: text("slot_id", { enum: SLOT_IDS }).notNull(),
@@ -330,6 +370,12 @@ export function createHarnessPgTables(schemaName = "public") {
       updatedAtMs: bigint("updated_at_ms", { mode: "number" }).notNull(),
     },
     (t) => [
+      primaryKey({ columns: [t.kernelId, t.id] }),
+      foreignKey({
+        columns: [t.kernelId, t.sessionId],
+        foreignColumns: [sessions.kernelId, sessions.sessionId],
+        name: "ui_slots_kernel_id_session_id_sessions_fk",
+      }).onDelete("cascade"),
       index("idx_ui_slots_kernel_session").on(t.kernelId, t.sessionId),
       index("idx_ui_slots_session_slot").on(t.sessionId, t.slotId),
     ],
@@ -391,6 +437,8 @@ export const ALL_PG_TABLES = [
 
 export function pgTableDdlSpec(table: AnyPgTable): TableDdlSpec {
   const cfg = getTableConfig(table);
+  const primaryKeyColumns =
+    cfg.primaryKeys.length > 0 ? cfg.primaryKeys[0]!.columns.map((col) => col.name) : undefined;
   return {
     name: cfg.name,
     columns: cfg.columns.map((col) => ({
@@ -401,6 +449,7 @@ export function pgTableDdlSpec(table: AnyPgTable): TableDdlSpec {
       hasDefault: col.hasDefault,
       defaultValue: col.default,
     })),
+    ...(primaryKeyColumns !== undefined && primaryKeyColumns.length > 1 ? { primaryKeyColumns } : {}),
     foreignKeys: cfg.foreignKeys.flatMap((fk) => {
       const ref = fk.reference();
       if (ref.columns.length !== 1 || ref.foreignColumns.length !== 1) return [];
@@ -409,6 +458,19 @@ export function pgTableDdlSpec(table: AnyPgTable): TableDdlSpec {
           columnName: ref.columns[0]!.name,
           foreignTableName: getTableName(ref.foreignTable),
           foreignColumnName: ref.foreignColumns[0]!.name,
+          onDelete: fk.onDelete,
+        },
+      ];
+    }),
+    compositeForeignKeys: cfg.foreignKeys.flatMap((fk) => {
+      const ref = fk.reference();
+      if (ref.columns.length <= 1 || ref.foreignColumns.length !== ref.columns.length) return [];
+      return [
+        {
+          name: fk.getName(),
+          columnNames: ref.columns.map((col) => col.name),
+          foreignTableName: getTableName(ref.foreignTable),
+          foreignColumnNames: ref.foreignColumns.map((col) => col.name),
           onDelete: fk.onDelete,
         },
       ];
@@ -468,10 +530,10 @@ SELECT
   CAST(COALESCE(pa.pending_approval_count, 0) AS INTEGER) AS pending_approval_count
 FROM sessions AS s
 LEFT JOIN (
-  SELECT session_id, COUNT(*) AS pending_approval_count
+  SELECT kernel_id, session_id, COUNT(*) AS pending_approval_count
   FROM pending_approvals
-  GROUP BY session_id
-) AS pa ON pa.session_id = s.session_id
+  GROUP BY kernel_id, session_id
+) AS pa ON pa.kernel_id = s.kernel_id AND pa.session_id = s.session_id
 WHERE s.archived_at_ms IS NULL
   AND (s.running = TRUE OR COALESCE(pa.pending_approval_count, 0) > 0)
 `);
@@ -513,10 +575,10 @@ LEFT JOIN (
     MAX(s.last_active_at_ms) AS last_active_at_ms
   FROM sessions AS s
   LEFT JOIN (
-    SELECT session_id, COUNT(*) AS pending_approval_count
+    SELECT kernel_id, session_id, COUNT(*) AS pending_approval_count
     FROM pending_approvals
-    GROUP BY session_id
-  ) AS pa ON pa.session_id = s.session_id
+    GROUP BY kernel_id, session_id
+  ) AS pa ON pa.kernel_id = s.kernel_id AND pa.session_id = s.session_id
   WHERE s.project_id <> ''
   GROUP BY s.kernel_id, s.project_id
 ) AS sc ON sc.kernel_id = p.kernel_id AND sc.project_id = p.project_id

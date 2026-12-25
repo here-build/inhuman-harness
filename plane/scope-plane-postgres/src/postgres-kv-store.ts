@@ -22,6 +22,7 @@ import {
   type HarnessKvStore,
   type HarnessRowInsertMap,
   type HarnessRowMap,
+  type KeyOptions,
   type ScanOrder,
   type ScanQuery,
   type ScanWhere,
@@ -55,6 +56,7 @@ import { TransactionRollbackError } from "drizzle-orm/errors";
 import { readMigrationFiles } from "drizzle-orm/migrator";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import {
+  getTableConfig,
   PgDatabase,
   PgDialect,
   PgPreparedQuery,
@@ -95,6 +97,7 @@ const SESSION_SCOPED_TABLES = new Set<TableName>([
   "session_nodes",
   "session_effects",
   "session_blobs",
+  "ui_slots",
 ]);
 
 function exactStringFilter(value: unknown): string | undefined {
@@ -107,7 +110,7 @@ function exactStringFilter(value: unknown): string | undefined {
 
 type BatchWriteScope = { readonly kind: "global" } | { readonly kind: "scoped"; readonly keys: readonly string[] };
 
-function extractBatchWriteScope(ops: readonly BatchOp[]): BatchWriteScope {
+function extractBatchWriteScope(ops: readonly BatchOp[], defaultKernelId?: string): BatchWriteScope {
   const kernelIds = new Set<string>();
   const sessionIds = new Set<string>();
   const scopeIds = new Set<string>();
@@ -126,7 +129,8 @@ function extractBatchWriteScope(ops: readonly BatchOp[]): BatchWriteScope {
       case "setMany": {
         for (const raw of op.rows) {
           const row = raw as Record<string, unknown>;
-          const kernelId = typeof row.kernelId === "string" && row.kernelId !== "" ? row.kernelId : "local";
+          const kernelId =
+            typeof row.kernelId === "string" && row.kernelId !== "" ? row.kernelId : (defaultKernelId ?? "local");
           kernelIds.add(kernelId);
           if (allSessionScoped) {
             const sessionId = typeof row.sessionId === "string" && row.sessionId !== "" ? row.sessionId : undefined;
@@ -149,6 +153,10 @@ function extractBatchWriteScope(ops: readonly BatchOp[]): BatchWriteScope {
       }
 
       case "deleteMany": {
+        const opKernelId = op.kernelId ?? defaultKernelId;
+        if (opKernelId !== undefined) {
+          kernelIds.add(opKernelId);
+        }
         if (op.table === "session_nodes") {
           for (const key of op.keys) {
             const pair = splitRowPairId(key);
@@ -168,6 +176,9 @@ function extractBatchWriteScope(ops: readonly BatchOp[]): BatchWriteScope {
               scopeIds.add(owner);
             }
           }
+        } else if (opKernelId !== undefined) {
+          allSessionScoped = false;
+          allScopeNodeScoped = false;
         } else {
           return { kind: "global" };
         }
@@ -176,7 +187,7 @@ function extractBatchWriteScope(ops: readonly BatchOp[]): BatchWriteScope {
 
       case "deleteWhere":
       case "retainOnly": {
-        const kernelId = exactStringFilter(op.where.kernelId);
+        const kernelId = exactStringFilter(op.where.kernelId) ?? defaultKernelId;
         const sessionId = exactStringFilter(op.where.sessionId);
         const scopeId = exactStringFilter(op.where.scopeId);
         if (kernelId !== undefined) {
@@ -225,6 +236,8 @@ type PgTableMeta = {
   readonly table: AnyPgTable;
   readonly pkJs: string;
   readonly pkCol: AnyPgColumn;
+  readonly kernelIdCol: AnyPgColumn;
+  readonly conflictTarget: AnyPgColumn | AnyPgColumn[];
   readonly revCol: AnyPgColumn | undefined;
   readonly cols: ReadonlyMap<string, AnyPgColumn>;
   readonly numberCols: readonly string[];
@@ -236,8 +249,22 @@ function buildTableMetaMap(schemaTables: HarnessPgSchema): Map<TableName, PgTabl
   const map = new Map<TableName, PgTableMeta>();
   for (const name of HARNESS_TABLE_NAMES) {
     const table = schemaTables[name] as AnyPgTable;
+    const cfg = getTableConfig(table);
     const colEntries = Object.entries(getTableColumns(table)) as [string, AnyPgColumn][];
-    const pkEntry = colEntries.find(([, col]) => col.primary);
+    const pkColNames = new Set<string>();
+    let pkCols: AnyPgColumn[] = [];
+    if (cfg.primaryKeys.length > 0) {
+      pkCols = [...cfg.primaryKeys[0]!.columns];
+      for (const col of pkCols) pkColNames.add(col.name);
+    } else {
+      const single = colEntries.find(([, col]) => col.primary);
+      if (single !== undefined) {
+        pkCols = [single[1]];
+        pkColNames.add(single[1].name);
+      }
+    }
+    const itemPkCol = pkCols.find((col) => col.name !== "kernel_id") ?? pkCols[0];
+    const pkEntry = itemPkCol !== undefined ? colEntries.find(([, col]) => col.name === itemPkCol.name) : undefined;
     if (pkEntry === undefined) {
       throw new Error(`Missing primary key on Drizzle PG table ${name}`);
     }
@@ -249,14 +276,20 @@ function buildTableMetaMap(schemaTables: HarnessPgSchema): Map<TableName, PgTabl
       if (col.dataType === "number") {
         numberCols.push(jsName);
       }
-      if (!col.primary) {
+      if (!pkColNames.has(col.name) && col.name !== "kernel_id") {
         excludedSet[jsName] = sql.raw(`excluded."${col.name}"`);
       }
+    }
+    const kernelIdCol = cols.get("kernelId");
+    if (kernelIdCol === undefined) {
+      throw new Error(`Missing kernelId column on Drizzle PG table ${name}`);
     }
     map.set(name, {
       table,
       pkJs: pkEntry[0],
       pkCol: pkEntry[1],
+      kernelIdCol,
+      conflictTarget: pkCols.length > 1 ? pkCols : pkEntry[1],
       revCol: cols.get("revision"),
       cols,
       numberCols,
@@ -668,6 +701,8 @@ function sanitizePgInsertRows(meta: PgTableMeta, rows: readonly Record<string, u
 export type PostgresKvStoreOptions = {
   /** PostgreSQL schema containing harness tables (default `"public"`). */
   readonly schema?: string;
+  /** Optional tenant kernel scope enforced on all reads and writes. */
+  readonly kernelId?: string;
   /** Call `driver.close()` when `store.close()` runs (default `false`). */
   readonly ownsDriver?: boolean;
   /** Directory containing PostgreSQL Drizzle SQL migrations (default bundled `@inhuman.tools/harness-contract/migrations`). */
@@ -686,12 +721,17 @@ const V2_13_TABLE_BASELINE_TAGS = new Set([
   "0003_cqrs_rpc_v2",
 ]);
 const V3_14_TABLE_BASELINE_TAGS = new Set([...V2_13_TABLE_BASELINE_TAGS, "0004_ui_slots"]);
-const CURRENT_DDL_BASELINE_TAGS = new Set([...V3_14_TABLE_BASELINE_TAGS, "0005_kernel_state_projection"]);
+const V4_PROJECTION_BASELINE_TAGS = new Set([...V3_14_TABLE_BASELINE_TAGS, "0005_kernel_state_projection"]);
+const CURRENT_DDL_BASELINE_TAGS = new Set([
+  ...V4_PROJECTION_BASELINE_TAGS,
+  "0006_tenant_isolation_and_ui_slots_fk",
+]);
 
 export class PostgresKvStore extends AsyncDisposableClass implements HarnessKvStore {
   readonly #driver: PgDriverPort;
   readonly #schema: string;
   readonly #schemaIdent: string;
+  readonly #kernelId: string | undefined;
   readonly #migrationsFolder: string;
   readonly #migrationsSchema: string;
   readonly #migrationsSchemaIdent: string;
@@ -711,6 +751,7 @@ export class PostgresKvStore extends AsyncDisposableClass implements HarnessKvSt
     this.#driver = isPgDriverPort(driver) ? driver : pgPoolDriver(driver);
     this.#schema = assertPgIdentifier(options?.schema ?? "public", "PostgreSQL schema");
     this.#schemaIdent = quotePgIdent(this.#schema);
+    this.#kernelId = options?.kernelId;
     this.#migrationsFolder = options?.migrationsFolder ?? HARNESS_PG_MIGRATIONS_DIR;
     this.#migrationsSchema = assertPgIdentifier(
       options?.migrationsSchema ?? this.#schema,
@@ -734,6 +775,10 @@ export class PostgresKvStore extends AsyncDisposableClass implements HarnessKvSt
     return this.#schema;
   }
 
+  get kernelId(): string | undefined {
+    return this.#kernelId;
+  }
+
   get driver(): PgDriverPort {
     return this.#driver;
   }
@@ -744,6 +789,22 @@ export class PostgresKvStore extends AsyncDisposableClass implements HarnessKvSt
 
   get currentOffset(): number {
     return this.#offset;
+  }
+
+  #resolveKernelId(requested?: string): string | undefined {
+    if (this.#kernelId !== undefined) {
+      if (requested !== undefined && requested !== this.#kernelId) {
+        throw new Error(`Cross-tenant access denied: store is scoped to kernel "${this.#kernelId}", got "${requested}"`);
+      }
+      return this.#kernelId;
+    }
+    return requested;
+  }
+
+  #scopeWhereExpr(meta: PgTableMeta, whereExpr: SQL | undefined): SQL | undefined {
+    if (this.#kernelId === undefined) return whereExpr;
+    const tenantExpr = eq(meta.kernelIdCol, this.#kernelId);
+    return whereExpr !== undefined ? and(tenantExpr, whereExpr) : tenantExpr;
   }
 
   #metaOf(table: TableName): PgTableMeta {
@@ -823,10 +884,29 @@ export class PostgresKvStore extends AsyncDisposableClass implements HarnessKvSt
                 [this.#schema],
               )
             ).rows[0]?.exists === true;
+          const hasCompositeProjectPk =
+            hasProjectionJson &&
+            (
+              await tx.query<{ readonly exists: boolean }>(
+                `SELECT EXISTS (
+                   SELECT 1
+                   FROM pg_constraint c
+                   JOIN pg_class t ON t.oid = c.conrelid
+                   JOIN pg_namespace n ON n.oid = t.relnamespace
+                   WHERE n.nspname = $1
+                     AND t.relname = 'projects'
+                     AND c.contype = 'p'
+                     AND array_length(c.conkey, 1) >= 2
+                 ) AS exists`,
+                [this.#schema],
+              )
+            ).rows[0]?.exists === true;
           const baselineTags = existingTables.has("ui_slots")
-            ? hasProjectionJson
+            ? hasCompositeProjectPk
               ? CURRENT_DDL_BASELINE_TAGS
-              : V3_14_TABLE_BASELINE_TAGS
+              : hasProjectionJson
+                ? V4_PROJECTION_BASELINE_TAGS
+                : V3_14_TABLE_BASELINE_TAGS
             : existingTables.has("pending_approvals")
               ? V2_13_TABLE_BASELINE_TAGS
               : LEGACY_BASELINE_TAGS;
@@ -857,16 +937,22 @@ export class PostgresKvStore extends AsyncDisposableClass implements HarnessKvSt
   }
 
   @disposableGuard
-  async get<T extends TableName>(table: T, key: string): Promise<HarnessRowMap[T] | undefined> {
+  async get<T extends TableName>(table: T, key: string, options?: KeyOptions): Promise<HarnessRowMap[T] | undefined> {
     const meta = this.#metaOf(table);
-    const rows = await this.#db.select().from(meta.table).where(eq(meta.pkCol, key)).limit(1);
+    const kernelId = this.#resolveKernelId(options?.kernelId);
+    const whereExpr =
+      kernelId !== undefined ? and(eq(meta.kernelIdCol, kernelId), eq(meta.pkCol, key)) : eq(meta.pkCol, key);
+    const rows = await this.#db.select().from(meta.table).where(whereExpr).limit(1);
     return rows[0] as HarnessRowMap[T] | undefined;
   }
 
   @disposableGuard
   async scan<T extends TableName>(table: T, query?: ScanQuery<HarnessRowMap[T]>): Promise<readonly HarnessRowMap[T][]> {
     const meta = this.#metaOf(table);
-    const whereExpr = buildPgWhere(table, meta, query?.where as ScanWhere<Record<string, unknown>> | undefined);
+    const whereExpr = this.#scopeWhereExpr(
+      meta,
+      buildPgWhere(table, meta, query?.where as ScanWhere<Record<string, unknown>> | undefined),
+    );
     const orderExprs = buildPgOrder(table, meta, query?.orderBy as ScanOrder<Record<string, unknown>> | undefined);
     let q = this.#db.select().from(meta.table).$dynamic();
     if (whereExpr !== undefined) q = q.where(whereExpr);
@@ -878,7 +964,10 @@ export class PostgresKvStore extends AsyncDisposableClass implements HarnessKvSt
   @disposableGuard
   async keys<T extends TableName>(table: T, where?: ScanWhere<HarnessRowMap[T]>): Promise<readonly string[]> {
     const meta = this.#metaOf(table);
-    const whereExpr = buildPgWhere(table, meta, where as ScanWhere<Record<string, unknown>> | undefined);
+    const whereExpr = this.#scopeWhereExpr(
+      meta,
+      buildPgWhere(table, meta, where as ScanWhere<Record<string, unknown>> | undefined),
+    );
     let q = this.#db.select({ pk: meta.pkCol }).from(meta.table).$dynamic();
     if (whereExpr !== undefined) q = q.where(whereExpr);
     const rows = await q;
@@ -896,7 +985,10 @@ export class PostgresKvStore extends AsyncDisposableClass implements HarnessKvSt
     if (col === undefined) {
       throw new Error(`Unknown column ${table}.${column}`);
     }
-    const whereExpr = buildPgWhere(table, meta, where as ScanWhere<Record<string, unknown>> | undefined);
+    const whereExpr = this.#scopeWhereExpr(
+      meta,
+      buildPgWhere(table, meta, where as ScanWhere<Record<string, unknown>> | undefined),
+    );
     let q = this.#db.selectDistinct({ val: col }).from(meta.table).$dynamic();
     if (whereExpr !== undefined) q = q.where(whereExpr);
     const rows = await q;
@@ -906,7 +998,10 @@ export class PostgresKvStore extends AsyncDisposableClass implements HarnessKvSt
   @disposableGuard
   async count<T extends TableName>(table: T, where?: ScanWhere<HarnessRowMap[T]>): Promise<number> {
     const meta = this.#metaOf(table);
-    const whereExpr = buildPgWhere(table, meta, where as ScanWhere<Record<string, unknown>> | undefined);
+    const whereExpr = this.#scopeWhereExpr(
+      meta,
+      buildPgWhere(table, meta, where as ScanWhere<Record<string, unknown>> | undefined),
+    );
     let q = this.#db
       .select({ cnt: count().as("cnt") })
       .from(meta.table)
@@ -928,8 +1023,8 @@ export class PostgresKvStore extends AsyncDisposableClass implements HarnessKvSt
     return this.batch((tx) => tx.setMany(table, rows, options));
   }
 
-  async delete(table: TableName, key: string): Promise<CommitDiff> {
-    return this.batch((tx) => tx.delete(table, key));
+  async delete(table: TableName, key: string, options?: KeyOptions): Promise<CommitDiff> {
+    return this.batch((tx) => tx.delete(table, key, options));
   }
 
   async deleteWhere<T extends TableName>(table: T, where: ScanWhere<HarnessRowMap[T]>): Promise<CommitDiff> {
@@ -943,7 +1038,7 @@ export class PostgresKvStore extends AsyncDisposableClass implements HarnessKvSt
       return { offset: this.#offset, spaces: [] };
     }
 
-    const scope = extractBatchWriteScope(ops);
+    const scope = extractBatchWriteScope(ops, this.#kernelId);
     const prevPromises: Promise<unknown>[] = [];
     const registerKeys: readonly string[] = scope.kind === "global" ? [GLOBAL_WRITE_SCOPE_KEY] : scope.keys;
 
@@ -1029,29 +1124,39 @@ export class PostgresKvStore extends AsyncDisposableClass implements HarnessKvSt
     const meta = this.#metaOf(op.table);
     switch (op.kind) {
       case "setMany": {
-        const rows = deduplicateBatchUpserts(op.table, op.rows, op.options);
+        const preparedRows =
+          this.#kernelId === undefined
+            ? op.rows
+            : op.rows.map((raw) => {
+                const rec = raw as Record<string, unknown>;
+                if (typeof rec.kernelId === "string" && rec.kernelId !== "" && rec.kernelId !== this.#kernelId) {
+                  throw new Error(
+                    `Cross-tenant write rejected: store is scoped to kernel "${this.#kernelId}", got "${rec.kernelId}"`,
+                  );
+                }
+                return { ...rec, kernelId: this.#kernelId } as HarnessRowInsertMap[typeof op.table];
+              });
+        const rows = deduplicateBatchUpserts(op.table, preparedRows, op.options);
         if (rows.length === 0) return;
         const cleanRows = sanitizePgInsertRows(meta, rows as unknown as Record<string, unknown>[]);
+        const tenantGuard = eq(meta.kernelIdCol, sql.raw(`excluded."${meta.kernelIdCol.name}"`));
+        const updateGuard =
+          op.options?.monotonicRevision === true && meta.revCol !== undefined
+            ? and(tenantGuard, lte(meta.revCol, sql.raw(`excluded."${meta.revCol.name}"`)))
+            : tenantGuard;
         for (let i = 0; i < cleanRows.length; i += meta.insertChunkSize) {
           const chunk = cleanRows.slice(i, i + meta.insertChunkSize);
           const insertQuery = tx.insert(meta.table).values(chunk);
           const returned =
             op.options?.ifAbsent === true
-              ? await insertQuery.onConflictDoNothing({ target: meta.pkCol }).returning()
-              : op.options?.monotonicRevision === true && meta.revCol !== undefined
-                ? await insertQuery
-                    .onConflictDoUpdate({
-                      target: meta.pkCol,
-                      set: meta.excludedSet,
-                      setWhere: lte(meta.revCol, sql.raw(`excluded."${meta.revCol.name}"`)),
-                    })
-                    .returning()
-                : await insertQuery
-                    .onConflictDoUpdate({
-                      target: meta.pkCol,
-                      set: meta.excludedSet,
-                    })
-                    .returning();
+              ? await insertQuery.onConflictDoNothing({ target: meta.conflictTarget }).returning()
+              : await insertQuery
+                  .onConflictDoUpdate({
+                    target: meta.conflictTarget,
+                    set: meta.excludedSet,
+                    setWhere: updateGuard,
+                  })
+                  .returning();
           for (const row of returned) {
             acc.recordUpsert(op.table, row);
           }
@@ -1060,18 +1165,19 @@ export class PostgresKvStore extends AsyncDisposableClass implements HarnessKvSt
       }
 
       case "deleteMany": {
-        await this.#deleteByKeys(tx, op.table, meta, op.keys, acc);
+        const kernelId = this.#resolveKernelId(op.kernelId);
+        await this.#deleteByKeys(tx, op.table, meta, op.keys, acc, kernelId);
         return;
       }
 
       case "deleteWhere": {
-        const whereExpr = buildPgWhere(op.table, meta, op.where);
+        const whereExpr = this.#scopeWhereExpr(meta, buildPgWhere(op.table, meta, op.where));
         await this.#deleteWhereExpr(tx, op.table, meta, whereExpr, acc);
         return;
       }
 
       case "retainOnly": {
-        const baseWhere = buildPgWhere(op.table, meta, op.where);
+        const baseWhere = this.#scopeWhereExpr(meta, buildPgWhere(op.table, meta, op.where));
         if (op.keepKeys.length === 0) {
           await this.#deleteWhereExpr(tx, op.table, meta, baseWhere, acc);
           return;
@@ -1083,12 +1189,23 @@ export class PostgresKvStore extends AsyncDisposableClass implements HarnessKvSt
           return;
         }
         const keepSet = new Set(op.keepKeys);
-        let q = tx.select({ pk: meta.pkCol }).from(meta.table).$dynamic();
+        let q = tx.select({ kernelId: meta.kernelIdCol, pk: meta.pkCol }).from(meta.table).$dynamic();
         if (baseWhere !== undefined) q = q.where(baseWhere);
         const qRows = await q;
-        const toDelete = qRows.map((row) => String(row.pk)).filter((pk) => !keepSet.has(pk));
-        if (toDelete.length > 0) {
-          await this.#deleteByKeys(tx, op.table, meta, toDelete, acc);
+        const toDeleteByKernel = new Map<string, string[]>();
+        for (const row of qRows) {
+          const pk = String(row.pk);
+          if (keepSet.has(pk)) continue;
+          const kid = String(row.kernelId);
+          let list = toDeleteByKernel.get(kid);
+          if (list === undefined) {
+            list = [];
+            toDeleteByKernel.set(kid, list);
+          }
+          list.push(pk);
+        }
+        for (const [kid, toDelete] of toDeleteByKernel) {
+          await this.#deleteByKeys(tx, op.table, meta, toDelete, acc, kid);
         }
         return;
       }
@@ -1101,14 +1218,38 @@ export class PostgresKvStore extends AsyncDisposableClass implements HarnessKvSt
     meta: PgTableMeta,
     keys: readonly string[],
     acc: MutableCommitAccumulator,
+    kernelId?: string,
   ): Promise<void> {
     if (keys.length === 0) return;
     if (table === "sessions") {
-      await this.#cascadeDeleteSessionsByIds(tx, keys, acc);
+      if (kernelId !== undefined) {
+        await this.#cascadeDeleteSessions(tx, new Map([[kernelId, keys]]), acc);
+      } else {
+        const byKernel = new Map<string, string[]>();
+        for (let i = 0; i < keys.length; i += PG_IN_CLAUSE_CHUNK) {
+          const chunk = keys.slice(i, i + PG_IN_CLAUSE_CHUNK);
+          const matched = await tx
+            .select({ kernelId: meta.kernelIdCol, sessionId: meta.pkCol })
+            .from(meta.table)
+            .where(inArray(meta.pkCol, chunk));
+          for (const row of matched) {
+            const kid = String(row.kernelId);
+            let list = byKernel.get(kid);
+            if (list === undefined) {
+              list = [];
+              byKernel.set(kid, list);
+            }
+            list.push(String(row.sessionId));
+          }
+        }
+        await this.#cascadeDeleteSessions(tx, byKernel, acc);
+      }
     }
     for (let i = 0; i < keys.length; i += PG_IN_CLAUSE_CHUNK) {
       const chunk = keys.slice(i, i + PG_IN_CLAUSE_CHUNK);
-      const deleted = await tx.delete(meta.table).where(inArray(meta.pkCol, chunk)).returning();
+      const whereExpr =
+        kernelId !== undefined ? and(eq(meta.kernelIdCol, kernelId), inArray(meta.pkCol, chunk)) : inArray(meta.pkCol, chunk);
+      const deleted = await tx.delete(meta.table).where(whereExpr).returning();
       for (const row of deleted) {
         acc.recordDelete(table, row);
       }
@@ -1123,15 +1264,21 @@ export class PostgresKvStore extends AsyncDisposableClass implements HarnessKvSt
     acc: MutableCommitAccumulator,
   ): Promise<void> {
     if (table === "sessions") {
-      let sq = tx.select({ sessionId: meta.pkCol }).from(meta.table).$dynamic();
+      let sq = tx.select({ kernelId: meta.kernelIdCol, sessionId: meta.pkCol }).from(meta.table).$dynamic();
       if (whereExpr !== undefined) sq = sq.where(whereExpr);
       const sessionRows = await sq;
       if (sessionRows.length === 0) return;
-      await this.#cascadeDeleteSessionsByIds(
-        tx,
-        sessionRows.map((row) => String(row.sessionId)),
-        acc,
-      );
+      const byKernel = new Map<string, string[]>();
+      for (const row of sessionRows) {
+        const kid = String(row.kernelId);
+        let list = byKernel.get(kid);
+        if (list === undefined) {
+          list = [];
+          byKernel.set(kid, list);
+        }
+        list.push(String(row.sessionId));
+      }
+      await this.#cascadeDeleteSessions(tx, byKernel, acc);
     }
     let dq = tx.delete(meta.table).$dynamic();
     if (whereExpr !== undefined) dq = dq.where(whereExpr);
@@ -1141,23 +1288,29 @@ export class PostgresKvStore extends AsyncDisposableClass implements HarnessKvSt
     }
   }
 
-  async #cascadeDeleteSessionsByIds(
+  async #cascadeDeleteSessions(
     tx: PgDrizzleTx,
-    sessionIds: readonly string[],
+    sessionsByKernel: ReadonlyMap<string, readonly string[]>,
     acc: MutableCommitAccumulator,
   ): Promise<void> {
-    if (sessionIds.length === 0) return;
-    for (let i = 0; i < sessionIds.length; i += PG_IN_CLAUSE_CHUNK) {
-      const chunk = sessionIds.slice(i, i + PG_IN_CLAUSE_CHUNK);
-      for (const childTable of SESSION_CASCADE_TABLES) {
-        const childMeta = this.#metaOf(childTable);
-        const sessionCol = childMeta.cols.get("sessionId");
-        if (sessionCol === undefined) {
-          throw new Error(`Missing sessionId column on ${childTable}`);
-        }
-        const deleted = await tx.delete(childMeta.table).where(inArray(sessionCol, chunk)).returning();
-        for (const row of deleted) {
-          acc.recordDelete(childTable, row);
+    if (sessionsByKernel.size === 0) return;
+    for (const [kernelId, sessionIds] of sessionsByKernel) {
+      if (sessionIds.length === 0) continue;
+      for (let i = 0; i < sessionIds.length; i += PG_IN_CLAUSE_CHUNK) {
+        const chunk = sessionIds.slice(i, i + PG_IN_CLAUSE_CHUNK);
+        for (const childTable of SESSION_CASCADE_TABLES) {
+          const childMeta = this.#metaOf(childTable);
+          const sessionCol = childMeta.cols.get("sessionId");
+          if (sessionCol === undefined) {
+            throw new Error(`Missing sessionId column on ${childTable}`);
+          }
+          const deleted = await tx
+            .delete(childMeta.table)
+            .where(and(eq(childMeta.kernelIdCol, kernelId), inArray(sessionCol, chunk)))
+            .returning();
+          for (const row of deleted) {
+            acc.recordDelete(childTable, row);
+          }
         }
       }
     }

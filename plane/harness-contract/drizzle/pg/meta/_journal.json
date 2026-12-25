@@ -43,6 +43,13 @@
       "when": 1795850000000,
       "tag": "0005_kernel_state_projection",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1795950000000,
+      "tag": "0006_tenant_isolation_and_ui_slots_fk",
+      "breakpoints": true
     }
   ]
 }

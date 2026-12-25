@@ -613,7 +613,7 @@ export function runHarnessKvComplianceSuite(
       });
     });
 
-    runner.it("cascades session deletes across all 6 child tables and reports deleted child rows", async () => {
+    runner.it("cascades session deletes across all 7 child tables and reports deleted child rows", async () => {
       await withStore(factory, async ({ store }) => {
         await store.batch((tx) => {
           for (const sid of ["s1", "s2"]) {
@@ -673,6 +673,15 @@ export function runHarnessKvComplianceSuite(
               sessionId: sid,
               blobId: `blob-${sid}`,
               createdAtMs: 4,
+            });
+            tx.set("ui_slots", {
+              id: `${sid}:statusline_left:todo`,
+              kernelId: `k-${sid}`,
+              sessionId: sid,
+              slotId: "statusline_left",
+              ownerId: "todo",
+              nodeJson: '{"type":"text","content":"ok"}',
+              updatedAtMs: 5,
             });
           }
         });

@@ -76,21 +76,33 @@ describe("schema and wire contract", () => {
 
     const misses: string[] = [];
     for (const pCfg of pgCfgs) {
-      const singlePkCols = pCfg.columns.filter((c) => c.primary).map((c) => c.name);
+      const compositePkCols = pCfg.primaryKeys[0]?.columns.map((c) => c.name) ?? [];
       const def = tables[pCfg.name as keyof typeof tables];
       if (
         def === undefined ||
         def.sql !== pCfg.name ||
-        singlePkCols.length !== 1 ||
-        def.keySql !== singlePkCols[0] ||
+        compositePkCols.length !== 2 ||
+        compositePkCols[0] !== "kernel_id" ||
+        compositePkCols[1] !== def.keySql ||
         JSON.stringify(def.columns.map((col) => col.sql)) !==
-          JSON.stringify(pCfg.columns.filter((col) => !col.primary).map((col) => col.name))
+          JSON.stringify(pCfg.columns.filter((col) => col.name !== def.keySql).map((col) => col.name))
       ) {
         misses.push(`tables metadata ${pCfg.name}`);
       }
       if (!bootstrapHarnessPostgresSql.includes(`ALTER TABLE ${pCfg.name} REPLICA IDENTITY FULL;`)) {
         misses.push(`pg replica identity ${pCfg.name}`);
       }
+    }
+
+    const uiSlotsCfg = pgCfgs.find((c) => c.name === "ui_slots");
+    const uiSlotsSessionFk = uiSlotsCfg?.foreignKeys.find(
+      (fk) =>
+        fk.onDelete === "cascade" &&
+        JSON.stringify(fk.reference().columns.map((c) => c.name)) === JSON.stringify(["kernel_id", "session_id"]) &&
+        JSON.stringify(fk.reference().foreignColumns.map((c) => c.name)) === JSON.stringify(["kernel_id", "session_id"]),
+    );
+    if (uiSlotsSessionFk === undefined) {
+      misses.push("ui_slots cascade FK to sessions(kernel_id, session_id)");
     }
 
     for (const view of HARNESS_VIEW_NAMES) {
@@ -128,7 +140,7 @@ describe("schema and wire contract", () => {
 
   it("keeps drizzle-kit Postgres migrations in sync with Drizzle tables/views", async () => {
     const pgSnapshot = JSON.parse(
-      readFileSync(join(packageRoot, "drizzle/pg/meta/0005_snapshot.json"), "utf8"),
+      readFileSync(join(packageRoot, "drizzle/pg/meta/0006_snapshot.json"), "utf8"),
     ) as Parameters<typeof generateMigration>[0];
     const pendingPg = await generateMigration(
       pgSnapshot,
@@ -137,6 +149,7 @@ describe("schema and wire contract", () => {
     const pgMig3 = readFileSync(join(packageRoot, "drizzle/pg/0003_cqrs_rpc_v2.sql"), "utf8");
     const pgMig4 = readFileSync(join(packageRoot, "drizzle/pg/0004_ui_slots.sql"), "utf8");
     const pgMig5 = readFileSync(join(packageRoot, "drizzle/pg/0005_kernel_state_projection.sql"), "utf8");
+    const pgMig6 = readFileSync(join(packageRoot, "drizzle/pg/0006_tenant_isolation_and_ui_slots_fk.sql"), "utf8");
 
     expect({
       pendingPg,
@@ -152,11 +165,16 @@ describe("schema and wire contract", () => {
       pgMig5CoversProjectionJson: pgMig5.includes(
         'ALTER TABLE "kernel_state" ADD COLUMN IF NOT EXISTS "projection_json" text DEFAULT \'{}\' NOT NULL;',
       ),
+      pgMig6CoversTenantIsolationAndUiSlotsFk:
+        pgMig6.includes('PRIMARY KEY ("kernel_id", "project_id")') &&
+        pgMig6.includes('PRIMARY KEY ("kernel_id", "session_id")') &&
+        pgMig6.includes('ADD CONSTRAINT "ui_slots_kernel_id_session_id_sessions_fk"'),
     }).toEqual({
       pendingPg: [],
       pgMig3CoversReplicaAndViews: true,
       pgMig4CoversUiSlots: true,
       pgMig5CoversProjectionJson: true,
+      pgMig6CoversTenantIsolationAndUiSlotsFk: true,
     });
   });
 

@@ -230,7 +230,7 @@ describe("PostgresKvStore bootstrap & ElectricSQL REPLICA IDENTITY FULL", () => 
       }).toEqual({
         tables: [...HARNESS_TABLE_NAMES].sort(),
         nonFullReplica: [],
-        migrationCount: 6,
+        migrationCount: 7,
         survivingProject: {
           projectId: "proj-legacy-0000",
           title: "Pre-v2 Project",
@@ -264,7 +264,7 @@ describe("PostgresKvStore bootstrap & ElectricSQL REPLICA IDENTITY FULL", () => 
       const migRes = await sharedPool.query<{ readonly id: number }>(
         `SELECT id FROM "${schema}"."__drizzle_migrations" ORDER BY id`,
       );
-      expect(migRes.rows.length).toBe(6);
+      expect(migRes.rows.length).toBe(7);
 
       // Subsequent reads/writes work seamlessly against the adopted schema.
       await store.set("projects", {
@@ -310,7 +310,7 @@ describe("PostgresKvStore bootstrap & ElectricSQL REPLICA IDENTITY FULL", () => 
         defaultModel: row?.defaultModel,
         projectionJson: row?.projectionJson,
       }).toEqual({
-        migrationCount: 6,
+        migrationCount: 7,
         defaultModel: "gpt-5",
         projectionJson: "{}",
       });
@@ -408,7 +408,7 @@ describe("PostgresKvStore bootstrap & ElectricSQL REPLICA IDENTITY FULL", () => 
         migrationCount: migRes.rows.length,
         secretKid: (await secrets[1]!.getRecord("t1", "k1", "c1"))?.kid,
       }).toEqual({
-        migrationCount: 6,
+        migrationCount: 7,
         secretKid: "k1",
       });
     } finally {
@@ -626,6 +626,139 @@ describe("PostgresKvStore bootstrap & ElectricSQL REPLICA IDENTITY FULL", () => 
       });
     } finally {
       await store.close();
+      await sharedPool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+    }
+  });
+
+  it("isolates multi-tenant composite PKs (team01:userA vs team01:userB) and cascades ui_slots on session delete", async () => {
+    const schema = `mt_isolation_${randomUUID().replaceAll("-", "_")}`;
+    const driver = pgPoolDriver(sharedPool);
+    const sharedStore = new PostgresKvStore(driver, { schema });
+    const storeA = new PostgresKvStore(driver, { schema, kernelId: "team01:userA" });
+    const storeB = new PostgresKvStore(driver, { schema, kernelId: "team01:userB" });
+    try {
+      await sharedStore.bootstrap();
+
+      // Both tenants create and update the exact same projectId ("b12345") simultaneously.
+      await storeA.set("projects", {
+        projectId: "b12345",
+        kernelId: "team01:userA",
+        title: "Tenant A Project",
+        kind: "virtual",
+        workspacePath: "/ws/b12345",
+        revision: 1,
+        updatedAtMs: 1_000,
+      });
+      await storeB.set("projects", {
+        projectId: "b12345",
+        kernelId: "team01:userB",
+        title: "Tenant B Project",
+        kind: "virtual",
+        workspacePath: "/ws/b12345",
+        revision: 1,
+        updatedAtMs: 1_001,
+      });
+
+      // Updating Tenant B does not overwrite or hijack Tenant A's row.
+      await sharedStore.set("projects", {
+        projectId: "b12345",
+        kernelId: "team01:userB",
+        title: "Tenant B Project v2",
+        kind: "virtual",
+        workspacePath: "/ws/b12345",
+        revision: 2,
+        updatedAtMs: 1_002,
+      });
+
+      expect((await storeA.get("projects", "b12345"))?.title).toBe("Tenant A Project");
+      expect((await storeB.get("projects", "b12345"))?.title).toBe("Tenant B Project v2");
+      expect((await sharedStore.get("projects", "b12345", { kernelId: "team01:userA" }))?.title).toBe(
+        "Tenant A Project",
+      );
+      expect((await sharedStore.get("projects", "b12345", { kernelId: "team01:userB" }))?.title).toBe(
+        "Tenant B Project v2",
+      );
+      expect(await sharedStore.count("projects")).toBe(2);
+
+      // Kernel-scoped store rejects cross-tenant writes and cross-tenant key reads.
+      await expect(
+        storeB.set("projects", {
+          projectId: "b12345",
+          kernelId: "team01:userA",
+          title: "Hijack Attempt",
+          updatedAtMs: 1_003,
+        }),
+      ).rejects.toThrow(/Cross-tenant write rejected/);
+      await expect(storeB.get("projects", "b12345", { kernelId: "team01:userA" })).rejects.toThrow(
+        /Cross-tenant access denied/,
+      );
+
+      // Kernel-scoped scan cannot see the other tenant's rows even if caller passes the other kernelId.
+      expect(await storeA.scan("projects", { where: { kernelId: "team01:userB" } })).toEqual([]);
+      expect((await storeA.scan("projects")).map((r) => r.kernelId)).toEqual(["team01:userA"]);
+
+      // Both tenants create sessions and ui_slots with identical sessionId and slot id.
+      await sharedStore.batch((tx) => {
+        for (const kernelId of ["team01:userA", "team01:userB"]) {
+          tx.set("sessions", {
+            sessionId: "sess-shared",
+            kernelId,
+            projectId: "b12345",
+            title: `Session for ${kernelId}`,
+            running: false,
+            createdAtMs: 2_000,
+            lastActiveAtMs: 2_000,
+          });
+          tx.set("ui_slots", {
+            id: "sess-shared:statusline_left:todo",
+            kernelId,
+            sessionId: "sess-shared",
+            slotId: "statusline_left",
+            ownerId: "todo",
+            nodeJson: JSON.stringify({ type: "text", content: kernelId }),
+            updatedAtMs: 2_001,
+          });
+        }
+        tx.set("pending_approvals", {
+          approvalId: "appr-shared",
+          kernelId: "team01:userA",
+          sessionId: "sess-shared",
+          turnId: "turn-1",
+          kind: "ask",
+          object: "bash",
+          summary: "Only A",
+          createdAtMs: 2_002,
+        });
+      });
+
+      // active_sessions_view isolates pending_approval_count per (kernel_id, session_id).
+      const activeRows = await sharedPool.query<{ readonly kernel_id: string; readonly pending_approval_count: number }>(
+        `SELECT kernel_id, pending_approval_count FROM "${schema}"."active_sessions_view" ORDER BY kernel_id`,
+      );
+      expect(activeRows.rows).toEqual([{ kernel_id: "team01:userA", pending_approval_count: 1 }]);
+
+      // Deleting Tenant A's session cascades Tenant A's ui_slots in CommitDiff and leaves Tenant B untouched.
+      const deleteDiff = await sharedStore.delete("sessions", "sess-shared", { kernelId: "team01:userA" });
+      const uiSlotsDiff = deleteDiff.spaces.find((s) => s.table === "ui_slots");
+      expect(uiSlotsDiff?.deletes).toEqual(["sess-shared:statusline_left:todo"]);
+      expect(await storeA.get("sessions", "sess-shared")).toBeUndefined();
+      expect(await storeA.count("ui_slots")).toBe(0);
+      expect((await storeB.get("sessions", "sess-shared"))?.title).toBe("Session for team01:userB");
+      expect(await storeB.count("ui_slots")).toBe(1);
+
+      // Direct SQL DELETE on Tenant B's session verifies the PostgreSQL ON DELETE CASCADE FK on ui_slots.
+      await sharedPool.query(
+        `DELETE FROM "${schema}"."sessions" WHERE kernel_id = $1 AND session_id = $2`,
+        ["team01:userB", "sess-shared"],
+      );
+      expect(await storeB.count("ui_slots")).toBe(0);
+
+      // Deleting Tenant A's project leaves Tenant B's project with the same projectId intact.
+      await storeA.delete("projects", "b12345");
+      expect(await storeA.get("projects", "b12345")).toBeUndefined();
+      expect((await storeB.get("projects", "b12345"))?.title).toBe("Tenant B Project v2");
+    } finally {
+      await Promise.all([storeA.close(), storeB.close(), sharedStore.close()]);
       await sharedPool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
     }
   });

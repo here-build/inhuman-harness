@@ -184,6 +184,7 @@ describe("PostgresKvStore (PGlite) + CommitDiffShapeSource + LiveShape", () => {
     expect(allShape.list).toHaveLength(0);
     expect(leftShape.list).toHaveLength(0);
 
+    await store.setMany("sessions", [makeSessionRow("s-ui"), makeSessionRow("other")]);
     await store.setMany("ui_slots", [
       {
         id: "s-ui:statusline_left:todo",

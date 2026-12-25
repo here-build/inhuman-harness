@@ -16,6 +16,14 @@ export type TableDdlForeignKey = {
   readonly onDelete?: string;
 };
 
+export type TableDdlCompositeForeignKey = {
+  readonly name?: string;
+  readonly columnNames: readonly string[];
+  readonly foreignTableName: string;
+  readonly foreignColumnNames: readonly string[];
+  readonly onDelete?: string;
+};
+
 export type TableDdlIndex = {
   readonly name: string;
   readonly unique: boolean;
@@ -25,7 +33,9 @@ export type TableDdlIndex = {
 export type TableDdlSpec = {
   readonly name: string;
   readonly columns: readonly TableDdlColumn[];
+  readonly primaryKeyColumns?: readonly string[];
   readonly foreignKeys: readonly TableDdlForeignKey[];
+  readonly compositeForeignKeys?: readonly TableDdlCompositeForeignKey[];
   readonly indexes: readonly TableDdlIndex[];
 };
 
@@ -55,9 +65,10 @@ export function buildTableDdlStatements(
     fkByCol.set(fk.columnName, fk);
   }
 
+  const hasCompositePk = spec.primaryKeyColumns !== undefined && spec.primaryKeyColumns.length > 1;
   const colLines = spec.columns.map((col) => {
     const parts = [col.name, col.sqlType.toUpperCase()];
-    if (col.primary) {
+    if (col.primary && !hasCompositePk) {
       parts.push("PRIMARY KEY");
     } else if (col.notNull) {
       parts.push("NOT NULL");
@@ -72,6 +83,18 @@ export function buildTableDdlStatements(
     }
     return `  ${parts.join(" ")}`;
   });
+
+  if (hasCompositePk) {
+    colLines.push(`  PRIMARY KEY (${spec.primaryKeyColumns!.join(", ")})`);
+  }
+
+  for (const cfk of spec.compositeForeignKeys ?? []) {
+    const onDelete = cfk.onDelete !== undefined ? ` ON DELETE ${cfk.onDelete.toUpperCase()}` : "";
+    const constraintPrefix = cfk.name !== undefined && cfk.name !== "" ? `CONSTRAINT ${cfk.name} ` : "";
+    colLines.push(
+      `  ${constraintPrefix}FOREIGN KEY (${cfk.columnNames.join(", ")}) REFERENCES ${cfk.foreignTableName}(${cfk.foreignColumnNames.join(", ")})${onDelete}`,
+    );
+  }
 
   const statements = [`CREATE TABLE IF NOT EXISTS ${spec.name} (\n${colLines.join(",\n")}\n);`];
   for (const idx of spec.indexes) {

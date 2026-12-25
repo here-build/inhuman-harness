@@ -115,8 +115,13 @@ export type CommitDiff = {
   readonly spaces: readonly SpaceDiff[];
 };
 
+export type KeyOptions = {
+  /** Scope single-key reads or deletes to a specific tenant kernel. */
+  readonly kernelId?: string;
+};
+
 export interface ReadonlyKeySpace {
-  get<T extends TableName>(table: T, key: string): Promise<HarnessRowMap[T] | undefined>;
+  get<T extends TableName>(table: T, key: string, options?: KeyOptions): Promise<HarnessRowMap[T] | undefined>;
   scan<T extends TableName>(table: T, query?: ScanQuery<HarnessRowMap[T]>): Promise<readonly HarnessRowMap[T][]>;
   keys<T extends TableName>(table: T, where?: ScanWhere<HarnessRowMap[T]>): Promise<readonly string[]>;
   count<T extends TableName>(table: T, where?: ScanWhere<HarnessRowMap[T]>): Promise<number>;
@@ -125,8 +130,8 @@ export interface ReadonlyKeySpace {
 export interface BatchKeySpace {
   set<T extends TableName>(table: T, row: HarnessRowInsertMap[T], options?: SetOptions): void;
   setMany<T extends TableName>(table: T, rows: readonly HarnessRowInsertMap[T][], options?: SetOptions): void;
-  delete(table: TableName, key: string): void;
-  deleteMany(table: TableName, keys: readonly string[]): void;
+  delete(table: TableName, key: string, options?: KeyOptions): void;
+  deleteMany(table: TableName, keys: readonly string[], options?: KeyOptions): void;
   deleteWhere<T extends TableName>(table: T, where: ScanWhere<HarnessRowMap[T]>): void;
   retainOnly<T extends TableName>(table: T, where: ScanWhere<HarnessRowMap[T]>, keepKeys: readonly string[]): void;
 }
@@ -138,7 +143,7 @@ export interface HarnessKvStore extends ReadonlyKeySpace, AsyncDisposable {
     rows: readonly HarnessRowInsertMap[T][],
     options?: SetOptions,
   ): Promise<CommitDiff>;
-  delete(table: TableName, key: string): Promise<CommitDiff>;
+  delete(table: TableName, key: string, options?: KeyOptions): Promise<CommitDiff>;
   deleteWhere<T extends TableName>(table: TableName, where: ScanWhere<HarnessRowMap[T]>): Promise<CommitDiff>;
   batch(fn: (tx: BatchKeySpace) => void): Promise<CommitDiff>;
   readonly currentOffset: number;
@@ -153,6 +158,7 @@ export const SESSION_CASCADE_TABLES = [
   "session_nodes",
   "session_effects",
   "session_blobs",
+  "ui_slots",
 ] as const satisfies readonly TableName[];
 
 let lastInitialCommitOffset = 0;
@@ -198,6 +204,15 @@ export function getRowPrimaryKey<T extends TableName>(table: T, row: Readonly<Re
     throw new TypeError(`Missing primary key ${table}.${keyField}`);
   }
   return String(val);
+}
+
+export function getRowKernelId(row: Readonly<Record<string, unknown>>): string {
+  const val = row.kernelId;
+  return typeof val === "string" && val !== "" ? val : "local";
+}
+
+export function compositeRowKey(kernelId: string, key: string): string {
+  return `${kernelId}\0${key}`;
 }
 
 function isFilterObject(value: unknown): value is {
@@ -290,7 +305,7 @@ export function deduplicateBatchUpserts<T extends TableName>(
   const byKey = new Map<string, HarnessRowMap[T]>();
   for (const raw of rows) {
     const normalized = normalizeHarnessRow(table, raw);
-    const key = getRowPrimaryKey(table, normalized);
+    const key = compositeRowKey(getRowKernelId(normalized), getRowPrimaryKey(table, normalized));
     const prev = byKey.get(key);
     if (prev === undefined) {
       byKey.set(key, normalized);
@@ -322,6 +337,7 @@ export type BatchOp =
       readonly kind: "deleteMany";
       readonly table: TableName;
       readonly keys: readonly string[];
+      readonly kernelId?: string;
     }
   | {
       readonly kind: "deleteWhere";
@@ -346,12 +362,22 @@ export function collectBatchOps(fn: (tx: BatchKeySpace) => void): BatchOp[] {
         ops.push({ kind: "setMany", table, rows: [...rows], options });
       }
     },
-    delete(table, key) {
-      ops.push({ kind: "deleteMany", table, keys: [key] });
+    delete(table, key, options) {
+      ops.push({
+        kind: "deleteMany",
+        table,
+        keys: [key],
+        ...(options?.kernelId !== undefined ? { kernelId: options.kernelId } : {}),
+      });
     },
-    deleteMany(table, keys) {
+    deleteMany(table, keys, options) {
       if (keys.length > 0) {
-        ops.push({ kind: "deleteMany", table, keys: [...keys] });
+        ops.push({
+          kind: "deleteMany",
+          table,
+          keys: [...keys],
+          ...(options?.kernelId !== undefined ? { kernelId: options.kernelId } : {}),
+        });
       }
     },
     deleteWhere(table, where) {
@@ -393,14 +419,14 @@ export class MutableCommitAccumulator {
   }
 
   recordUpsert(table: TableName, row: Record<string, unknown>): void {
-    const key = getRowPrimaryKey(table, row);
+    const key = compositeRowKey(getRowKernelId(row), getRowPrimaryKey(table, row));
     const entry = this.#entry(table);
     entry.deletes.delete(key);
     entry.upserts.set(key, row);
   }
 
   recordDelete(table: TableName, row: Record<string, unknown>): void {
-    const key = getRowPrimaryKey(table, row);
+    const key = compositeRowKey(getRowKernelId(row), getRowPrimaryKey(table, row));
     const entry = this.#entry(table);
     entry.upserts.delete(key);
     entry.deletes.set(key, row);
@@ -421,7 +447,7 @@ export class MutableCommitAccumulator {
       spaces.push({
         table,
         upserts: [...entry.upserts.values()] as HarnessRowMap[typeof table][],
-        deletes: [...entry.deletes.keys()],
+        deletes: deletedRows.map((row) => getRowPrimaryKey(table, row)),
         ...(deletedRows.length > 0 ? { deletedRows: deletedRows as HarnessRowMap[typeof table][] } : {}),
       });
     }
@@ -431,17 +457,21 @@ export class MutableCommitAccumulator {
 
 export type MemoryKvStoreOptions = {
   readonly readOnly?: boolean;
+  /** Optional tenant kernel scope enforced on all reads and writes. */
+  readonly kernelId?: string;
 };
 
 export class MemoryKvStore extends AsyncDisposableClass implements HarnessKvStore {
   readonly #tables = new Map<TableName, Map<string, Record<string, unknown>>>();
   readonly #listeners = new Set<(diff: CommitDiff) => void>();
+  readonly #kernelId: string | undefined;
   #offset = mintInitialCommitOffset();
   #readOnly: boolean;
 
   constructor(options?: MemoryKvStoreOptions) {
     super();
     this.#readOnly = options?.readOnly ?? false;
+    this.#kernelId = options?.kernelId;
     for (const table of HARNESS_TABLE_NAMES) {
       this.#tables.set(table, new Map());
     }
@@ -455,6 +485,10 @@ export class MemoryKvStore extends AsyncDisposableClass implements HarnessKvStor
     return this.#readOnly;
   }
 
+  get kernelId(): string | undefined {
+    return this.#kernelId;
+  }
+
   setReadOnly(readOnly: boolean): void {
     this.#readOnly = readOnly;
   }
@@ -463,6 +497,23 @@ export class MemoryKvStore extends AsyncDisposableClass implements HarnessKvStor
     if (this.#readOnly) {
       throw new Error("MemoryKvStore is read-only");
     }
+  }
+
+  #resolveKernelId(requested?: string): string | undefined {
+    if (this.#kernelId !== undefined) {
+      if (requested !== undefined && requested !== this.#kernelId) {
+        throw new Error(`Cross-tenant access denied: store is scoped to kernel "${this.#kernelId}", got "${requested}"`);
+      }
+      return this.#kernelId;
+    }
+    return requested;
+  }
+
+  #matchesScopedWhere<TRow extends Record<string, unknown>>(row: TRow, where?: ScanWhere<TRow>): boolean {
+    if (this.#kernelId !== undefined && getRowKernelId(row) !== this.#kernelId) {
+      return false;
+    }
+    return matchesWhere(row, where);
   }
 
   #tableMap(table: TableName): Map<string, Record<string, unknown>> {
@@ -474,9 +525,23 @@ export class MemoryKvStore extends AsyncDisposableClass implements HarnessKvStor
   }
 
   @disposableGuard
-  async get<T extends TableName>(table: T, key: string): Promise<HarnessRowMap[T] | undefined> {
-    const row = this.#tableMap(table).get(key);
-    return row !== undefined ? ({ ...row } as HarnessRowMap[T]) : undefined;
+  async get<T extends TableName>(table: T, key: string, options?: KeyOptions): Promise<HarnessRowMap[T] | undefined> {
+    const map = this.#tableMap(table);
+    const kernelId = this.#resolveKernelId(options?.kernelId);
+    if (kernelId !== undefined) {
+      const row = map.get(compositeRowKey(kernelId, key));
+      return row !== undefined ? ({ ...row } as HarnessRowMap[T]) : undefined;
+    }
+    const localRow = map.get(compositeRowKey("local", key));
+    if (localRow !== undefined) {
+      return { ...localRow } as HarnessRowMap[T];
+    }
+    for (const row of map.values()) {
+      if (getRowPrimaryKey(table, row) === key) {
+        return { ...row } as HarnessRowMap[T];
+      }
+    }
+    return undefined;
   }
 
   @disposableGuard
@@ -484,7 +549,7 @@ export class MemoryKvStore extends AsyncDisposableClass implements HarnessKvStor
     const rows: HarnessRowMap[T][] = [];
     for (const raw of this.#tableMap(table).values()) {
       const row = raw as HarnessRowMap[T];
-      if (matchesWhere(row, query?.where)) {
+      if (this.#matchesScopedWhere(row, query?.where)) {
         rows.push({ ...row });
       }
     }
@@ -500,9 +565,9 @@ export class MemoryKvStore extends AsyncDisposableClass implements HarnessKvStor
   @disposableGuard
   async keys<T extends TableName>(table: T, where?: ScanWhere<HarnessRowMap[T]>): Promise<readonly string[]> {
     const out: string[] = [];
-    for (const [key, raw] of this.#tableMap(table)) {
-      if (matchesWhere(raw as HarnessRowMap[T], where)) {
-        out.push(key);
+    for (const raw of this.#tableMap(table).values()) {
+      if (this.#matchesScopedWhere(raw as HarnessRowMap[T], where)) {
+        out.push(getRowPrimaryKey(table, raw));
       }
     }
     return out;
@@ -510,12 +575,12 @@ export class MemoryKvStore extends AsyncDisposableClass implements HarnessKvStor
 
   @disposableGuard
   async count<T extends TableName>(table: T, where?: ScanWhere<HarnessRowMap[T]>): Promise<number> {
-    if (where === undefined) {
+    if (where === undefined && this.#kernelId === undefined) {
       return this.#tableMap(table).size;
     }
     let total = 0;
     for (const raw of this.#tableMap(table).values()) {
-      if (matchesWhere(raw as HarnessRowMap[T], where)) {
+      if (this.#matchesScopedWhere(raw as HarnessRowMap[T], where)) {
         total += 1;
       }
     }
@@ -534,8 +599,8 @@ export class MemoryKvStore extends AsyncDisposableClass implements HarnessKvStor
     return this.batch((tx) => tx.setMany(table, rows, options));
   }
 
-  async delete(table: TableName, key: string): Promise<CommitDiff> {
-    return this.batch((tx) => tx.delete(table, key));
+  async delete(table: TableName, key: string, options?: KeyOptions): Promise<CommitDiff> {
+    return this.batch((tx) => tx.delete(table, key, options));
   }
 
   async deleteWhere<T extends TableName>(table: T, where: ScanWhere<HarnessRowMap[T]>): Promise<CommitDiff> {
@@ -584,9 +649,21 @@ export class MemoryKvStore extends AsyncDisposableClass implements HarnessKvStor
     const map = this.#tableMap(op.table);
     switch (op.kind) {
       case "setMany": {
-        const rows = deduplicateBatchUpserts(op.table, op.rows, op.options);
+        const preparedRows =
+          this.#kernelId === undefined
+            ? op.rows
+            : op.rows.map((raw) => {
+                const rec = raw as Record<string, unknown>;
+                if (typeof rec.kernelId === "string" && rec.kernelId !== "" && rec.kernelId !== this.#kernelId) {
+                  throw new Error(
+                    `Cross-tenant write rejected: store is scoped to kernel "${this.#kernelId}", got "${rec.kernelId}"`,
+                  );
+                }
+                return { ...rec, kernelId: this.#kernelId } as HarnessRowInsertMap[typeof op.table];
+              });
+        const rows = deduplicateBatchUpserts(op.table, preparedRows, op.options);
         for (const row of rows) {
-          const key = getRowPrimaryKey(op.table, row);
+          const key = compositeRowKey(getRowKernelId(row), getRowPrimaryKey(op.table, row));
           const existing = map.get(key);
           if (existing !== undefined && op.options?.ifAbsent === true) {
             continue;
@@ -606,59 +683,81 @@ export class MemoryKvStore extends AsyncDisposableClass implements HarnessKvStor
       }
 
       case "deleteMany": {
-        const deletedSessionIds: string[] = [];
-        for (const key of op.keys) {
-          const existing = map.get(key);
-          if (existing === undefined) continue;
-          map.delete(key);
-          acc.recordDelete(op.table, existing);
-          if (op.table === "sessions") {
-            deletedSessionIds.push(key);
+        const kernelId = this.#resolveKernelId(op.kernelId);
+        const deletedSessions: { readonly kernelId: string; readonly sessionId: string }[] = [];
+        if (kernelId !== undefined) {
+          for (const key of op.keys) {
+            const composite = compositeRowKey(kernelId, key);
+            const existing = map.get(composite);
+            if (existing === undefined) continue;
+            map.delete(composite);
+            acc.recordDelete(op.table, existing);
+            if (op.table === "sessions") {
+              deletedSessions.push({ kernelId, sessionId: key });
+            }
+          }
+        } else {
+          const victims = new Set(op.keys);
+          for (const [composite, existing] of [...map.entries()]) {
+            const pk = getRowPrimaryKey(op.table, existing);
+            if (!victims.has(pk)) continue;
+            map.delete(composite);
+            acc.recordDelete(op.table, existing);
+            if (op.table === "sessions") {
+              deletedSessions.push({ kernelId: getRowKernelId(existing), sessionId: pk });
+            }
           }
         }
-        this.#cascadeSessionDeletes(deletedSessionIds, acc);
+        this.#cascadeSessionDeletes(deletedSessions, acc);
         return;
       }
 
       case "deleteWhere": {
-        const deletedSessionIds: string[] = [];
-        for (const [key, row] of [...map.entries()]) {
-          if (!matchesWhere(row, op.where)) continue;
-          map.delete(key);
+        const deletedSessions: { readonly kernelId: string; readonly sessionId: string }[] = [];
+        for (const [composite, row] of [...map.entries()]) {
+          if (!this.#matchesScopedWhere(row, op.where)) continue;
+          map.delete(composite);
           acc.recordDelete(op.table, row);
           if (op.table === "sessions") {
-            deletedSessionIds.push(key);
+            deletedSessions.push({ kernelId: getRowKernelId(row), sessionId: getRowPrimaryKey(op.table, row) });
           }
         }
-        this.#cascadeSessionDeletes(deletedSessionIds, acc);
+        this.#cascadeSessionDeletes(deletedSessions, acc);
         return;
       }
 
       case "retainOnly": {
         const keep = new Set(op.keepKeys);
-        const deletedSessionIds: string[] = [];
-        for (const [key, row] of [...map.entries()]) {
-          if (keep.has(key) || !matchesWhere(row, op.where)) continue;
-          map.delete(key);
+        const deletedSessions: { readonly kernelId: string; readonly sessionId: string }[] = [];
+        for (const [composite, row] of [...map.entries()]) {
+          const pk = getRowPrimaryKey(op.table, row);
+          if (keep.has(pk) || !this.#matchesScopedWhere(row, op.where)) continue;
+          map.delete(composite);
           acc.recordDelete(op.table, row);
           if (op.table === "sessions") {
-            deletedSessionIds.push(key);
+            deletedSessions.push({ kernelId: getRowKernelId(row), sessionId: pk });
           }
         }
-        this.#cascadeSessionDeletes(deletedSessionIds, acc);
+        this.#cascadeSessionDeletes(deletedSessions, acc);
         return;
       }
     }
   }
 
-  #cascadeSessionDeletes(deletedSessionIds: readonly string[], acc: MutableCommitAccumulator): void {
-    if (deletedSessionIds.length === 0) return;
-    const victimSessions = new Set(deletedSessionIds);
+  #cascadeSessionDeletes(
+    deletedSessions: readonly { readonly kernelId: string; readonly sessionId: string }[],
+    acc: MutableCommitAccumulator,
+  ): void {
+    if (deletedSessions.length === 0) return;
+    const victimSessions = new Set(deletedSessions.map((s) => compositeRowKey(s.kernelId, s.sessionId)));
     for (const childTable of SESSION_CASCADE_TABLES) {
       const childMap = this.#tableMap(childTable);
-      for (const [key, row] of [...childMap.entries()]) {
-        if (typeof row.sessionId === "string" && victimSessions.has(row.sessionId)) {
-          childMap.delete(key);
+      for (const [composite, row] of [...childMap.entries()]) {
+        if (
+          typeof row.sessionId === "string" &&
+          victimSessions.has(compositeRowKey(getRowKernelId(row), row.sessionId))
+        ) {
+          childMap.delete(composite);
           acc.recordDelete(childTable, row);
         }
       }

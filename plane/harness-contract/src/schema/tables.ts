@@ -53,14 +53,21 @@ export type TableDef = {
 function deriveTableDef(name: TableName, table: AnyPgTable): TableDef {
   const cfg = getTableConfig(table);
   const cols = Object.entries(getTableColumns(table));
-  const pkEntry = cols.find(([, col]) => col.primary);
+  let pkEntry = cols.find(([, col]) => col.primary);
+  if (pkEntry === undefined && cfg.primaryKeys.length > 0) {
+    const pkCols = cfg.primaryKeys[0]!.columns;
+    const itemCol = pkCols.find((col) => col.name !== "kernel_id") ?? pkCols[0];
+    if (itemCol !== undefined) {
+      pkEntry = cols.find(([, col]) => col.name === itemCol.name);
+    }
+  }
   if (pkEntry === undefined) {
     throw new Error(`Missing primary key column on Drizzle table ${cfg.name}`);
   }
   const [key, pkCol] = pkEntry;
   const columns: Column[] = [];
   for (const [jsName, col] of cols) {
-    if (col.primary) continue;
+    if (jsName === key) continue;
     const kind = col.dataType;
     if (kind !== "string" && kind !== "number" && kind !== "boolean") {
       throw new TypeError(`Unsupported cell kind ${kind} for ${cfg.name}.${jsName}`);
