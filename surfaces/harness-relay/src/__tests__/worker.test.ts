@@ -285,20 +285,43 @@ describe("browser routes", () => {
           )
         ).status,
       ).toBe(403);
-      // Same-origin passes CSRF and hits offline machine (503).
-      expect(
-        (
-          await handle(
-            new Request(`${ORIGIN}/m/m-a/rpc/runtime/sessions`, {
-              method,
-              headers: { cookie, origin: ORIGIN, "content-type": "application/json" },
-              body: "{}",
-            }),
-            env,
-          )
-        ).status,
-      ).toBe(503);
+      // Same-origin passes CSRF and hits offline machine (503 JSON).
+      const offlineRpc = await handle(
+        new Request(`${ORIGIN}/m/m-a/rpc/runtime/sessions`, {
+          method,
+          headers: { cookie, origin: ORIGIN, "content-type": "application/json" },
+          body: "{}",
+        }),
+        env,
+      );
+      expect(offlineRpc.status).toBe(503);
+      expect(offlineRpc.headers.get("content-type")).toBe("application/json");
+      expect(await offlineRpc.json()).toEqual({ error: "machine_offline", message: "Machine offline" });
     }
+  });
+
+  it("returns JSON 503 for offline /rpc/* and Accept: application/json requests, and HTML 503 for offline /app/*", async () => {
+    const env = testEnv();
+    const sub = uniqueSub();
+    await userStub(env, sub).registerMachine("m-off", "offline-box");
+    const cookie = await loginDevCookie(env, sub);
+
+    const rpcGet = await handle(get("/m/m-off/rpc/flow/f-1", { cookie }), env);
+    expect(rpcGet.status).toBe(503);
+    expect(rpcGet.headers.get("content-type")).toBe("application/json");
+    expect(rpcGet.headers.get("retry-after")).toBe("5");
+    expect(rpcGet.headers.get("cache-control")).toBe("no-store");
+    expect(await rpcGet.json()).toEqual({ error: "machine_offline", message: "Machine offline" });
+
+    const jsonAccept = await handle(get("/m/m-off/app/index.html", { cookie, accept: "application/json" }), env);
+    expect(jsonAccept.status).toBe(503);
+    expect(jsonAccept.headers.get("content-type")).toBe("application/json");
+    expect(await jsonAccept.json()).toEqual({ error: "machine_offline", message: "Machine offline" });
+
+    const htmlApp = await handle(get("/m/m-off/app/index.html", { cookie, accept: "text/html" }), env);
+    expect(htmlApp.status).toBe(503);
+    expect(htmlApp.headers.get("content-type")).toContain("text/html");
+    expect(await htmlApp.text()).toContain("Machine offline");
   });
 
   it("redirects /m/<id>/app to the trailing slash, keeping the query", async () => {
@@ -468,6 +491,23 @@ describe("daemon routes", () => {
     first.webSocket!.close();
     second.webSocket!.accept();
     second.webSocket!.close();
+  });
+
+  it("verifies WorkOS JWTs via local JWKS fast path without touching __better_auth__ DO", async () => {
+    const env = testEnv({ DEV_AUTH_TOKEN: undefined });
+    const { jwks, sign } = await makeIssuer();
+    const sub = uniqueSub();
+    await userStub(env, sub).setProfile(OK, true);
+    const idFromNameSpy = vi.spyOn(env.USER_DO, "idFromName");
+    try {
+      const res = await handle(ws("/d/m-fast/control", { authorization: `Bearer ${await sign(sub)}` }), env, { jwks });
+      expect(res.status).toBe(101);
+      res.webSocket!.accept();
+      res.webSocket!.close();
+      expect(idFromNameSpy).not.toHaveBeenCalledWith("__better_auth__");
+    } finally {
+      idFromNameSpy.mockRestore();
+    }
   });
 
   it("control registers the machine, tracks online/offline", async () => {

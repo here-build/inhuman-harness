@@ -97,7 +97,15 @@ export async function checkAllowed(env: Env, sub: string, email?: string, deps: 
   return allowed;
 }
 
-/** Authenticates a daemon WebSocket via dev bearer, Better Auth bearer() token, or WorkOS access JWT. */
+function isJwtShape(token: string): boolean {
+  const first = token.indexOf(".");
+  if (first <= 0) return false;
+  const second = token.indexOf(".", first + 1);
+  if (second <= first + 1 || second === token.length - 1) return false;
+  return token.indexOf(".", second + 1) === -1;
+}
+
+/** Authenticates a daemon WebSocket via dev bearer, local WorkOS JWKS fast path, or Better Auth bearer() token. */
 export async function authenticateDaemon(req: Request, env: Env, deps: AuthDeps = {}): Promise<AuthResult> {
   const match = /^Bearer (.+)$/i.exec(req.headers.get("authorization") ?? "");
   if (!match) return { ok: false, status: 401 };
@@ -108,6 +116,15 @@ export async function authenticateDaemon(req: Request, env: Env, deps: AuthDeps 
     return (await checkAllowed(env, dev.sub, dev.email, deps))
       ? { ok: true, sub: dev.sub, email: dev.email }
       : { ok: false, status: 403 };
+  }
+
+  if (env.WORKOS_CLIENT_ID && isJwtShape(token)) {
+    const verified = await verifyAccessToken(token, env.WORKOS_CLIENT_ID, deps.jwks);
+    if (verified.ok) {
+      return (await checkAllowed(env, verified.sub, undefined, deps))
+        ? { ok: true, sub: verified.sub }
+        : { ok: false, status: 403 };
+    }
   }
 
   if (hasAuthSecret(env)) {
@@ -121,11 +138,7 @@ export async function authenticateDaemon(req: Request, env: Env, deps: AuthDeps 
     }
   }
 
-  const verified = await verifyAccessToken(token, env.WORKOS_CLIENT_ID, deps.jwks);
-  if (!verified.ok) return { ok: false, status: 401 };
-  return (await checkAllowed(env, verified.sub, undefined, deps))
-    ? { ok: true, sub: verified.sub }
-    : { ok: false, status: 403 };
+  return { ok: false, status: 401 };
 }
 
 /** Authenticates a browser session cookie via Better Auth + live allowlist enforcement. */

@@ -27,6 +27,8 @@ export type RemoteConnectorOptions = {
   /** 0..1, for tests. */
   readonly random?: () => number;
   readonly keepaliveMs?: number;
+  /** Close and reconnect if no pong (or any peer frame) arrives within this long after sending ping. */
+  readonly pongTimeoutMs?: number;
   /** Give up on a control handshake that neither opens nor fails. */
   readonly connectTimeoutMs?: number;
   /** Bearer token authenticating local daemon unix socket upgrades (#03). */
@@ -36,6 +38,7 @@ export type RemoteConnectorOptions = {
 const PING = " ping";
 const PONG = " pong";
 const PING_MS = 25_000;
+const PONG_TIMEOUT_MS = 15_000;
 const NODE_CHUNK_BYTES = 256 * 1024;
 /** A control socket that lived this long counts as healthy: the backoff restarts. */
 const HEALTHY_MS = 10_000;
@@ -88,6 +91,7 @@ export class RemoteConnector {
   readonly #backoff: Backoff;
   readonly #random: () => number;
   readonly #pingMs: number;
+  readonly #pongTimeoutMs: number;
   readonly #connectMs: number;
   readonly #localToken: string | (() => string | undefined) | undefined;
   #running = false;
@@ -107,6 +111,7 @@ export class RemoteConnector {
     this.#backoff = options.backoff ?? DEFAULT_BACKOFF;
     this.#random = options.random ?? Math.random;
     this.#pingMs = options.keepaliveMs ?? PING_MS;
+    this.#pongTimeoutMs = options.pongTimeoutMs ?? PONG_TIMEOUT_MS;
     this.#connectMs = options.connectTimeoutMs ?? CONNECT_TIMEOUT_MS;
     this.#localToken = options.localToken;
   }
@@ -211,26 +216,20 @@ export class RemoteConnector {
       this.#control = socket;
       let openedAt = 0;
       let pinger: NodeJS.Timeout | undefined;
+      let pongTimer: NodeJS.Timeout | undefined;
       let dialTimer: NodeJS.Timeout | undefined;
-      socket.addEventListener("open", () => {
-        openedAt = Date.now();
-        this.#connected = this.#control === socket;
-        this.#access.noteError(undefined);
-        step("remote control open");
-        pinger = setInterval(() => {
-          if (socket.readyState === OPEN) socket.send(PING);
-        }, this.#pingMs);
-        pinger.unref();
-      });
-      socket.addEventListener("message", (event) => {
-        if (typeof event.data !== "string" || event.data === PONG) return;
-        this.#onControl(event.data);
-      });
+      const clearPongTimer = (): void => {
+        if (pongTimer !== undefined) {
+          clearTimeout(pongTimer);
+          pongTimer = undefined;
+        }
+      };
       let settled = false;
       const settle = (): void => {
         if (settled) return;
         settled = true;
         clearInterval(pinger);
+        clearPongTimer();
         clearTimeout(dialTimer);
         if (this.#control === socket) {
           this.#control = null;
@@ -239,6 +238,35 @@ export class RemoteConnector {
         step("remote control closed");
         resolve({ openedFor: openedAt === 0 ? 0 : Math.max(1, Date.now() - openedAt) });
       };
+      socket.addEventListener("open", () => {
+        openedAt = Date.now();
+        this.#connected = this.#control === socket;
+        this.#access.noteError(undefined);
+        step("remote control open");
+        pinger = setInterval(() => {
+          if (socket.readyState !== OPEN) return;
+          socket.send(PING);
+          if (pongTimer === undefined) {
+            pongTimer = setTimeout(() => {
+              pongTimer = undefined;
+              step("remote control pong timeout");
+              try {
+                socket.close(4000, "pong timeout");
+              } catch {
+                /* already closed */
+              }
+              settle();
+            }, this.#pongTimeoutMs);
+            pongTimer.unref();
+          }
+        }, this.#pingMs);
+        pinger.unref();
+      });
+      socket.addEventListener("message", (event) => {
+        clearPongTimer();
+        if (typeof event.data !== "string" || event.data === PONG) return;
+        this.#onControl(event.data);
+      });
       socket.addEventListener("close", settle);
       // Backstop for a handshake that neither opens nor fails.
       dialTimer = setTimeout(() => {
@@ -412,11 +440,19 @@ export class RemoteConnector {
     // A refusal can arrive while the relay socket is still connecting; a close sent then is lost.
     let relayClose: { code: number; reason: string } | null = null;
     let pinger: NodeJS.Timeout | undefined;
+    let pongTimer: NodeJS.Timeout | undefined;
+    const clearPongTimer = (): void => {
+      if (pongTimer !== undefined) {
+        clearTimeout(pongTimer);
+        pongTimer = undefined;
+      }
+    };
 
     const finish = (): void => {
       if (room.closed) return;
       room.closed = true;
       clearInterval(pinger);
+      clearPongTimer();
       toLocal.length = 0;
       toRelay.length = 0;
       if (this.#rooms.get(path) === room) this.#rooms.delete(path);
@@ -435,7 +471,23 @@ export class RemoteConnector {
     relay.addEventListener("open", () => {
       relayOpen = true;
       pinger = setInterval(() => {
-        if (relay.readyState === OPEN) relay.send(PING);
+        if (relay.readyState !== OPEN) return;
+        relay.send(PING);
+        if (pongTimer === undefined) {
+          pongTimer = setTimeout(() => {
+            pongTimer = undefined;
+            step(`remote room pong timeout ${path}`);
+            finish();
+            try {
+              relay.close(4000, "pong timeout");
+            } catch {
+              /* already closed */
+            }
+            if (local.readyState === WebSocket.CONNECTING) local.terminate();
+            else if (local.readyState === WebSocket.OPEN) local.close(1001);
+          }, this.#pongTimeoutMs);
+          pongTimer.unref();
+        }
       }, this.#pingMs);
       pinger.unref();
       if (relayClose !== null) {
@@ -446,6 +498,7 @@ export class RemoteConnector {
       for (const frame of toRelay.splice(0)) relay.send(frame);
     });
     relay.addEventListener("message", (event) => {
+      clearPongTimer();
       const data = event.data;
       if (data === PONG) return;
       if (typeof data !== "string") return;

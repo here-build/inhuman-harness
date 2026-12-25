@@ -175,6 +175,7 @@ async function rig(
     staticDir?: string;
     roots?: string[];
     keepaliveMs?: number;
+    pongTimeoutMs?: number;
     localToken?: string | (() => string | undefined);
   } = {},
 ) {
@@ -192,6 +193,7 @@ async function rig(
     backoff: FAST,
     random: () => 1,
     ...(options.keepaliveMs === undefined ? {} : { keepaliveMs: options.keepaliveMs }),
+    ...(options.pongTimeoutMs === undefined ? {} : { pongTimeoutMs: options.pongTimeoutMs }),
     ...(options.localToken === undefined ? {} : { localToken: options.localToken }),
   });
   cleanups.push(() => connector.stop());
@@ -236,6 +238,23 @@ describe("connector control socket", () => {
     relaySide.ws.send(" pong");
     await settle(100);
     expect(daemonSide.got).toEqual([]);
+  });
+
+  it("closes a silent control socket after pongTimeoutMs and triggers reconnect", async () => {
+    const r = await rig({ keepaliveMs: 25, pongTimeoutMs: 60 });
+    const first = await control(r);
+    await until(() => r.connector.connected, "first control connected");
+    // Never reply with " pong" on `first`: watchdog must close it promptly and reconnect.
+    const second = await until(() => r.relay.controls()[1], "reconnected control socket");
+    const closed = await until(() => first.close, "first control closed");
+    expect(closed).toEqual({ code: 4000, reason: "pong timeout" });
+    // Replying with " pong" on `second` keeps it alive past multiple pongTimeoutMs windows.
+    second.raw.on("message", (d, isBinary) => {
+      if (!isBinary && d.toString() === " ping") second.ws.send(" pong");
+    });
+    await settle(160);
+    expect(second.close).toBeUndefined();
+    expect(r.relay.controls()).toHaveLength(2);
   });
 
   it("serves a request after a reconnect with a fresh token", async () => {

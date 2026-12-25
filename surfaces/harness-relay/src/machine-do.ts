@@ -90,14 +90,27 @@ function estimateStructuredCloneBytes(value: unknown): number {
   return 16;
 }
 
-const offline = (): Response =>
-  new Response(
+function wantsJsonOffline(req: Request, target: string): boolean {
+  if (target.startsWith("/rpc/") || target.startsWith("/uhp/")) return true;
+  const accept = req.headers.get("accept")?.toLowerCase() ?? "";
+  return accept.includes("application/json");
+}
+
+const offline = (req: Request, target: string): Response => {
+  if (wantsJsonOffline(req, target)) {
+    return new Response(JSON.stringify({ error: "machine_offline", message: "Machine offline" }), {
+      status: 503,
+      headers: { "content-type": "application/json", "retry-after": "5", "cache-control": "no-store" },
+    });
+  }
+  return new Response(
     "<!doctype html><title>Machine offline</title><h1>Machine offline</h1><p>The machine is not connected to the relay.</p>",
     {
       status: 503,
       headers: { "content-type": "text/html; charset=utf-8", "retry-after": "5", "cache-control": "no-store" },
     },
   );
+};
 
 /**
  * One per (sub, machineId). Holds the daemon's control socket (room open signals and the HTTP
@@ -298,7 +311,7 @@ export class MachineDO extends DurableObject<Env> {
     } else if (method !== "GET" && method !== "HEAD") {
       return new Response("method not allowed", { status: 405 });
     }
-    if (this.control() === undefined) return offline();
+    if (this.control() === undefined) return offline(req, target);
     const response = await this.tunnel.call(req, target);
     if (target === "/file" || target.startsWith("/file?")) {
       return hardenTunneledFileResponse(target, response);
