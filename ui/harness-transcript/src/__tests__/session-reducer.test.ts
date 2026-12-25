@@ -11,7 +11,7 @@ import {
 } from "@inhuman.tools/harness-model";
 import { describe, expect, it } from "vitest";
 
-import { reduceSession, type FileFact, type SessionEvent } from "../session-reducer.js";
+import { reduceSession, reduceSessionMutations, type FileFact, type SessionEvent } from "../session-reducer.js";
 import { tapeCells, projectUserTurn, type TapeCell } from "../tape-read.js";
 
 type Mutation = Extract<FileFact, { kind: "mutation" }>;
@@ -377,4 +377,67 @@ it("projects a job that cannot be read as one failed row and keeps the rest of t
   const cells = projectJobs([broken, receiptJob("read_file", { path: "a.ts" }, "a")]);
   expect(cells.find((cell) => cell.kind === "tool")).toMatchObject({ outcome: "failed", summary: "unreadable step" });
   expect(cells.some((cell) => cell.kind === "reads")).toBe(true);
+});
+
+describe("reduceSessionMutations", () => {
+  it("coalesces multi-turn edits to the same file into one net ledger entry with accurate line counts", () => {
+    const ledger = reduceSessionMutations(
+      [
+        edit("t1", "line1\nline2\n", "line2", "line2\nline3"),
+        { kind: "turn", id: "turn-2" },
+        { kind: "user", id: "user-2", text: "now update line2 and add line4" },
+        edit("t2", "line1\nline2\nline3\n", "line2\nline3", "line2-edited\nline3\nline4"),
+        { kind: "turn", id: "turn-3" },
+        write("create-b", null, "alpha\nbeta\n", { path: "b.ts", existed: false }),
+        edit("pending-ignored", "line1\nline2-edited\nline3\nline4\n", "line4", "bad", { status: "pending" }),
+      ],
+      "/work",
+    );
+
+    expect(ledger.files).toEqual([
+      {
+        path: "a.ts",
+        key: "/work/a.ts",
+        status: "modified",
+        firstOldText: "line1\nline2\n",
+        latestNewText: "line1\nline2-edited\nline3\nline4\n",
+        touches: 2,
+        added: 3,
+        removed: 1,
+        mutationIds: ["t1", "t2"],
+      },
+      {
+        path: "b.ts",
+        key: "/work/b.ts",
+        status: "created",
+        firstOldText: "",
+        latestNewText: "alpha\nbeta\n",
+        touches: 1,
+        added: 2,
+        removed: 0,
+        mutationIds: ["create-b"],
+      },
+    ]);
+    expect(ledger.totalAdded).toBe(5);
+    expect(ledger.totalRemoved).toBe(1);
+  });
+
+  it("reports zero net delta when a later turn reverts an earlier edit and tracks deleted files", () => {
+    const ledger = reduceSessionMutations(
+      [
+        edit("t1", "a\n", "a", "a\nb"),
+        { kind: "turn", id: "turn-2" },
+        edit("t2", "a\nb\n", "a\nb", "a"),
+        write("del", "old1\nold2\n", "", { path: "gone.ts", existed: true }),
+      ],
+      "/work",
+    );
+
+    expect(ledger.files).toMatchObject([
+      { path: "a.ts", status: "modified", touches: 2, added: 0, removed: 0 },
+      { path: "gone.ts", status: "deleted", touches: 1, added: 0, removed: 2 },
+    ]);
+    expect(ledger.totalAdded).toBe(0);
+    expect(ledger.totalRemoved).toBe(2);
+  });
 });

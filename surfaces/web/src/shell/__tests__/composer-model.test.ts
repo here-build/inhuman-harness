@@ -41,6 +41,9 @@ class ModelDial {
       continue: (params: unknown) => state.request("runtime.turns.continue", params),
       cancel: (params: unknown) => state.request("runtime.turns.cancel", params),
     },
+    queue: {
+      enqueue: (params: unknown) => state.request("runtime.queue.enqueue", params),
+    },
     policy: {
       setMode: (params: unknown) => state.request("runtime.policy.setMode", params),
       setClassMode: (params: unknown) => state.request("runtime.policy.setClassMode", params),
@@ -382,7 +385,7 @@ describe("composer model choice", () => {
     expect(container.querySelector('button[aria-label="Stop"]')).toBeNull();
   });
 
-  it("shows enter for a draft and swaps it for stop only when that draft is empty during a live turn", async () => {
+  it("keeps stop visible while typing during a live turn and queues follow-ups on send", async () => {
     await render();
     expect(container.querySelector('button[aria-label="Send"], button[aria-label="Stop"]')).toBeNull();
     await typeDraft("hello");
@@ -394,10 +397,18 @@ describe("composer model choice", () => {
     // The turn is not observable. The next draft edit is what re-reads it.
     session.root.findRunningTurn = () => ({ uuid: "turn", approvalHead: null, cutOff: false });
     await typeDraft("hello!");
-    expect(button("Send").disabled).toBe(true);
-    expect(container.querySelector('button[aria-label="Stop"]')).toBeNull();
+    expect(button("Send").disabled).toBe(false);
+    expect(button("Stop").disabled).toBe(false);
 
-    await typeDraft("");
+    await act(async () => {
+      button("Send").click();
+    });
+    expect(state.request).toHaveBeenCalledWith("runtime.queue.enqueue", {
+      sessionId: "s-alpha",
+      prompt: "hello!",
+    });
+    const draft = element<HTMLTextAreaElement>('textarea[aria-label="Message draft"]');
+    expect(draft.value).toBe("");
     expect(button("Stop").disabled).toBe(false);
     expect(container.querySelector('button[aria-label="Send"]')).toBeNull();
   });

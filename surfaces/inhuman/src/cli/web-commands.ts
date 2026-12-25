@@ -1,5 +1,8 @@
+import { homedir } from "node:os";
+import { parse, resolve } from "node:path";
+
 import { daemonRunning } from "@inhuman.tools/harness";
-import { openExternalUrl } from "@inhuman.tools/harness-sdk";
+import { Client, openExternalUrl } from "@inhuman.tools/harness-sdk";
 import { Command, Option } from "clipanion";
 
 import { KernelCommand, type ShellContext } from "./context.js";
@@ -13,6 +16,7 @@ export type ServeDeps = {
   readonly findDoor: (kernel: string) => Promise<DoorRecord | undefined>;
   readonly startDoor: (kernel: string, port: number) => Promise<DoorRecord>;
   readonly openBrowser: (url: string) => void;
+  readonly registerProject?: (kernel: string, workspacePath: string) => Promise<void>;
 };
 
 export type ServeOptions = {
@@ -22,7 +26,18 @@ export type ServeOptions = {
 
 export type WebOptions = ServeOptions & {
   readonly browser: boolean;
+  readonly cwd?: string;
+  readonly register?: boolean;
 };
+
+/** True when `cwd` is a concrete project directory (not empty, filesystem root, or home directory). */
+export function shouldAutoRegisterCwd(cwd: string | undefined, home = homedir()): cwd is string {
+  if (cwd === undefined || cwd.trim() === "") return false;
+  const resolved = resolve(cwd);
+  if (resolved === parse(resolved).root) return false;
+  if (resolved === resolve(home)) return false;
+  return true;
+}
 
 export type ServeOutput = {
   readonly out: (line: string) => void;
@@ -52,12 +67,24 @@ export async function runStart(deps: ServeDeps, options: ServeOptions, output: S
   return 0;
 }
 
-/** `inhuman web`: serve in the background, print the URL, open the browser unless told not to. */
+/** `inhuman web`: serve in the background, register cwd as a local project when appropriate, print the URL, and open the browser unless told not to. */
 export async function runWeb(deps: ServeDeps, options: WebOptions, output: ServeOutput): Promise<number> {
   const door = await ensureServing(deps, options, output);
+  if (options.register !== false && deps.registerProject !== undefined && shouldAutoRegisterCwd(options.cwd)) {
+    try {
+      await deps.registerProject(options.kernel, resolve(options.cwd));
+    } catch {
+      // Best-effort: already-registered projects or transient errors must not block opening the browser.
+    }
+  }
   output.out(door.url);
   if (options.browser) deps.openBrowser(door.url);
   return 0;
+}
+
+async function registerLocalProject(kernel: string, workspacePath: string): Promise<void> {
+  await using rpc = await Client.rpc(kernel);
+  await rpc.control.projects.create({ kind: "local", workspacePath });
 }
 
 export const realServeDeps: ServeDeps = {
@@ -66,6 +93,7 @@ export const realServeDeps: ServeDeps = {
   findDoor: (kernel) => liveDoor(kernel),
   startDoor,
   openBrowser: openExternalUrl,
+  registerProject: registerLocalProject,
 };
 
 export function serveOutput(context: ShellContext): ServeOutput {
@@ -136,10 +164,17 @@ export class WebCommand extends ServeCommand {
   readonly verb = "web";
 
   noBrowser = Option.Boolean("--no-browser", false, { description: "print the URL without opening a browser" });
+  noRegister = Option.Boolean("--no-register", false, {
+    description: "do not register the current directory as a project",
+  });
 
   execute(): Promise<number> {
     return this.serve((kernel, port) =>
-      runWeb(realServeDeps, { kernel, port, browser: !this.noBrowser }, serveOutput(this.context)),
+      runWeb(
+        realServeDeps,
+        { kernel, port, browser: !this.noBrowser, cwd: this.context.cwd, register: !this.noRegister },
+        serveOutput(this.context),
+      ),
     );
   }
 }

@@ -4,7 +4,7 @@
  */
 import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
 
@@ -15,7 +15,15 @@ import { afterEach, expect, it } from "vitest";
 import { ShellContext, type Streams } from "../context.js";
 import { isEvalArgv, makeCli } from "../register.js";
 import { runRemote } from "../remote-commands.js";
-import { ensureServing, runStart, runWeb, StartCommand, WebCommand, type ServeDeps } from "../web-commands.js";
+import {
+  ensureServing,
+  runStart,
+  runWeb,
+  shouldAutoRegisterCwd,
+  StartCommand,
+  WebCommand,
+  type ServeDeps,
+} from "../web-commands.js";
 import {
   clearDoorRecord,
   doorRecordPath,
@@ -27,9 +35,10 @@ import {
 
 const DOOR: DoorRecord = { pid: 4242, port: 8787, url: "http://127.0.0.1:8787/" };
 
-function fakes(over: { running: boolean; door?: DoorRecord }) {
+function fakes(over: { running: boolean; door?: DoorRecord; registerError?: Error }) {
   const calls: string[] = [];
   const opened: string[] = [];
+  const registered: Array<{ kernel: string; workspacePath: string }> = [];
   const out: string[] = [];
   const err: string[] = [];
   const deps: ServeDeps = {
@@ -52,11 +61,17 @@ function fakes(over: { running: boolean; door?: DoorRecord }) {
     openBrowser: (url) => {
       opened.push(url);
     },
+    registerProject: (kernel, workspacePath) => {
+      calls.push(`registerProject:${workspacePath}`);
+      registered.push({ kernel, workspacePath });
+      return over.registerError ? Promise.reject(over.registerError) : Promise.resolve();
+    },
   };
   return {
     deps,
     calls,
     opened,
+    registered,
     out,
     err,
     output: { out: (l: string) => out.push(l), err: (l: string) => err.push(l) },
@@ -100,6 +115,49 @@ it("web --no-browser prints the URL and never opens one", async () => {
   await runWeb(f.deps, { kernel: "/k", port: 8787, browser: false }, f.output);
   expect(f.opened).toEqual([]);
   expect(f.out).toEqual([DOOR.url]);
+});
+
+it("web auto-registers a project cwd, skips homedir/root/--no-register, and tolerates registration errors", async () => {
+  expect(shouldAutoRegisterCwd("/tmp/my-repo", "/Users/alice")).toBe(true);
+  expect(shouldAutoRegisterCwd("/Users/alice", "/Users/alice")).toBe(false);
+  expect(shouldAutoRegisterCwd("/", "/Users/alice")).toBe(false);
+  expect(shouldAutoRegisterCwd(undefined, "/Users/alice")).toBe(false);
+
+  const projectDir = join(tmpdir(), "inhuman-web-project");
+  const ok = fakes({ running: true, door: DOOR });
+  await runWeb(ok.deps, { kernel: "/k", port: 8787, browser: true, cwd: projectDir, register: true }, ok.output);
+  expect(ok.registered).toEqual([{ kernel: "/k", workspacePath: projectDir }]);
+  expect(ok.opened).toEqual([DOOR.url]);
+
+  const skippedFlag = fakes({ running: true, door: DOOR });
+  await runWeb(
+    skippedFlag.deps,
+    { kernel: "/k", port: 8787, browser: false, cwd: projectDir, register: false },
+    skippedFlag.output,
+  );
+  expect(skippedFlag.registered).toEqual([]);
+
+  const skippedHome = fakes({ running: true, door: DOOR });
+  await runWeb(
+    skippedHome.deps,
+    { kernel: "/k", port: 8787, browser: false, cwd: homedir(), register: true },
+    skippedHome.output,
+  );
+  expect(skippedHome.registered).toEqual([]);
+
+  const skippedRoot = fakes({ running: true, door: DOOR });
+  await runWeb(skippedRoot.deps, { kernel: "/k", port: 8787, browser: false, cwd: "/", register: true }, skippedRoot.output);
+  expect(skippedRoot.registered).toEqual([]);
+
+  const bestEffort = fakes({ running: true, door: DOOR, registerError: new Error("already exists") });
+  const code = await runWeb(
+    bestEffort.deps,
+    { kernel: "/k", port: 8787, browser: true, cwd: projectDir, register: true },
+    bestEffort.output,
+  );
+  expect(code).toBe(0);
+  expect(bestEffort.out).toEqual([DOOR.url]);
+  expect(bestEffort.opened).toEqual([DOOR.url]);
 });
 
 it("propagates an ensure failure and starts no door", async () => {
@@ -219,9 +277,10 @@ it("routes `start` and `web` with their flags and keeps them out of eval routing
   const start = cli.process(["start", "--kernel", "/k", "--port", "9001"], context);
   expect(start).toBeInstanceOf(StartCommand);
   expect(Reflect.get(start, "port")).toBe("9001");
-  const web = cli.process(["web", "--kernel", "/k", "--port", "9001", "--no-browser"], context);
+  const web = cli.process(["web", "--kernel", "/k", "--port", "9001", "--no-browser", "--no-register"], context);
   expect(web).toBeInstanceOf(WebCommand);
   expect(Reflect.get(web, "noBrowser")).toBe(true);
+  expect(Reflect.get(web, "noRegister")).toBe(true);
   expect(() => cli.process(["open"], context)).toThrow();
   expect(isEvalArgv(["start", "--mode", "x"])).toBe(false);
   expect(isEvalArgv(["web", "--mode", "x"])).toBe(false);

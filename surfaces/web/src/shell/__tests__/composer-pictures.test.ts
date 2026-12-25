@@ -347,7 +347,7 @@ describe("composer pictures", () => {
     await addFile("shot.png", "image/png");
     expect(container.textContent).toContain("A picture stays in the draft while a turn is in progress.");
     expect(button("Send").disabled).toBe(true);
-    expect(container.querySelector('button[aria-label="Stop"]')).toBeNull();
+    expect(button("Stop").disabled).toBe(false);
     const field = container.querySelector("textarea");
     if (!(field instanceof HTMLTextAreaElement)) throw new TypeError("draft missing");
     await act(async () => {

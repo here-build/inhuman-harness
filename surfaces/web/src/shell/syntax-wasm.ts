@@ -1,4 +1,4 @@
-import type { ColorScheme, HighlightLine } from "@inhuman.tools/harness-ui/blocks/syntax";
+import { MAX_HIGHLIGHT_CHARS, type ColorScheme, type HighlightLine } from "@inhuman.tools/harness-ui/blocks/syntax";
 import { observable, runInAction } from "mobx";
 
 import type { SyntaxWorkerRequest, SyntaxWorkerResponse } from "./syntax-worker.js";
@@ -88,10 +88,9 @@ function isBrowserRuntime(): boolean {
   );
 }
 
-function canUseSyntaxWorker(): boolean {
+export function canUseSyntaxWorker(): boolean {
   return (
     !workerDisabled &&
-    liveExports === null &&
     typeof Worker === "function" &&
     typeof window !== "undefined" &&
     isBrowserRuntime()
@@ -375,7 +374,7 @@ export async function wasmHighlightLines(
   scheme: ColorScheme,
   guess = false,
 ): Promise<HighlightLine[] | null> {
-  if (code.length === 0) return null;
+  if (code.length === 0 || code.length > MAX_HIGHLIGHT_CHARS) return null;
   const cacheKey = `${scheme}\0${guess ? "1" : "0"}\0${lang}\0${code}`;
   const cached = cacheGet(linesCache, cacheKey);
   if (cached.hit) return cached.value;
@@ -428,7 +427,13 @@ export async function wasmHighlightDiff(
   newText: string,
   path: string,
 ): Promise<DiffHighlightResult | null> {
-  if (path === "" || (oldText.length === 0 && newText.length === 0)) return null;
+  if (
+    path === "" ||
+    (oldText.length === 0 && newText.length === 0) ||
+    oldText.length + newText.length > MAX_HIGHLIGHT_CHARS
+  ) {
+    return null;
+  }
   const cacheKey = `${path}\0${oldText.length}\0${oldText}\0${newText}`;
   const cached = cacheGet(diffCache, cacheKey);
   if (cached.hit) return cached.value;

@@ -212,8 +212,10 @@ const SessionComposer = observer(function SessionComposerView({
   const unavailable = session == null || activeSessionId == null || dial.attaching || dial.link != null;
   const covered = ask != null;
   const armed = ask != null && confirmCover(seat, ask.uuid);
-  const hasBody = state.draft.trim() !== "" || state.pictures.length > 0;
-  const canSend = !unavailable && !covered && live == null && !state.sending && hasBody;
+  const hasText = state.draft.trim() !== "";
+  const hasBody = hasText || state.pictures.length > 0;
+  const canQueue = !unavailable && !covered && live != null && !state.sending && hasText && state.pictures.length === 0;
+  const canSend = (!unavailable && !covered && live == null && !state.sending && hasBody) || canQueue;
   const canStop = !unavailable && !covered && live != null;
   const episodeHead = session?.root.head ?? null;
   const restoreId =
@@ -251,9 +253,31 @@ const SessionComposer = observer(function SessionComposerView({
   async function send(): Promise<void> {
     const sessionId = dial.attachedSessionId;
     // This mutable, session-local guard closes the gap before React repaints.
-    // A live turn is not steered or queued: pictures stay in the draft.
     if (session == null || dial.session !== session || dial.attaching || sessionId == null || state.sending) return;
-    if (running(session.root.findRunningTurn())) return;
+    if (running(session.root.findRunningTurn())) {
+      // Queue text-only follow-ups while a turn is live; pictures stay in the draft.
+      if (state.draft.trim() === "" || state.pictures.length > 0) return;
+      const prompt = state.draft;
+      const revision = state.revision;
+      state.sending = true;
+      state.status = "";
+      refresh();
+      try {
+        await dial.runtime.queue.enqueue({ sessionId, prompt });
+        if (state.revision === revision) {
+          state.draft = "";
+        }
+      } catch (error) {
+        if (state.revision === revision) {
+          state.draft = prompt;
+        }
+        state.status = error instanceof Error ? error.message : "Could not queue. Your draft is saved.";
+      } finally {
+        state.sending = false;
+        refresh();
+      }
+      return;
+    }
     if (state.draft.trim() === "" && state.pictures.length === 0) return;
     const prompt = state.draft;
     const pictures = state.pictures.map(cloneDraftPicture);
@@ -426,7 +450,7 @@ const SessionComposer = observer(function SessionComposerView({
     }
   }
 
-  const showStop = !hasBody && canStop;
+  const showStop = canStop;
   const showEnter = hasBody;
   const pictureHold =
     live != null && state.pictures.length > 0 ? "A picture stays in the draft while a turn is in progress." : "";
