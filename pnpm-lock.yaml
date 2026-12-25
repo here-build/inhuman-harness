@@ -2472,12 +2472,12 @@ importers:
 
   runtime/policy-tirith:
     dependencies:
+      '@inhuman.tools/harness-core':
+        specifier: workspace:^
+        version: link:../harness-core
       '@inhuman.tools/policy-bash-disassembler':
         specifier: workspace:^
         version: link:../policy-bash-disassembler
-      tirith:
-        specifier: ^0.5.0
-        version: 0.5.0
       unbash:
         specifier: ^4.0.12
         version: 4.0.12
@@ -5489,31 +5489,6 @@ packages:
 
   '@rollup/rollup-win32-x64-msvc@4.71.1':
     resolution: {integrity: sha512-YYcodNoko0rmfbnCZIy5m9TXIHNy1c5AxtQBANLZqvUQCVY5EmV4rZNQes15IIk/xJg9ISV0FVie4IzdWTOe8Q==}
-    cpu: [x64]
-    os: [win32]
-
-  '@sheeki03/tirith-darwin-arm64@0.5.0':
-    resolution: {integrity: sha512-222NhL2BhhAB4HSibFUI3Unljd/UBEU/BGgQN5cN2/U01UZRFO9sL5z9Ub0tJvmEmYeAKxEDEUBdxZXMEyodUA==}
-    cpu: [arm64]
-    os: [darwin]
-
-  '@sheeki03/tirith-darwin-x64@0.5.0':
-    resolution: {integrity: sha512-uZMOESqb1O32Vq9HkQYANeYTUFucZM5IalPNiwKwRX+5qL5KIb/MLnNoo4emo0xzSaelOuI0w5gmxfjRqHCKbA==}
-    cpu: [x64]
-    os: [darwin]
-
-  '@sheeki03/tirith-linux-arm64@0.5.0':
-    resolution: {integrity: sha512-nwipPcCHRGcbaPy9LAF6Ysff9zU47viQjVBevwLmXqX2G3v6OuWsOFmJqvwJmS4uOF3I28Q4VtHohdG0gztmbw==}
-    cpu: [arm64]
-    os: [linux]
-
-  '@sheeki03/tirith-linux-x64@0.5.0':
-    resolution: {integrity: sha512-W0FOsfldLPLJzpYW9zfoq8IqOaFL/jKVMBrCe/6BF1jbGv80M/SrrnvfmMlt+hRRLT1hGL0aDaIp/bumDLbsQg==}
-    cpu: [x64]
-    os: [linux]
-
-  '@sheeki03/tirith-win32-x64@0.5.0':
-    resolution: {integrity: sha512-sRwiETZGvX+YN9T/TmTLZyGhQ9KoDO6nNGmbt4RWuaoQLHQ05sm/VnIPkczh6rys8rAs4BTr4ehi/buumxchhQ==}
     cpu: [x64]
     os: [win32]
 
@@ -9000,10 +8975,6 @@ packages:
     resolution: {integrity: sha512-wXR/dYpcqKmfWpEdZjiKJOwCNFndD0DMnrW/cYjVGttEkBfVgcLFHoNrlj47mjOVic9yyNu65alsgF4NQyTa2g==}
     engines: {node: '>=12.0.0'}
 
-  tirith@0.5.0:
-    resolution: {integrity: sha512-DJmz84+JhN4veg5G2bqX5mtubcpHjaqlnSVhW886cV1ZFXqNDIWr6zDoamtlpuPq6hfjweMb90/9O4XrbPt6lA==}
-    hasBin: true
-
   tldts-core@7.6.9:
     resolution: {integrity: sha512-Zg/E+Ea4gdr/IyTKRb6oZIR5e5DmtHZxwaYZTd1reO0zF68TgmFBbBlVmmewzmT+qpFZ9U9jKKR/eLlThcBhjQ==}
 
@@ -11050,21 +11021,6 @@ snapshots:
     optional: true
 
   '@rollup/rollup-win32-x64-msvc@4.71.1':
-    optional: true
-
-  '@sheeki03/tirith-darwin-arm64@0.5.0':
-    optional: true
-
-  '@sheeki03/tirith-darwin-x64@0.5.0':
-    optional: true
-
-  '@sheeki03/tirith-linux-arm64@0.5.0':
-    optional: true
-
-  '@sheeki03/tirith-linux-x64@0.5.0':
-    optional: true
-
-  '@sheeki03/tirith-win32-x64@0.5.0':
     optional: true
 
   '@shikijs/core@4.5.0':
@@ -14991,14 +14947,6 @@ snapshots:
     dependencies:
       fdir: 6.5.0(picomatch@4.0.7)
       picomatch: 4.0.7
-
-  tirith@0.5.0:
-    optionalDependencies:
-      '@sheeki03/tirith-darwin-arm64': 0.5.0
-      '@sheeki03/tirith-darwin-x64': 0.5.0
-      '@sheeki03/tirith-linux-arm64': 0.5.0
-      '@sheeki03/tirith-linux-x64': 0.5.0
-      '@sheeki03/tirith-win32-x64': 0.5.0
 
   tldts-core@7.6.9: {}
 

@@ -42,7 +42,7 @@ The [root README](../README.md) covers installation and first use.
 | `@inhuman.tools/tool-call-normalize` | [Normalizer](../runtime/tool-call-normalize) | Normalize streamed and batch model tool-call dialects |
 
 Core policy and status libraries live under [runtime/](../runtime): `policy`,
-`policy-bash-disassembler`, `policy-tirith` (which depends on `tirith`, licensed under AGPL-3.0-only),
+`policy-bash-disassembler`, `policy-tirith`,
 `statusline`, `activity`, and `continuation`.
 
 Private adapters for external harnesses (`aider`, `continue`, `crush`,

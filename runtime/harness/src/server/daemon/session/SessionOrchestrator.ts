@@ -230,7 +230,6 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
     const initialWsEnv = this.sessionDaemon.project.workspaceEnv;
     if (this.sessionDaemon.kernel.contour === "server" || initialWsEnv?.probeWriteTarget == null) {
       scope.which = () => undefined;
-      scope.checkShell = async () => ({ action: "allow", findings: [] });
     }
     scope.complete = (req) => this.complete(req);
     scope.decideChoice = (req) => this.decideChoice(req);
