@@ -45,6 +45,8 @@ export type MultiKernelRegistryOptions = {
   readonly resolveStore?: (kernelId: string) => Promise<KernelStoreBinding> | KernelStoreBinding;
   /** Idle TTL after the last lease is released. Values `<= 0` disable timer eviction. */
   readonly idleEvictMs?: number;
+  /** Maximum number of resident kernels before evicting LRU idle kernels on acquire. Values `<= 0` are unbounded. */
+  readonly maxKernels?: number;
   readonly createSecretsVault?: (kernelId: string) => SecretsVaultPort;
   readonly createBlobBucket?: (kernelId: string) => BlobBucketSync;
   readonly createVisualStore?: (kernelId: string) => VisualStorePort;
@@ -84,6 +86,8 @@ type RegistryEntry = {
   readonly kernel: KernelDaemon;
   readonly store: ResolvedStore;
   leases: number;
+  lastUsedAtMs: number;
+  lastUsedSeq: number;
   lastReleasedAtMs: number;
   idleTimer: NodeJS.Timeout | null;
 };
@@ -94,12 +98,14 @@ export class MultiKernelRegistry extends AsyncDisposableClass {
   readonly #ownsDb: boolean;
   readonly #ownsLaneHub: boolean;
   readonly #idleEvictMs: number;
+  readonly #maxKernels: number;
   readonly #options: MultiKernelRegistryOptions;
   readonly #entries = new Map<string, RegistryEntry>();
   readonly #creating = new Map<string, Promise<RegistryEntry>>();
   readonly #evicting = new Map<string, Promise<void>>();
   readonly #boundTenants = new Map<string, string>();
   readonly #pluginCache: PluginArtifactCache;
+  #useSeq = 0;
 
   constructor(options: MultiKernelRegistryOptions) {
     super();
@@ -111,6 +117,7 @@ export class MultiKernelRegistry extends AsyncDisposableClass {
     this.#sharedLaneHub = options.laneHub ?? (options.db !== undefined ? new CommitDiffShapeSource(options.db) : null);
     this.#ownsLaneHub = options.db !== undefined ? (options.ownsLaneHub ?? options.laneHub === undefined) : false;
     this.#idleEvictMs = options.idleEvictMs ?? 0;
+    this.#maxKernels = options.maxKernels ?? 0;
     this.#options = options;
     this.#pluginCache = options.pluginCache ?? new PluginArtifactCache();
   }
@@ -196,6 +203,8 @@ export class MultiKernelRegistry extends AsyncDisposableClass {
       entry.idleTimer = null;
     }
     entry.leases += 1;
+    entry.lastUsedAtMs = Date.now();
+    entry.lastUsedSeq = ++this.#useSeq;
 
     try {
       await entry.kernel.ready;
@@ -288,7 +297,36 @@ export class MultiKernelRegistry extends AsyncDisposableClass {
     return evicted;
   }
 
+  async #evictLruIfNeeded(incomingKernelId: string): Promise<void> {
+    if (this.#maxKernels <= 0) return;
+    while (!this.disposed && !this.disposing) {
+      let otherCreating = 0;
+      for (const id of this.#creating.keys()) {
+        if (id !== incomingKernelId) otherCreating += 1;
+      }
+      if (this.#entries.size + otherCreating < this.#maxKernels) {
+        return;
+      }
+      const candidates = [...this.#entries.values()]
+        .filter((entry) => entry.kernelId !== incomingKernelId && this.#isIdle(entry))
+        .sort((a, b) => a.lastUsedAtMs - b.lastUsedAtMs || a.lastUsedSeq - b.lastUsedSeq);
+      const victim = candidates[0];
+      if (victim === undefined) {
+        return;
+      }
+      const evicted = await this.evict(victim.kernelId);
+      if (!evicted && this.#isIdle(victim) && this.#entries.get(victim.kernelId) === victim) {
+        return;
+      }
+    }
+  }
+
   async #createEntry(kernelId: string): Promise<RegistryEntry> {
+    await this.#evictLruIfNeeded(kernelId);
+    if (this.disposed || this.disposing) {
+      throw new Error("MultiKernelRegistry: disposed");
+    }
+
     let store: ResolvedStore;
     if (this.#options.resolveStore !== undefined) {
       const binding = await this.#options.resolveStore(kernelId);
@@ -351,12 +389,15 @@ export class MultiKernelRegistry extends AsyncDisposableClass {
       ...(this.#options.describeToolCall !== undefined ? { describeToolCall: this.#options.describeToolCall } : {}),
       ...(this.#options.egressAllowlist !== undefined ? { egressAllowlist: this.#options.egressAllowlist } : {}),
     });
+    const now = Date.now();
     const entry: RegistryEntry = {
       kernelId,
       kernel,
       store,
       leases: 0,
-      lastReleasedAtMs: Date.now(),
+      lastUsedAtMs: now,
+      lastUsedSeq: ++this.#useSeq,
+      lastReleasedAtMs: now,
       idleTimer: null,
     };
     this.#entries.set(kernelId, entry);
@@ -391,23 +432,43 @@ export class MultiKernelRegistry extends AsyncDisposableClass {
     }
   }
 
-  #releaseLease(entry: RegistryEntry): void {
-    entry.leases = Math.max(0, entry.leases - 1);
-    entry.lastReleasedAtMs = Date.now();
+  #scheduleIdleEviction(entry: RegistryEntry): void {
     if (
-      entry.leases === 0 &&
-      !this.disposed &&
-      !this.disposing &&
-      this.#entries.get(entry.kernelId) === entry &&
-      this.#idleEvictMs > 0 &&
-      entry.idleTimer === null
+      entry.leases !== 0 ||
+      this.disposed ||
+      this.disposing ||
+      this.#entries.get(entry.kernelId) !== entry ||
+      this.#idleEvictMs <= 0 ||
+      entry.idleTimer !== null
     ) {
-      entry.idleTimer = setTimeout(() => {
-        entry.idleTimer = null;
-        void this.evict(entry.kernelId).catch((error: unknown) => fail(`multi-kernel evict ${entry.kernelId}`, error));
-      }, this.#idleEvictMs);
-      entry.idleTimer.unref();
+      return;
     }
+    entry.idleTimer = setTimeout(() => {
+      entry.idleTimer = null;
+      void this.evict(entry.kernelId)
+        .then((evicted) => {
+          if (
+            !evicted &&
+            entry.leases === 0 &&
+            !this.disposed &&
+            !this.disposing &&
+            this.#entries.get(entry.kernelId) === entry
+          ) {
+            this.#scheduleIdleEviction(entry);
+          }
+        })
+        .catch((error: unknown) => fail(`multi-kernel evict ${entry.kernelId}`, error));
+    }, this.#idleEvictMs);
+    entry.idleTimer.unref();
+  }
+
+  #releaseLease(entry: RegistryEntry): void {
+    const now = Date.now();
+    entry.leases = Math.max(0, entry.leases - 1);
+    entry.lastReleasedAtMs = now;
+    entry.lastUsedAtMs = now;
+    entry.lastUsedSeq = ++this.#useSeq;
+    this.#scheduleIdleEviction(entry);
   }
 
   protected override async disposeAsync(): Promise<void> {

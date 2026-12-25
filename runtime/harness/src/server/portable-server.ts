@@ -222,6 +222,7 @@ export function createPortableHarnessServer(options: PortableHarnessServerOption
     }
 
     const lease = await registry.acquire(auth.principal.kernelId);
+    let leaseTransferred = false;
     try {
       let dispatchRequest = c.req.raw;
       if (options.prepareRequest !== undefined) {
@@ -247,9 +248,77 @@ export function createPortableHarnessServer(options: PortableHarnessServerOption
           dispatchRequest = new Request(nextUrl, init);
         }
       }
-      return await authedApp.fetch(dispatchRequest, { ...c.env, principal: auth.principal, lease });
+      const response = await authedApp.fetch(dispatchRequest, { ...c.env, principal: auth.principal, lease });
+      if (response.headers.get("content-type")?.toLowerCase().includes("text/event-stream") && response.body != null) {
+        const source = response.body;
+        let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+        let cancelled = false;
+        const releaseLease = (): void => {
+          lease[Symbol.dispose]();
+        };
+        const wrappedBody = new ReadableStream<Uint8Array>({
+          start() {
+            reader = source.getReader();
+          },
+          async pull(controller) {
+            const activeReader = reader;
+            if (activeReader === null) {
+              releaseLease();
+              if (!cancelled) controller.close();
+              return;
+            }
+            try {
+              const { done, value } = await activeReader.read();
+              if (done) {
+                if (reader === activeReader) {
+                  reader = null;
+                  activeReader.releaseLock();
+                }
+                releaseLease();
+                if (!cancelled) controller.close();
+                return;
+              }
+              if (!cancelled) {
+                controller.enqueue(value);
+              }
+            } catch (error) {
+              if (reader === activeReader) {
+                reader = null;
+                activeReader.releaseLock();
+              }
+              releaseLease();
+              if (!cancelled) controller.error(error);
+            }
+          },
+          async cancel(reason) {
+            cancelled = true;
+            const activeReader = reader;
+            reader = null;
+            try {
+              if (activeReader !== null) {
+                await activeReader.cancel(reason).catch(() => undefined);
+                activeReader.releaseLock();
+              } else {
+                await source.cancel(reason).catch(() => undefined);
+              }
+            } finally {
+              releaseLease();
+            }
+          },
+        });
+        const wrappedResponse = new Response(wrappedBody, {
+          status: response.status,
+          statusText: response.statusText,
+          headers: response.headers,
+        });
+        leaseTransferred = true;
+        return wrappedResponse;
+      }
+      return response;
     } finally {
-      lease[Symbol.dispose]();
+      if (!leaseTransferred) {
+        lease[Symbol.dispose]();
+      }
     }
   });
 

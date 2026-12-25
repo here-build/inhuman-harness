@@ -14,6 +14,8 @@ import { createKernelTestClients, createTestExtraRpcPlanes, isRpcContractError }
 import { MemoryBlobBucket } from "../blobs/memory-bucket.js";
 import { vacuumDatabaseBlobs } from "../blobs/vacuum.js";
 import { MultiKernelRegistry } from "../multi-kernel-registry.js";
+import { createPortableHarnessServer } from "../portable-server.js";
+import { MemorySecretsVault } from "../secrets.js";
 
 function makeGlobalCommandGrant(id: string, argv0: string): GrantRow {
   const subject = { kind: "command" as const, argv0, spine: [argv0], args: [] };
@@ -521,5 +523,165 @@ describe("MultiKernelRegistry & server-contour KernelDaemon", () => {
     await expect(storeB.scan("sessions")).resolves.toEqual([]);
 
     leaseB[Symbol.dispose]();
+  });
+
+  it("reschedules idle eviction timer when a kernel is still busy on first tick and evicts once sessions park", async () => {
+    const db = new MemoryKvStore();
+    const registry = new MultiKernelRegistry({
+      db,
+      ownsDb: false,
+      idleEvictMs: 25,
+    });
+    onTestFinished(async () => {
+      await registry[Symbol.asyncDispose]();
+      await db.close();
+    });
+
+    const lease = await registry.acquire("tenant-busy");
+    const kernel = lease.kernel;
+    const proj = kernel.project("kley://busy-ws");
+    await proj.ready;
+    const sess = await proj.session("sess-busy-1");
+
+    // Drop the last lease while the session is still live.
+    lease[Symbol.dispose]();
+
+    // Wait past the first idleEvictMs tick; kernel must remain resident while session is active.
+    await new Promise((resolve) => setTimeout(resolve, 75));
+    expect(registry.has("tenant-busy")).toBe(true);
+    expect(kernel.disposed).toBe(false);
+
+    // Park the session without acquiring/releasing another lease; the rescheduled timer must evict it.
+    await sess.park();
+    await vi.waitFor(() => {
+      expect(registry.has("tenant-busy")).toBe(false);
+    });
+    expect(kernel.disposed).toBe(true);
+  });
+
+  it("enforces maxKernels by evicting the least-recently-used idle kernel without evicting leased kernels", async () => {
+    const db = new MemoryKvStore();
+    const registry = new MultiKernelRegistry({
+      db,
+      ownsDb: false,
+      maxKernels: 2,
+    });
+    onTestFinished(async () => {
+      await registry[Symbol.asyncDispose]();
+      await db.close();
+    });
+
+    const lease1 = await registry.acquire("k-1");
+    lease1[Symbol.dispose]();
+
+    const lease2 = await registry.acquire("k-2");
+    lease2[Symbol.dispose]();
+
+    // Touch k-1 so k-2 becomes least-recently-used.
+    const lease1Touch = await registry.acquire("k-1");
+    lease1Touch[Symbol.dispose]();
+
+    // Acquiring k-3 at capacity 2 must evict k-2 (LRU) and keep k-1.
+    const lease3 = await registry.acquire("k-3");
+    expect(registry.has("k-2")).toBe(false);
+    expect(registry.has("k-1")).toBe(true);
+    expect(registry.has("k-3")).toBe(true);
+    expect(registry.size).toBe(2);
+
+    // Hold both k-1 and k-3 leased; acquiring k-4 must not force-evict active kernels.
+    const lease1Held = await registry.acquire("k-1");
+    const lease4 = await registry.acquire("k-4");
+    expect(registry.has("k-1")).toBe(true);
+    expect(registry.has("k-3")).toBe(true);
+    expect(registry.has("k-4")).toBe(true);
+    expect(registry.size).toBe(3);
+
+    lease1Held[Symbol.dispose]();
+    lease3[Symbol.dispose]();
+    lease4[Symbol.dispose]();
+
+    // Now all three are idle (LRU order: k-1, k-3, k-4). Acquiring k-5 must evict down to maxKernels=2.
+    const lease5 = await registry.acquire("k-5");
+    expect(registry.size).toBe(2);
+    expect(registry.has("k-1")).toBe(false);
+    expect(registry.has("k-3")).toBe(false);
+    expect(registry.has("k-4")).toBe(true);
+    expect(registry.has("k-5")).toBe(true);
+    lease5[Symbol.dispose]();
+  });
+
+  it("holds KernelLease open for the full UHP SSE stream lifetime and releases it on cancel", async () => {
+    const db = await createSharedPgliteKvStore("mk_sse_lease");
+    const registry = new MultiKernelRegistry({
+      db,
+      ownsDb: false,
+      idleEvictMs: 30,
+      createSecretsVault: () => new MemorySecretsVault(),
+    });
+    const server = createPortableHarnessServer({
+      registry,
+      authenticate: (req) => {
+        if (req.headers.authorization !== "Bearer sse-secret") return null;
+        return { tenantId: "tenant-sse", kernelId: "k-sse-lease", role: "operator" };
+      },
+    });
+    const addr = await server.listen(0, "127.0.0.1");
+    onTestFinished(async () => {
+      await server[Symbol.asyncDispose]();
+      await db.close();
+    });
+
+    // Create a run, then park its live session so only the HTTP lease can prevent eviction.
+    const createRes = await fetch(`${addr.url}/uhp/v1/runs`, {
+      method: "POST",
+      headers: {
+        authorization: "Bearer sse-secret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ scope: { kind: "global" }, title: "SSE Lease Test" }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as { sessionId: string };
+
+    // Open SSE stream before idle eviction fires.
+    const streamController = new AbortController();
+    const sseRes = await fetch(`${addr.url}/uhp/v1/runs/${encodeURIComponent(created.sessionId)}/events`, {
+      method: "GET",
+      headers: { authorization: "Bearer sse-secret" },
+      signal: streamController.signal,
+    });
+    expect(sseRes.status).toBe(200);
+    expect(sseRes.headers.get("content-type")).toContain("text/event-stream");
+    expect(sseRes.body).not.toBeNull();
+
+    const reader = sseRes.body!.getReader();
+    onTestFinished(async () => {
+      streamController.abort();
+      await reader.cancel().catch(() => undefined);
+      reader.releaseLock();
+    });
+
+    // Park any live session roots so the SSE lease is the sole anchor keeping the kernel alive.
+    const liveKernel = registry.peek("k-sse-lease");
+    expect(liveKernel).toBeDefined();
+    for (const root of liveKernel!.liveSessionRoots()) {
+      const liveSess = liveKernel!.liveSession(root.sessionId);
+      if (liveSess !== undefined) {
+        await liveSess.park();
+      }
+    }
+    expect(liveKernel!.liveSessionRoots()).toHaveLength(0);
+
+    // Wait well past idleEvictMs; eviction must be blocked while the SSE stream is open.
+    await new Promise((resolve) => setTimeout(resolve, 90));
+    expect(await registry.evict("k-sse-lease")).toBe(false);
+    expect(registry.has("k-sse-lease")).toBe(true);
+
+    // Close/cancel the SSE stream; the lease must release and idle eviction must now succeed.
+    streamController.abort();
+    await reader.cancel().catch(() => undefined);
+    await vi.waitFor(() => {
+      expect(registry.has("k-sse-lease")).toBe(false);
+    });
   });
 });
