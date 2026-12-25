@@ -18,6 +18,7 @@ import type { ShapeSource } from "@inhuman.tools/scope-plane";
 import { WebSocket, type RawData } from "ws";
 
 export const PLANE_PING_MS = 10_000;
+export const PRESENCE_COALESCE_MS = 50;
 const OPEN = 1;
 const REMOTE_PRESENCE_ORIGIN = { kind: "remote-presence" } as const;
 
@@ -133,16 +134,38 @@ export function wrapWebSocket(ws: WebSocket, options: WrapWebSocketOptions = {})
   };
 }
 
+function hasClearedOrDeletedKey(
+  prev: Record<string, unknown> | null | undefined,
+  curr: Record<string, unknown> | null,
+): boolean {
+  if (curr === null) return true;
+  if (prev != null) {
+    for (const key of Object.keys(prev)) {
+      if (!(key in curr)) return true;
+      if (prev[key] !== null && curr[key] === null) return true;
+    }
+  }
+  for (const [key, val] of Object.entries(curr)) {
+    if (val === null && prev?.[key] !== null) return true;
+  }
+  return false;
+}
+
 export class PresenceRoom {
   readonly #hub: ReactiveAwareness;
   readonly #ownsHub: boolean;
+  readonly #coalesceMs: number;
   readonly #sockets = new Set<PlaneSocket>();
   readonly #ownedClients = new Map<PlaneSocket, Set<number>>();
+  readonly #pendingClients = new Set<number>();
+  readonly #lastBroadcastStates = new Map<number, Record<string, unknown> | null>();
+  #coalesceTimer: ReturnType<typeof setTimeout> | null = null;
   readonly #stopForward: () => void;
 
-  constructor(hub?: ReactiveAwareness) {
+  constructor(hub?: ReactiveAwareness, coalesceMs = PRESENCE_COALESCE_MS) {
     this.#ownsHub = hub === undefined;
     this.#hub = hub ?? new ReactiveAwareness();
+    this.#coalesceMs = coalesceMs;
     const onLocalUpdate = (
       { added, updated, removed }: { added: number[]; updated: number[]; removed: number[] },
       origin: unknown,
@@ -150,17 +173,90 @@ export class PresenceRoom {
       if (origin === REMOTE_PRESENCE_ORIGIN) return;
       const changed = [...added, ...updated, ...removed];
       if (changed.length === 0 || this.#sockets.size === 0) return;
-      const entries = this.#hub.toPresenceEntries(changed);
-      if (entries.length === 0) return;
-      const frame = encodePresenceUpdate(entries);
-      for (const peer of this.#sockets) {
-        peer.sendText(frame);
+
+      if (this.#coalesceMs <= 0) {
+        this.#broadcastClients(changed);
+        return;
       }
+
+      const isClearing = removed.length > 0 || this.#anyClientCleared(changed);
+
+      if (isClearing) {
+        for (const id of changed) this.#pendingClients.add(id);
+        this.#clearCoalesceTimer();
+        this.#flushPending();
+        return;
+      }
+
+      if (this.#coalesceTimer === null) {
+        // Leading edge: emit immediately with 0ms latency, then start cooldown window.
+        this.#broadcastClients(changed);
+        this.#armCoalesceTimer();
+        return;
+      }
+
+      for (const id of changed) this.#pendingClients.add(id);
     };
     this.#hub.on("update", onLocalUpdate);
     this.#stopForward = () => {
       this.#hub.off("update", onLocalUpdate);
     };
+  }
+
+  #anyClientCleared(clients: readonly number[]): boolean {
+    const states = this.#hub.getStates();
+    for (const clientId of clients) {
+      const prev = this.#lastBroadcastStates.get(clientId);
+      const curr = states.get(clientId) ?? null;
+      if (hasClearedOrDeletedKey(prev, curr)) return true;
+    }
+    return false;
+  }
+
+  #broadcastClients(clients: readonly number[]): void {
+    if (clients.length === 0 || this.#sockets.size === 0) return;
+    const entries = this.#hub.toPresenceEntries(clients);
+    if (entries.length === 0) return;
+    for (const [clientId, state] of entries) {
+      if (state === null) {
+        this.#lastBroadcastStates.delete(clientId);
+      } else {
+        this.#lastBroadcastStates.set(clientId, state);
+      }
+    }
+    const frame = encodePresenceUpdate(entries);
+    for (const peer of this.#sockets) {
+      peer.sendText(frame);
+    }
+  }
+
+  #flushPending(): void {
+    if (this.#pendingClients.size === 0) return;
+    const clients = [...this.#pendingClients];
+    this.#pendingClients.clear();
+    this.#broadcastClients(clients);
+  }
+
+  #armCoalesceTimer(): void {
+    this.#clearCoalesceTimer();
+    const timer = setTimeout(() => {
+      this.#coalesceTimer = null;
+      if (this.#pendingClients.size === 0 || this.#sockets.size === 0) {
+        this.#pendingClients.clear();
+        return;
+      }
+      this.#flushPending();
+      this.#armCoalesceTimer();
+    }, this.#coalesceMs);
+    timer.unref?.();
+    this.#coalesceTimer = timer;
+  }
+
+  #clearCoalesceTimer(): void {
+    if (this.#coalesceTimer !== null) {
+      clearTimeout(this.#coalesceTimer);
+      this.#coalesceTimer = null;
+    }
   }
 
   get hub(): ReactiveAwareness {
@@ -233,7 +329,10 @@ export class PresenceRoom {
   }
 
   close(code = 1001, reason = "room closed"): void {
+    this.#clearCoalesceTimer();
+    this.#flushPending();
     this.#stopForward();
+    this.#lastBroadcastStates.clear();
     const sockets = [...this.#sockets];
     this.#sockets.clear();
     this.#ownedClients.clear();

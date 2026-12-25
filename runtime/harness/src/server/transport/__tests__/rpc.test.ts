@@ -17,7 +17,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
 
 import { acceptPlane } from "../accept.js";
-import { attachPlane, keepPlaneAlive, PLANE_PING_MS, PresenceRoom, type PlaneSocket } from "../plane.js";
+import {
+  attachPlane,
+  keepPlaneAlive,
+  PLANE_PING_MS,
+  PRESENCE_COALESCE_MS,
+  PresenceRoom,
+  type PlaneSocket,
+} from "../plane.js";
 
 function createFakePlaneSocket(): {
   readonly socket: PlaneSocket;
@@ -363,5 +370,82 @@ describe("WebSocket LiveShape + presence plane transport", () => {
         .find((frame): frame is ShapeDeltaFrame => frame?.kind === "shape/delta");
       expect(delta?.upserts[0]?.title).toBe(bigTitle);
     });
+  });
+
+  it("coalesces rapid PresenceRoom updates at 50ms with 0ms leading edge and immediate flush on clear/close", () => {
+    vi.useFakeTimers();
+    try {
+      const hub = new ReactiveAwareness();
+      const room = new PresenceRoom(hub, PRESENCE_COALESCE_MS);
+      const peer = createFakePlaneSocket();
+      room.join(peer.socket);
+
+      const updates = () =>
+        peer.sent
+          .map((text) => decodePlaneFrame(text))
+          .filter((frame) => frame?.kind === "presence/update");
+
+      // 1. Leading edge: first token broadcasts immediately with 0ms latency.
+      hub.setLocalStateField("role:expectation:live", { text: "H", thought: "" });
+      expect(updates()).toHaveLength(1);
+      expect(updates()[0]?.entries[0]?.[1]).toEqual({ "role:expectation:live": { text: "H", thought: "" } });
+
+      // 2. Rapid deltas within 50ms coalesce into a single trailing broadcast.
+      vi.advanceTimersByTime(10);
+      hub.setLocalStateField("role:expectation:live", { text: "He", thought: "" });
+      vi.advanceTimersByTime(10);
+      hub.setLocalStateField("role:expectation:live", { text: "Hel", thought: "" });
+      vi.advanceTimersByTime(10);
+      hub.setLocalStateField("role:expectation:live", { text: "Hello", thought: "" });
+      expect(updates()).toHaveLength(1);
+
+      vi.advanceTimersByTime(PRESENCE_COALESCE_MS - 30);
+      expect(updates()).toHaveLength(2);
+      expect(updates()[1]?.entries[0]?.[1]).toEqual({ "role:expectation:live": { text: "Hello", thought: "" } });
+
+      // 3. Idle cooldown expires without redundant broadcasts; next update is leading-edge again.
+      vi.advanceTimersByTime(PRESENCE_COALESCE_MS);
+      expect(updates()).toHaveLength(2);
+
+      hub.setLocalStateField("role:expectation:live", { text: "Next", thought: "" });
+      expect(updates()).toHaveLength(3);
+
+      // 4. Clearing a key during active cooldown flushes immediately (0ms).
+      vi.advanceTimersByTime(5);
+      hub.setLocalStateField("role:expectation:live", { text: "Next...", thought: "" });
+      expect(updates()).toHaveLength(3);
+      hub.clearLane("role:expectation:live");
+      expect(updates()).toHaveLength(4);
+      expect(updates()[3]?.entries[0]?.[1]).toEqual({});
+
+      // 5. Setting a key to null during active cooldown also flushes immediately.
+      hub.setLocalStateField("shell-tails", { out: "ls" });
+      expect(updates()).toHaveLength(5);
+      vi.advanceTimersByTime(5);
+      hub.setLocalStateField("shell-tails", { out: "ls -la" });
+      expect(updates()).toHaveLength(5);
+      hub.setLocalStateField("shell-tails", null);
+      expect(updates()).toHaveLength(6);
+      expect(updates()[5]?.entries[0]?.[1]).toEqual({ "shell-tails": null });
+
+      // 6. room.close() flushes pending coalesced deltas before closing sockets.
+      hub.setLocalStateField("role:expectation:live", { text: "A", thought: "" });
+      expect(updates()).toHaveLength(7);
+      vi.advanceTimersByTime(5);
+      hub.setLocalStateField("role:expectation:live", { text: "AB", thought: "" });
+      expect(updates()).toHaveLength(7);
+
+      room.close(1000, "done");
+      expect(updates()).toHaveLength(8);
+      expect(updates()[7]?.entries[0]?.[1]).toEqual({
+        "shell-tails": null,
+        "role:expectation:live": { text: "AB", thought: "" },
+      });
+      expect(peer.closed).toEqual([{ code: 1000, reason: "done" }]);
+
+      hub.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

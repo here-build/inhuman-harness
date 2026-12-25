@@ -8,7 +8,7 @@ import {
   type UpdateLaneName,
 } from "@inhuman.tools/harness-contract/schema";
 
-import { compareOrder, type CommitDiff, type HarnessKvStore, type SpaceDiff } from "./kv-store.js";
+import { compareOrder, type CommitDiff, type HarnessKvStore, type ScanOrder, type SpaceDiff } from "./kv-store.js";
 
 export const LANE_SOURCE_TABLES: Record<UpdateLaneName, readonly TableName[]> = {
   kernel_meta: ["kernel_state"],
@@ -117,6 +117,139 @@ function buildRowMap(rows: readonly Record<string, unknown>[], pkField: string):
     map.set(String(row[pkField]), row);
   }
   return map;
+}
+
+const LANE_ORDER_BY: Partial<Record<UpdateLaneName, ScanOrder<Record<string, unknown>>>> = {
+  projects: [{ column: "updatedAtMs", direction: "desc" }],
+  connections: [{ column: "connectionId", direction: "asc" }],
+  active_sessions: [{ column: "lastActiveAtMs", direction: "desc" }],
+  recent_sessions: [{ column: "lastActiveAtMs", direction: "desc" }],
+  child_sessions: [{ column: "createdAtMs", direction: "asc" }],
+  pending_approvals: [{ column: "createdAtMs", direction: "asc" }],
+  grants: [{ column: "createdAtMs", direction: "desc" }],
+  scm_resources: [{ column: "name", direction: "asc" }],
+  ui_slots: [{ column: "id", direction: "asc" }],
+};
+
+function sortLaneUpserts(lane: UpdateLaneName, upserts: Record<string, unknown>[]): Record<string, unknown>[] {
+  if (upserts.length > 1) {
+    const orderBy = LANE_ORDER_BY[lane];
+    if (orderBy !== undefined) {
+      upserts.sort((a, b) => compareOrder(a, b, orderBy));
+    }
+  }
+  return upserts;
+}
+
+function resolveSpaceDeletes(
+  space: SpaceDiff,
+  pkField: string,
+  targetKernelId: string,
+  lastRows: ReadonlyMap<string, Record<string, unknown>>,
+): { readonly ok: true; readonly deletedPks: string[] } | { readonly ok: false } {
+  if (space.deletes.length === 0) {
+    return { ok: true, deletedPks: [] };
+  }
+  const resolvedDeleteIds = new Set<string>();
+  const deletedPks: string[] = [];
+  if (space.deletedRows !== undefined) {
+    for (const row of space.deletedRows) {
+      const rec = row as Record<string, unknown>;
+      const pk = String(rec[pkField]);
+      resolvedDeleteIds.add(pk);
+      if (rec.kernelId === targetKernelId && lastRows.has(pk)) {
+        deletedPks.push(pk);
+      }
+    }
+  }
+  for (const id of space.deletes) {
+    if (!resolvedDeleteIds.has(id) && lastRows.has(id)) {
+      return { ok: false };
+    }
+  }
+  return { ok: true, deletedPks };
+}
+
+function matchesSimpleListRow(
+  frame: Extract<
+    ShapeSubscribeFrame,
+    { lane: "projects" | "connections" | "child_sessions" | "pending_approvals" | "grants" | "scm_resources" | "ui_slots" }
+  >,
+  targetKernelId: string,
+  row: Record<string, unknown>,
+): boolean {
+  if (row.kernelId !== targetKernelId) return false;
+  switch (frame.lane) {
+    case "projects":
+    case "connections":
+      return true;
+    case "child_sessions":
+      return row.parentSessionId === frame.params.parentSessionId;
+    case "pending_approvals":
+      return !frame.params.sessionId || row.sessionId === frame.params.sessionId;
+    case "grants":
+      return (
+        (!frame.params.kind || row.kind === frame.params.kind) &&
+        (!frame.params.scope || row.scope === frame.params.scope) &&
+        (frame.params.scopeKey === undefined || row.scopeKey === frame.params.scopeKey) &&
+        (!frame.params.sessionId || row.sessionId === frame.params.sessionId)
+      );
+    case "scm_resources":
+      return (
+        (!frame.params.scope || row.scope === frame.params.scope) &&
+        (!frame.params.scopeId || row.scopeId === frame.params.scopeId) &&
+        (!frame.params.kind || row.kind === frame.params.kind)
+      );
+    case "ui_slots":
+      return row.sessionId === frame.params.sessionId && (!frame.params.slotId || row.slotId === frame.params.slotId);
+  }
+}
+
+function matchesRecentSession(
+  frame: Extract<ShapeSubscribeFrame, { lane: "recent_sessions" }>,
+  targetKernelId: string,
+  row: Record<string, unknown>,
+): boolean {
+  if (row.kernelId !== targetKernelId) return false;
+  if (row.archivedAtMs !== null) return false;
+  if (frame.params.projectId && row.projectId !== frame.params.projectId) return false;
+  if (frame.params.workspacePath && row.workspacePath !== frame.params.workspacePath) return false;
+  if (
+    frame.params.beforeMs !== undefined &&
+    (typeof row.lastActiveAtMs !== "number" || row.lastActiveAtMs >= frame.params.beforeMs)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function matchesActiveSessionBase(
+  frame: Extract<ShapeSubscribeFrame, { lane: "active_sessions" }>,
+  targetKernelId: string,
+  row: Record<string, unknown>,
+): boolean {
+  if (row.kernelId !== targetKernelId) return false;
+  if (row.archivedAtMs !== null) return false;
+  if (frame.params.projectId && row.projectId !== frame.params.projectId) return false;
+  if (frame.params.workspacePath && row.workspacePath !== frame.params.workspacePath) return false;
+  return true;
+}
+
+function findMinLastActiveRow(
+  rows: ReadonlyMap<string, Record<string, unknown>>,
+  excludePk?: string,
+): { readonly pk: string; readonly lastActiveAtMs: number } | undefined {
+  let minPk: string | undefined;
+  let minMs = Infinity;
+  for (const [pk, row] of rows) {
+    if (pk === excludePk) continue;
+    const ms = Number(row.lastActiveAtMs ?? 0);
+    if (minPk === undefined || ms < minMs) {
+      minPk = pk;
+      minMs = ms;
+    }
+  }
+  return minPk === undefined ? undefined : { pk: minPk, lastActiveAtMs: minMs };
 }
 
 function extractDirectNodeDelta(
@@ -296,6 +429,7 @@ export class CommitDiffShapeSource extends DisposableClass implements ShapeSourc
         const workspacePath = frame.params.workspacePath;
         const baseWhere = {
           kernelId: targetKernelId,
+          archivedAtMs: null,
           ...(projectId ? { projectId } : {}),
           ...(workspacePath ? { workspacePath } : {}),
         };
@@ -464,14 +598,13 @@ export class CommitDiffShapeSource extends DisposableClass implements ShapeSourc
 
   #handleCommit(diff: CommitDiff): void {
     const sharedEval = new Map<string, Promise<ListEvalResult>>();
-    const touchedTables = new Set(diff.spaces.map((space) => space.table));
+    const spaceByTable = new Map<TableName, SpaceDiff>();
+    for (const space of diff.spaces) {
+      spaceByTable.set(space.table, space);
+    }
 
-    const scopeSpace = touchedTables.has("scope_nodes")
-      ? (diff.spaces.find((s) => s.table === "scope_nodes") as SpaceDiff<"scope_nodes"> | undefined)
-      : undefined;
-    const sessionSpace = touchedTables.has("session_nodes")
-      ? (diff.spaces.find((s) => s.table === "session_nodes") as SpaceDiff<"session_nodes"> | undefined)
-      : undefined;
+    const scopeSpace = spaceByTable.get("scope_nodes") as SpaceDiff<"scope_nodes"> | undefined;
+    const sessionSpace = spaceByTable.get("session_nodes") as SpaceDiff<"session_nodes"> | undefined;
 
     const scopeDelta = scopeSpace !== undefined ? extractDirectNodeDelta(scopeSpace, "scopeId") : undefined;
     const sessionDelta = sessionSpace !== undefined ? extractDirectNodeDelta(sessionSpace, "sessionId") : undefined;
@@ -498,11 +631,323 @@ export class CommitDiffShapeSource extends DisposableClass implements ShapeSourc
       }
 
       const sourceTables = LANE_SOURCE_TABLES[sub.frame.lane];
-      const touched = sourceTables.some((table) => touchedTables.has(table));
+      const touched = sourceTables.some((table) => spaceByTable.has(table));
       if (!touched) continue;
 
-      this.#scheduleListRefresh(sub, diff.offset, sharedEval);
+      if (!this.#tryApplyIncrementalListDiff(sub, diff.offset, spaceByTable)) {
+        this.#scheduleListRefresh(sub, diff.offset, sharedEval);
+      }
     }
+  }
+
+  #tryApplyIncrementalListDiff(
+    sub: ActiveSubscription,
+    offset: number,
+    spaceByTable: ReadonlyMap<TableName, SpaceDiff>,
+  ): boolean {
+    if (sub.refreshing) return false;
+
+    const frame = sub.frame;
+    const targetKernelId = frame.params.kernelId ?? this.#defaultKernelId;
+    const pkField = LANE_PRIMARY_KEYS[frame.lane];
+
+    switch (frame.lane) {
+      case "projects":
+      case "connections":
+      case "child_sessions":
+      case "pending_approvals":
+      case "grants":
+      case "scm_resources":
+      case "ui_slots": {
+        const table = LANE_SOURCE_TABLES[frame.lane][0]!;
+        const space = spaceByTable.get(table);
+        if (space === undefined) return true;
+
+        const delResult = resolveSpaceDeletes(space, pkField, targetKernelId, sub.lastRows);
+        if (!delResult.ok) return false;
+
+        const deletes = new Set<string>();
+        const upserts = new Map<string, Record<string, unknown>>();
+
+        for (const pk of delResult.deletedPks) {
+          sub.lastRows.delete(pk);
+          deletes.add(pk);
+        }
+
+        for (const row of space.upserts) {
+          const rec = row as Record<string, unknown>;
+          const pk = String(rec[pkField]);
+          const prev = sub.lastRows.get(pk);
+          if (matchesSimpleListRow(frame, targetKernelId, rec)) {
+            if (prev === undefined || !rowsEqual(prev, rec)) {
+              sub.lastRows.set(pk, rec);
+              upserts.set(pk, rec);
+              deletes.delete(pk);
+            }
+          } else if (prev !== undefined) {
+            sub.lastRows.delete(pk);
+            upserts.delete(pk);
+            deletes.add(pk);
+          }
+        }
+
+        if (upserts.size > 0 || deletes.size > 0) {
+          sub.sink({
+            kind: "shape/delta",
+            subscriptionId: sub.subscriptionId,
+            offset,
+            upserts: sortLaneUpserts(frame.lane, [...upserts.values()]),
+            deletes: [...deletes],
+            reset: false,
+          });
+        }
+        return true;
+      }
+
+      case "kernel_meta": {
+        const space = spaceByTable.get("kernel_state");
+        if (space === undefined) return true;
+
+        if (targetKernelId === "local") {
+          for (const existing of sub.lastRows.values()) {
+            if (existing.kernelId !== "local") return false;
+          }
+        }
+
+        const delResult = resolveSpaceDeletes(space, pkField, targetKernelId, sub.lastRows);
+        if (!delResult.ok) return false;
+
+        const nextRows = new Map(sub.lastRows);
+        for (const pk of delResult.deletedPks) {
+          nextRows.delete(pk);
+        }
+        for (const row of space.upserts) {
+          const rec = row as Record<string, unknown>;
+          const pk = String(rec[pkField]);
+          if (rec.kernelId === targetKernelId) {
+            nextRows.set(pk, rec);
+          } else {
+            nextRows.delete(pk);
+          }
+        }
+
+        // For kernelId="local", an empty result may need the "singleton" fallback from DB.
+        if (targetKernelId === "local" && nextRows.size === 0) {
+          return false;
+        }
+
+        this.#commitIncrementalRowMapDiff(sub, offset, nextRows);
+        return true;
+      }
+
+      case "recent_sessions": {
+        const space = spaceByTable.get("sessions");
+        if (space === undefined) return true;
+
+        const limit = frame.params.limit;
+        const wasFull = sub.lastRows.size >= limit;
+
+        const delResult = resolveSpaceDeletes(space, pkField, targetKernelId, sub.lastRows);
+        if (!delResult.ok) return false;
+        if (delResult.deletedPks.length > 0 && wasFull) return false;
+
+        // Fast path: single upsert, no deletes (hot path for session heartbeats / updates).
+        if (delResult.deletedPks.length === 0 && space.upserts.length === 1) {
+          const rec = space.upserts[0] as Record<string, unknown>;
+          const pk = String(rec[pkField]);
+          const prev = sub.lastRows.get(pk);
+          const matches = matchesRecentSession(frame, targetKernelId, rec);
+
+          if (prev === undefined && !matches) return true;
+
+          if (prev !== undefined && !matches) {
+            if (wasFull) return false;
+            sub.lastRows.delete(pk);
+            sub.sink({
+              kind: "shape/delta",
+              subscriptionId: sub.subscriptionId,
+              offset,
+              upserts: [],
+              deletes: [pk],
+              reset: false,
+            });
+            return true;
+          }
+
+          if (prev !== undefined && matches) {
+            const newMs = Number(rec.lastActiveAtMs ?? 0);
+            const prevMs = Number(prev.lastActiveAtMs ?? 0);
+            if (wasFull && newMs < prevMs) {
+              const minOther = findMinLastActiveRow(sub.lastRows, pk);
+              if (minOther === undefined || newMs <= minOther.lastActiveAtMs) {
+                return false;
+              }
+            }
+            if (rowsEqual(prev, rec)) return true;
+            sub.lastRows.set(pk, rec);
+            sub.sink({
+              kind: "shape/delta",
+              subscriptionId: sub.subscriptionId,
+              offset,
+              upserts: [rec],
+              deletes: [],
+              reset: false,
+            });
+            return true;
+          }
+
+          // prev === undefined && matches
+          if (!wasFull) {
+            sub.lastRows.set(pk, rec);
+            sub.sink({
+              kind: "shape/delta",
+              subscriptionId: sub.subscriptionId,
+              offset,
+              upserts: [rec],
+              deletes: [],
+              reset: false,
+            });
+            return true;
+          }
+
+          const minRow = findMinLastActiveRow(sub.lastRows);
+          if (minRow === undefined) return false;
+          const newMs = Number(rec.lastActiveAtMs ?? 0);
+          if (newMs < minRow.lastActiveAtMs) return true;
+          if (newMs === minRow.lastActiveAtMs) return false;
+
+          sub.lastRows.delete(minRow.pk);
+          sub.lastRows.set(pk, rec);
+          sub.sink({
+            kind: "shape/delta",
+            subscriptionId: sub.subscriptionId,
+            offset,
+            upserts: [rec],
+            deletes: [minRow.pk],
+            reset: false,
+          });
+          return true;
+        }
+
+        // General multi-row path.
+        const nextRows = new Map(sub.lastRows);
+        for (const pk of delResult.deletedPks) {
+          nextRows.delete(pk);
+        }
+
+        for (const row of space.upserts) {
+          const rec = row as Record<string, unknown>;
+          const pk = String(rec[pkField]);
+          const prev = nextRows.get(pk);
+          const matches = matchesRecentSession(frame, targetKernelId, rec);
+
+          if (prev === undefined && !matches) continue;
+          if (prev !== undefined && !matches) {
+            if (wasFull) return false;
+            nextRows.delete(pk);
+            continue;
+          }
+          if (prev !== undefined && matches) {
+            const newMs = Number(rec.lastActiveAtMs ?? 0);
+            const prevMs = Number(prev.lastActiveAtMs ?? 0);
+            if (wasFull && newMs < prevMs) {
+              const minOther = findMinLastActiveRow(nextRows, pk);
+              if (minOther === undefined || newMs <= minOther.lastActiveAtMs) {
+                return false;
+              }
+            }
+            nextRows.set(pk, rec);
+            continue;
+          }
+
+          // prev === undefined && matches
+          if (nextRows.size < limit) {
+            nextRows.set(pk, rec);
+            continue;
+          }
+          const minRow = findMinLastActiveRow(nextRows);
+          if (minRow === undefined) return false;
+          const newMs = Number(rec.lastActiveAtMs ?? 0);
+          if (newMs < minRow.lastActiveAtMs) continue;
+          if (newMs === minRow.lastActiveAtMs) return false;
+          nextRows.delete(minRow.pk);
+          nextRows.set(pk, rec);
+        }
+
+        this.#commitIncrementalRowMapDiff(sub, offset, nextRows);
+        return true;
+      }
+
+      case "active_sessions": {
+        if (spaceByTable.has("pending_approvals")) return false;
+        const space = spaceByTable.get("sessions");
+        if (space === undefined) return true;
+
+        const delResult = resolveSpaceDeletes(space, pkField, targetKernelId, sub.lastRows);
+        if (!delResult.ok) return false;
+
+        const nextRows = new Map(sub.lastRows);
+        for (const pk of delResult.deletedPks) {
+          nextRows.delete(pk);
+        }
+
+        for (const row of space.upserts) {
+          const rec = row as Record<string, unknown>;
+          const pk = String(rec[pkField]);
+          const matchesBase = matchesActiveSessionBase(frame, targetKernelId, rec);
+          if (!matchesBase) {
+            nextRows.delete(pk);
+            continue;
+          }
+          if (rec.running === true) {
+            nextRows.set(pk, rec);
+            continue;
+          }
+          // Non-running session matching baseWhere might still qualify via pending_approvals.
+          return false;
+        }
+
+        this.#commitIncrementalRowMapDiff(sub, offset, nextRows);
+        return true;
+      }
+
+      case "scope_nodes":
+      case "session_nodes":
+        return false;
+    }
+  }
+
+  #commitIncrementalRowMapDiff(
+    sub: ActiveSubscription,
+    offset: number,
+    nextRows: Map<string, Record<string, unknown>>,
+  ): void {
+    const upserts: Record<string, unknown>[] = [];
+    const deletes: string[] = [];
+
+    for (const [pk, row] of nextRows) {
+      const prevRow = sub.lastRows.get(pk);
+      if (prevRow === undefined || !rowsEqual(prevRow, row)) {
+        upserts.push(row);
+      }
+    }
+    for (const pk of sub.lastRows.keys()) {
+      if (!nextRows.has(pk)) {
+        deletes.push(pk);
+      }
+    }
+
+    if (upserts.length === 0 && deletes.length === 0) return;
+
+    sub.lastRows = nextRows;
+    sub.sink({
+      kind: "shape/delta",
+      subscriptionId: sub.subscriptionId,
+      offset,
+      upserts: sortLaneUpserts(sub.frame.lane, upserts),
+      deletes,
+      reset: false,
+    });
   }
 
   #applyDirectNodeDiff(sub: ActiveSubscription, diff: CommitDiff): void {
