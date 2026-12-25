@@ -68,7 +68,7 @@ describe("composed HTTP oRPC v2 contract", () => {
       runtimeContinueMeta: doc.paths["/runtime/sessions/{sessionId}/turns/{turnId}/continue"]?.post,
       localRemoteFlowFlag: doc.paths["/local/remote/auth"]?.post?.["x-may-flow"],
     }).toEqual({
-      counts: { runtime: 19, control: 30, local: 6, flow: 2, total: 57, uniqueRoutes: 57, openApiOps: 57 },
+      counts: { runtime: 21, control: 30, local: 6, flow: 2, total: 59, uniqueRoutes: 59, openApiOps: 59 },
       misses: [],
       runtimeContinueMeta: expect.objectContaining({
         "x-rpc-plane": "runtime",

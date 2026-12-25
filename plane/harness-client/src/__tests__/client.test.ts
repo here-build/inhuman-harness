@@ -62,6 +62,10 @@ function makeRuntimePort(overrides: Partial<RuntimeRpcPort> = {}): RuntimeRpcPor
       remove: async () => ({ removed: true }),
     },
     approvals: { decide: async () => ({ settled: true }) },
+    commands: {
+      describe: async () => ({ catalog: [] }),
+      execute: async () => ({ status: "done" as const }),
+    },
     policy: {
       setMode: async (i) => ({ mode: i.mode }),
       setClassMode: async (i) => ({ effectiveMode: i.mode }),

@@ -48,6 +48,10 @@ export interface RuntimeRpcPort {
   plugins: {
     invoke(input: Inputs["plugins"]["invoke"], ctx: RpcRequestContext): Promise<Outputs["plugins"]["invoke"]>;
   };
+  commands: {
+    describe(input: Inputs["commands"]["describe"], ctx: RpcRequestContext): Promise<Outputs["commands"]["describe"]>;
+    execute(input: Inputs["commands"]["execute"], ctx: RpcRequestContext): Promise<Outputs["commands"]["execute"]>;
+  };
 }
 
 /** Build the authenticated oRPC router for the `runtime` plane. */
@@ -90,6 +94,10 @@ export function createRuntimeRouter(port: RuntimeRpcPort) {
     },
     plugins: {
       invoke: osRuntime.plugins.invoke.handler(({ input, context }) => port.plugins.invoke(input, context)),
+    },
+    commands: {
+      describe: osRuntime.commands.describe.handler(({ input, context }) => port.commands.describe(input, context)),
+      execute: osRuntime.commands.execute.handler(({ input, context }) => port.commands.execute(input, context)),
     },
   });
 }

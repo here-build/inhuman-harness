@@ -1,5 +1,6 @@
 import type { RuntimeRpcPort } from "@inhuman.tools/rpc-runtime/server";
 
+import { describeCommands, executeCommand } from "../commands/index.js";
 import { rpcInvariant } from "./errors.js";
 import type { KernelDaemon } from "../daemon/kernel/KernelDaemon.js";
 import type { SessionDaemon } from "../daemon/session/SessionDaemon.js";
@@ -75,6 +76,20 @@ export function createRuntimeRpcPort(kernel: KernelDaemon): RuntimeRpcPort {
       invoke: async (input) => {
         const { sessionId, ...rest } = input;
         return (await requireSession(kernel, sessionId)).invokePluginAction(rest);
+      },
+    },
+    commands: {
+      describe: async (input) => {
+        const session = await requireSession(kernel, input.sessionId);
+        return describeCommands(session, {
+          ...(input.verb === undefined ? {} : { verb: input.verb }),
+          ...(input.argument === undefined ? {} : { argument: input.argument }),
+        });
+      },
+      execute: async (input, ctx) => {
+        const { sessionId, ...rest } = input;
+        const session = await requireSession(kernel, sessionId);
+        return executeCommand(session, rest, { isClient: ctx.principal.role === "client" });
       },
     },
   };

@@ -8,5 +8,6 @@ export * from "./schema/patches.js";
 export * from "./schema/postgres.js";
 export * from "./schema/presence.js";
 export * from "./schema/rows.js";
+export * from "./schema/session-view.js";
 export * from "./schema/tables.js";
 export * from "./schema/ui.js";

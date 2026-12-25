@@ -6,5 +6,6 @@ export * from "./pg.js";
 export * from "./postgres.js";
 export * from "./presence.js";
 export * from "./rows.js";
+export * from "./session-view.js";
 export * from "./tables.js";
 export * from "./ui.js";

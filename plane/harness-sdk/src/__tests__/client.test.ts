@@ -103,6 +103,10 @@ describe("Client HTTP oRPC v2 + pure WS rooms", () => {
     };
 
     const runtimePort: RuntimeRpcPort = {
+      commands: {
+        describe: async () => ({ catalog: [] }),
+        execute: async () => ({ status: "done" as const }),
+      },
       sessions: {
         create: async (input) => {
           events.push("http:runtime.sessions.create");

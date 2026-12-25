@@ -403,3 +403,10 @@ export type UiSlotRowInsert = {
   nodeJson: string;
   updatedAtMs: number;
 };
+
+export type {
+  SemanticTapeItem,
+  SessionHeadViewRow,
+  SessionTurnViewRow,
+  SessionViewRow,
+} from "./session-view.js";

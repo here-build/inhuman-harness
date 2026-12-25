@@ -113,6 +113,15 @@ export const uiSlotsLaneParams = z.object({
 export const uiSlotsLaneParamsSchema = uiSlotsLaneParams;
 export type UiSlotsLaneParams = z.infer<typeof uiSlotsLaneParams>;
 
+export const SESSION_VIEW_LANE_NAME = "session_view" as const;
+
+export const sessionViewLaneParams = z.object({
+  kernelId: optKernel,
+  sessionId: z.string().trim().min(1, "sessionId is required"),
+});
+export const sessionViewLaneParamsSchema = sessionViewLaneParams;
+export type SessionViewLaneParams = z.infer<typeof sessionViewLaneParams>;
+
 export type UpdateLaneParamsMap = {
   kernel_meta: KernelMetaLaneParams;
   projects: ProjectsLaneParams;
@@ -238,6 +247,15 @@ export const uiSlotsSubscribeFrameSchema = z.object({
   offset: optOffset,
 });
 export type UiSlotsSubscribeFrame = z.infer<typeof uiSlotsSubscribeFrameSchema>;
+
+export const sessionViewSubscribeFrameSchema = z.object({
+  kind: z.literal("shape/subscribe"),
+  subscriptionId: subId,
+  lane: z.literal(SESSION_VIEW_LANE_NAME),
+  params: sessionViewLaneParams,
+  offset: optOffset,
+});
+export type SessionViewSubscribeFrame = z.infer<typeof sessionViewSubscribeFrameSchema>;
 
 export const shapeSubscribeFrameSchema = z.discriminatedUnion("lane", [
   kernelMetaSubscribeFrameSchema,

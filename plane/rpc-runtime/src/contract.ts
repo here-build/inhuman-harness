@@ -14,6 +14,15 @@ import {
 } from "@inhuman.tools/rpc-core/schemas";
 import { z } from "zod";
 
+import {
+  commandExecuteResultSchema,
+  commandsDescribeInput,
+  commandsDescribeOutput,
+  commandsExecuteInput,
+} from "./schemas/commands.js";
+
+export * from "./schemas/commands.js";
+
 const id = z.string().trim().min(1);
 const okTrue = z.object({ ok: z.literal(true) });
 
@@ -339,6 +348,28 @@ export const runtimeContract = {
     })
       .input(runtimePluginInvokeInput)
       .output(runtimePluginInvokeOutput),
+  },
+
+  commands: {
+    describe: runtimeProc({
+      target: "session",
+      method: "POST",
+      path: "/runtime/sessions/{sessionId}/commands/describe",
+      summary: "List the merged command catalog for a session and optionally describe one command surface",
+      tag: "runtime.commands",
+    })
+      .input(commandsDescribeInput)
+      .output(commandsDescribeOutput),
+
+    execute: runtimeProc({
+      target: "session",
+      method: "POST",
+      path: "/runtime/sessions/{sessionId}/commands/execute",
+      summary: "Execute a session slash command or surface action",
+      tag: "runtime.commands",
+    })
+      .input(commandsExecuteInput)
+      .output(commandExecuteResultSchema),
   },
 };
 

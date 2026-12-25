@@ -1173,6 +1173,10 @@ export class StoryDial {
   }
 
   readonly #runtimeImpl: PlaneMethods<HarnessClient["runtime"]> = {
+    commands: {
+      describe: async () => ({ catalog: [] }),
+      execute: async () => ({ status: "done" as const }),
+    },
     sessions: {
       create: async (input) => {
         this.#record("runtime.sessions.create", input);

@@ -32,7 +32,15 @@ import {
   schemaSql,
   scmResourcesLaneParamsSchema,
   scopeNodesLaneParamsSchema,
+  semanticTapeItemSchema,
+  sessionHeadViewRowId,
+  sessionHeadViewRowSchema,
   sessionNodesLaneParamsSchema,
+  sessionTurnViewRowId,
+  sessionTurnViewRowSchema,
+  sessionViewLaneParamsSchema,
+  sessionViewRowSchema,
+  sessionViewSubscribeFrameSchema,
   shapeDeltaFrameSchema,
   shapeSubscribeFrameSchema,
   shapeUnsubscribeFrameSchema,
@@ -509,5 +517,70 @@ describe("schema and wire contract", () => {
       updatedAtMs: 1_700_000_000_000,
     };
     expect(uiSlotRowSchema.parse(row)).toEqual(row);
+  });
+
+  it("validates session_view lane params, head row, turn row, and all semanticTapeItemSchema variants", () => {
+    expect(sessionViewLaneParamsSchema.parse({ sessionId: "sess-1" })).toEqual({ sessionId: "sess-1" });
+    expect(
+      sessionViewSubscribeFrameSchema.parse({
+        kind: "shape/subscribe",
+        subscriptionId: "sub-sv",
+        lane: "session_view",
+        params: { sessionId: "sess-1" },
+      }),
+    ).toEqual({
+      kind: "shape/subscribe",
+      subscriptionId: "sub-sv",
+      lane: "session_view",
+      params: { sessionId: "sess-1" },
+    });
+
+    const headRow = sessionHeadViewRowSchema.parse({
+      id: sessionHeadViewRowId("sess-1"),
+      sessionId: "sess-1",
+      projectId: "proj-1",
+      workspacePath: "/ws/demo",
+      title: "Demo",
+      mode: "agentic",
+      permissionMode: "auto",
+      resident: true,
+      headTurnId: "t-2",
+      tipTurnId: "t-2",
+      isHeadAtTip: true,
+      contextUsed: 12000,
+      contextLimit: 200000,
+      promptQueue: [{ itemId: "q1", prompt: "Next step" }],
+      steerQueue: [],
+      skills: [{ name: "review", description: "Review diff" }],
+    });
+    expect(sessionViewRowSchema.parse(headRow)).toEqual(headRow);
+
+    const items = [
+      { kind: "user_speech", id: "i1", text: "Fix the bug" },
+      { kind: "steer_speech", id: "i2", text: "Focus on tests" },
+      { kind: "completion", id: "i3", text: "Done", streaming: false, model: "gpt-5" },
+      { kind: "work_cell", id: "i4", tool: "shell", status: "completed", summary: "vitest run" },
+      { kind: "recall", id: "i5", summary: "Recalled prior fix", source: "memory" },
+      { kind: "compact", id: "i6", summary: "Compacted 4 turns", focus: "rpc", compactedTurns: 4 },
+    ] as const;
+    for (const item of items) {
+      expect(semanticTapeItemSchema.parse(item)).toEqual(item);
+    }
+
+    const turnRow = sessionTurnViewRowSchema.parse({
+      id: sessionTurnViewRowId("t-2"),
+      turnId: "t-2",
+      ordinal: 2,
+      onHeadChain: true,
+      onTipChain: true,
+      isRewindPin: false,
+      running: false,
+      prompt: "Fix the bug",
+      startedAtMs: 1_700_000_000_000,
+      items,
+    });
+    expect(sessionViewRowSchema.parse(turnRow)).toEqual(turnRow);
+    expect(sessionHeadViewRowSchema.safeParse({ ...headRow, id: "turn:bad" }).success).toBe(false);
+    expect(sessionTurnViewRowSchema.safeParse({ ...turnRow, id: "meta:bad" }).success).toBe(false);
   });
 });
