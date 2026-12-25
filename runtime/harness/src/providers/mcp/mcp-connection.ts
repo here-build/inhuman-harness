@@ -3,17 +3,73 @@
  * state does not. Transport subclasses spawn or dial; this class owns the
  * SDK client connect + listTools. Interned `callTool` is the send door.
  */
+import { basename, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+
 import { ConnectionMiss, type ExpectationActor, ExpectationDriver } from "@inhuman.tools/expectations/driver";
 import { fail } from "@inhuman.tools/harness-diagnostics";
 import type { McpToolExpectation, McpToolResult } from "@inhuman.tools/harness-model";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
-import { computed, observable, when } from "mobx";
+import {
+  CallToolResultSchema,
+  type GetPromptResult,
+  type ListPromptsRequest,
+  type ListPromptsResult,
+  type ListResourcesRequest,
+  type ListResourcesResult,
+  ListRootsRequestSchema,
+  type ReadResourceResult,
+  type Root,
+  ToolListChangedNotificationSchema,
+} from "@modelcontextprotocol/sdk/types.js";
+import { computed, observable, runInAction, when } from "mobx";
 
 import { mcpCallResult, withMcpStderr } from "./mcp-result.js";
 import type { McpListedTool } from "./schemas/mcp.js";
 import { mcpToolAllowed, mcpToolsSettingOf } from "./tool-filter.js";
+
+export type McpRootEntry = string | { readonly uri: string; readonly name?: string };
+
+export type McpConnectOptions = {
+  readonly roots?: readonly McpRootEntry[];
+};
+
+function normalizeRoot(entry: McpRootEntry): Root {
+  if (typeof entry === "string") {
+    const trimmed = entry.trim();
+    if (trimmed.startsWith("file://")) {
+      return { uri: trimmed };
+    }
+    const resolved = resolve(trimmed);
+    const name = basename(resolved);
+    return {
+      uri: pathToFileURL(resolved).href,
+      ...(name === "" ? {} : { name }),
+    };
+  }
+  const uri = entry.uri.trim();
+  const normalizedUri = uri.startsWith("file://") ? uri : pathToFileURL(resolve(uri)).href;
+  return {
+    uri: normalizedUri,
+    ...(entry.name === undefined ? {} : { name: entry.name }),
+  };
+}
+
+function rootsFromSettings(settings: Readonly<Record<string, unknown>>): readonly McpRootEntry[] | undefined {
+  const raw = settings["roots"];
+  if (!Array.isArray(raw)) return undefined;
+  const out: McpRootEntry[] = [];
+  for (const item of raw) {
+    if (typeof item === "string" && item.trim() !== "") {
+      out.push(item);
+    } else if (typeof item === "object" && item !== null && "uri" in item && typeof item.uri === "string") {
+      const name = "name" in item && typeof item.name === "string" ? item.name : undefined;
+      out.push(name === undefined ? { uri: item.uri } : { uri: item.uri, name });
+    }
+  }
+  return out;
+}
 
 export abstract class McpDriverConnection<
   C extends Readonly<Record<string, unknown>> = Readonly<Record<string, unknown>>,
@@ -27,6 +83,8 @@ export abstract class McpDriverConnection<
   };
 
   client: Client | null = null;
+  #roots: readonly Root[] = [];
+  #refreshSeq = 0;
 
   stderrTail(): string {
     return "";
@@ -115,8 +173,73 @@ export abstract class McpDriverConnection<
 
   protected abstract createToolActor(expectation: McpToolExpectation): ExpectationActor<McpToolExpectation>;
 
-  protected async connectMcpClient(transport: Transport): Promise<Client> {
-    const client = new Client({ name: "harness-mcp", version: "0.0.0" }, { capabilities: {} });
+  setRoots(roots: readonly McpRootEntry[]): void {
+    this.#roots = roots.map(normalizeRoot);
+    if (this.client !== null) {
+      void this.client.sendRootsListChanged().catch(() => undefined);
+    }
+  }
+
+  async refreshTools(): Promise<readonly McpListedTool[]> {
+    const client = this.client;
+    if (client === null) return this.state.tools;
+    const seq = ++this.#refreshSeq;
+    const tools = await this.requestMcpListTools(client);
+    if (this.client === client && this.#refreshSeq === seq) {
+      runInAction(() => {
+        this.state.tools = [...tools];
+      });
+    }
+    return tools;
+  }
+
+  #requireClient(): Client {
+    const client = this.client;
+    if (client === null) {
+      throw new ConnectionMiss("not-ready", `connection ${this.connectionId} has no MCP client`);
+    }
+    return client;
+  }
+
+  async listResources(params?: ListResourcesRequest["params"]): Promise<ListResourcesResult> {
+    return this.#requireClient().listResources(params);
+  }
+
+  async readResource(uri: string): Promise<ReadResourceResult> {
+    return this.#requireClient().readResource({ uri });
+  }
+
+  async listPrompts(params?: ListPromptsRequest["params"]): Promise<ListPromptsResult> {
+    return this.#requireClient().listPrompts(params);
+  }
+
+  async getPrompt(name: string, args?: Record<string, string>): Promise<GetPromptResult> {
+    return this.#requireClient().getPrompt({
+      name,
+      ...(args === undefined ? {} : { arguments: args }),
+    });
+  }
+
+  protected async connectMcpClient(transport: Transport, options?: McpConnectOptions): Promise<Client> {
+    const configuredRoots = options?.roots ?? rootsFromSettings(this.settings);
+    if (configuredRoots !== undefined) {
+      this.#roots = configuredRoots.map(normalizeRoot);
+    }
+    const client = new Client(
+      { name: "harness-mcp", version: "0.0.0" },
+      { capabilities: { roots: { listChanged: true } } },
+    );
+    client.setRequestHandler(ListRootsRequestSchema, () => ({
+      roots: [...this.#roots],
+    }));
+    client.setNotificationHandler(ToolListChangedNotificationSchema, () => {
+      void this.refreshTools().catch((error: unknown) => {
+        fail(
+          `mcp ${this.connectionId}`,
+          `tool list refresh failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      });
+    });
     await client.connect(transport);
     this.client = client;
     return client;
