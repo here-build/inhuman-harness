@@ -1424,4 +1424,98 @@ describe("Dial attachment safety", () => {
     expect(s2Ui.unsub).toHaveBeenCalledTimes(1);
     expect(dial.uiSlots).toEqual([]);
   });
+
+  it("supports sessionOnly: true without opening /kernel while keeping /session sync and oRPC functional", async () => {
+    const customFetch = vi.fn(async (req: Request) => {
+      if (req.url.endsWith("/rpc/runtime/sessions")) {
+        return Response.json({ sessionId: "s-client-1" });
+      }
+      return Response.json({ ok: true });
+    });
+
+    const dial = new Dial("ws://localhost", {
+      snapshotStore: null,
+      sessionOnly: true,
+      token: "client-tok",
+      fetch: customFetch,
+    });
+    expect(dial.kernelConnected).toBe(false);
+    expect(dial.kernelUnavailable).toBe(true);
+    expect(isObservableProp(dial, "kernelUnavailable")).toBe(true);
+
+    const created = await dial.createSession({ scope: { kind: "global" } });
+    expect(created).toEqual({ sessionId: "s-client-1" });
+
+    await dial.follow({ kind: "session", sessionId: "s-client-1" });
+    expect(peer.connections.map((conn) => conn.roomname)).toEqual(["session"]);
+    expect(dial.kernelConnected).toBe(false);
+    expect(dial.kernelUnavailable).toBe(true);
+    expect(dial.link).toBeNull();
+    expect(dial.attaching).toBe(false);
+    expect(dial.attachedSessionId).toBe("s-client-1");
+    expect(dial.session).not.toBeNull();
+    expect(peer.publishSeat).not.toHaveBeenCalled();
+
+    dial.close();
+    expect(dial.kernelUnavailable).toBe(true);
+  });
+
+  it("falls back gracefully when /kernel upgrade is rejected with HTTP 403 (role: client) without blocking /session or oRPC", async () => {
+    const customFetch = vi.fn(async (req: Request) => {
+      if (req.url.endsWith("/rpc/runtime/sessions")) {
+        return Response.json({ sessionId: "s-client-2" });
+      }
+      return Response.json({ ok: true });
+    });
+
+    peer.deferKernelConnect(() => {
+      queueMicrotask(() => {
+        const kernelConn = peer.connections.find((conn) => conn.roomname === "kernel")!;
+        kernelConn.emit("connection-error", new Error("Unexpected server response: 403"));
+      });
+    });
+
+    const dial = new Dial("ws://localhost", {
+      snapshotStore: null,
+      token: "client-tok",
+      fetch: customFetch,
+    });
+
+    await dial.follow({ kind: "session", sessionId: "s-client-2" });
+
+    const kernelConns = peer.connections.filter((conn) => conn.roomname === "kernel");
+    const sessionConns = peer.connections.filter((conn) => conn.roomname === "session");
+    expect(kernelConns).toHaveLength(1);
+    expect(peer.destroyRoomConnection).toHaveBeenCalledWith(kernelConns[0]);
+    expect(sessionConns).toHaveLength(1);
+    expect(sessionConns[0]!.params.sessionId).toBe("s-client-2");
+    expect(dial.kernelConnected).toBe(false);
+    expect(dial.kernelUnavailable).toBe(true);
+    expect(dial.link).toBeNull();
+    expect(dial.attaching).toBe(false);
+    expect(dial.attachedSessionId).toBe("s-client-2");
+
+    // oRPC continues to work normally.
+    const created = await dial.createSession({ scope: { kind: "global" } });
+    expect(created).toEqual({ sessionId: "s-client-2" });
+
+    // Subsequent route changes do not retry /kernel once marked unavailable.
+    await dial.follow({ kind: "session", sessionId: "s-client-3" });
+    expect(peer.connections.filter((conn) => conn.roomname === "kernel")).toHaveLength(1);
+    expect(dial.attachedSessionId).toBe("s-client-3");
+    expect(dial.link).toBeNull();
+
+    // Verify 401 still fails fatally rather than falling back.
+    peer.deferKernelConnect(() => {
+      queueMicrotask(() => {
+        const kernelConn = peer.connections.filter((conn) => conn.roomname === "kernel").at(-1)!;
+        kernelConn.emit("connection-error", new Error("Unexpected server response: 401"));
+      });
+    });
+    const unauthDial = new Dial("ws://localhost", { snapshotStore: null });
+    await unauthDial.follow({ kind: "session", sessionId: "s-unauth" });
+    expect(unauthDial.kernelUnavailable).toBe(false);
+    expect(unauthDial.link).toEqual({ kind: "unreachable" });
+    expect(unauthDial.session).toBeNull();
+  });
 });

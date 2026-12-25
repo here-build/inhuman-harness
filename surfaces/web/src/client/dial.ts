@@ -61,6 +61,8 @@ export type DialOptions = {
   readonly headers?: HarnessClientOptions["headers"];
   readonly fetch?: HarnessClientOptions["fetch"];
   readonly client?: HarnessClient;
+  /** Skip opening the `/kernel` WebSocket room (e.g. `role: "client"` connections that only attach to `/session` + oRPC). */
+  readonly sessionOnly?: boolean;
 };
 
 type Held = {
@@ -115,6 +117,13 @@ function extractWsErrorDetail(event: unknown): string {
   return "";
 }
 
+function isForbiddenError(error: unknown): boolean {
+  if (error instanceof Error) {
+    return /\b403\b/.test(error.message) || /\bforbidden\b/i.test(error.message);
+  }
+  return false;
+}
+
 function waitForConnected(connection: RoomConnection, room: string, timeoutMs?: number): Promise<void> {
   if (connection.wsconnected) return Promise.resolve();
   return new Promise((resolve, reject) => {
@@ -147,6 +156,10 @@ function waitForConnected(connection: RoomConnection, room: string, timeoutMs?: 
         finish(new Error(`${room}: unauthorized (HTTP 401; check daemon.token)`));
         return;
       }
+      if (/\b403\b/.test(detail)) {
+        finish(new Error(`${room}: forbidden (HTTP 403)`));
+        return;
+      }
       finish(new Error(detail !== "" ? `${room}: websocket error (${detail})` : `${room}: websocket error`));
     };
     connection.on("status", onStatus);
@@ -159,6 +172,11 @@ type Staged = {
   rooms: Map<string, Held>;
   sessions: Map<string, SessionDocument>;
 };
+
+type KernelConnectResult =
+  | { readonly status: "connected"; readonly awareness: ReactiveAwareness<Record<string, unknown>> }
+  | { readonly status: "unavailable" }
+  | { readonly status: "stale" };
 
 type TransportEntry = {
   readonly frame: ShapeSubscribeFrame;
@@ -258,6 +276,7 @@ class DialShapeTransport implements ShapeTransport {
 
 export class Dial extends DisposableClass {
   @observable accessor kernelConnected = false;
+  @observable accessor kernelUnavailable = false;
   @observable.ref accessor session: SessionDocument | null = null;
   @observable.ref accessor target: RouteTarget = { kind: "kernel" };
   @observable.ref accessor requestedTarget: RouteTarget = { kind: "kernel" };
@@ -293,6 +312,7 @@ export class Dial extends DisposableClass {
 
   #generation = 0;
   readonly #explicitContour: DialContour | undefined;
+  readonly #sessionOnly: boolean;
   readonly #localCandidate: PlaneClient<LocalContract> | null;
   readonly #createdSessions = new Set<string>();
   readonly #snapshotStore: SnapshotStore | null;
@@ -333,6 +353,8 @@ export class Dial extends DisposableClass {
     this.control = this.client.control;
     this.flow = this.client.flow;
     this.#explicitContour = options.contour;
+    this.#sessionOnly = options.sessionOnly === true;
+    this.kernelUnavailable = this.#sessionOnly;
     this.#localCandidate =
       !this.where.remote && options.contour !== "server" ? this.client.createPlaneClient(localContract) : null;
     this.#snapshotStore =
@@ -637,6 +659,7 @@ export class Dial extends DisposableClass {
       this.#plane.dispose();
       this.#uiSlotsShape.dispose();
       this.kernelConnected = false;
+      this.kernelUnavailable = this.#sessionOnly;
       this.session = null;
       this.hydratedFromCache = false;
     });
@@ -667,18 +690,25 @@ export class Dial extends DisposableClass {
       this.attaching = true;
       this.link = null;
     });
-    if (!this.kernelConnected && !this.#rooms.has("kernel") && this.#snapshotStore != null) {
+    if (!this.kernelConnected && !this.kernelUnavailable && !this.#rooms.has("kernel") && this.#snapshotStore != null) {
       void this.#hydrateFromCache(generation);
     }
     signal?.addEventListener("abort", cancel, { once: true });
     try {
       if (signal?.aborted) cancel();
       if (stale()) return;
-      const awareness = await this.#kernel(staged, stale, signal);
-      if (stale() || awareness == null) return;
-      // Publish the kernel transport before opening the session room so a refused
-      // session never wipes the rail or blocks checking whether the kernel lists it.
-      this.#publishKernel(staged, awareness);
+      const kernel = await this.#kernel(staged, stale, signal);
+      if (stale() || kernel.status === "stale") return;
+      if (kernel.status === "connected") {
+        // Publish the kernel transport before opening the session room so a refused
+        // session never wipes the rail or blocks checking whether the kernel lists it.
+        this.#publishKernel(staged, kernel.awareness);
+      } else {
+        runInAction(() => {
+          this.kernelUnavailable = true;
+          this.kernelConnected = false;
+        });
+      }
       let session: SessionDocument | null = null;
       const keep = new Set<string>();
       if (target.kind === "session" || target.kind === "project-session") {
@@ -699,7 +729,8 @@ export class Dial extends DisposableClass {
         for (const [key, room] of staged.rooms) this.#rooms.set(key, room);
         for (const [id, held] of staged.sessions) this.#sessions.set(id, held);
         staged.rooms.clear();
-        this.kernelConnected = true;
+        this.kernelConnected = kernel.status === "connected";
+        this.kernelUnavailable = kernel.status === "unavailable";
         this.target = target;
         this.session = session;
         this.#setUiSlotsSession(
@@ -726,15 +757,22 @@ export class Dial extends DisposableClass {
     }
   }
 
-  async #kernel(
-    staged: Staged,
-    stale: () => boolean,
-    signal?: AbortSignal,
-  ): Promise<ReactiveAwareness<Record<string, unknown>> | null> {
-    if (this.#rooms.has("kernel") && this.#kernelAwareness != null) return this.#kernelAwareness;
+  async #kernel(staged: Staged, stale: () => boolean, signal?: AbortSignal): Promise<KernelConnectResult> {
+    if (this.#sessionOnly || this.kernelUnavailable) return { status: "unavailable" };
+    if (this.#rooms.has("kernel") && this.#kernelAwareness != null) {
+      return { status: "connected", awareness: this.#kernelAwareness };
+    }
     const roomDoc = createDoc({ guid: KERNEL_DOC_GUID });
-    const room = await this.#connect("kernel", {}, roomDoc, stale, signal, 8_000, { subscribeRoomNodes: false });
-    if (room == null) return null;
+    let room: Held | null;
+    try {
+      room = await this.#connect("kernel", {}, roomDoc, stale, signal, 8_000, { subscribeRoomNodes: false });
+    } catch (error) {
+      if (!stale() && isForbiddenError(error)) {
+        return { status: "unavailable" };
+      }
+      throw error;
+    }
+    if (room == null) return { status: "stale" };
     staged.rooms.set("kernel", room);
     const awareness = room.connection.awareness as ReactiveAwareness<Record<string, unknown>>;
     const stopAwareness = bindRoomAwareness(awareness, room.connection);
@@ -743,7 +781,7 @@ export class Dial extends DisposableClass {
       this.#transport.detachKernel(transport);
       stopAwareness();
     };
-    return awareness;
+    return { status: "connected", awareness };
   }
 
   async #openSession(
@@ -766,6 +804,7 @@ export class Dial extends DisposableClass {
           if (stale()) throw error;
           const link = attachLink(error);
           if (link.kind !== "unreachable") throw error;
+          if (!this.kernelConnected) throw error;
           // The kernel has answered. Missing means its lanes do not list this id.
           if (!listed) throw new LinkError({ kind: "missing", sessionId });
           throw new LinkError({ kind: "unanswered" });

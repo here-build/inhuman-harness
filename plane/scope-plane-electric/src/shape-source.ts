@@ -87,6 +87,7 @@ type StreamState = {
 type ActiveSubscription = {
   readonly key: string;
   readonly subscriptionId: string;
+  readonly targetKernelId: string;
   readonly frame: ShapeSubscribeFrame;
   readonly spec: ElectricLaneQuerySpec;
   readonly sink: (delta: ShapeDeltaFrame) => void;
@@ -152,7 +153,7 @@ export function compileElectricLaneQuery(
       };
 
     case "active_sessions": {
-      const clauses = ["kernel_id = $1"];
+      const clauses = ["kernel_id = $1", "archived_at_ms IS NULL"];
       const params: string[] = [kernelId];
       if (frame.params.projectId) {
         params.push(frame.params.projectId);
@@ -533,6 +534,7 @@ export class ElectricShapeSource extends DisposableClass implements ShapeSource 
       this.#disposeSubscription(existing);
     }
 
+    const targetKernelId = frame.params.kernelId ?? this.#options.defaultKernelId ?? "local";
     const spec = compileElectricLaneQuery(frame, {
       defaultKernelId: this.#options.defaultKernelId,
       schema: this.#options.schema,
@@ -543,6 +545,7 @@ export class ElectricShapeSource extends DisposableClass implements ShapeSource 
     const sub: ActiveSubscription = {
       key,
       subscriptionId: frame.subscriptionId,
+      targetKernelId,
       frame,
       spec,
       sink,
@@ -636,6 +639,22 @@ export class ElectricShapeSource extends DisposableClass implements ShapeSource 
           op === "update" ? existing : undefined,
         );
         if (pk !== "") {
+          if (row.kernelId !== sub.targetKernelId) {
+            if (existing !== undefined) {
+              if (isLiveTarget && prevPrimaryRows !== undefined && !prevPrimaryRows.has(pk)) {
+                prevPrimaryRows.set(pk, existing);
+              }
+              target.delete(pk);
+              mutated = true;
+              if (isLiveTarget && !isPrimary && sub.hasEmittedInitial) {
+                const removed = adjustAskCount(sub.askCountBySession, existing.sessionId, -1);
+                if (removed !== undefined) touchedPrimaryPks?.add(removed);
+              } else if (isLiveTarget && isPrimary) {
+                touchedPrimaryPks?.add(pk);
+              }
+            }
+            continue;
+          }
           if (isLiveTarget && prevPrimaryRows !== undefined && !prevPrimaryRows.has(pk)) {
             prevPrimaryRows.set(pk, target.get(pk));
           }
@@ -658,6 +677,10 @@ export class ElectricShapeSource extends DisposableClass implements ShapeSource 
           mutated = true;
         }
       } else if (op === "delete") {
+        const rawKernelId = msg.value?.kernel_id ?? msg.value?.kernelId;
+        if (rawKernelId !== undefined && rawKernelId !== null && String(rawKernelId) !== sub.targetKernelId) {
+          continue;
+        }
         const pk = extractElectricPrimaryKey(state.spec.table, msg);
         if (pk !== "") {
           const existing = target.get(pk);
@@ -702,7 +725,10 @@ export class ElectricShapeSource extends DisposableClass implements ShapeSource 
       sub.askCountBySession = sub.companion !== null ? rebuildAskCounts(sub.companion) : new Map();
       rows = [];
       for (const session of sub.primary.materialized.values()) {
-        if (session.running === true || (sub.askCountBySession.get(String(session.sessionId)) ?? 0) > 0) {
+        if (
+          session.archivedAtMs === null &&
+          (session.running === true || (sub.askCountBySession.get(String(session.sessionId)) ?? 0) > 0)
+        ) {
           rows.push(session);
         }
       }
@@ -807,7 +833,9 @@ export class ElectricShapeSource extends DisposableClass implements ShapeSource 
       const candidate = sub.primary.materialized.get(pk);
       const nextRow =
         candidate !== undefined &&
-        (!isActiveSessions || candidate.running === true || (sub.askCountBySession.get(pk) ?? 0) > 0)
+        (!isActiveSessions ||
+          (candidate.archivedAtMs === null &&
+            (candidate.running === true || (sub.askCountBySession.get(pk) ?? 0) > 0)))
           ? candidate
           : undefined;
       const prevRow = sub.emittedRows.get(pk);
@@ -964,6 +992,7 @@ export class ElectricShapeSource extends DisposableClass implements ShapeSource 
       case "active_sessions": {
         const baseWhere = {
           kernelId: targetKernelId,
+          archivedAtMs: null,
           ...(frame.params.projectId ? { projectId: frame.params.projectId } : {}),
           ...(frame.params.workspacePath ? { workspacePath: frame.params.workspacePath } : {}),
         };

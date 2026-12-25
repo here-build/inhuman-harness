@@ -160,7 +160,7 @@ describe("ElectricShapeSource", () => {
       },
       activeSessions: {
         table: "sessions",
-        where: "kernel_id = $1 AND project_id = $2 AND workspace_path = $3",
+        where: "kernel_id = $1 AND archived_at_ms IS NULL AND project_id = $2 AND workspace_path = $3",
         params: ["t1", "p1", "/ws/a"],
         schema: "harness",
         orderBy: [{ column: "lastActiveAtMs", direction: "desc" }],
@@ -1404,5 +1404,272 @@ describe("ElectricShapeSource", () => {
     } finally {
       client.release();
     }
+  });
+
+  it("excludes archived sessions from active_sessions (snapshot, incremental archive, and evaluateLane)", async () => {
+    let pushSessions: ((msgs: readonly ElectricShapeMessage<Record<string, unknown>>[]) => void) | null = null;
+    let pushAsks: ((msgs: readonly ElectricShapeMessage<Record<string, unknown>>[]) => void) | null = null;
+
+    const store = new MemoryKvStore();
+    onTestFinished(() => store.close());
+    await store.set("sessions", {
+      sessionId: "s-run-live",
+      kernelId: "t1",
+      projectId: "proj-1",
+      title: "Live running",
+      workspacePath: "",
+      mode: "assistant",
+      permissionMode: "manual",
+      running: true,
+      headTurnId: null,
+      parentSessionId: null,
+      parentCallId: null,
+      depth: 0,
+      revision: 1,
+      createdAtMs: 100,
+      lastActiveAtMs: 300,
+      archivedAtMs: null,
+    });
+    await store.set("sessions", {
+      sessionId: "s-run-archived",
+      kernelId: "t1",
+      projectId: "proj-1",
+      title: "Archived running",
+      workspacePath: "",
+      mode: "assistant",
+      permissionMode: "manual",
+      running: true,
+      headTurnId: null,
+      parentSessionId: null,
+      parentCallId: null,
+      depth: 0,
+      revision: 1,
+      createdAtMs: 100,
+      lastActiveAtMs: 400,
+      archivedAtMs: 500,
+    });
+    await store.set("sessions", {
+      sessionId: "s-ask-archived",
+      kernelId: "t1",
+      projectId: "proj-1",
+      title: "Archived with approval",
+      workspacePath: "",
+      mode: "assistant",
+      permissionMode: "manual",
+      running: false,
+      headTurnId: null,
+      parentSessionId: null,
+      parentCallId: null,
+      depth: 0,
+      revision: 1,
+      createdAtMs: 100,
+      lastActiveAtMs: 450,
+      archivedAtMs: 500,
+    });
+    await store.set("pending_approvals", {
+      approvalId: "ask-archived",
+      sessionId: "s-ask-archived",
+      kernelId: "t1",
+      turnId: "t1",
+      kind: "ask",
+      object: "bash",
+      summary: "run",
+      tool: "bash",
+      grantOptionsJson: "[]",
+      ackOptionsJson: "[]",
+      createdAtMs: 100,
+    });
+
+    const source = new ElectricShapeSource({
+      shapeUrl: "http://electric.local:3000",
+      store,
+      streamFactory: (spec) => ({
+        subscribe(cb) {
+          if (spec.table === "sessions") pushSessions = cb;
+          if (spec.table === "pending_approvals") pushAsks = cb;
+          return () => undefined;
+        },
+      }),
+    });
+
+    const frames: ShapeDeltaFrame[] = [];
+    const unsub = source.subscribe(
+      { kind: "shape/subscribe", subscriptionId: "sub-active-archive", lane: "active_sessions", params: { kernelId: "t1" } },
+      (delta) => frames.push(delta),
+    );
+
+    // Initial snapshot includes archived sessions that would leak if a proxy ignored WHERE.
+    pushSessions!([
+      {
+        key: '"sessions"/"s-run-live"',
+        headers: { operation: "insert" },
+        value: sessionRow("s-run-live", { running: true, last_active_at_ms: 300, archived_at_ms: null }),
+      },
+      {
+        key: '"sessions"/"s-run-archived"',
+        headers: { operation: "insert" },
+        value: sessionRow("s-run-archived", { running: true, last_active_at_ms: 400, archived_at_ms: 500 }),
+      },
+      {
+        key: '"sessions"/"s-ask-archived"',
+        headers: { operation: "insert" },
+        value: sessionRow("s-ask-archived", { running: false, last_active_at_ms: 450, archived_at_ms: 500 }),
+      },
+      { headers: { control: "up-to-date" } },
+    ]);
+    pushAsks!([
+      {
+        key: '"pending_approvals"/"ask-archived"',
+        headers: { operation: "insert" },
+        value: {
+          approval_id: "ask-archived",
+          session_id: "s-ask-archived",
+          kernel_id: "t1",
+          turn_id: "t1",
+          kind: "ask",
+          object: "bash",
+          summary: "run",
+          tool: "bash",
+          grant_options_json: "[]",
+          ack_options_json: "[]",
+          created_at_ms: 100,
+        },
+      },
+      { headers: { control: "up-to-date" } },
+    ]);
+
+    expect(frames).toHaveLength(1);
+    expect(frames[0]!.upserts.map((r) => r.sessionId)).toEqual(["s-run-live"]);
+
+    // Incremental archive of s-run-live removes it from active_sessions immediately.
+    pushSessions!([
+      {
+        key: '"sessions"/"s-run-live"',
+        headers: { operation: "update" },
+        value: { session_id: "s-run-live", archived_at_ms: 999 },
+      },
+    ]);
+    expect(frames).toHaveLength(2);
+    expect(frames[1]!.deletes).toEqual(["s-run-live"]);
+    expect(frames[1]!.upserts).toEqual([]);
+
+    // evaluateLane also excludes archived sessions (running or with pending approvals).
+    const evaluated = await source.evaluateLane({
+      kind: "shape/subscribe",
+      subscriptionId: "eval-active",
+      lane: "active_sessions",
+      params: { kernelId: "t1" },
+    });
+    expect(evaluated.map((r) => r.sessionId)).toEqual(["s-run-live"]);
+
+    unsub();
+    source[Symbol.dispose]();
+  });
+
+  it("enforces strict kernelId row filtering on incoming Electric shape messages (defense-in-depth)", () => {
+    let pushSessions: ((msgs: readonly ElectricShapeMessage<Record<string, unknown>>[]) => void) | null = null;
+    let pushAsks: ((msgs: readonly ElectricShapeMessage<Record<string, unknown>>[]) => void) | null = null;
+
+    const source = new ElectricShapeSource({
+      shapeUrl: "http://electric.local:3000",
+      streamFactory: (spec) => ({
+        subscribe(cb) {
+          if (spec.table === "sessions") pushSessions = cb;
+          if (spec.table === "pending_approvals") pushAsks = cb;
+          return () => undefined;
+        },
+      }),
+    });
+
+    const frames: ShapeDeltaFrame[] = [];
+    const unsub = source.subscribe(
+      { kind: "shape/subscribe", subscriptionId: "sub-tenant", lane: "active_sessions", params: { kernelId: "t1" } },
+      (delta) => frames.push(delta),
+    );
+
+    // Primary and companion streams inject rows from a foreign tenant "t2" alongside "t1".
+    pushSessions!([
+      {
+        key: '"sessions"/"s-t1-run"',
+        headers: { operation: "insert" },
+        value: sessionRow("s-t1-run", { kernel_id: "t1", running: true, last_active_at_ms: 200 }),
+      },
+      {
+        key: '"sessions"/"s-t1-idle"',
+        headers: { operation: "insert" },
+        value: sessionRow("s-t1-idle", { kernel_id: "t1", running: false, last_active_at_ms: 150 }),
+      },
+      {
+        key: '"sessions"/"s-t2-leak"',
+        headers: { operation: "insert" },
+        value: sessionRow("s-t2-leak", { kernel_id: "t2", running: true, last_active_at_ms: 500 }),
+      },
+      { headers: { control: "up-to-date" } },
+    ]);
+    pushAsks!([
+      {
+        key: '"pending_approvals"/"ask-t2-leak"',
+        headers: { operation: "insert" },
+        value: {
+          approval_id: "ask-t2-leak",
+          session_id: "s-t1-idle",
+          kernel_id: "t2",
+          turn_id: "t1",
+          kind: "ask",
+          object: "bash",
+          summary: "foreign ask",
+          tool: "bash",
+          grant_options_json: "[]",
+          ack_options_json: "[]",
+          created_at_ms: 100,
+        },
+      },
+      { headers: { control: "up-to-date" } },
+    ]);
+
+    // Neither s-t2-leak nor s-t1-idle (which only had a t2 approval) is admitted.
+    expect(frames).toHaveLength(1);
+    expect(frames[0]!.upserts.map((r) => r.sessionId)).toEqual(["s-t1-run"]);
+
+    // Live cross-tenant insert and foreign delete carrying kernel_id="t2" are both ignored.
+    pushSessions!([
+      {
+        key: '"sessions"/"s-t2-live"',
+        headers: { operation: "insert" },
+        value: sessionRow("s-t2-live", { kernel_id: "t2", running: true, last_active_at_ms: 600 }),
+      },
+      {
+        key: '"sessions"/"s-t1-run"',
+        headers: { operation: "delete" },
+        value: { session_id: "s-t1-run", kernel_id: "t2" },
+      },
+    ]);
+    expect(frames).toHaveLength(1);
+
+    // Partial update for an admitted t1 row (omitting kernel_id) still applies cleanly.
+    pushSessions!([
+      {
+        key: '"sessions"/"s-t1-run"',
+        headers: { operation: "update" },
+        value: { session_id: "s-t1-run", title: "Updated Title" },
+      },
+    ]);
+    expect(frames).toHaveLength(2);
+    expect(frames[1]!.upserts).toHaveLength(1);
+    expect(frames[1]!.upserts[0]!.title).toBe("Updated Title");
+
+    // If a row's kernel_id changes away from t1 on update, it is evicted immediately.
+    pushSessions!([
+      {
+        key: '"sessions"/"s-t1-run"',
+        headers: { operation: "update" },
+        value: { session_id: "s-t1-run", kernel_id: "t2" },
+      },
+    ]);
+    expect(frames).toHaveLength(3);
+    expect(frames[2]!.deletes).toEqual(["s-t1-run"]);
+
+    unsub();
+    source[Symbol.dispose]();
   });
 });
