@@ -31,10 +31,13 @@ import {
   rememberJobResult,
   RESULT_NOTE_CHARS,
   SCHEME_REPL_NAMING,
+  SCHEME_REPL_TOOL_NAME,
   ToolCallJob,
 } from "@inhuman.tools/harness-model";
+import type { ArgsFailureTracker, FutilityTracker } from "@inhuman.tools/substrate";
 import { stripTopLevelDisplaySource } from "@inhuman.tools/substrate/display";
-import { importDoor, unboundInExprDoor } from "@inhuman.tools/substrate/doors";
+import { implicatedTool, importDoor, isToolMisuseError, unboundInExprDoor } from "@inhuman.tools/substrate/doors";
+import { orderedFields, type ToolJsonSchema } from "@inhuman.tools/substrate/tool-schema";
 import { type TopLevelSplice } from "@inhuman.tools/substrate/unwrap-begin";
 import { action, runInAction } from "mobx";
 
@@ -43,6 +46,13 @@ import { failureCodeOf } from "./failure.js";
 import { filePathOf } from "./file-path.js";
 import type { ProgramHost, ProgramRuntime } from "./host.js";
 import { SCHEME_REPL_DISPLAY_NOTE, SCHEME_REPL_UNWRAP_NOTES } from "./notes.js";
+import {
+  extractPureDefine,
+  persistentBindingCount,
+  readPersistentEntries,
+  writePersistentBinding,
+  type PersistentBindingsLike,
+} from "./session-memory.js";
 import { structuredJson } from "./source.js";
 
 const rejectInner = action((leaf: ApprovableJob, reason?: unknown): void => {
@@ -84,14 +94,36 @@ export type SharedEval = {
   emission?: ProgramEmission;
 };
 
+export type WarmEval = {
+  scope?: LexicalScope;
+  runCtx?: RunContext;
+};
+
+export type PreparedForm = {
+  readonly code: string | SchemeValue;
+  readonly unwrappedTopLevel: boolean;
+};
+
+export async function prepareForms(forms: readonly string[]): Promise<readonly PreparedForm[]> {
+  return Promise.all(forms.map((raw) => stripTopLevelDisplaySource(raw)));
+}
+
 export type EvaluateOpts = {
   readonly timeoutMs: number | undefined;
   readonly maxInternalCalls: number | undefined;
   /** The host's trace for this run. Absent: a period tick mints its own, a one-shot goes untraced. */
   readonly trace?: EvalTrace;
+  /** Optional session-scoped pure `(define ...)` bindings preloaded before evaluation and updated on success. */
+  readonly persistentBindings?: PersistentBindingsLike;
+  /** Optional session-scoped futility tracker for repeated non-progress calls/errors. */
+  readonly futility?: FutilityTracker;
+  /** Optional session-scoped failure escalation tracker for repeated Scheme/tool errors. */
+  readonly argsFailures?: ArgsFailureTracker;
+  /** Optional pre-stripped forms hoisted outside repeated tick loops. */
+  readonly preparedForms?: readonly PreparedForm[];
 } & (
   | { readonly kind: "once" }
-  | { readonly kind: "period"; readonly tick: { readonly origin: number } }
+  | { readonly kind: "period"; readonly tick: { readonly origin: number }; readonly warm?: WarmEval }
   | { readonly kind: "source-load"; readonly shared: SharedEval }
   | { readonly kind: "source-body"; readonly shared: SharedEval }
 );
@@ -344,9 +376,14 @@ export async function evaluateForms(
   if (!canApplyProgramResults(host)) return { kind: "park" };
   const { timeoutMs, maxInternalCalls } = opts;
   const tick = opts.kind === "period" ? opts.tick : undefined;
+  const warm = opts.kind === "period" ? opts.warm : undefined;
   const shared = opts.kind === "source-load" || opts.kind === "source-body" ? opts.shared : undefined;
   const loadSource = opts.kind === "source-load";
   const collectPrintedValues = !loadSource;
+  const persistentBindings = opts.persistentBindings ?? host.persistentBindings;
+  const futility = opts.futility ?? host.futility;
+  const argsFailures = opts.argsFailures ?? host.argsFailures;
+  const trackSessionState = !loadSource && host.replayOnly !== true;
   const tools = host.tools();
   const capabilities = runtime.capabilities;
   const config = runtime.config;
@@ -357,9 +394,13 @@ export async function evaluateForms(
   let signal: AbortSignal | undefined = shared?.signal;
   let ownedRunCtx: RunContext | undefined;
 
+  if (futility !== undefined && trackSessionState) {
+    futility.beginCall();
+  }
+
   try {
     // Rooting the prelude is not the program. A short eval limit must not fire during that setup.
-    let scope = shared?.scope;
+    let scope = shared?.scope ?? warm?.scope;
     if (scope === undefined) {
       const setupSignal = shared?.signal ?? host.signal;
       const rooted = await execState("", {
@@ -370,11 +411,29 @@ export async function evaluateForms(
       if (shared !== undefined) {
         shared.scope = rooted.scope;
         shared.runCtx = rooted.runCtx;
+      } else if (warm !== undefined) {
+        warm.scope = rooted.scope;
+        warm.runCtx = rooted.runCtx;
       } else {
         ownedRunCtx = rooted.runCtx;
       }
       if (!canApplyProgramResults(host)) return { kind: "park" };
       scope = rooted.scope;
+      if (persistentBindings !== undefined && tick == null && persistentBindingCount(persistentBindings) > 0) {
+        for (const [, source] of readPersistentEntries(persistentBindings)) {
+          try {
+            await execState(source, {
+              capabilities,
+              config,
+              scope,
+              ...(setupSignal != null ? { signal: setupSignal } : {}),
+            });
+          } catch {
+            /* best-effort preload: ignore stale/incompatible prior binding */
+          }
+          if (!canApplyProgramResults(host)) return { kind: "park" };
+        }
+      }
     }
     if (shared == null) {
       timeout = createEvaluationTimeout(host.signal, timeoutMs);
@@ -402,7 +461,7 @@ export async function evaluateForms(
       runtime.clearFailure();
       const remainingMs = timeoutMs == null ? undefined : timeoutMs - (Date.now() - started);
       try {
-        const prepared = await stripTopLevelDisplaySource(raw);
+        const prepared = opts.preparedForms?.[idx] ?? (await stripTopLevelDisplaySource(raw));
         const state = await execState(prepared.code, {
           capabilities,
           config,
@@ -414,6 +473,17 @@ export async function evaluateForms(
           ...(trace == null ? {} : { tap: trace }),
         });
         if (!canApplyProgramResults(host)) return { kind: "park" };
+        if (persistentBindings !== undefined && tick == null && trackSessionState) {
+          const pure = extractPureDefine(raw);
+          if (pure !== undefined) writePersistentBinding(persistentBindings, pure.name, pure.source);
+        }
+        if (argsFailures !== undefined && trackSessionState) {
+          const head = headSymbolOf(raw);
+          if (head !== undefined) argsFailures.recordSuccess(head);
+          for (const toolName of tools.keys()) {
+            if (raw.includes(toolName)) argsFailures.recordSuccess(toolName);
+          }
+        }
         const wasTopLevelDisplay = tick == null && prepared.unwrappedTopLevel;
         for (const value of state.values) {
           if (value instanceof AVoid) continue;
@@ -460,6 +530,24 @@ export async function evaluateForms(
             ) ?? importDoor(attempted);
           if (door !== undefined) text = `${text}${host.doors.enrichInline(door, attempted)}`;
         }
+        if (trackSessionState && (argsFailures !== undefined || futility !== undefined)) {
+          const target = implicatedTool(raw, rawErr, tools.keys(), tools) ?? headSymbolOf(raw) ?? SCHEME_REPL_TOOL_NAME;
+          if (argsFailures !== undefined) {
+            const level = argsFailures.recordFailure(target, undefined);
+            const teaching = formatEscalationTeaching(
+              target,
+              level,
+              tools.has(target) && isToolMisuseError(rawErr),
+              tools.get(target)?.schema,
+            );
+            if (teaching !== undefined) {
+              text = `${text}${host.doors.appendArgsTeaching(target, "⊥", level, teaching)}`;
+            }
+          }
+          if (futility !== undefined) {
+            futility.record(target, { expr: raw.trim() }, rawErr);
+          }
+        }
         values.push(text);
         failures += 1;
         failureCode ??= failureCodeOf(error) ?? runtime.failureCode();
@@ -472,6 +560,11 @@ export async function evaluateForms(
           }
           break;
         }
+      }
+    }
+    if (futility !== undefined && trackSessionState) {
+      for (const { tool, door } of futility.drainPending()) {
+        values.push(host.doors.renderNote(door, tool));
       }
     }
     if (failures > 0) return { kind: "fail", values, code: failureCode };
@@ -523,6 +616,57 @@ function definedNameOf(form: string): string | undefined {
   }
   if (target === ")" || target === "[" || target === "]" || target.startsWith('"')) return undefined;
   return target;
+}
+
+function headSymbolOf(form: string): string | undefined {
+  const tokens = tokenize(form, true);
+  let i = 0;
+  const next = (): string | undefined => {
+    while (i < tokens.length) {
+      const tok = tokens[i++]!.token;
+      if (!isSkippableToken(tok)) return tok;
+    }
+    return undefined;
+  };
+  if (next() !== "(") return undefined;
+  const head = next();
+  if (head === undefined || head === "(" || head === ")" || head === "[" || head === "]" || head.startsWith('"')) {
+    return undefined;
+  }
+  return head;
+}
+
+function schemaSummary(schema: ToolJsonSchema | undefined): string | undefined {
+  if (schema?.properties == null) return undefined;
+  const fields = orderedFields(schema);
+  if (fields.length === 0) return undefined;
+  const listed = fields
+    .slice(0, 12)
+    .map(({ name, optional }) => `:${name}${optional ? "?" : ""}`)
+    .join(", ");
+  const suffix = fields.length > 12 ? `, … (+${fields.length - 12} more)` : "";
+  return `Expected parameters: ${listed}${suffix}.`;
+}
+
+function formatEscalationTeaching(
+  target: string,
+  level: 1 | 2 | 3,
+  misuse: boolean,
+  schema: ToolJsonSchema | undefined,
+): string | undefined {
+  if (level === 1 && !misuse) return undefined;
+  const params = schemaSummary(schema);
+  if (level === 1) {
+    return params !== undefined
+      ? `\n  ${params}`
+      : `\n  Check the argument names and types for '${target}' before retrying.`;
+  }
+  if (level === 2) {
+    const detail = params !== undefined ? ` ${params}` : "";
+    return `\n  Repeated error (#2) on '${target}'.${detail} Adjust the call shape or arguments rather than repeating the same form.`;
+  }
+  const detail = params !== undefined ? ` ${params}` : "";
+  return `\n  Repeated error (#3+, escalated) on '${target}'.${detail} Stop retrying the same failing pattern — inspect the error and change your approach materially.`;
 }
 
 function withDisplayNote(value: PrintedValue): PrintedValue {

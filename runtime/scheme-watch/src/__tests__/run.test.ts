@@ -267,4 +267,87 @@ describe("runWatch", () => {
       vi.useRealTimers();
     }
   });
+
+  it("hoists static prepare/tools setup and skips redundant baseline JSON writes on unchanged ticks", async () => {
+    vi.useFakeTimers();
+    try {
+      let step = 0;
+      const rowsCapability = EnvCapability.define("test/scheme-watch-warm-rows", {
+        symbols: (declare, sz) => ({
+          "warm/rows": declare.native`warm/rows: returns stable rows then adds one on tick 3`(
+            { input: [], output: [sz.schemeValue] },
+            function (this: CallCtx) {
+              step += 1;
+              return jsToScheme(
+                this.runCtx,
+                step < 3
+                  ? [{ id: 1, body: "same" }]
+                  : [
+                      { id: 1, body: "same" },
+                      { id: 2, body: "new" },
+                    ],
+              );
+            },
+          ),
+        }),
+      });
+
+      const prepareSpy = vi.fn(() => ({ capabilities: [rowsCapability], config: { keyOf: () => "rows" } }));
+      const toolsSpy = vi.fn(() => new Map());
+      const expr = `
+        (let ((added (meta-reactivity/added (warm/rows) :identity :id)))
+          (meta-reactivity/done-condition (not (null? added)) (map :id added)))
+      `;
+      const chunk = watch(expr, { period: MINUTE }, "warm-ticks");
+      let baselineWrites = 0;
+      let baselineValue = chunk.watchBaselineJson;
+      Object.defineProperty(chunk, "watchBaselineJson", {
+        configurable: true,
+        get: () => baselineValue,
+        set: (next: string) => {
+          baselineWrites += 1;
+          baselineValue = next;
+        },
+      });
+
+      const running = runWatch(chunk, {
+        identity: {},
+        doors: new DoorSession(() => {}),
+        root: "/tmp",
+        tools: toolsSpy,
+        prepare: prepareSpy,
+      });
+
+      // Tick 1: initial baseline recorded (write #1)
+      await reachWait(chunk);
+      const writesAfterTick1 = baselineWrites;
+
+      // Tick 2: rows unchanged -> no redundant watchBaselineJson write!
+      await vi.advanceTimersByTimeAsync(60_000);
+      await reachWait(chunk);
+      const writesAfterTick2 = baselineWrites;
+
+      // Tick 3: row added -> diff detected in memory, baseline updated (write #2), watch seals.
+      await vi.advanceTimersByTimeAsync(60_000);
+      await running;
+
+      expect({
+        prepareCalls: prepareSpy.mock.calls.length,
+        toolsCalls: toolsSpy.mock.calls.length,
+        writesAfterTick1,
+        writesAfterTick2,
+        totalWrites: baselineWrites,
+        outcome: outcomeOf(chunk),
+      }).toEqual({
+        prepareCalls: 1,
+        toolsCalls: 1,
+        writesAfterTick1: 1,
+        writesAfterTick2: 1,
+        totalWrites: 2,
+        outcome: { ok: true, value: ["[2]"] },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

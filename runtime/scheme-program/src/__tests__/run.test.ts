@@ -3,11 +3,12 @@ import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { EnvCapability } from "@here.build/arrival";
+import { EnvCapability, jsToScheme, type CallCtx } from "@here.build/arrival";
 import { AString } from "@here.build/arrival/reflect-internals";
 import { arrivalLoaderCapability } from "@here.build/arrival-modules";
 import { ProgrammaticJob } from "@inhuman.tools/harness-model";
 import { REPL_PERIOD_ERR } from "@inhuman.tools/harness-model/schemas";
+import { ArgsFailureTracker, FutilityTracker } from "@inhuman.tools/substrate";
 import { DoorSession } from "@inhuman.tools/substrate/doors";
 import { describe, expect, it } from "vitest";
 
@@ -15,6 +16,7 @@ import { type ProgramHost } from "../host.js";
 import { SCHEME_REPL_DISPLAY_NOTE, SCHEME_REPL_UNWRAP_NOTES } from "../notes.js";
 import { runProgram } from "../run.js";
 import { programRuntimeOf } from "../runtime.js";
+import { SessionReplMemory } from "../session-memory.js";
 import { programSourceLoader } from "../source-fs.js";
 
 const boomCapability = EnvCapability.define("test/scheme-program-boom", {
@@ -55,6 +57,9 @@ function host(extra: Partial<ProgramHost> = {}): ProgramHost {
     root: extra.root ?? "/tmp",
     evalProgram: extra.evalProgram,
     moduleRoot: extra.moduleRoot,
+    persistentBindings: extra.persistentBindings,
+    futility: extra.futility,
+    argsFailures: extra.argsFailures,
     tools: extra.tools ?? (() => new Map()),
     prepare:
       extra.prepare ??
@@ -364,5 +369,116 @@ describe("runProgram", () => {
       live: expect.stringMatching(/rebound to a different host/),
       leftoverNew: true,
     });
+  });
+
+  it("persists pure (define ...) bindings across calls without re-running side effects, and resets cleanly", async () => {
+    let sideEffects = 0;
+    const effectCapability = EnvCapability.define("test/scheme-program-side-effect", {
+      symbols: (declare, sz) => ({
+        "touch!": declare.native`touch!: increments side-effect counter`(
+          { input: [], output: [sz.schemeValue] },
+          function (this: CallCtx) {
+            sideEffects += 1;
+            return jsToScheme(this.runCtx, sideEffects);
+          },
+        ),
+      }),
+    });
+
+    const memory = new SessionReplMemory();
+    const repl = host({
+      persistentBindings: memory,
+      prepare: () => ({ capabilities: [effectCapability], config: {} }),
+    });
+
+    const call1 = job({ expr: "(define (double x) (* x 2)) (define offset 10) (define impure (touch!)) impure" }, "p1");
+    await runProgram(call1, repl);
+
+    const call2 = job({ expr: "(double 21)" }, "p2");
+    await runProgram(call2, repl);
+
+    const call3 = job({ expr: "(+ (double 10) offset)" }, "p3");
+    await runProgram(call3, repl);
+
+    const callImpure = job({ expr: "impure" }, "p4");
+    await runProgram(callImpure, repl);
+
+    // Rewind / reset clears all persisted definitions cleanly.
+    memory.reset();
+    const afterReset = job({ expr: "(double 21)" }, "p5");
+    await runProgram(afterReset, repl);
+
+    expect({
+      call1: outcomeOf(call1),
+      call2: outcomeOf(call2),
+      call3: outcomeOf(call3),
+      sideEffects,
+      callImpure: outcomeOf(callImpure).text,
+      afterReset: outcomeOf(afterReset).text,
+    }).toEqual({
+      call1: { ok: true, value: ["1"] },
+      call2: { ok: true, value: ["42"] },
+      call3: { ok: true, value: ["30"] },
+      sideEffects: 1,
+      callImpure: expect.stringMatching(/Unbound variable.*impure/i),
+      afterReset: expect.stringMatching(/Unbound variable.*double/i),
+    });
+  });
+
+  it("escalates repeated identical errors via ArgsFailureTracker and FutilityTracker", async () => {
+    let shouldFail = true;
+    const flakyCapability = EnvCapability.define("test/scheme-program-flaky", {
+      symbols: (declare, sz) => ({
+        flaky: declare.native`flaky: throws while shouldFail is true`(
+          { input: [], output: [sz.schemeValue] },
+          function (this: CallCtx) {
+            if (shouldFail) throw new Error("flaky: nope");
+            return jsToScheme(this.runCtx, "ok");
+          },
+        ),
+      }),
+    });
+
+    const futility = new FutilityTracker();
+    const argsFailures = new ArgsFailureTracker();
+    const repl = host({
+      futility,
+      argsFailures,
+      prepare: () => ({ capabilities: [flakyCapability], config: {} }),
+    });
+
+    const first = job({ expr: "(flaky)" }, "f1");
+    await runProgram(first, repl);
+
+    const second = job({ expr: "(flaky)" }, "f2");
+    await runProgram(second, repl);
+
+    const third = job({ expr: "(flaky)" }, "f3");
+    await runProgram(third, repl);
+
+    // Succeeding resets ArgsFailureTracker escalation back to L1.
+    shouldFail = false;
+    const recovered = job({ expr: "(flaky)" }, "f4");
+    await runProgram(recovered, repl);
+
+    shouldFail = true;
+    const freshFail = job({ expr: "(flaky)" }, "f5");
+    await runProgram(freshFail, repl);
+
+    expect(outcomeOf(first).ok).toBe(false);
+    expect(outcomeOf(first).text).toContain("flaky: nope");
+    expect(outcomeOf(first).text).not.toMatch(/Repeated error/);
+
+    expect(outcomeOf(second).ok).toBe(false);
+    expect(outcomeOf(second).text).toMatch(/Repeated error \(#2\)/);
+    expect(outcomeOf(second).text).toMatch(/Note:.*flaky/i);
+
+    expect(outcomeOf(third).ok).toBe(false);
+    expect(outcomeOf(third).text).toMatch(/Repeated error \(#3\+, escalated\)/);
+
+    expect(outcomeOf(recovered)).toEqual({ ok: true, value: ["ok"] });
+
+    expect(outcomeOf(freshFail).ok).toBe(false);
+    expect(outcomeOf(freshFail).text).not.toMatch(/Repeated error/);
   });
 });

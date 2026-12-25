@@ -1,8 +1,11 @@
 import type { EnvCapability } from "@here.build/arrival";
 import type { EvalTrace } from "@here.build/arrival/provenance";
 import type { AgentCallNotification, ApprovableJob, ProgrammaticJob } from "@inhuman.tools/harness-model";
+import type { ArgsFailureTracker, FutilityTracker } from "@inhuman.tools/substrate";
 import type { BoundTool } from "@inhuman.tools/substrate/bound-tool";
 import type { DoorSession } from "@inhuman.tools/substrate/doors";
+
+import type { PersistentBindingsLike } from "./session-memory.js";
 
 export type PreparedProgram = {
   readonly capabilities: readonly EnvCapability[];
@@ -38,6 +41,12 @@ export type ProgramHost = {
   }) => PreparedProgram;
   /** Read recorded children. Do not mint, do not append notes, do not seal the job. */
   readonly replayOnly?: boolean;
+  /** Optional session-scoped pure `(define ...)` bindings carried across `scheme_repl` calls. */
+  readonly persistentBindings?: PersistentBindingsLike;
+  /** Optional session-scoped futility tracker for repeated non-progress calls/errors. */
+  readonly futility?: FutilityTracker;
+  /** Optional session-scoped failure escalation tracker for repeated Scheme/tool errors. */
+  readonly argsFailures?: ArgsFailureTracker;
 };
 
 export type ProgramRuntime = {
