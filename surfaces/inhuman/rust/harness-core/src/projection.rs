@@ -151,12 +151,17 @@ fn parse_bounded_u64(val: Option<&Value>, max: u64) -> Result<Option<u64>, ()> {
     Ok(Some(val.as_u64().ok_or(())?.min(max)))
 }
 
+fn normalize_title(raw: &str) -> String {
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    clamp_chars(&collapsed, SESSION_TITLE_MAX_CHARS)
+}
+
 /// Parse `update_metadata` tool arguments. Returns `None` on invalid JSON,
 /// non-object payloads, or missing/blank `current_turn_title`.
 pub fn parse_update_metadata_args(args_json: &str) -> Option<TurnMetadata> {
     let map = parse_args_object(args_json)?;
     let title_raw = map.get("current_turn_title")?.as_str()?;
-    let title = clamp_chars(title_raw.trim(), SESSION_TITLE_MAX_CHARS);
+    let title = normalize_title(title_raw);
     if title.is_empty() {
         return None;
     }
@@ -214,7 +219,7 @@ pub fn parse_context_need_args(args_json: &str) -> Option<ContextNeed> {
 }
 
 fn validate_metadata_fact(title: &str, description: &str) -> Option<TurnMetadata> {
-    let title = clamp_chars(title.trim(), SESSION_TITLE_MAX_CHARS);
+    let title = normalize_title(title);
     if title.is_empty() {
         return None;
     }

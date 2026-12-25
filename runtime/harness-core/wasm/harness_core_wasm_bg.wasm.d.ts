@@ -1,15 +1,37 @@
 /* tslint:disable */
 /* eslint-disable */
 export const memory: WebAssembly.Memory;
+export const __wbg_laneschedulerhandle_free: (a: number, b: number) => void;
+export const __wbg_sessionengine_free: (a: number, b: number) => void;
+export const __wbg_wirestreamnormalizer_free: (a: number, b: number) => void;
+export const analyze_shell_command_json: (a: number, b: number) => [number, number];
+export const check_path_access_json: (a: number, b: number, c: number) => [number, number];
 export const classify_job_recovery: (a: number, b: number) => [number, number];
 export const decide_round: (a: number, b: number) => [number, number];
 export const evaluate_compact: (a: number, b: number) => [number, number];
+export const is_read_only_shell_command: (a: number, b: number) => number;
+export const laneschedulerhandle_acquire_json: (a: number, b: number, c: number) => [number, number];
+export const laneschedulerhandle_is_tainted_json: (a: number, b: number, c: number) => number;
+export const laneschedulerhandle_new: () => number;
+export const laneschedulerhandle_record_outcome: (a: number, b: number, c: number) => void;
+export const normalize_wire_message_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
 export const plan_round_lanes: (a: number, b: number) => [number, number];
 export const project_round_facts: (a: number, b: number) => [number, number];
+export const sessionengine_has_turn: (a: number, b: number, c: number) => number;
+export const sessionengine_is_admission_held: (a: number) => number;
+export const sessionengine_new: (a: number, b: number) => [number, number, number];
+export const sessionengine_phase: (a: number) => [number, number];
+export const sessionengine_revision: (a: number) => number;
+export const sessionengine_snapshot_json: (a: number) => [number, number];
+export const sessionengine_step_json: (a: number, b: number, c: number) => [number, number];
 export const step_session: (a: number, b: number) => [number, number];
 export const validate_ui_slot: (a: number, b: number) => [number, number];
+export const wirestreamnormalizer_finish_json: (a: number, b: number, c: number) => [number, number];
+export const wirestreamnormalizer_ingest_chunk_json: (a: number, b: number, c: number) => [number, number];
+export const wirestreamnormalizer_new: (a: number, b: number) => [number, number, number];
 export const __wbindgen_externrefs: WebAssembly.Table;
 export const __wbindgen_malloc: (a: number, b: number) => number;
 export const __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
 export const __wbindgen_free: (a: number, b: number, c: number) => void;
+export const __externref_table_dealloc: (a: number) => void;
 export const __wbindgen_start: () => void;

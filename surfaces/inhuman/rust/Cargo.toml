@@ -1,5 +1,5 @@
 [workspace]
-members = ["harness-core", "harness-core-wasm"]
+members = ["harness-core", "harness-policy", "harness-wire-fst", "harness-core-wasm"]
 resolver = "3"
 
 [profile.release]

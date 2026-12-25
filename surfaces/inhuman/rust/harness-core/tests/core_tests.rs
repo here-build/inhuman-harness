@@ -1,6 +1,7 @@
 use harness_core::{
     classify_job_recovery, decide_round, evaluate_compact, is_read_only_shell_command,
-    keep_floors, lanes_overlap, need_deficit, need_feasible, plan_round_lanes,
+    keep_floors, lanes_overlap, need_deficit, need_feasible, parse_update_metadata_args,
+    plan_round_lanes,
     project_round_facts, slice_compact_zones, step, validate_ui_node, validate_ui_slot,
     AbortReason, AccessKind, ApprovalDecision, CallbackId, CallbackState, CancelReason,
     CommandId, CommandKind, CompactInput, CompactRejectReason, ContextNeed, ContextNeedPreserve,
@@ -839,6 +840,22 @@ fn shell_classifier_and_lane_overlap_and_mutation_only_tainting() {
     ));
 
     // Read on same lane MUST continue unaffected.
+    assert!(sched.is_tainted(&LaneCall {
+        tool: "edit_file".to_owned(),
+        lane: Some(p_file.clone()),
+        access: AccessKind::Mutate,
+    }));
+    assert!(!sched.is_tainted(&LaneCall {
+        tool: "read_file".to_owned(),
+        lane: Some(p_file.clone()),
+        access: AccessKind::Read,
+    }));
+    assert!(!sched.is_tainted(&LaneCall {
+        tool: "write_file".to_owned(),
+        lane: Some(p_other.clone()),
+        access: AccessKind::Mutate,
+    }));
+
     let (_, d3) = sched.schedule(LaneCall {
         tool: "read_file".to_owned(),
         lane: Some(p_file),
@@ -937,6 +954,16 @@ fn round_facts_projection_and_failed_keeps_and_compaction_zones() {
     assert_eq!(out, prior);
 
     // Declared facts take precedence over earlier response calls; clamping uses Unicode chars.
+    assert_eq!(
+        parse_update_metadata_args(
+            r#"{"current_turn_title":"  Fix \n\t login   bug  ","current_turn_description":"  line 1\n  line 2  "}"#
+        ),
+        Some(TurnMetadata {
+            title: "Fix login bug".to_owned(),
+            description: "line 1\n  line 2".to_owned(),
+        })
+    );
+
     let long_title = "é".repeat(120);
     let out = project_round_facts(&ProjectRoundFactsInput {
         completion_failed: false,

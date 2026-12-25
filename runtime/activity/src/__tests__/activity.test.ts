@@ -47,6 +47,15 @@ describe("clampChars / normalizeMetadata", () => {
     expect(got.title).toHaveLength(SESSION_TITLE_MAX_CHARS);
     expect(got.description).toHaveLength(SESSION_DESCRIPTION_MAX_CHARS);
     expect(normalizeMetadata({ current_turn_title: "x" }).description).toBe("");
+    expect(
+      normalizeMetadata({
+        current_turn_title: "  Fix \n\t login   bug  ",
+        current_turn_description: "  line 1\n  line 2  ",
+      }),
+    ).toEqual({
+      title: "Fix login bug",
+      description: "line 1\n  line 2",
+    });
   });
 });
 

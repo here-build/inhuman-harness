@@ -1,10 +1,10 @@
 /**
  * Thin stateful adapter over the pure Sans-I/O Rust FSM in `@inhuman.tools/harness-core`.
  * Keeps `SessionDaemon` and `SessionOrchestrator` control-plane phase, turn,
- * checkpoint-hold, and callback transitions driven by `stepSession`.
+ * checkpoint-hold, and callback transitions driven by `WasmSessionEngine`.
  */
 import {
-  stepSession,
+  createSessionEngine,
   type CancelReason,
   type Checkpoint,
   type CommandKind,
@@ -19,6 +19,7 @@ import {
   type SessionPhase,
   type TurnEndOutcome,
   type TurnRecord,
+  type WasmSessionEngine,
 } from "@inhuman.tools/harness-core";
 import { SessionTurn, type SessionDocument } from "@inhuman.tools/harness-model";
 
@@ -64,11 +65,13 @@ function summarize(commands: readonly CoreCommand[]): FsmStepOutcome {
 }
 
 export class SessionCoreFsm {
-  #state: SessionControlState;
+  readonly #engine: WasmSessionEngine;
+  readonly #incarnation: string;
   #everActivated = false;
 
   constructor(doc: SessionDocument, incarnation: string) {
-    this.#state = {
+    this.#incarnation = incarnation;
+    this.#engine = createSessionEngine({
       sessionId: doc.root.sessionId,
       incarnation,
       lifecycle: { phase: "hydrated" },
@@ -80,19 +83,21 @@ export class SessionCoreFsm {
       commands: {},
       effects: {},
       callbacks: {},
-    };
+    });
   }
 
   get state(): SessionControlState {
-    return this.#state;
+    return this.#engine.snapshot();
   }
 
   get phase(): SessionPhase {
-    return this.#state.lifecycle.phase;
+    return this.#engine.phase();
   }
 
   get lifecycle(): SessionLifecycle {
-    return this.#state.lifecycle;
+    const phase = this.#engine.phase();
+    if (phase === "parked") return this.#engine.snapshot().lifecycle;
+    return { phase };
   }
 
   get recovered(): boolean {
@@ -108,24 +113,23 @@ export class SessionCoreFsm {
   }
 
   get admissionHeld(): boolean {
-    return this.#state.blockedCheckpoint !== null || this.#state.compactionHold !== null;
+    return this.#engine.isAdmissionHeld();
   }
 
   hasTurn(turnId: string): boolean {
-    return Object.hasOwn(this.#state.turns, turnId);
+    return this.#engine.hasTurn(turnId);
   }
 
   #step(event: CoreEvent): FsmStepOutcome {
-    const next = stepSession(this.#state, event);
-    this.#state = next.state;
-    return summarize(next.commands);
+    const commands = this.#engine.step(event);
+    return summarize(commands);
   }
 
   recover(policy: RecoveryPolicy = "resume", interruptMessage?: string): FsmStepOutcome {
     if (this.phase !== "hydrated") return summarize([]);
     return this.#step({
       type: "recover",
-      incarnation: this.#state.incarnation,
+      incarnation: this.#incarnation,
       policy,
       ...(interruptMessage === undefined ? {} : { interrupt_message: interruptMessage }),
     });
@@ -136,7 +140,7 @@ export class SessionCoreFsm {
     if (this.phase === "hydrated") this.recover("resume");
     const outcome = this.#step({
       type: "activate",
-      incarnation: this.#state.incarnation,
+      incarnation: this.#incarnation,
     });
     if (outcome.rejected === null) this.#everActivated = true;
     return outcome;
@@ -145,7 +149,7 @@ export class SessionCoreFsm {
   admitCommand(commandId: string, inputDigest: string, command: CommandKind): FsmStepOutcome {
     return this.#step({
       type: "admit_command",
-      incarnation: this.#state.incarnation,
+      incarnation: this.#incarnation,
       command_id: commandId,
       input_digest: inputDigest,
       command,
@@ -154,7 +158,7 @@ export class SessionCoreFsm {
 
   /** Register a turn opened directly on the document (outside `SessionDaemon.startTurn`). */
   ensureTurn(turnId: string): void {
-    if (this.phase !== "active" || this.hasTurn(turnId) || this.#state.blockedCheckpoint !== null) return;
+    if (this.phase !== "active" || this.hasTurn(turnId) || this.admissionHeld) return;
     const admitted = this.admitCommand(`direct-turn:${turnId}`, `turn:${turnId}`, {
       kind: "start_turn",
       turn_id: turnId,
@@ -168,7 +172,7 @@ export class SessionCoreFsm {
   beginCompaction(turnId: string, revision?: Revision): FsmStepOutcome {
     return this.#step({
       type: "begin_compaction_checkpoint",
-      incarnation: this.#state.incarnation,
+      incarnation: this.#incarnation,
       turn_id: turnId,
       ...(revision === undefined ? {} : { revision }),
     });
@@ -178,7 +182,7 @@ export class SessionCoreFsm {
     if (this.parked) return summarize([]);
     return this.#step({
       type: "request_cancel",
-      incarnation: this.#state.incarnation,
+      incarnation: this.#incarnation,
       turn_id: turnId,
       reason,
     });
@@ -188,19 +192,19 @@ export class SessionCoreFsm {
     if (this.phase !== "active") return summarize([]);
     return this.#step({
       type: "rewind",
-      incarnation: this.#state.incarnation,
+      incarnation: this.#incarnation,
       target_turn_id: targetTurnId,
       invalidated_turn_ids: [...invalidatedTurnIds],
     });
   }
 
   finishTurn(turnId: string, outcome: TurnEndOutcome): FsmStepOutcome {
-    if (this.phase !== "active") return summarize([]);
-    const record = this.#state.turns[turnId];
+    if (this.phase !== "active" || !this.hasTurn(turnId)) return summarize([]);
+    const record = this.#engine.snapshot().turns[turnId];
     if (record === undefined || record.status.kind !== "running") return summarize([]);
     const result = this.#step({
       type: "completion_finished",
-      incarnation: this.#state.incarnation,
+      incarnation: this.#incarnation,
       turn_id: turnId,
       outcome,
     });
@@ -211,7 +215,7 @@ export class SessionCoreFsm {
   }
 
   ackCheckpoint(checkpoint: Checkpoint | null, revision?: number): FsmStepOutcome {
-    const target = checkpoint ?? this.#state.blockedCheckpoint;
+    const target = checkpoint ?? this.#engine.snapshot().blockedCheckpoint;
     if (target === null) return summarize([]);
     return this.#step({
       type: "receipt_ack",
@@ -224,11 +228,11 @@ export class SessionCoreFsm {
   }
 
   storageFailed(checkpoint: Checkpoint | null, reason: string): FsmStepOutcome {
-    const target = checkpoint ?? this.#state.blockedCheckpoint;
+    const target = checkpoint ?? this.#engine.snapshot().blockedCheckpoint;
     if (target === null || this.parked) return summarize([]);
     return this.#step({
       type: "storage_failed_before_commit",
-      incarnation: this.#state.incarnation,
+      incarnation: this.#incarnation,
       checkpoint_revision: target.revision,
       reason,
     });
@@ -238,7 +242,7 @@ export class SessionCoreFsm {
     if (this.phase !== "active") return summarize([]);
     return this.#step({
       type: "register_callback",
-      incarnation: this.#state.incarnation,
+      incarnation: this.#incarnation,
       callback_id: callbackId,
       parent_turn_id: parentTurnId,
       worker_id: workerId,
@@ -249,7 +253,7 @@ export class SessionCoreFsm {
     if (this.phase !== "active") return summarize([]);
     return this.#step({
       type: "callback_delivered",
-      incarnation: this.#state.incarnation,
+      incarnation: this.#incarnation,
       callback_id: callbackId,
     });
   }
@@ -258,7 +262,7 @@ export class SessionCoreFsm {
     if (this.parked) return summarize([]);
     return this.#step({
       type: "callback_cleanup_requested",
-      incarnation: this.#state.incarnation,
+      incarnation: this.#incarnation,
       callback_id: callbackId,
     });
   }
@@ -267,7 +271,7 @@ export class SessionCoreFsm {
     if (this.parked) return summarize([]);
     return this.#step({
       type: "park",
-      incarnation: this.#state.incarnation,
+      incarnation: this.#incarnation,
       reason,
     });
   }
@@ -276,7 +280,7 @@ export class SessionCoreFsm {
     if (this.phase === "disposed") return summarize([]);
     return this.#step({
       type: "dispose",
-      incarnation: this.#state.incarnation,
+      incarnation: this.#incarnation,
     });
   }
 }

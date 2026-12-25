@@ -217,6 +217,18 @@ impl LaneScheduler {
             });
         }
     }
+
+    /// Returns `true` if `call` is mutating/destructive and overlaps a tainted lane.
+    /// Read calls are never tainted.
+    pub fn is_tainted(&self, call: &LaneCall) -> bool {
+        if !call.access.is_mutating() {
+            return false;
+        }
+        let Some(lane) = &call.lane else {
+            return false;
+        };
+        self.taints.iter().any(|t| lanes_overlap(&t.lane, lane))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

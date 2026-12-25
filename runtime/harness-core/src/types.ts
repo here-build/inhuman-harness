@@ -434,6 +434,12 @@ export type LaneDecision =
       tainted_by_lane: LaneKey;
     };
 
+export interface LaneCall {
+  tool: string;
+  lane: LaneKey | null;
+  access: AccessKind;
+}
+
 export interface LanePlanInput {
   tool: string;
   lane: LaneKey | null;
@@ -444,6 +450,8 @@ export interface LanePlanInput {
 export type LanePlanEntry = {
   index: number;
 } & LaneDecision;
+
+export type LaneAcquireResult = LanePlanEntry;
 
 // ============================================================================
 // Round projection and compaction (`projection.rs`)
@@ -610,3 +618,73 @@ export type UiValidationError =
   | { code: "invalid_action_args_json"; detail: string };
 
 export type UiSlotValidationResult = { readonly ok: true } | { readonly ok: false; readonly error: UiValidationError };
+
+// ============================================================================
+// Shell & path policy analysis (`harness-policy`)
+// ============================================================================
+
+export type PolicyDisposition = "approve" | "ask" | "softDeny" | "hardBlock";
+
+export type PolicyRuleSeverity = "info" | "ask" | "coarse" | "hard_block";
+
+export interface PolicyFinding {
+  rule_id: string;
+  severity: PolicyRuleSeverity;
+  title: string;
+  description: string;
+  matched?: string;
+  remediation?: string;
+}
+
+export interface PolicyEvaluation {
+  disposition: PolicyDisposition;
+  findings: PolicyFinding[];
+}
+
+export interface ShellAnalysis {
+  evaluation: PolicyEvaluation;
+  is_read_only: boolean;
+  peeled_units: string[];
+  parse_error?: string;
+}
+
+// ============================================================================
+// Streaming multi-dialect tool-call normalizer FST (`harness-wire-fst`)
+// ============================================================================
+
+export type WireDialectKind = "open_ai" | "hermes" | "qwen_xml" | "longcat";
+
+export interface WireToolDef {
+  name: string;
+  parameters?: Record<string, unknown> | null;
+}
+
+export interface WireNormalizerConfig {
+  dialect?: WireDialectKind | null;
+  tools?: WireToolDef[];
+  require_known_tool?: boolean;
+  tools_in_thinking?: boolean;
+  max_buffer_bytes?: number;
+}
+
+export interface NormalizedToolCall {
+  id: string;
+  name: string;
+  arguments: string;
+  dialect: WireDialectKind;
+}
+
+export type WireStreamEvent =
+  | { Text: string }
+  | { Reasoning: string }
+  | { ToolCallStart: { id: string; name: string } }
+  | { ToolCallDelta: { id: string; args_delta: string } }
+  | { ToolCallComplete: NormalizedToolCall }
+  | { Dropped: { len: number } };
+
+export interface NormalizedWireMessage {
+  content: string | null;
+  reasoning: string | null;
+  tool_calls: NormalizedToolCall[];
+  dropped_bytes: number;
+}
