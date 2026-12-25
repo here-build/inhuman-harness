@@ -444,12 +444,50 @@ export class Dial extends DisposableClass {
         return;
       }
       case "approval_decide": {
-        // rpc-runtime's approvalDecideInput accepts only "allow" | "deny";
-        // UiActionTarget's finer allow_once/allow_session/allow_always collapse to "allow".
+        type ApprovalDecideGrant = NonNullable<Parameters<HarnessClient["runtime"]["approvals"]["decide"]>[0]["grant"]>;
+        type ApprovalGrantSubject = ApprovalDecideGrant["subject"];
+        const extractSubject = (json: string | undefined): ApprovalGrantSubject | undefined => {
+          if (json === undefined || json.trim() === "") return undefined;
+          try {
+            const parsed: unknown = JSON.parse(json);
+            if (!Array.isArray(parsed)) return undefined;
+            for (const item of parsed) {
+              if (item !== null && typeof item === "object" && "subject" in item) {
+                const subject = (item as { readonly subject?: unknown }).subject;
+                if (subject !== null && typeof subject === "object" && "kind" in subject) {
+                  return subject as ApprovalGrantSubject;
+                }
+              }
+            }
+          } catch {
+            return undefined;
+          }
+          return undefined;
+        };
+        let grant: ApprovalDecideGrant | undefined;
+        if (target.decision === "allow_session" || target.decision === "allow_always") {
+          const row = this.pendingApprovals.get(target.approval_id);
+          if (row !== undefined) {
+            const subject =
+              extractSubject(row.grantOptionsJson) ??
+              extractSubject(row.ackOptionsJson) ??
+              (row.tool.trim() !== "" ? ({ kind: "tool", name: row.tool } as const) : undefined);
+            if (subject !== undefined) {
+              const scope: ApprovalDecideGrant["scope"] =
+                target.decision === "allow_session"
+                  ? "session"
+                  : this.session?.root.agent.spec.recipeScope === "global"
+                    ? "global"
+                    : "project";
+              grant = { scope, subject };
+            }
+          }
+        }
         await this.runtime.approvals.decide({
           sessionId,
           approvalId: target.approval_id,
           decision: target.decision === "deny" ? "deny" : "allow",
+          ...(grant === undefined ? {} : { grant }),
         });
         return;
       }

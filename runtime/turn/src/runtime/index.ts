@@ -16,7 +16,14 @@ export {
   type PromptMessageFactory,
 } from "./ports.js";
 export { promptMessageOf } from "./prompt-message-of.js";
-export { ambientCutoff, ambientKey, ambientModel, startAmbientCompact } from "./ambient-compact.js";
+export {
+  ambientConnection,
+  ambientCutoff,
+  ambientKey,
+  ambientModel,
+  isAmbientCompactEnabled,
+  startAmbientCompact,
+} from "./ambient-compact.js";
 export * from "./re-act-loop-intent-detected-trigger.js";
 export { CONTENT_FILTER_STOP, LENGTH_STOP, refusalText, maxRoundsMessage, roundCapReached } from "./round-stop.js";
 

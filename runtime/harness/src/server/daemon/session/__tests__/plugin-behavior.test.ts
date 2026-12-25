@@ -188,6 +188,50 @@ test("a failed round runs the goal's post-fail hook, which blocks it", async () 
   });
 }, 15_000);
 
+test("a failed round does not log a spurious block action when no goal is active", async () => {
+  const { kernel, session } = await withPlugins({
+    "@inhuman.tools/plugin-goal": join(PLUGINS, "inhuman-plugin-goal"),
+  });
+  const turn1 = new SessionTurn({
+    turnTail: new SessionSystemPrompt(),
+    prompt: prompt.user`start`,
+  });
+  session.root.head = turn1;
+
+  await when(() => completionsOf(turn1).length === 1, { timeout: TIMEOUT });
+  await session.cancelTurn(turn1.uuid);
+  await when(() => turn1.reducerExited, { timeout: TIMEOUT });
+
+  expect(kernel.behavior.directory.get(goalOwner(kernel, "s1")).log.map((action) => toJS(action))).toEqual([]);
+  expect(toJS(await goal(kernel, "s1", "get", {}))).toEqual({
+    text: "",
+    status: "none",
+    loops: 0,
+  });
+
+  // Also ensure an already-completed goal is not overwritten with { type: "block" } on a subsequent failed round.
+  await goal(kernel, "s1", "set", { text: "ship it", loops: 2 });
+  await goal(kernel, "s1", "complete", {});
+  const turn2 = new SessionTurn({
+    turnTail: turn1,
+    prompt: prompt.user`follow up`,
+  });
+  session.root.head = turn2;
+  await when(() => completionsOf(turn2).length === 1, { timeout: TIMEOUT });
+  await session.cancelTurn(turn2.uuid);
+  await when(() => turn2.reducerExited, { timeout: TIMEOUT });
+
+  expect(kernel.behavior.directory.get(goalOwner(kernel, "s1")).log.map((action) => toJS(action))).toEqual([
+    { type: "set", text: "ship it", loops: 2 },
+    { type: "complete" },
+  ]);
+  expect(toJS(await goal(kernel, "s1", "get", {}))).toEqual({
+    text: "ship it",
+    status: "completed",
+    loops: 2,
+  });
+}, 15_000);
+
 test("a plugin command calls its plugin's own state; the kernel lists /goal with its body", async () => {
   const { kernel, session } = await withPlugins({
     "@inhuman.tools/plugin-goal": join(PLUGINS, "inhuman-plugin-goal"),

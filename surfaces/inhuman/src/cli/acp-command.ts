@@ -261,7 +261,7 @@ export function createClientProtocolPort(
 ): HarnessRuntimePort {
   return {
     sessions: {
-      create: (input) => handle.runtime.sessions.create(input),
+      create: ({ cwd: _cwd, ...rest }) => handle.runtime.sessions.create(rest),
     },
     turns: {
       start: (input) => handle.runtime.turns.start(input),
@@ -271,7 +271,13 @@ export function createClientProtocolPort(
       rewind: (input) => handle.runtime.turns.rewind(input),
     },
     approvals: {
-      decide: (input) => handle.runtime.approvals.decide(input),
+      decide: ({ grant, ...rest }) =>
+        handle.runtime.approvals.decide({
+          ...rest,
+          ...(grant?.subject !== undefined
+            ? { grant: grant as Parameters<typeof handle.runtime.approvals.decide>[0]["grant"] }
+            : {}),
+        }),
     },
     policy: {
       setMode: (input) => handle.runtime.policy.setMode(input),

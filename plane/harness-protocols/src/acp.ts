@@ -8,6 +8,8 @@ import {
   type HarnessProtocolEvent,
   type HarnessRuntimePort,
   type RuntimeApprovalDecision,
+  type RuntimeApprovalGrantInput,
+  type RuntimeApprovalGrantScope,
   type UiSlotLimits,
 } from "./port.js";
 
@@ -85,6 +87,12 @@ export const acpSessionSetModeParamsSchema = z.looseObject({
   modeId: acpPermissionModeSchema,
 });
 
+export const acpPermissionGrantSchema = z.object({
+  scope: z.enum(["session", "project", "bot", "global"]),
+  subject: z.record(z.string(), z.unknown()).optional(),
+  ttlMs: z.number().int().positive().nullable().optional(),
+});
+
 export const acpPermissionResponseParamsSchema = z.looseObject({
   sessionId: nonEmptyId,
   approvalId: nonEmptyId,
@@ -98,6 +106,7 @@ export const acpPermissionResponseParamsSchema = z.looseObject({
       outcome: z.literal("cancelled"),
     }),
   ]),
+  grant: acpPermissionGrantSchema.optional(),
   comment: z.string().optional(),
   widenPath: z.string().optional(),
   hideMcpTool: z.enum(["session", "always"]).optional(),
@@ -256,6 +265,20 @@ function optionIdToRuntimeDecision(optionId: string): RuntimeApprovalDecision | 
     }
     default: {
       return null;
+    }
+  }
+}
+
+function optionIdToGrantScope(optionId: string): RuntimeApprovalGrantScope | undefined {
+  switch (optionId) {
+    case "allow_session": {
+      return "session";
+    }
+    case "allow_always": {
+      return "project";
+    }
+    default: {
+      return undefined;
     }
   }
 }
@@ -698,12 +721,24 @@ export function createAcpAdapter(
             data: parsed.error.issues,
           };
         }
-        const scope =
-          parsed.data.projectId === undefined
-            ? ({ kind: "global" } as const)
-            : ({ kind: "project", projectId: parsed.data.projectId } as const);
+        let scope: { readonly kind: "project"; readonly projectId: string } | { readonly kind: "global" };
+        let cwdPassthrough: string | undefined;
+        if (parsed.data.projectId !== undefined) {
+          scope = { kind: "project", projectId: parsed.data.projectId };
+        } else if (parsed.data.cwd !== undefined) {
+          if (port.projects !== undefined) {
+            const resolved = await port.projects.resolve({ cwd: parsed.data.cwd });
+            scope = { kind: "project", projectId: resolved.projectId };
+          } else {
+            scope = { kind: "global" };
+            cwdPassthrough = parsed.data.cwd;
+          }
+        } else {
+          scope = { kind: "global" };
+        }
         const created = await port.sessions.create({
           scope,
+          ...(cwdPassthrough === undefined ? {} : { cwd: cwdPassthrough }),
           ...(parsed.data.bot === undefined ? {} : { bot: parsed.data.bot }),
           ...(parsed.data.title === undefined ? {} : { title: parsed.data.title }),
         });
@@ -785,10 +820,18 @@ export function createAcpAdapter(
             message: `Unrecognized permission optionId "${parsed.data.outcome.outcome === "selected" ? parsed.data.outcome.optionId : "cancelled"}"`,
           };
         }
+        let grant: RuntimeApprovalGrantInput | undefined = parsed.data.grant;
+        if (grant === undefined && decision === "allow" && parsed.data.outcome.outcome === "selected") {
+          const scope = optionIdToGrantScope(parsed.data.outcome.optionId);
+          if (scope !== undefined) {
+            grant = { scope };
+          }
+        }
         const decided = await port.approvals.decide({
           sessionId: parsed.data.sessionId,
           approvalId: parsed.data.approvalId,
           decision,
+          ...(grant === undefined ? {} : { grant }),
           ...(parsed.data.comment === undefined ? {} : { comment: parsed.data.comment }),
           ...(parsed.data.widenPath === undefined ? {} : { widenPath: parsed.data.widenPath }),
           ...(parsed.data.hideMcpTool === undefined ? {} : { hideMcpTool: parsed.data.hideMcpTool }),

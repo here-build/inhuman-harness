@@ -14,7 +14,7 @@ import {
 import { describe, expect, it, vi } from "vitest";
 
 import { sessionOf } from "./fixtures.js";
-import { Transcript } from "../../context/index.js";
+import { MessageChunk, Transcript } from "../../context/index.js";
 import { createModuleBundle } from "../../resources/index.js";
 import { applyCompact, loadCompactProgram, runCompactJob } from "../index.js";
 
@@ -334,5 +334,22 @@ describe("compaction actor", () => {
       failed: false,
       loaded: 0,
     });
+  });
+
+  it("applyCompact bridges summaryModel KV into (kv/get :models.summarizer)", async () => {
+    const prefix = Transcript.fromCells(
+      [new MessageChunk("user", "a".repeat(200)), new MessageChunk("assistant", "b".repeat(200))],
+      1000,
+    );
+    const program = `(define (compact compact-transcript full-transcript)
+      (list (message/user (or (kv/get :models.summarizer) "none"))))`;
+    const res = await applyCompact(program, prefix, prefix, {
+      kv: { summaryModel: "gpt-4o-mini", summaryConnection: "conn-summary" },
+    });
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.checkIn[0]).toBeInstanceOf(MessageChunk);
+      expect((res.checkIn[0] as MessageChunk).text).toBe("gpt-4o-mini");
+    }
   });
 });

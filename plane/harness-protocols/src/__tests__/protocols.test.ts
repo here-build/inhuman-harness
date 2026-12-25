@@ -453,6 +453,7 @@ describe("@inhuman.tools/harness-protocols ACP adapter", () => {
           sessionId: "sess-1",
           approvalId: "apr-1",
           decision: "allow",
+          grant: { scope: "session" },
           comment: "ok for this session",
         },
       },
@@ -467,6 +468,88 @@ describe("@inhuman.tools/harness-protocols ACP adapter", () => {
       {
         method: "turns.cancel",
         input: { sessionId: "sess-1", turnId: "turn-1" },
+      },
+    ]);
+  });
+
+  it("resolves session/new cwd via port.projects.resolve or passes cwd through, and propagates allow_always grant scope", async () => {
+    const resolvedCalls: Array<{ method: string; input: unknown }> = [];
+    const { port: basePort, calls } = createMockPort();
+    const portWithProjects: HarnessRuntimePort = {
+      ...basePort,
+      projects: {
+        async resolve(input) {
+          resolvedCalls.push({ method: "projects.resolve", input });
+          return { projectId: `proj-for:${input.cwd}` };
+        },
+      },
+    };
+    const adapterWithProjects = createAcpAdapter(portWithProjects, () => {});
+    const res1 = await adapterWithProjects.handleMessage({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "session/new",
+      params: { cwd: "/work/my-repo" },
+    });
+    expect(res1).toEqual({ jsonrpc: "2.0", id: 1, result: { sessionId: "sess-1" } });
+    expect(resolvedCalls).toEqual([{ method: "projects.resolve", input: { cwd: "/work/my-repo" } }]);
+    expect(calls[0]).toEqual({
+      method: "sessions.create",
+      input: { scope: { kind: "project", projectId: "proj-for:/work/my-repo" } },
+    });
+
+    // Without port.projects, cwd is passed cleanly through port.sessions.create rather than dropped.
+    const { port: plainPort, calls: plainCalls } = createMockPort();
+    const plainAdapter = createAcpAdapter(plainPort, () => {});
+    await plainAdapter.handleMessage({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "session/new",
+      params: { cwd: "/work/fallback" },
+    });
+    expect(plainCalls[0]).toEqual({
+      method: "sessions.create",
+      input: { scope: { kind: "global" }, cwd: "/work/fallback" },
+    });
+
+    // allow_always propagates grant.scope = "project"; allow_once omits grant.
+    await plainAdapter.handleMessage({
+      jsonrpc: "2.0",
+      id: 3,
+      method: "session/permission_response",
+      params: {
+        sessionId: "sess-1",
+        approvalId: "apr-always",
+        outcome: { outcome: "selected", optionId: "allow_always" },
+      },
+    });
+    await plainAdapter.handleMessage({
+      jsonrpc: "2.0",
+      id: 4,
+      method: "session/permission_response",
+      params: {
+        sessionId: "sess-1",
+        approvalId: "apr-once",
+        outcome: { outcome: "selected", optionId: "allow_once" },
+      },
+    });
+    expect(plainCalls.slice(1)).toEqual([
+      {
+        method: "approvals.decide",
+        input: {
+          sessionId: "sess-1",
+          approvalId: "apr-always",
+          decision: "allow",
+          grant: { scope: "project" },
+        },
+      },
+      {
+        method: "approvals.decide",
+        input: {
+          sessionId: "sess-1",
+          approvalId: "apr-once",
+          decision: "allow",
+        },
       },
     ]);
   });

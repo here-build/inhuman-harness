@@ -424,7 +424,14 @@ export async function applyCompact(
   // `require` only needs the loader. The isolated host is assembled when a
   // parent job and a connection exist; without them a stub strategy still
   // loads, and `dotprompt/run` is not a symbol.
-  const connectionId = opts.connectionId ?? "";
+  const kvConn = opts.kv?.summaryConnection?.trim() || "";
+  const kvModel =
+    opts.kv?.summaryModel?.trim() ||
+    opts.kv?.["models.summarizer"]?.trim() ||
+    opts.kv?.[":models.summarizer"]?.trim() ||
+    "";
+  const connectionId = kvConn !== "" ? kvConn : (opts.connectionId ?? "");
+  const completionModel = kvModel !== "" ? kvModel : (opts.completionModel ?? "");
   const isolated = loader != null && opts.job != null && connectionId !== "";
   const state = await execState(program, {
     capabilities:
@@ -444,7 +451,7 @@ export async function applyCompact(
               ? {
                   job: opts.job,
                   connectionId,
-                  completionModel: opts.completionModel ?? "",
+                  completionModel,
                   purpose: "compact",
                 }
               : {}),
@@ -519,13 +526,21 @@ function isEatCellValue(value: unknown): value is EatCell {
 
 function kvGet(kv: Record<string, string>, key: string): string | number | false {
   const folded = key.startsWith(":") ? key.slice(1) : key;
-  const raw = kv[folded] ?? kv[key] ?? kv[`:${folded}`];
+  const raw =
+    folded === "models.summarizer"
+      ? (nonEmptyKv(kv, "summaryModel") ?? kv[folded] ?? kv[key] ?? kv[`:${folded}`])
+      : (kv[folded] ?? kv[key] ?? kv[`:${folded}`]);
   if (raw === undefined) return false;
   if (folded === "compact.keep-tokens" || folded === "compact.keep-turns") {
     const n = Number(raw);
     return Number.isFinite(n) ? n : raw;
   }
   return raw;
+}
+
+function nonEmptyKv(kv: Record<string, string>, key: string): string | undefined {
+  const value = kv[key]?.trim();
+  return value !== undefined && value !== "" ? value : undefined;
 }
 
 function compactConfig(opts: CompactStrategyOpts, cells: readonly EatCell[]): CompactConfig {

@@ -393,6 +393,58 @@ describe("createReadonlyHarnessClient", () => {
       approvalId: "apr-deny",
       decision: "deny",
     });
+
+    // When pendingApprovals carries grant options, allow_session and allow_always propagate grant scope & subject.
+    const stopApprovals = autorun(() => {
+      void client.plane.pendingApprovals.synced;
+    });
+    const subject = { kind: "tool" as const, name: "Bash" };
+    mem.emit("pending_approvals", {
+      reset: true,
+      upserts: [
+        {
+          approvalId: "apr-grant-1",
+          kernelId: "local",
+          sessionId: "s-1",
+          turnId: "t-1",
+          kind: "ask",
+          tool: "Bash",
+          object: "ls",
+          summary: "Run ls",
+          detail: "",
+          verdictJson: "{}",
+          flagsJson: "[]",
+          grantOptionsJson: JSON.stringify([{ subject, label: "Allow Bash" }]),
+          ackOptionsJson: "[]",
+          widenPath: null,
+          escalatedFromSessionId: null,
+          createdAtMs: 1,
+        },
+      ],
+    });
+    await client.dispatchUiAction("s-1", {
+      type: "approval_decide",
+      approval_id: "apr-grant-1",
+      decision: "allow_session",
+    });
+    expect(stub.decide).toHaveBeenLastCalledWith({
+      sessionId: "s-1",
+      approvalId: "apr-grant-1",
+      decision: "allow",
+      grant: { scope: "session", subject },
+    });
+    await client.dispatchUiAction("s-1", {
+      type: "approval_decide",
+      approval_id: "apr-grant-1",
+      decision: "allow_always",
+    });
+    expect(stub.decide).toHaveBeenLastCalledWith({
+      sessionId: "s-1",
+      approvalId: "apr-grant-1",
+      decision: "allow",
+      grant: { scope: "project", subject },
+    });
+    stopApprovals();
   });
 
   it("tears down all subscriptions cleanly on Symbol.dispose", () => {

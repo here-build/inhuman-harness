@@ -10,7 +10,7 @@ import { expect, test } from "vitest";
 
 import { keepFloors, sliceCompactEat, historyBehind, Transcript } from "#harness/context/index.js";
 
-import { ambientCutoff, startAmbientCompact } from "../ambient-compact.js";
+import { ambientConnection, ambientCutoff, ambientModel, startAmbientCompact } from "../ambient-compact.js";
 
 function round(text: string, used: number): CompletionExpectation {
   const node = new CompletionExpectation({ connectionId: "c1", promptText: prompt.user`${text}` });
@@ -60,6 +60,7 @@ test("settles onto the cutoff without the caller waiting first", async () => {
     focus: "keep the cutoff",
     connectionId: "c1",
     model: "summarizer",
+    enabled: true,
     inflight: new Map(),
     complete: (req) => {
       calls.push(req.model);
@@ -94,6 +95,7 @@ test("settles onto the cutoff without the caller waiting first", async () => {
     focus: "keep the cutoff",
     connectionId: "c1",
     model: "summarizer",
+    enabled: true,
     inflight: new Map(),
     complete: () => {
       calls.push("replay");
@@ -119,6 +121,7 @@ test("a newer prefix wins; the late completion does not overwrite it", async () 
     focus: "first",
     connectionId: "c1",
     model: "summarizer",
+    enabled: true,
     inflight,
     complete: (req) =>
       firstGate.then((result) => {
@@ -133,6 +136,7 @@ test("a newer prefix wins; the late completion does not overwrite it", async () 
     focus: "second",
     connectionId: "c1",
     model: "summarizer",
+    enabled: true,
     inflight,
     complete: async (req) => {
       req.round.succeed("settled", "SECOND", "null", { result: { text: "SECOND" } });
@@ -153,4 +157,33 @@ test("a newer prefix wins; the late completion does not overwrite it", async () 
   for (const job of ambient) {
     expect(job.expectation.promptMessages.map((message) => message.content).join("\n")).not.toContain("older");
   }
+});
+
+test("is disabled by default so production turns do not spend tokens on unread summaries", async () => {
+  const { turn, cutoff } = twoRounds();
+  const sliced = sliceCompactEat(Transcript.fromCells(historyBehind(turn)), keepFloors(null));
+  const calls: string[] = [];
+  await startAmbientCompact({
+    home: turn,
+    cutoff,
+    prefix: sliced.prefix,
+    focus: "unused",
+    connectionId: "c1",
+    model: "summarizer",
+    inflight: new Map(),
+    complete: async (req) => {
+      calls.push(req.model);
+      return { text: "SHOULD_NOT_RUN" };
+    },
+  });
+  expect(calls).toEqual([]);
+  expect(cutoff.ambientCompactKey).toBe("");
+});
+
+test("bridges summaryConnection and summaryModel KVs into ambientConnection and ambientModel", () => {
+  expect(ambientModel({ summaryModel: "gpt-4o-mini", "models.summarizer": "legacy" }, "fallback")).toBe("gpt-4o-mini");
+  expect(ambientModel({ "models.summarizer": "legacy" }, "fallback")).toBe("legacy");
+  expect(ambientModel({}, "fallback")).toBe("fallback");
+  expect(ambientConnection({ summaryConnection: "conn-summary" }, "conn-main")).toBe("conn-summary");
+  expect(ambientConnection({}, "conn-main")).toBe("conn-main");
 });

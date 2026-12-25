@@ -30,8 +30,25 @@ function kvTrim(kvs: Readonly<Record<string, string>>, key: string): string {
   return kvs[key].trim();
 }
 
+export function isAmbientCompactEnabled(kvs?: Readonly<Record<string, string>>): boolean {
+  if (process.env.INHUMAN_AMBIENT_COMPACT === "1" || process.env.INHUMAN_AMBIENT_COMPACT === "true") {
+    return true;
+  }
+  if (kvs === undefined) return false;
+  const flag = kvTrim(kvs, "compact.ambient");
+  return flag === "1" || flag === "true";
+}
+
+export function ambientConnection(kvs: Readonly<Record<string, string>>, fallback: string): string {
+  const named = kvTrim(kvs, "summaryConnection");
+  return named !== "" ? named : fallback.trim();
+}
+
 export function ambientModel(kvs: Readonly<Record<string, string>>, fallback: string): string {
-  const named = kvTrim(kvs, "models.summarizer") || kvTrim(kvs, ":models.summarizer");
+  const named =
+    kvTrim(kvs, "summaryModel") ||
+    kvTrim(kvs, "models.summarizer") ||
+    kvTrim(kvs, ":models.summarizer");
   return named !== "" ? named : fallback.trim();
 }
 
@@ -53,6 +70,10 @@ export function ambientKey(prefix: Transcript, focus: string): string {
 /**
  * Fire a summarizer beside the turn. Returns the settlement promise so a test
  * can observe it; the turn loop must not await it.
+ *
+ * Gated behind explicit opt-in (`enabled: true` or `INHUMAN_AMBIENT_COMPACT=1`)
+ * so production turns do not spend LLM tokens on summaries that `runCompactJob`
+ * does not yet consume.
  */
 export function startAmbientCompact(opts: {
   readonly home: SessionTurn;
@@ -63,9 +84,11 @@ export function startAmbientCompact(opts: {
   readonly model: string;
   readonly complete: (req: CompleteRequest) => Promise<CompleteResult>;
   readonly inflight: Map<CompletionJob, string>;
+  readonly enabled?: boolean;
   readonly message?: PromptMessageFactory;
   readonly diagnostics?: RuntimeDiagnostics;
 }): Promise<void> {
+  if (opts.enabled !== true && !isAmbientCompactEnabled()) return Promise.resolve();
   const key = ambientKey(opts.prefix, opts.focus);
   if (opts.cutoff.ambientCompactKey === key) return Promise.resolve();
   if (opts.inflight.get(opts.cutoff) === key) return Promise.resolve();

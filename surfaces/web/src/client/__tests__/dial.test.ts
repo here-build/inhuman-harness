@@ -1314,6 +1314,47 @@ describe("Dial attachment safety", () => {
       approval_id: "appr-2",
       decision: "deny",
     });
+    // When pendingApprovals carries grant options, allow_session and allow_always propagate grant scope & subject.
+    const subject = { kind: "tool" as const, name: "Bash" };
+    const kernelConn = peer.connections.find((conn) => conn.roomname === "kernel")!;
+    const pendingSub = laneSubCall(kernelConn, "pending_approvals");
+    pendingSub.handler({
+      kind: "shape/delta",
+      subscriptionId: pendingSub.frame.subscriptionId,
+      offset: 1,
+      reset: true,
+      upserts: [
+        {
+          approvalId: "appr-grant",
+          kernelId: "local",
+          sessionId: "s1",
+          turnId: "t1",
+          kind: "ask",
+          tool: "Bash",
+          object: "echo hi",
+          summary: "Run echo",
+          detail: "",
+          verdictJson: "{}",
+          flagsJson: "[]",
+          grantOptionsJson: JSON.stringify([{ subject, label: "Allow Bash" }]),
+          ackOptionsJson: "[]",
+          widenPath: null,
+          escalatedFromSessionId: null,
+          createdAtMs: 100,
+        },
+      ],
+      deletes: [],
+    });
+    await dial.dispatchUiAction({
+      type: "approval_decide",
+      approval_id: "appr-grant",
+      decision: "allow_session",
+    });
+    await dial.dispatchUiAction({
+      type: "approval_decide",
+      approval_id: "appr-grant",
+      decision: "allow_always",
+    });
     // Malformed args_json is ignored without issuing an RPC call.
     await dial.dispatchUiAction({
       type: "plugin_invoke",
@@ -1334,6 +1375,14 @@ describe("Dial attachment safety", () => {
       {
         path: "/rpc/runtime/sessions/s1/approvals/appr-2/decide",
         body: { decision: "deny" },
+      },
+      {
+        path: "/rpc/runtime/sessions/s1/approvals/appr-grant/decide",
+        body: { decision: "allow", grant: { scope: "session", subject } },
+      },
+      {
+        path: "/rpc/runtime/sessions/s1/approvals/appr-grant/decide",
+        body: { decision: "allow", grant: { scope: "project", subject } },
       },
     ]);
 

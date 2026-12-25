@@ -147,6 +147,7 @@ describe("the summarizer's prefix", () => {
           focus: "keep the cutoff",
           connectionId: "c1",
           model: "summarizer",
+          enabled: true,
           inflight: new Map(),
           complete: (req: CompleteRequest): Promise<CompleteResult> => {
             const user = req.round.promptMessages[1]!;
@@ -208,6 +209,7 @@ describe("the summarizer's prefix", () => {
         focus: "",
         connectionId: "c1",
         model: "summarizer",
+        enabled: true,
         inflight: new Map(),
         complete: (req) => {
           grew = serializedBytes(doc) - before;

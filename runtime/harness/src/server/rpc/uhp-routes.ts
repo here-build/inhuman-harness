@@ -259,7 +259,7 @@ export function createKernelProtocolPort(kernel: KernelDaemon, context: RpcReque
   const runtimePort = createRuntimeRpcPort(kernel);
   return {
     sessions: {
-      create: (input) => runtimePort.sessions.create(input, context),
+      create: ({ cwd: _cwd, ...rest }) => runtimePort.sessions.create(rest, context),
     },
     turns: {
       start: (input) => runtimePort.turns.start(input, context),
@@ -269,7 +269,16 @@ export function createKernelProtocolPort(kernel: KernelDaemon, context: RpcReque
       rewind: (input) => runtimePort.turns.rewind(input, context),
     },
     approvals: {
-      decide: (input) => runtimePort.approvals.decide(input, context),
+      decide: ({ grant, ...rest }) =>
+        runtimePort.approvals.decide(
+          {
+            ...rest,
+            ...(grant?.subject !== undefined
+              ? { grant: grant as Parameters<typeof runtimePort.approvals.decide>[0]["grant"] }
+              : {}),
+          },
+          context,
+        ),
     },
     policy: {
       setMode: (input) => runtimePort.policy.setMode(input, context),

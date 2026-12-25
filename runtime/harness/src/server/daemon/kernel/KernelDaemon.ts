@@ -705,6 +705,7 @@ export class KernelDaemon extends PlaneHost {
     pushKv("embeddingModel", input.embeddingModel);
     pushKv("summaryConnection", input.summaryConnectionId);
     pushKv("summaryModel", input.summaryModel);
+    pushKv("models.summarizer", input.summaryModel);
     if (input.auxiliaryOnboardingDone !== undefined) {
       pushKv(
         "auxiliaryOnboardingDone",

@@ -76,6 +76,45 @@ function parsePluginArgsJson(
   return Object.fromEntries(Object.entries(parsed));
 }
 
+type ApprovalDecideGrant = NonNullable<Parameters<HarnessRpc["runtime"]["approvals"]["decide"]>[0]["grant"]>;
+type ApprovalGrantSubject = ApprovalDecideGrant["subject"];
+
+function extractGrantSubject(json: string | undefined): ApprovalGrantSubject | undefined {
+  if (json === undefined || json.trim() === "") return undefined;
+  try {
+    const parsed: unknown = JSON.parse(json);
+    if (!Array.isArray(parsed)) return undefined;
+    for (const item of parsed) {
+      if (item !== null && typeof item === "object" && "subject" in item) {
+        const subject = (item as { readonly subject?: unknown }).subject;
+        if (subject !== null && typeof subject === "object" && "kind" in subject) {
+          return subject as ApprovalGrantSubject;
+        }
+      }
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+function buildApprovalGrant(
+  plane: ReadonlyHarnessPlane,
+  approvalId: string,
+  decision: Extract<UiActionTarget, { readonly type: "approval_decide" }>["decision"],
+): ApprovalDecideGrant | undefined {
+  if (decision !== "allow_session" && decision !== "allow_always") return undefined;
+  const scope: ApprovalDecideGrant["scope"] = decision === "allow_session" ? "session" : "project";
+  const row = plane.pendingApprovals.get(approvalId);
+  if (row === undefined) return undefined;
+  const subject =
+    extractGrantSubject(row.grantOptionsJson) ??
+    extractGrantSubject(row.ackOptionsJson) ??
+    (row.tool.trim() !== "" ? ({ kind: "tool", name: row.tool } as const) : undefined);
+  if (subject === undefined) return undefined;
+  return { scope, subject };
+}
+
 function mapApprovalDecision(
   decision: Extract<UiActionTarget, { readonly type: "approval_decide" }>["decision"],
 ): "allow" | "deny" {
@@ -124,10 +163,12 @@ export function createReadonlyHarnessClient(options: ReadonlyHarnessClientOption
         }
         case "approval_decide": {
           const decision = mapApprovalDecision(target.decision);
+          const grant = buildApprovalGrant(plane, target.approval_id, target.decision);
           await rpc.runtime.approvals.decide({
             sessionId,
             approvalId: target.approval_id,
             decision,
+            ...(grant === undefined ? {} : { grant }),
           });
           return;
         }

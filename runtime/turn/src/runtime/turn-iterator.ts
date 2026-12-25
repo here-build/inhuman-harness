@@ -20,7 +20,13 @@ import {
 import { type ToolCall } from "@inhuman.tools/tool-call-normalize";
 import { runInAction } from "mobx";
 
-import { ambientCutoff, ambientModel, type startAmbientCompact } from "./ambient-compact.js";
+import {
+  ambientConnection,
+  ambientCutoff,
+  ambientModel,
+  isAmbientCompactEnabled,
+  type startAmbientCompact,
+} from "./ambient-compact.js";
 import type { RuntimeDiagnostics, RuntimeNoteLog, TurnSettle } from "./ports.js";
 import { assessBoundary, boundaryNote, refreshBoundaryEvents } from "./round-boundary.js";
 import { runRoundPipeline } from "./round-pipeline.js";
@@ -235,15 +241,23 @@ export async function iterateTurn(turn: SessionTurn, host: TurnIteratorHost, sig
         }
         const option = compactDecision(turn, zoneSlice);
         const cutoff = option == null ? null : ambientCutoff(zones.keep);
+        const summarizerConnection = ambientConnection(session.kvs, connectionId);
         const summarizer = ambientModel(session.kvs, model);
-        if (option != null && cutoff != null && connectionId !== "" && summarizer !== "") {
+        if (
+          isAmbientCompactEnabled(session.kvs) &&
+          option != null &&
+          cutoff != null &&
+          summarizerConnection !== "" &&
+          summarizer !== ""
+        ) {
           host.startAmbientCompact({
             home: turn,
             cutoff,
             prefix: zones.prefix,
             focus: option.focus,
-            connectionId,
+            connectionId: summarizerConnection,
             model: summarizer,
+            enabled: true,
           });
         }
         turn.finishResponseExpansion(chunk, forcedCompact);

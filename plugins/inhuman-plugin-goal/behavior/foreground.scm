@@ -15,5 +15,5 @@
 (hook/round
   :post-fail (lambda (round failure)
                (let ((goal (call/method 'goal 'get)))
-                 (when (not (equal? (:status goal) "none"))
+                 (when (equal? (:status goal) "active")
                    (call/method 'goal 'block)))))

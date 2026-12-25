@@ -98,9 +98,18 @@ export type RuntimePermissionMode = "manual" | "auto" | "yolo";
 
 export type RuntimeApprovalDecision = "allow" | "deny";
 
+export type RuntimeApprovalGrantScope = "session" | "project" | "bot" | "global";
+
+export interface RuntimeApprovalGrantInput {
+  readonly scope: RuntimeApprovalGrantScope;
+  readonly subject?: Record<string, unknown>;
+  readonly ttlMs?: number | null;
+}
+
 export interface RuntimeSessionCreateInput {
   readonly sessionId?: string;
   readonly scope: RuntimeSessionScope;
+  readonly cwd?: string;
   readonly bot?: string;
   readonly title?: string;
 }
@@ -126,6 +135,7 @@ export interface RuntimeApprovalDecideInput {
   readonly sessionId: string;
   readonly approvalId: string;
   readonly decision: RuntimeApprovalDecision;
+  readonly grant?: RuntimeApprovalGrantInput;
   readonly comment?: string;
   readonly widenPath?: string;
   readonly hideMcpTool?: "session" | "always";
@@ -166,6 +176,9 @@ export type RuntimePluginInvokeOutput =
  * protocol adapters never maintain a mirror of session or approval state.
  */
 export interface HarnessRuntimePort {
+  readonly projects?: {
+    resolve(input: { readonly cwd: string }): Promise<{ readonly projectId: string }>;
+  };
   readonly sessions: {
     create(input: RuntimeSessionCreateInput): Promise<{ sessionId: string }>;
   };
