@@ -2,27 +2,180 @@
  * `inhuman memory status | list | show | search | forget`: inspect and curate
  * canonical project memory stored in the universal PostgreSQL/PGlite store (`~/.harness/memory/<prefix>/<id>/pgdata`).
  */
-import { resolve } from "node:path";
+import {
+  closeSync,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { connect } from "node:net";
+import { dirname, join, resolve } from "node:path";
 
+import { daemonSocketPath } from "@inhuman.tools/harness-sdk/paths";
 import { Command, Option } from "clipanion";
 
 import { KernelCommand } from "./context.js";
+
+const MEMORY_CLI_LOCK_TIMEOUT_MS = 5_000;
+const MEMORY_CLI_LOCK_STALE_EMPTY_MS = 2_000;
+const DAEMON_PROBE_TIMEOUT_MS = 300;
+
+async function isDaemonSocketAlive(kernelPath: string): Promise<boolean> {
+  const socketPath = daemonSocketPath(kernelPath);
+  if (!existsSync(socketPath)) return false;
+  return await new Promise<boolean>((_resolve) => {
+    const socket = connect(socketPath);
+    const settle = (alive: boolean): void => {
+      socket.removeAllListeners();
+      socket.destroy();
+      _resolve(alive);
+    };
+    const timer = setTimeout(() => settle(false), DAEMON_PROBE_TIMEOUT_MS);
+    socket.once("connect", () => {
+      clearTimeout(timer);
+      settle(true);
+    });
+    socket.once("error", () => {
+      clearTimeout(timer);
+      settle(false);
+    });
+  });
+}
 
 async function loadMemoryRuntime() {
   return await import("@inhuman.tools/harness/server");
 }
 
-async function openWorkspaceMemoryStore(wsPath: string) {
+function pidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code === "EPERM";
+  }
+}
+
+function readLockPid(lockPath: string): number | null {
+  let raw: string;
+  try {
+    raw = readFileSync(lockPath, "utf8").trim();
+  } catch {
+    return null;
+  }
+  if (raw === "") return null;
+  try {
+    const parsed = JSON.parse(raw) as { readonly pid?: unknown };
+    return typeof parsed.pid === "number" && Number.isInteger(parsed.pid) && parsed.pid > 0 ? parsed.pid : null;
+  } catch {
+    const pid = Number(raw);
+    return Number.isInteger(pid) && pid > 0 ? pid : null;
+  }
+}
+
+async function acquireMemoryCliLock(dataDir: string): Promise<() => void> {
+  const parent = dirname(dataDir);
+  mkdirSync(parent, { recursive: true, mode: 0o700 });
+  const lockPath = `${dataDir}.cli.lock`;
+  const deadline = Date.now() + MEMORY_CLI_LOCK_TIMEOUT_MS;
+
+  while (true) {
+    try {
+      const fd = openSync(lockPath, "wx", 0o600);
+      let lockIno: number | undefined;
+      try {
+        writeFileSync(fd, JSON.stringify({ pid: process.pid, startedAtMs: Date.now() }));
+        lockIno = fstatSync(fd).ino;
+      } finally {
+        closeSync(fd);
+      }
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        try {
+          if (lockIno !== undefined && lstatSync(lockPath).ino !== lockIno) return;
+          unlinkSync(lockPath);
+        } catch {
+          /* already removed */
+        }
+      };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== "EEXIST") throw error;
+    }
+
+    const holderPid = readLockPid(lockPath);
+    let stale = false;
+    if (holderPid !== null) {
+      stale = !pidAlive(holderPid);
+    } else {
+      try {
+        stale = Date.now() - statSync(lockPath).mtimeMs >= MEMORY_CLI_LOCK_STALE_EMPTY_MS;
+      } catch {
+        continue;
+      }
+    }
+    if (stale) {
+      try {
+        unlinkSync(lockPath);
+      } catch {
+        /* already removed */
+      }
+      continue;
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(`Memory store at ${dataDir} is locked by another CLI process (PID ${holderPid ?? "unknown"}).`);
+    }
+    await new Promise((_resolve) => setTimeout(_resolve, 50));
+  }
+}
+
+async function openWorkspaceMemoryStore(
+  wsPath: string,
+  options: { readonly kernelPath: string; readonly stderr: NodeJS.WriteStream },
+) {
   const runtime = await loadMemoryRuntime();
   const wsId = runtime.memoryWorkspaceId(wsPath);
   const dataDir = runtime.memoryDataDir(wsPath);
-  const driver = runtime.openPgliteDriver(dataDir);
-  const store = new runtime.PostgresUniversalStore(driver, {
-    workspaceId: wsId,
-    closeExecutorOnClose: true,
-  });
-  await store.bootstrap();
-  return { runtime, wsId, dataDir, store };
+  const daemonLive = await isDaemonSocketAlive(options.kernelPath);
+  if (daemonLive) {
+    const postmasterPidPath = join(dataDir, "postmaster.pid");
+    if (existsSync(postmasterPidPath)) {
+      throw new Error(
+        `Memory database at ${dataDir} is currently open in a running harness daemon (${options.kernelPath}). ` +
+          `Stop the daemon first (\`inhuman stop\`) to avoid concurrent PGlite access.`,
+      );
+    }
+    options.stderr.write(
+      `Warning: local harness daemon is running at ${options.kernelPath}; opening workspace memory directly (avoid concurrent memory operations).\n`,
+    );
+  }
+  const releaseLock = await acquireMemoryCliLock(dataDir);
+  try {
+    const driver = runtime.openPgliteDriver(dataDir);
+    const store = new runtime.PostgresUniversalStore(driver, {
+      workspaceId: wsId,
+      closeExecutorOnClose: true,
+    });
+    await store.bootstrap();
+    const close = async (): Promise<void> => {
+      try {
+        await store.close();
+      } finally {
+        releaseLock();
+      }
+    };
+    return { runtime, wsId, dataDir, store, close };
+  } catch (error) {
+    releaseLock();
+    throw error;
+  }
 }
 
 abstract class WorkspaceMemoryCommand extends KernelCommand {
@@ -36,6 +189,13 @@ abstract class WorkspaceMemoryCommand extends KernelCommand {
 
   protected workspacePath(): string {
     return resolve(this.workspace ?? this.context.cwd);
+  }
+
+  protected openStore(wsPath: string) {
+    return openWorkspaceMemoryStore(wsPath, {
+      kernelPath: this.kernelPath(),
+      stderr: this.context.stderr,
+    });
   }
 }
 
@@ -62,7 +222,7 @@ export class MemoryStatusCommand extends WorkspaceMemoryCommand {
   async execute(): Promise<number> {
     const wsPath = this.workspacePath();
     try {
-      const { wsId, dataDir, store } = await openWorkspaceMemoryStore(wsPath);
+      const { wsId, dataDir, store, close } = await this.openStore(wsPath);
       try {
         const status = await store.status();
         const payload = { workspace: wsPath, workspaceId: wsId, dbPath: dataDir, ...status };
@@ -85,7 +245,7 @@ export class MemoryStatusCommand extends WorkspaceMemoryCommand {
         }
         return 0;
       } finally {
-        await store.close();
+        await close();
       }
     } catch (error) {
       this.context.writeErr(error);
@@ -114,7 +274,7 @@ export class MemoryListCommand extends WorkspaceMemoryCommand {
       return 2;
     }
     try {
-      const { store } = await openWorkspaceMemoryStore(wsPath);
+      const { store, close } = await this.openStore(wsPath);
       try {
         const toc = await store.toc({ limit: parsedLimit });
         if (this.json) {
@@ -133,7 +293,7 @@ export class MemoryListCommand extends WorkspaceMemoryCommand {
         }
         return 0;
       } finally {
-        await store.close();
+        await close();
       }
     } catch (error) {
       this.context.writeErr(error);
@@ -159,7 +319,7 @@ export class MemoryShowCommand extends WorkspaceMemoryCommand {
       return 2;
     }
     try {
-      const { store } = await openWorkspaceMemoryStore(wsPath);
+      const { store, close } = await this.openStore(wsPath);
       try {
         const note = await store.readNote(targetId);
         if (note !== null) {
@@ -207,7 +367,7 @@ export class MemoryShowCommand extends WorkspaceMemoryCommand {
         this.context.writeErr(`memory record not found: ${targetId}`);
         return 1;
       } finally {
-        await store.close();
+        await close();
       }
     } catch (error) {
       this.context.writeErr(error);
@@ -237,7 +397,7 @@ export class MemorySearchCommand extends WorkspaceMemoryCommand {
       return 2;
     }
     try {
-      const { runtime, store } = await openWorkspaceMemoryStore(wsPath);
+      const { runtime, store, close } = await this.openStore(wsPath);
       try {
         const pack = await store.find({
           query: this.query,
@@ -265,7 +425,7 @@ export class MemorySearchCommand extends WorkspaceMemoryCommand {
         }
         return 0;
       } finally {
-        await store.close();
+        await close();
       }
     } catch (error) {
       this.context.writeErr(error);
@@ -291,7 +451,7 @@ export class MemoryForgetCommand extends WorkspaceMemoryCommand {
       return 2;
     }
     try {
-      const { store } = await openWorkspaceMemoryStore(wsPath);
+      const { store, close } = await this.openStore(wsPath);
       try {
         const forgotten = await store.forgetNote(targetId);
         if (this.json) {
@@ -305,7 +465,7 @@ export class MemoryForgetCommand extends WorkspaceMemoryCommand {
         this.context.stdout.write(`Forgot memory note ${targetId}\n`);
         return 0;
       } finally {
-        await store.close();
+        await close();
       }
     } catch (error) {
       this.context.writeErr(error);

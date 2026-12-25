@@ -1852,7 +1852,8 @@ export class SessionDaemon extends PlaneHost {
       for (const id of privateIds) {
         const spec = this.kernel.doc.root.connections[id];
         if (spec == null) {
-          if (this.kernel.contour === "server" && parsePrivateConnectionKey(id)?.pluginName === "offload-tingle") {
+          const parsed = parsePrivateConnectionKey(id);
+          if (parsed?.pluginName === "offload-tingle" && parsed.serverName === "memory") {
             ids.add(id);
           }
           continue;

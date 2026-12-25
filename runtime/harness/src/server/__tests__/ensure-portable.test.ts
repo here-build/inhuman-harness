@@ -1,5 +1,5 @@
 /* eslint-disable security/detect-non-literal-fs-filename -- temp dirs */
-import { lstatSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -10,7 +10,17 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { createTestExtraRpcPlanes } from "./rpc-test-helper.js";
 import { HarnessDaemon } from "../daemon/server/HarnessDaemon.js";
-import { ensure, parseProcNetUnixInode, readDaemonPid, requestDaemonShutdown, stop } from "../ensure.js";
+import {
+  acquireSpawnLock,
+  daemonSpawnLockPath,
+  ensure,
+  GRACE_MS,
+  parseProcNetUnixInode,
+  readDaemonPid,
+  requestDaemonShutdown,
+  RPC_SHUTDOWN_TIMEOUT_MS,
+  stop,
+} from "../ensure.js";
 
 describe("portable ensure (#27)", () => {
   const dirs: string[] = [];
@@ -140,5 +150,40 @@ describe("portable ensure (#27)", () => {
     } finally {
       await new Promise<void>((resolve) => stubborn.close(() => resolve()));
     }
-  }, 15_000);
+  }, 25_000);
+
+  it("uses shutdown grace timeouts strictly exceeding KernelDaemon SHUTDOWN_DEADLINE_MS (5000ms)", () => {
+    expect(RPC_SHUTDOWN_TIMEOUT_MS).toBe(5_500);
+    expect(GRACE_MS).toBe(6_500);
+    expect(GRACE_MS).toBeGreaterThan(5_000);
+    expect(RPC_SHUTDOWN_TIMEOUT_MS).toBeGreaterThan(5_000);
+  });
+
+  it("serializes concurrent callers via daemon.spawn.lock and recovers stale dead-PID locks", async () => {
+    const root = tempRoot();
+    const lockPath = daemonSpawnLockPath(root);
+
+    // 1. Stale dead-PID lock is recovered automatically.
+    writeFileSync(lockPath, JSON.stringify({ pid: 999_999_999, startedAtMs: 1 }), { mode: 0o600 });
+    const releaseFirst = await acquireSpawnLock(root, 2_000);
+    expect(existsSync(lockPath)).toBe(true);
+    if (process.platform !== "win32") {
+      expect(statSync(lockPath).mode & 0o777).toBe(0o600);
+    }
+
+    // 2. Concurrent waiter blocks until first holder releases.
+    const events: string[] = [];
+    const secondPromise = acquireSpawnLock(root, 2_000).then((releaseSecond) => {
+      events.push("second-acquired");
+      releaseSecond();
+    });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(events).toEqual([]);
+
+    events.push("first-releasing");
+    releaseFirst();
+    await secondPromise;
+    expect(events).toEqual(["first-releasing", "second-acquired"]);
+    expect(existsSync(lockPath)).toBe(false);
+  });
 });

@@ -7,7 +7,7 @@
  * MAX_SHELL_SPILL_BYTES, and reports stdout and stderr separately.
  */
 import { spawn } from "node:child_process";
-import { createWriteStream, mkdirSync, type WriteStream } from "node:fs";
+import { chmodSync, createWriteStream, mkdirSync, type WriteStream } from "node:fs";
 import { rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -132,12 +132,31 @@ function openSpillStream(
   toolCallId: string | undefined,
   onError: () => void,
 ): WriteStream | undefined {
+  const baseDir = path.join(tmpdir(), "harness-shell");
   const dir = shellSpillDir(sessionId ?? "anon");
   const id = safePathSegment(toolCallId, `${process.pid}-${Date.now()}`);
   const file = path.join(dir, `${id}.log`);
   try {
-    mkdirSync(dir, { recursive: true });
-    const stream = createWriteStream(file, { flags: "a" });
+    mkdirSync(baseDir, { recursive: true, mode: 0o700 });
+    try {
+      chmodSync(baseDir, 0o700);
+    } catch {
+      /* best effort if shared tmp parent is not owned by us */
+    }
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    try {
+      chmodSync(dir, 0o700);
+    } catch {
+      /* best effort */
+    }
+    const stream = createWriteStream(file, { flags: "a", mode: 0o600 });
+    stream.once("open", () => {
+      try {
+        chmodSync(file, 0o600);
+      } catch {
+        /* best effort */
+      }
+    });
     stream.on("error", () => {
       onError();
     });
@@ -270,12 +289,22 @@ export async function runShell(
   };
 
   return await new Promise<ShellResult>((resolve, reject) => {
-    const child = spawn("/bin/sh", ["-c", input.command], {
-      cwd,
-      stdio: ["ignore", "pipe", "pipe"],
-      signal,
-    });
+    const isPosix = process.platform !== "win32";
     let settled = false;
+    let killEscalationTimer: ReturnType<typeof setTimeout> | undefined;
+    let forceFinishTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const clearKillTimers = (): void => {
+      if (killEscalationTimer !== undefined) {
+        clearTimeout(killEscalationTimer);
+        killEscalationTimer = undefined;
+      }
+      if (forceFinishTimer !== undefined) {
+        clearTimeout(forceFinishTimer);
+        forceFinishTimer = undefined;
+      }
+    };
+
     const closeSpill = async (): Promise<void> => {
       const active = spill;
       if (active === undefined || spillBroken) return;
@@ -296,9 +325,16 @@ export async function runShell(
         if (!active.writableEnded) active.end();
       });
     };
+
+    let onAbort: (() => void) | undefined;
     const finish = (exitCode: number | null): void => {
       if (settled) return;
       settled = true;
+      clearKillTimers();
+      if (onAbort !== undefined) {
+        signal.removeEventListener("abort", onAbort);
+        onAbort = undefined;
+      }
       publishNow();
       const extra = signal.aborted ? shellAbortText(signal.reason, timeoutMs) : undefined;
       const cancelled = extra === "cancelled";
@@ -325,6 +361,55 @@ export async function runShell(
         () => resolve(result),
       );
     };
+
+    if (signal.aborted) {
+      finish(null);
+      return;
+    }
+
+    const child = spawn("/bin/sh", ["-c", input.command], {
+      cwd,
+      stdio: ["ignore", "pipe", "pipe"],
+      detached: isPosix,
+    });
+
+    const killProcessTree = (sig: NodeJS.Signals): void => {
+      const pid = child.pid;
+      if (isPosix && pid !== undefined && pid > 0) {
+        try {
+          process.kill(-pid, sig);
+          return;
+        } catch {
+          // Process group may already be gone or not a group leader; fall back to direct child kill.
+        }
+      }
+      try {
+        child.kill(sig);
+      } catch {
+        /* already exited */
+      }
+    };
+
+    const destroyStreams = (): void => {
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+    };
+
+    onAbort = (): void => {
+      killProcessTree("SIGTERM");
+      killEscalationTimer = setTimeout(() => {
+        killEscalationTimer = undefined;
+        killProcessTree("SIGKILL");
+        destroyStreams();
+        forceFinishTimer = setTimeout(() => {
+          forceFinishTimer = undefined;
+          finish(null);
+        }, 100);
+        forceFinishTimer.unref();
+      }, 150);
+      killEscalationTimer.unref();
+    };
+
     const ingest =
       (streamTail: TailBuffer) =>
       (chunk: Buffer): void => {
@@ -337,20 +422,20 @@ export async function runShell(
     child.stderr?.on("data", ingest(stderrTail));
     child.on("error", (error) => {
       if (signal.aborted) {
-        child.kill("SIGKILL");
+        killProcessTree("SIGKILL");
+        destroyStreams();
         finish(null);
         return;
+      }
+      clearKillTimers();
+      if (onAbort !== undefined) {
+        signal.removeEventListener("abort", onAbort);
+        onAbort = undefined;
       }
       reject(error);
     });
     child.on("close", (exitCode) => finish(exitCode));
-    signal.addEventListener(
-      "abort",
-      () => {
-        child.kill("SIGKILL");
-      },
-      { once: true },
-    );
+    signal.addEventListener("abort", onAbort, { once: true });
   }).catch((error: unknown) => {
     if (spill !== undefined && !spill.writableEnded) {
       spill.end();

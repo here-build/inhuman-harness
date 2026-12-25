@@ -2,7 +2,8 @@
  * `inhuman memory status | list | show | search | forget` CLI tests against an isolated temp Git workspace.
  */
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
@@ -13,6 +14,7 @@ import {
   openPgliteDriver,
   PostgresUniversalStore,
 } from "@inhuman.tools/harness/server";
+import { daemonSocketPath } from "@inhuman.tools/harness-sdk/paths";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { run } from "../../bin.js";
@@ -159,5 +161,43 @@ describe("inhuman memory CLI", () => {
     const listAfter = capture(ws);
     expect(await run(["memory", "list"], listAfter.streams)).toEqual({ code: 0 });
     expect(listAfter.stdout).toContain("No active memory notes.");
+  });
+
+  it("refuses direct open when daemon is live with postmaster.pid, and warns otherwise", async () => {
+    const ws = realpathSync(mkdtempSync(join(tmpdir(), "cli-mem-daemon-ws-")));
+    const kernelDir = realpathSync(mkdtempSync(join(tmpdir(), "cli-mem-daemon-k-")));
+    cleanupDirs.push(ws, kernelDir);
+
+    const wsId = memoryWorkspaceId(ws);
+    cleanupMemoryIds.push(wsId);
+    const dataDir = memoryDataDir(ws);
+    const store = new PostgresUniversalStore(openPgliteDriver(dataDir), {
+      workspaceId: wsId,
+      closeExecutorOnClose: true,
+    });
+    await store.bootstrap();
+    await store.close();
+
+    const sock = daemonSocketPath(kernelDir);
+    const server = createServer((conn) => conn.end());
+    await new Promise<void>((resolve) => server.listen(sock, resolve));
+    try {
+      // Case 1: daemon live + postmaster.pid present -> refuse cleanly.
+      const pmPid = join(dataDir, "postmaster.pid");
+      writeFileSync(pmPid, "12345\n");
+      const blocked = capture(ws);
+      expect(await run(["memory", "status", "--kernel", kernelDir], blocked.streams)).toEqual({ code: 1 });
+      expect(blocked.stderr).toMatch(/currently open in a running harness daemon/i);
+      rmSync(pmPid, { force: true });
+
+      // Case 2: daemon live + no postmaster.pid -> warn on stderr, succeed, and release CLI lock.
+      const warned = capture(ws);
+      expect(await run(["memory", "status", "--kernel", kernelDir, "--json"], warned.streams)).toEqual({ code: 0 });
+      expect(warned.stderr).toMatch(/local harness daemon is running/i);
+      expect(JSON.parse(warned.stdout)).toMatchObject({ workspaceId: wsId, activeNotes: 0 });
+      expect(existsSync(`${dataDir}.cli.lock`)).toBe(false);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

@@ -1,5 +1,18 @@
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, unlinkSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { access, chmod, mkdir, realpath, unlink } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { connect } from "node:net";
@@ -20,8 +33,10 @@ import { errnoCode } from "./util/errno.js";
 
 const READY_TIMEOUT_MS = 10_000;
 const PROBE_TIMEOUT_MS = 300;
-const RPC_SHUTDOWN_TIMEOUT_MS = 1000;
-const GRACE_MS = 2000;
+export const RPC_SHUTDOWN_TIMEOUT_MS = 5_500;
+export const GRACE_MS = 6_500;
+const SPAWN_LOCK_STALE_EMPTY_MS = 2_000;
+const SPAWN_LOCK_TIMEOUT_MS = READY_TIMEOUT_MS + 5_000;
 // Old startup adapter: spawn the in-process daemon bin. Do not import composition.
 const entry = fileURLToPath(new URL("boot.js", import.meta.url));
 
@@ -261,60 +276,154 @@ export async function daemonRunning(root?: string): Promise<boolean> {
   return socketAnswers(daemonSocketPath(await resolveRoot(root)));
 }
 
+export function daemonSpawnLockPath(root: string): string {
+  return join(root, "daemon.spawn.lock");
+}
+
+function readLockPid(lockPath: string): { readonly pid: number | null; readonly empty: boolean } {
+  let raw: string;
+  try {
+    raw = readFileSync(lockPath, "utf8").trim();
+  } catch {
+    return { pid: null, empty: false };
+  }
+  if (raw === "") return { pid: null, empty: true };
+  if (/^\d+$/.test(raw)) {
+    const pid = Number(raw);
+    return { pid: Number.isInteger(pid) && pid > 0 ? pid : null, empty: false };
+  }
+  try {
+    const parsed = JSON.parse(raw) as { readonly pid?: unknown };
+    const pid = parsed.pid;
+    return { pid: typeof pid === "number" && Number.isInteger(pid) && pid > 0 ? pid : null, empty: false };
+  } catch {
+    return { pid: null, empty: false };
+  }
+}
+
+export async function acquireSpawnLock(resolvedRoot: string, timeoutMs = SPAWN_LOCK_TIMEOUT_MS): Promise<() => void> {
+  const lockPath = daemonSpawnLockPath(resolvedRoot);
+  const deadline = Date.now() + timeoutMs;
+
+  while (true) {
+    try {
+      const fd = openSync(lockPath, "wx", 0o600);
+      let lockIno: number | undefined;
+      try {
+        writeFileSync(fd, JSON.stringify({ pid: process.pid, startedAtMs: Date.now() }));
+        lockIno = fstatSync(fd).ino;
+      } finally {
+        closeSync(fd);
+      }
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        try {
+          if (lockIno !== undefined && lstatSync(lockPath).ino !== lockIno) return;
+          unlinkSync(lockPath);
+        } catch {
+          /* already removed */
+        }
+      };
+    } catch (error) {
+      if (errnoCode(error) !== "EEXIST") throw error;
+    }
+
+    const { pid, empty } = readLockPid(lockPath);
+    let stale = false;
+    if (pid !== null) {
+      stale = !pidAlive(pid);
+    } else {
+      try {
+        const ageMs = Date.now() - statSync(lockPath).mtimeMs;
+        stale = empty ? ageMs >= SPAWN_LOCK_STALE_EMPTY_MS : ageMs >= SPAWN_LOCK_STALE_EMPTY_MS;
+      } catch {
+        // Lockfile disappeared between EEXIST and statSync; retry immediately.
+        continue;
+      }
+    }
+    if (stale) {
+      try {
+        unlinkSync(lockPath);
+      } catch {
+        /* another waiter may have already removed it */
+      }
+      continue;
+    }
+
+    invariant(Date.now() < deadline, `timed out waiting for daemon spawn lock: ${lockPath}`);
+    await new Promise((_resolve) => setTimeout(_resolve, 50));
+  }
+}
+
 export async function ensure(root?: string, options?: EnsureOptions): Promise<void> {
   const resolved = await resolveRoot(root);
   const sock = daemonSocketPath(resolved);
-  if (options?.restart === true) {
-    step("ensure restart");
-    await stop(resolved);
+  if (options?.restart !== true) {
+    step(`ensure probe ${sock}`);
     if (await socketAnswers(sock)) {
-      throw new Error(`harness daemon at ${sock} did not stop during restart`);
-    }
-  }
-  step(`ensure probe ${sock}`);
-  if (await socketAnswers(sock)) {
-    step("ensure already live");
-    return;
-  }
-  if (await exists(sock)) {
-    try {
-      await unlink(sock);
-    } catch {
-      /* another ensure() may have already cleared it */
+      step("ensure already live");
+      return;
     }
   }
 
-  const spawnEntry = options?.entry ?? entry;
-  step(`ensure spawn ${spawnEntry}`);
-  const log = process.env.HARNESS_LOG || daemonLogPath(resolved);
-  step(`ensure log ${log}`);
-  // Daemon identity is cwd. No argv, no stdout handshake. Log path is explicit
-  // so a live daemon writes the kernel file even if the parent cwd differs.
-  // stdio stays ignore: the daemon outlives this parent. boot.js records an
-  // import failure in that log, then exits.
-  const childExit: { code: number | null } = { code: null };
-  const child = spawn(process.execPath, [spawnEntry], {
-    cwd: resolved,
-    detached: true,
-    stdio: "ignore",
-    env: { ...process.env, HARNESS_LOG: log },
-  });
-  child.once("exit", (code, signal) => {
-    childExit.code = code ?? (signal == null ? 0 : 1);
-  });
-  step(`ensure pid ${child.pid ?? "none"}`);
-  child.unref();
-
-  const deadline = Date.now() + READY_TIMEOUT_MS;
-  while (!(await socketAnswers(sock))) {
-    if (childExit.code !== null) {
-      step(`ensure child exit ${childExit.code}`);
-      invariant(false, `harness daemon exited ${childExit.code} before listen: ${sock} (see ${log})`);
+  const releaseLock = await acquireSpawnLock(resolved);
+  try {
+    if (options?.restart === true) {
+      step("ensure restart");
+      await stop(resolved);
+      if (await socketAnswers(sock)) {
+        throw new Error(`harness daemon at ${sock} did not stop during restart`);
+      }
     }
-    invariant(Date.now() < deadline, `harness daemon sock is dead: ${sock}`);
-    await new Promise((_resolve) => setTimeout(_resolve, 50));
+    step(`ensure probe ${sock}`);
+    if (await socketAnswers(sock)) {
+      step("ensure already live");
+      return;
+    }
+    if (await exists(sock)) {
+      try {
+        await unlink(sock);
+      } catch {
+        /* another ensure() may have already cleared it */
+      }
+    }
+
+    const spawnEntry = options?.entry ?? entry;
+    step(`ensure spawn ${spawnEntry}`);
+    const log = process.env.HARNESS_LOG || daemonLogPath(resolved);
+    step(`ensure log ${log}`);
+    // Daemon identity is cwd. No argv, no stdout handshake. Log path is explicit
+    // so a live daemon writes the kernel file even if the parent cwd differs.
+    // stdio stays ignore: the daemon outlives this parent. boot.js records an
+    // import failure in that log, then exits.
+    const childExit: { code: number | null } = { code: null };
+    const child = spawn(process.execPath, [spawnEntry], {
+      cwd: resolved,
+      detached: true,
+      stdio: "ignore",
+      env: { ...process.env, HARNESS_LOG: log },
+    });
+    child.once("exit", (code, signal) => {
+      childExit.code = code ?? (signal == null ? 0 : 1);
+    });
+    step(`ensure pid ${child.pid ?? "none"}`);
+    child.unref();
+
+    const deadline = Date.now() + READY_TIMEOUT_MS;
+    while (!(await socketAnswers(sock))) {
+      if (childExit.code !== null) {
+        step(`ensure child exit ${childExit.code}`);
+        invariant(false, `harness daemon exited ${childExit.code} before listen: ${sock} (see ${log})`);
+      }
+      invariant(Date.now() < deadline, `harness daemon sock is dead: ${sock}`);
+      await new Promise((_resolve) => setTimeout(_resolve, 50));
+    }
+    step("ensure child ready");
+  } finally {
+    releaseLock();
   }
-  step("ensure child ready");
 }
 
 async function waitForShutdown(pids: ReadonlySet<number>, sock: string, deadline: number): Promise<void> {

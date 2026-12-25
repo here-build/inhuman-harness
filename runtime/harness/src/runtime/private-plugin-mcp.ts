@@ -195,16 +195,20 @@ export class PrivatePluginMcpHost extends DisposableClass {
           if (server.definition.visibility !== "private") continue;
           if (server.definition.scope !== "workspace") continue;
           const key = privateConnectionKey(this.#workspacePath, record.pluginName, server.definition.name);
+          // Route offload-tingle's private memory server through KernelDaemon's single
+          // in-process universalMemoryStoreFor on both local and server contours to avoid
+          // multi-process PGlite contention and share daemon-configured embedding models.
+          if (record.pluginName === "offload-tingle" && server.definition.name === "memory") {
+            listed[key] = UNIVERSAL_MEMORY_MCP_TOOLS.map((tool) => ({
+              serverToolName: tool.name,
+              description: tool.description,
+              parameters: tool.inputSchema as Record<string, unknown>,
+              class: tool.name === "commit" ? "write" : "read",
+            }));
+            continue;
+          }
           keep.add(key);
           if (driver == null) {
-            if (record.pluginName === "offload-tingle" && server.definition.name === "memory") {
-              listed[key] = UNIVERSAL_MEMORY_MCP_TOOLS.map((tool) => ({
-                serverToolName: tool.name,
-                description: tool.description,
-                parameters: tool.inputSchema as Record<string, unknown>,
-                class: tool.name === "commit" ? "write" : "read",
-              }));
-            }
             continue;
           }
           const pluginRoot = resolvePluginRoot(this.#pluginRoots.get(record.pluginName) ?? "");

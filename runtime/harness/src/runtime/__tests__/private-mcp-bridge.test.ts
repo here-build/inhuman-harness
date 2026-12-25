@@ -185,6 +185,65 @@ describe("extension private MCP bridge", () => {
     });
   });
 
+  it("routes offload-tingle memory in-process even when mcp-stdio driver is present (local contour)", () => {
+    const workspace = "/tmp/ws-memory-inprocess";
+    const definition = {
+      name: "memory",
+      visibility: "private" as const,
+      scope: "workspace" as const,
+      transport: {
+        type: "stdio" as const,
+        command: process.execPath,
+        args: [process.execPath],
+        cwd: "plugin" as const,
+      },
+    };
+    const memoryRecord: PrivateMcpPluginRecord = {
+      pluginName: "offload-tingle",
+      definition: { mcpServers: [definition] },
+      privateServers: [
+        {
+          pluginName: "offload-tingle",
+          definition,
+          listedTools: ["toc", "find", "read", "commit"],
+        },
+      ],
+      bindings: [
+        {
+          pluginName: "offload-tingle",
+          botName: "offload",
+          serverName: "memory",
+          tools: ["toc", "find", "read", "commit"],
+          approval: "allow",
+        },
+      ],
+    };
+    const key = privateConnectionKey(workspace, "offload-tingle", "memory");
+    const driver = new DriverSpec({ abilityClaim: ["mcp"] });
+    const connections: { [connectionKey: string]: ConnectionSpec | undefined } = {
+      // Pre-populate a stale stdio connection to verify sync removes it.
+      [key]: new ConnectionSpec({ driver, name: key }),
+    };
+    const secrets: Record<string, Record<string, string>> = {};
+    using host = new PrivatePluginMcpHost({
+      catalog: { pluginInstall: installOf(memoryRecord) },
+      workspacePath: workspace,
+      pluginRoots: new Map([["offload-tingle", workspace]]),
+      connections,
+      drivers: { "mcp-stdio": driver },
+      writeSecrets: (id, bag) => {
+        secrets[id] = { ...bag };
+      },
+    });
+
+    expect(connections[key]).toBeUndefined();
+    expect(secrets[key]).toEqual({});
+    const listedNames = (host.listedToolsByConnection[key] ?? []).map((t) => t.serverToolName);
+    expect(listedNames).toEqual(expect.arrayContaining(["toc", "find", "read", "commit"]));
+    const commitTool = (host.listedToolsByConnection[key] ?? []).find((t) => t.serverToolName === "commit");
+    expect(commitTool?.class).toBe("write");
+  });
+
   it("binds a real filesystem MCP child into catalog projection", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "runtime-mcp-"));
     temps.push(root);

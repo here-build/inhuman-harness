@@ -75,6 +75,10 @@ describe("shellTool spill and stderr handling", () => {
 
     const spillFile = path.join(shellSpillDir(sessionId), "big-call.log");
     expect(existsSync(spillFile)).toBe(true);
+    if (process.platform !== "win32") {
+      expect(statSync(shellSpillDir(sessionId)).mode & 0o777).toBe(0o700);
+      expect(statSync(spillFile).mode & 0o777).toBe(0o600);
+    }
     const content = readFileSync(spillFile, "utf8");
     expect(content.startsWith("PREFIX:")).toBe(true);
     expect(content).toContain("spill truncated at 256 bytes");
@@ -83,4 +87,71 @@ describe("shellTool spill and stderr handling", () => {
     await cleanupSessionShellSpills(sessionId);
     expect(existsSync(shellSpillDir(sessionId))).toBe(false);
   });
+
+  it("kills background grandchild process group on cancel and timeout without hanging", async () => {
+    const root = tempRoot();
+    const pidFileCancel = path.join(root, "grandchild-cancel.pid");
+    const pidFileTimeout = path.join(root, "grandchild-timeout.pid");
+
+    const waitForPidFile = async (file: string): Promise<number> => {
+      const deadline = Date.now() + 3_000;
+      while (Date.now() < deadline) {
+        if (existsSync(file)) {
+          const raw = readFileSync(file, "utf8").trim();
+          const pid = Number(raw);
+          if (Number.isInteger(pid) && pid > 0) return pid;
+        }
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      throw new Error(`timed out waiting for ${file}`);
+    };
+
+    const isPidAlive = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    // 1. Cancel via AbortController
+    const ac = new AbortController();
+    const cancelStart = Date.now();
+    const cancelPromise = runShell(
+      { command: `sleep 30 & echo $! > "${pidFileCancel}"; wait`, timeoutMs: 15_000 },
+      { root, signal: ac.signal },
+    );
+    const cancelChildPid = await waitForPidFile(pidFileCancel);
+    expect(isPidAlive(cancelChildPid)).toBe(true);
+    ac.abort(new DOMException("cancelled", "AbortError"));
+    const cancelRes = await cancelPromise;
+    const cancelElapsedMs = Date.now() - cancelStart;
+
+    expect(cancelRes.ok).toBe(false);
+    expect(cancelRes.value.exitCode).toBeNull();
+    expect(cancelElapsedMs).toBeLessThan(3_000);
+    // Give OS a brief tick to reap the killed grandchild.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(isPidAlive(cancelChildPid)).toBe(false);
+
+    // 2. Timeout via timeoutMs
+    const timeoutStart = Date.now();
+    const timeoutRes = await runShell(
+      { command: `sleep 30 & echo $! > "${pidFileTimeout}"; wait`, timeoutMs: 250 },
+      { root },
+    );
+    const timeoutElapsedMs = Date.now() - timeoutStart;
+    expect(timeoutRes.ok).toBe(false);
+    expect(timeoutRes.value.exitCode).toBeNull();
+    expect(timeoutRes.text).toMatch(/timed out/i);
+    expect(timeoutElapsedMs).toBeLessThan(3_000);
+    if (existsSync(pidFileTimeout)) {
+      const timeoutChildPid = Number(readFileSync(pidFileTimeout, "utf8").trim());
+      if (Number.isInteger(timeoutChildPid) && timeoutChildPid > 0) {
+        await new Promise((r) => setTimeout(r, 50));
+        expect(isPidAlive(timeoutChildPid)).toBe(false);
+      }
+    }
+  }, 10_000);
 });

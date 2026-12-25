@@ -2,6 +2,7 @@
  * Hosted worker path. The model is the scripted completion driver.
  * The worker still inherits the caller's connection through production mint.
  */
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -29,6 +30,11 @@ import {
 } from "../../../../runtime/harness/src/server/testkit/scripted-model.js";
 import { createOffloadTinglePlugin, InMemoryMemoryStore } from "../plugin.js";
 import { workspaceId } from "../workspace.js";
+
+function privateConnectionKey(workspacePath: string, pluginName: string, serverName: string): string {
+  const ws = createHash("sha256").update(workspacePath).digest("hex").slice(0, 12);
+  return `__prv_${ws}__${pluginName}__${serverName}`;
+}
 
 function removeWorkspaceMemoryDir(id: string): void {
   rmSync(join(homedir(), ".harness", "memory", id.slice(0, 2), id), { recursive: true, force: true });
@@ -282,13 +288,8 @@ describe("hosted extraction", { timeout: 90_000 }, () => {
       const writer = projectA.sessions[offload!.workerSessionId]!;
       await when(() => orchestratorCompletions(writer.root).some((c) => c.outcome == null), { timeout: TIMEOUT });
 
-      const privateKeyA = Object.keys(kernel.doc.root.connections).find(
-        (id) =>
-          id.startsWith("__prv_") &&
-          id.endsWith("__offload-tingle__memory") &&
-          kernel.doc.root.connections[id]?.readyState === "ready",
-      )!;
-      expect(privateKeyA).toBeDefined();
+      const privateKeyA = privateConnectionKey(workspaceA, "offload-tingle", "memory");
+      expect(kernel.doc.root.connections[privateKeyA]).toBeUndefined();
 
       const prepared = offload!.preparedInput as {
         requestId: string;
@@ -458,14 +459,9 @@ describe("hosted extraction", { timeout: 90_000 }, () => {
       );
       const scoutB = projectB.sessions[tingleB!.workerSessionId]!;
       await when(() => orchestratorCompletions(scoutB.root).some((c) => c.outcome == null), { timeout: TIMEOUT });
-      const privateKeyB = Object.keys(kernel.doc.root.connections).find(
-        (id) =>
-          id.startsWith("__prv_") &&
-          id.endsWith("__offload-tingle__memory") &&
-          id !== privateKeyA &&
-          kernel.doc.root.connections[id]?.readyState === "ready",
-      )!;
-      expect(privateKeyB).toBeDefined();
+      const privateKeyB = privateConnectionKey(workspaceB, "offload-tingle", "memory");
+      expect(privateKeyB).not.toBe(privateKeyA);
+      expect(kernel.doc.root.connections[privateKeyB]).toBeUndefined();
 
       model.reply({
         calls: [

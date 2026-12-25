@@ -11,6 +11,12 @@ import { PostgresSecretsBackend } from "./postgres-secrets-backend.js";
 
 const DEFAULT_PGLITE_START_PARAMS: readonly string[] = [...PGlite.defaultStartParams, "-c", "shared_buffers=16MB"];
 
+const REPLICA_IDENTITY_FULL_RE =
+  /^\s*ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?:"[^"]+"|[\w.$]+)\s+REPLICA\s+IDENTITY\s+FULL\s*;?\s*$/i;
+
+const WRITE_SQL_RE =
+  /^\s*(?:WITH\b[\s\S]*?\b(?:INSERT|UPDATE|DELETE)\b|INSERT|UPDATE|DELETE|TRUNCATE|CREATE|DROP|ALTER)\b/i;
+
 export interface PgliteQueryResultLike {
   readonly rows: readonly Record<string, unknown>[];
 }
@@ -26,7 +32,12 @@ export interface PgliteLike extends PgliteTransactionLike {
   close?(): Promise<void>;
 }
 
-export interface PgliteDriver extends PgDriverPort {
+export interface PgliteDriverPort extends PgDriverPort {
+  /** Run PostgreSQL `VACUUM` when idle and dirty writes occurred (or when `force: true`). Returns true if `VACUUM` executed. */
+  vacuum(options?: { readonly force?: boolean }): Promise<boolean>;
+}
+
+export interface PgliteDriver extends PgliteDriverPort {
   readonly waitReady: Promise<void>;
   readonly client: PGlite;
   close(): Promise<void>;
@@ -39,19 +50,45 @@ async function executeQuery<TRow extends Record<string, unknown>>(
   executor: PgliteTransactionLike,
   text: string,
   values?: readonly unknown[],
+  onWrite?: () => void,
 ): Promise<PgQueryResult<TRow>> {
+  // PGlite has no ElectricSQL logical replication server; skipping REPLICA IDENTITY FULL
+  // avoids logging full old+new TOAST row images to WAL on every streaming update.
+  if ((values === undefined || values.length === 0) && REPLICA_IDENTITY_FULL_RE.test(text)) {
+    return { rows: [] };
+  }
   const result =
     values !== undefined && values.length > 0 ? await executor.query(text, [...values]) : await executor.query(text);
+  if (onWrite !== undefined && WRITE_SQL_RE.test(text)) {
+    onWrite();
+  }
   return { rows: result.rows as readonly TRow[] };
 }
 
 /**
- * Wraps an existing `PGlite` instance as a `PgDriverPort` (structurally compatible
- * with `offload-tingle`'s `PgExecutorPort`).
+ * Wraps an existing `PGlite` instance as a `PgliteDriverPort` (structurally compatible
+ * with `PgDriverPort` and `offload-tingle`'s `PgExecutorPort`).
  */
-export function pgliteDriver(pg: PgliteLike): PgDriverPort {
+export function pgliteDriver(pg: PgliteLike, options?: { readonly vacuumOnClose?: boolean }): PgliteDriverPort {
   const waitReady = pg.waitReady ?? Promise.resolve();
+  const vacuumOnClose = options?.vacuumOnClose ?? false;
   let closePromise: Promise<void> | undefined;
+  let dirtyWrites = false;
+  let activeTransactions = 0;
+
+  const markDirty = (): void => {
+    dirtyWrites = true;
+  };
+
+  const vacuum = async (vacuumOptions?: { readonly force?: boolean }): Promise<boolean> => {
+    await waitReady;
+    if (pg.closed === true) return false;
+    if (activeTransactions > 0) return false;
+    if (vacuumOptions?.force !== true && !dirtyWrites) return false;
+    await pg.query("VACUUM");
+    dirtyWrites = false;
+    return true;
+  };
 
   return {
     async query<TRow extends Record<string, unknown> = Record<string, unknown>>(
@@ -59,28 +96,38 @@ export function pgliteDriver(pg: PgliteLike): PgDriverPort {
       values?: readonly unknown[],
     ): Promise<PgQueryResult<TRow>> {
       await waitReady;
-      return executeQuery<TRow>(pg, text, values);
+      return executeQuery<TRow>(pg, text, values, markDirty);
     },
 
     async transaction<T>(fn: (tx: PgExecutor) => Promise<T>): Promise<T> {
       await waitReady;
-      return pg.transaction(async (rawTx) => {
-        const tx: PgExecutor = {
-          query<TRow extends Record<string, unknown> = Record<string, unknown>>(
-            text: string,
-            values?: readonly unknown[],
-          ): Promise<PgQueryResult<TRow>> {
-            return executeQuery<TRow>(rawTx, text, values);
-          },
-        };
-        return fn(tx);
-      });
+      activeTransactions += 1;
+      try {
+        return await pg.transaction(async (rawTx) => {
+          const tx: PgExecutor = {
+            query<TRow extends Record<string, unknown> = Record<string, unknown>>(
+              text: string,
+              values?: readonly unknown[],
+            ): Promise<PgQueryResult<TRow>> {
+              return executeQuery<TRow>(rawTx, text, values, markDirty);
+            },
+          };
+          return fn(tx);
+        });
+      } finally {
+        activeTransactions -= 1;
+      }
     },
+
+    vacuum,
 
     close(): Promise<void> {
       if (closePromise === undefined) {
         closePromise = (async () => {
           await waitReady.catch(() => undefined);
+          if (vacuumOnClose && dirtyWrites && activeTransactions === 0 && pg.closed !== true) {
+            await vacuum().catch(() => false);
+          }
           if (pg.close !== undefined && pg.closed !== true) {
             await pg.close();
           }
@@ -123,13 +170,15 @@ export function openPgliteDriver(dataDirOrMemory?: string, options?: PgliteDrive
     pg = new PGlite({ ...resolvedOptions, fs: new NodeFS(resolvedDir) });
   }
 
-  const base = pgliteDriver(pg);
+  const persistent = !isMemoryTarget(dataDirOrMemory);
+  const base = pgliteDriver(pg, { vacuumOnClose: persistent });
   const close = (): Promise<void> => base.close!();
   return {
     waitReady: pg.waitReady,
     client: pg,
     query: base.query.bind(base),
     transaction: base.transaction.bind(base),
+    vacuum: base.vacuum.bind(base),
     close,
     [Symbol.asyncDispose]: close,
   };
