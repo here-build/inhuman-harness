@@ -85,9 +85,35 @@
           "\n\n"
           (open-task-note active)))))
 
+(define (any-depends-on? pages preds target visited)
+  (if (empty? preds)
+      #f
+      (if (depends-on? pages (first preds) target visited)
+          #t
+          (any-depends-on? pages (rest preds) target visited))))
+
+(define (depends-on? pages from target visited)
+  (if (equal? from target)
+      #t
+      (if (member from visited)
+          #f
+          (let ((page (find-page pages from)))
+            (if (equal? page #f)
+                #f
+                (any-depends-on? pages (:preds page) target (append visited (list from))))))))
+
+(define (unfinished-preds pages preds)
+  (filter (lambda (pred-id)
+            (let ((pred (find-page pages pred-id)))
+              (and (not (equal? pred #f))
+                   (not (equal? (:status pred) "completed")))))
+          preds))
+
 (define (start-page state id)
   (let ((page (find-page (:pages state) id)))
-    (if (or (equal? page #f) (not (equal? (:status page) "pending")))
+    (if (or (equal? page #f)
+            (not (equal? (:status page) "pending"))
+            (not (empty? (unfinished-preds (:pages state) (:preds page)))))
         state
         (notebook (replace-page (demote (:pages state))
                                 id
@@ -114,7 +140,8 @@
             (equal? (find-page (:pages state) pred) #f)
             (equal? (:status page) "completed")
             (equal? (:status page) "dropped")
-            (member pred (:preds page)))
+            (member pred (:preds page))
+            (depends-on? (:pages state) pred id '()))
         state
         (notebook (replace-page (:pages state)
                                 id
@@ -241,10 +268,16 @@
                    (if (and (not (equal? (:status page) "pending"))
                             (not (equal? (:status page) "active")))
                        (refuse "cannot start task — only a pending task can be started. Leave this one and start a pending taskId.")
-                       (begin
-                         (when (equal? (:status page) "pending")
-                           (state/propose (dict :type "start" :task-id (:task-id input))))
-                         "started"))))))
+                       (let ((waiting (unfinished-preds (:pages state) (:preds page))))
+                         (if (not (empty? waiting))
+                             (refuse (string-append "Cannot start task "
+                                                    (:task-id input)
+                                                    ": waiting on unfinished prerequisites: "
+                                                    (string-join waiting ", ")))
+                             (begin
+                               (when (equal? (:status page) "pending")
+                                 (state/propose (dict :type "start" :task-id (:task-id input))))
+                               "started"))))))))
 
 (define/method 'drop
   :kind 'command
@@ -277,11 +310,17 @@
                        (if (or (equal? (:status page) "completed")
                                (equal? (:status page) "dropped"))
                            (refuse "cannot add dependency — a completed or dropped task takes no prerequisites. Add the edge to a pending or active task instead.")
-                           (begin
-                             (state/propose (dict :type "after"
-                                                  :task-id (:task-id input)
-                                                  :after (:after input)))
-                             "after")))))))
+                           (if (depends-on? (:pages state) (:after input) (:task-id input) '())
+                               (refuse (string-append "cannot add dependency — adding "
+                                                      (:task-id input)
+                                                      " after "
+                                                      (:after input)
+                                                      " would create a dependency cycle."))
+                               (begin
+                                 (state/propose (dict :type "after"
+                                                      :task-id (:task-id input)
+                                                      :after (:after input)))
+                                 "after"))))))))
 
 ;; The stamp. Only the tool calls it, and only after the exam lambda returned the pair.
 (define/method 'verdict

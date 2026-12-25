@@ -8,7 +8,7 @@ Session notebook on the behavior surface.
 | `behavior/tools.scm` | model ABI | `task__create`, `task__start`, `task__drop`, `task__after`, `task__validate` |
 | `behavior/foreground.prompt` | foreground bot | round-end recitation |
 
-`task__create` captures Scheme source without running it. The caller chooses a unique task ID, then calls `task__start` and `task__validate`. The program checks current project state through file or shell ports and finishes with `(tasks/write-completion-verdict ok comments)`. A true verdict completes the task; a false verdict returns it to pending. The captured program cannot be replaced: drop the task and create a new ID to change its checks. `task__after` records a prerequisite for planning; it does not block starting a task.
+`task__create` captures Scheme source without running it. The caller chooses a unique task ID, then calls `task__start` and `task__validate`. The program checks current project state through file or shell ports and finishes with `(tasks/write-completion-verdict ok comments)`. A true verdict completes the task; a false verdict returns it to pending. The captured program cannot be replaced: drop the task and create a new ID to change its checks. `task__after` records a prerequisite edge in the task DAG, rejects direct or transitive cycles, and blocks `task__start` on the dependent task until all of its prerequisites are completed.
 
 For example, a task whose requirement is that `status.txt` contains exactly `ready` can save:
 

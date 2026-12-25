@@ -9,6 +9,7 @@
     "fusion"
   ],
   "scripts": {
+    "test": "vitest run",
     "typecheck": "true"
   },
   "files": [

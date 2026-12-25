@@ -21,6 +21,54 @@
                                     (plan "" "none" 0 "")
                                     state))))))))
 
+(define (plan-ui-status status)
+  (if (equal? status "done")
+      "completed"
+      (if (equal? status "blocked")
+          "blocked"
+          (if (equal? status "active")
+              "active"
+              "pending"))))
+
+(define (plan-steps-label steps)
+  (string-append (number->string steps)
+                 (if (equal? steps 1) " step left" " steps left")))
+
+(define (plan-detail state)
+  (let ((steps (plan-steps-label (:steps state)))
+        (text (if (string? (:text state)) (:text state) "")))
+    (if (equal? text "")
+        steps
+        (string-append steps " — " text))))
+
+(define (plan-children state)
+  (let* ((ui-status (plan-ui-status (:status state)))
+         (base (list
+                 (dict :type "status_item"
+                       :label "Plan"
+                       :status ui-status
+                       :detail (plan-detail state))
+                 (dict :type "progress"
+                       :label (plan-steps-label (:steps state))
+                       :current (:steps state)
+                       :status ui-status)))
+         (recall (if (string? (:recall state)) (:recall state) "")))
+    (if (equal? recall "")
+        base
+        (append base (list (dict :type "key_value"
+                                 :key "Recall"
+                                 :value recall
+                                 :tone "muted"))))))
+
+(define/ui-slot 'turn_progress
+  (lambda (state)
+    (if (equal? (:status state) "none")
+        (dict :type "empty")
+        (dict :type "stack"
+              :direction "vertical"
+              :gap "tight"
+              :children (plan-children state)))))
+
 (define/method 'get
   :kind 'query
   :input (s/object)

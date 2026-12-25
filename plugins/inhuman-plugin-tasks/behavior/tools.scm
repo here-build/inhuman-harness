@@ -69,7 +69,7 @@
                (if (refusal? dropped) dropped #f))))
 
 (define/tool 'task__after
-  :description "Record that taskId depends on the task named by after. Both tasks must already exist. This records the prerequisite for planning; it does not start tasks or block task__start. Returns false as an acknowledgement on success."
+  :description "Record that taskId depends on the task named by after. Both tasks must already exist, and cycles (direct or transitive) are rejected. A task cannot be started with task__start until all of its prerequisites are completed. Returns false as an acknowledgement on success."
   :expose 'tool
   :class 'meta
   :representation 'both
