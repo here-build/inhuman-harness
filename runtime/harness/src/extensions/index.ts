@@ -1,6 +1,7 @@
 export { loadProgram as loadProgram } from "./behavior.js";
 export {
   applyLambda as applyLambda,
+  clearBehaviorSessionPool as clearBehaviorSessionPool,
   deepEqual as deepEqual,
   Dict as Dict,
   jsonToVal as jsonToVal,
@@ -15,6 +16,7 @@ export {
   type Ctx as Ctx,
   type DeliveryRecord as DeliveryRecord,
   type Frame as Frame,
+  type GuardDecl as GuardDecl,
   type GuardPoint as GuardPoint,
   type MethodDecl as MethodDecl,
   type ReducerDecl as ReducerDecl,

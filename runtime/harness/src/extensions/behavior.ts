@@ -27,9 +27,9 @@ import {
   fromArrival,
   hasForbiddenJsonParse,
   installCapabilityFactory,
+  invokePooledSlot,
   Lambda,
   makeCtx,
-  openBehaviorSession,
   plainOf,
   Refusal,
   SchemaV,
@@ -38,6 +38,7 @@ import {
   unwrapBehaviorError,
   type Collector,
   type Ctx,
+  type GuardPoint,
   type LoadOptions,
   type MethodDecl,
   type ProgramTemplate,
@@ -45,9 +46,11 @@ import {
   type ToolDecl,
   type Val,
 } from "./behavior-session.js";
+import { programDigest } from "./consent.js";
 import { ExamProgramError, PluginSurfaceError } from "./surface-error.js";
 
 const SLOT_ID_SET = new Set<string>(SLOT_IDS);
+const GUARD_POINT_SET = new Set<GuardPoint>(["read", "write", "shell", "edit", "mcp", "agent", "turn", "round"]);
 
 function isKeywordValue(value: unknown): string | null {
   if (value == null || typeof value !== "object") return null;
@@ -126,12 +129,7 @@ function recordSlot(
         environment: ctx.environment,
         onCrossing: ctx.onCrossing,
       });
-    const handle = await openBehaviorSession(template, active, true);
-    try {
-      return toArrivalPlain(await handle.callSlot(slot, args.map(fromArrival)));
-    } finally {
-      handle.dispose();
-    }
+    return toArrivalPlain(await invokePooledSlot(template, slot, args.map(fromArrival), active));
   };
   const lambda: Lambda = new Lambda(defaultCall);
   bindLambda(lambda, { template, slot, defaultCall, currentCtx: null });
@@ -139,7 +137,7 @@ function recordSlot(
 }
 
 function makeBehaviorCapability(
-  ctx: Ctx,
+  getCtx: () => Ctx,
   collector: Collector | null,
   template: ProgramTemplate | null,
 ): EnvCapability {
@@ -149,6 +147,7 @@ function makeBehaviorCapability(
       "define/tool": symbol.native`define/tool`(
         { input: [], inputRest: sz.schemeValue, output: [sz.schemeValue] },
         function (...args: unknown[]) {
+          const ctx = getCtx();
           const registering = registerCtx(ctx, collector, "define/tool");
           const { positional, kw } = splitKeywords(args, [
             "description",
@@ -174,9 +173,64 @@ function makeBehaviorCapability(
           return schemeFalse;
         },
       ),
+      "define/guard": symbol.native`define/guard`(
+        { input: [], inputRest: sz.schemeValue, output: [sz.schemeValue] },
+        function (...args: unknown[]) {
+          const ctx = getCtx();
+          const registering = registerCtx(ctx, collector, "define/guard");
+          const { positional, kw } = splitKeywords(args, [
+            "point",
+            "paths",
+            "capability",
+            "contract",
+            "handler",
+            "reentrant-depth",
+          ]);
+          PluginSurfaceError.invariant(positional.length === 0, "define/guard takes keywords");
+          const pointRaw = token(kw.get("point"));
+          PluginSurfaceError.invariant(
+            pointRaw != null && GUARD_POINT_SET.has(pointRaw as GuardPoint),
+            "define/guard :point must be read, write, shell, edit, mcp, agent, turn, or round",
+          );
+          const point = pointRaw as GuardPoint;
+          const pathsRaw = kw.get("paths");
+          const matchers = missing(pathsRaw) ? [] : stringList(pathsRaw, ":paths");
+          const capRaw = kw.get("capability");
+          const guardCapability = missing(capRaw) ? "narrow" : token(capRaw);
+          PluginSurfaceError.invariant(
+            guardCapability === "narrow" || guardCapability === "replace",
+            ":capability must be narrow or replace",
+          );
+          const contractRaw = kw.get("contract");
+          const contract = missing(contractRaw) ? "" : token(contractRaw);
+          PluginSurfaceError.invariant(
+            contract === "" || contract === "redaction" || contract === "summarize",
+            ":contract must be redaction or summarize",
+          );
+          const handlerRaw = kw.get("handler");
+          PluginSurfaceError.invariant(!missing(handlerRaw), "define/guard requires :handler");
+          const handler = recordSlot(ctx, collector, template, handlerRaw, "define/guard handler");
+          if (registering) {
+            ctx.registry.guards.push({
+              point,
+              matchers,
+              guardCapability,
+              contract,
+              handler,
+              reentrantDepth: depthOf(kw.get("reentrant-depth")),
+              hash: programDigest(ctx.registry.loaded),
+              program: ctx.file,
+              declarationId: `guard:${point}:${ctx.registry.guards.length}`,
+              source: ctx.sourceText,
+            });
+          }
+          return schemeFalse;
+        },
+      ),
       "hook/round": symbol.native`hook/round`(
         { input: [], inputRest: sz.schemeValue, output: [sz.schemeValue] },
         function (...args: unknown[]) {
+          const ctx = getCtx();
           const registering = registerCtx(ctx, collector, "hook");
           const { positional, kw } = splitKeywords(args, ["pre", "post", "post-fail", "reentrant-depth"]);
           const preRaw = kw.get("pre");
@@ -207,6 +261,7 @@ function makeBehaviorCapability(
       "define/reducer": symbol.native`define/reducer`(
         { input: [], inputRest: sz.schemeValue, output: [sz.schemeValue] },
         function (...args: unknown[]) {
+          const ctx = getCtx();
           const registering = registerCtx(ctx, collector, "define/reducer");
           const { positional, kw } = splitKeywords(args, ["initial", "reduce", "host-only"]);
           PluginSurfaceError.invariant(positional.length === 0, "define/reducer takes keywords");
@@ -229,6 +284,7 @@ function makeBehaviorCapability(
       "define/method": symbol.native`define/method`(
         { input: [], inputRest: sz.schemeValue, output: [sz.schemeValue] },
         function (...args: unknown[]) {
+          const ctx = getCtx();
           const registering = registerCtx(ctx, collector, "define/method");
           const { positional, kw } = splitKeywords(args, ["kind", "input", "output", "handler", "reentrant-depth"]);
           PluginSurfaceError.invariant(positional.length === 1, "define/method needs a name");
@@ -247,6 +303,7 @@ function makeBehaviorCapability(
       "define/ui-slot": symbol.native`define/ui-slot`(
         { input: [], inputRest: sz.schemeValue, output: [sz.schemeValue] },
         function (...args: unknown[]) {
+          const ctx = getCtx();
           const registering = registerCtx(ctx, collector, "define/ui-slot");
           const { positional, kw } = splitKeywords(args, ["render", "handler"]);
           PluginSurfaceError.invariant(
@@ -321,19 +378,19 @@ function makeBehaviorCapability(
           if (proc.hostFn != null) {
             return toArrivalScheme(this.runCtx, fromArrival(await proc.hostFn(...items.map(toArrivalPlain))));
           }
-          return toArrivalScheme(this.runCtx, await proc.call(items, new Map(), frameOf(ctx)));
+          return toArrivalScheme(this.runCtx, await proc.call(items, new Map(), frameOf(getCtx())));
         },
       ),
       "behavior/configuration": symbol.native`behavior/configuration`(
         { input: [], output: [sz.schemeValue] },
         function () {
-          return toArrivalScheme(this.runCtx, ctx.config);
+          return toArrivalScheme(this.runCtx, getCtx().config);
         },
       ),
       "behavior/env-call": symbol.native`behavior/env-call`(
         { input: [sz.schemeValue, sz.schemeValue], output: [sz.schemeValue] },
         function (name: unknown, args: unknown) {
-          const active = liveCtx(ctx, "environment");
+          const active = liveCtx(getCtx(), "environment");
           const key = asString(fromArrival(name), "environment");
           const proc = active.environment.get(key);
           PluginSurfaceError.invariant(proc != null, `unbound ${key}`);
@@ -344,7 +401,7 @@ function makeBehaviorCapability(
       "behavior/exam-call": symbol.native`behavior/exam-call`(
         { input: [sz.schemeValue, sz.schemeValue], output: [sz.schemeValue] },
         async function (name: unknown, args: unknown) {
-          const active = liveCtx(ctx, "exam/call");
+          const active = liveCtx(getCtx(), "exam/call");
           const key = typeof name === "string" ? name : asString(fromArrival(name), "exam binding");
           const proc = active.registry.environment.get(key);
           PluginSurfaceError.invariant(proc != null, `exam environment lacks ${key}`);
@@ -385,7 +442,7 @@ function makeBehaviorCapability(
         async function (source: unknown) {
           const text = asString(fromArrival(source), "exam lambda");
           try {
-            return toArrivalScheme(this.runCtx, await applyExam(text, liveCtx(ctx, "exam/apply")));
+            return toArrivalScheme(this.runCtx, await applyExam(text, liveCtx(getCtx(), "exam/apply")));
           } catch (error) {
             throw new BehaviorErrorBox(error);
           }
@@ -404,7 +461,7 @@ function makeBehaviorCapability(
       "state/propose": symbol.native`state/propose`(
         { input: [sz.schemeValue], output: [sz.schemeValue] },
         function (action: unknown) {
-          const active = liveCtx(ctx, "state/propose");
+          const active = liveCtx(getCtx(), "state/propose");
           PluginSurfaceError.invariant(active.mode !== "pure" && active.proposals != null, "reducer cannot propose");
           active.proposals.push(fromArrival(action));
           return schemeFalse;
@@ -416,7 +473,7 @@ function makeBehaviorCapability(
       "call/method": symbol.native`call/method`(
         { input: [], inputRest: sz.schemeValue, output: [sz.schemeValue] },
         async function (...args: unknown[]) {
-          const active = liveCtx(ctx, "call/method");
+          const active = liveCtx(getCtx(), "call/method");
           PluginSurfaceError.invariant(active.mode !== "pure" && active.onMethod != null, "no method destination");
           const { positional, kw } = splitKeywords(args, "any");
           PluginSurfaceError.invariant(positional.length === 2, "call/method");
@@ -431,7 +488,7 @@ function makeBehaviorCapability(
       "self/notify": symbol.native`self/notify`(
         { input: [], inputRest: sz.schemeValue, output: [sz.schemeValue] },
         function (...args: unknown[]) {
-          notify(liveCtx(ctx, "self/notify"), args);
+          notify(liveCtx(getCtx(), "self/notify"), args);
           return schemeFalse;
         },
       ),
@@ -450,7 +507,7 @@ function makeBehaviorCapability(
   });
 }
 
-installCapabilityFactory((ctx, collector) => makeBehaviorCapability(ctx, collector, null));
+installCapabilityFactory((getCtx, collector) => makeBehaviorCapability(getCtx, collector, null));
 
 export async function loadProgram(opts: LoadOptions): Promise<Registry> {
   const config = configDict(opts.config);
@@ -484,7 +541,7 @@ export async function loadProgram(opts: LoadOptions): Promise<Registry> {
     pendingArgs: [],
     pendingProcs: [],
   };
-  const cap = makeBehaviorCapability(ctx, collector, template);
+  const cap = makeBehaviorCapability(() => ctx, collector, template);
   const session = await RustExecSession.create({
     capabilities: [cap],
     onCrossing: opts.onCrossing,
@@ -896,7 +953,7 @@ async function applyExam(source: string, ctx: Ctx): Promise<Val> {
     .join("\n");
   const examCtx: Ctx = { ...ctx, mode: "run" };
   const session = await RustExecSession.create({
-    capabilities: [makeBehaviorCapability(examCtx, null, null), examJsonCapability],
+    capabilities: [makeBehaviorCapability(() => examCtx, null, null), examJsonCapability],
     signal: ctx.signal,
     onCrossing: ctx.onCrossing,
   });

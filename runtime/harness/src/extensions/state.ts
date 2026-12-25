@@ -190,6 +190,7 @@ export class StateDirectory {
       "caller rollback does not undo accepted project/global changes",
     );
     owner.log.splice(revision);
+    projectionCheckpoints.delete(owner);
     this.commit(owner);
   }
 
@@ -219,6 +220,7 @@ export class StateDirectory {
     kept.splice(0, kept.length, ...log);
     const owner = this.#owners.get(id);
     if (owner != null) {
+      projectionCheckpoints.delete(owner);
       owner.revision = owner.log.length;
       this.#notifyCommit(owner);
     }
@@ -233,7 +235,14 @@ export function registryOf(owner: StateOwner, methods: ReadonlyMap<string, Metho
   return registry;
 }
 
+const projectionCheckpoints = new WeakMap<StateOwner, { rev: number; state: Val }>();
+
 async function projectionUntil(owner: StateOwner, until: number): Promise<Val> {
+  const target = Math.max(0, Math.min(until, owner.log.length));
+  const cached = projectionCheckpoints.get(owner);
+  if (cached != null && target === cached.rev) {
+    return cached.state;
+  }
   const ctx = makeCtx({
     mode: "pure",
     agentId: owner.id,
@@ -246,13 +255,26 @@ async function projectionUntil(owner: StateOwner, until: number): Promise<Val> {
     config: new Dict({}),
     registry: registryOf(owner, new Map()),
   });
-  return withProgramSession(owner.reducer.initial, ctx, async (call) => {
-    let state = await call(owner.reducer.initial, []);
-    for (const action of owner.log.slice(0, until)) {
-      state = await call(owner.reducer.reduce, [state, action]);
-    }
+  if (cached != null && target > cached.rev) {
+    const state = await withProgramSession(owner.reducer.reduce, ctx, async (call) => {
+      let acc = cached.state;
+      for (const action of owner.log.slice(cached.rev, target)) {
+        acc = await call(owner.reducer.reduce, [acc, action]);
+      }
+      return acc;
+    });
+    projectionCheckpoints.set(owner, { rev: target, state });
     return state;
+  }
+  const state = await withProgramSession(owner.reducer.initial, ctx, async (call) => {
+    let acc = await call(owner.reducer.initial, []);
+    for (const action of owner.log.slice(0, target)) {
+      acc = await call(owner.reducer.reduce, [acc, action]);
+    }
+    return acc;
   });
+  projectionCheckpoints.set(owner, { rev: target, state });
+  return state;
 }
 
 async function isProtected(owner: StateOwner, action: Val): Promise<boolean> {

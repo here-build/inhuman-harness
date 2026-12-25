@@ -241,7 +241,7 @@ describe("exam uneval", () => {
       .object({
         tools: z.record(z.string(), z.object({ description: z.string(), opts: z.unknown() })),
       })
-      .parse(JSON.parse(readFileSync(join(HERE, "../../../../pretty-mcp/catalog/harness-toolkit.json"), "utf8")));
+      .parse(JSON.parse(readFileSync(join(HERE, "../../../../../ui/pretty-mcp/catalog/harness-toolkit.json"), "utf8")));
     for (const tool of registry.tools.values()) {
       const printed = catalog.tools[tool.name];
       expect(printed?.description).toBe(tool.description);

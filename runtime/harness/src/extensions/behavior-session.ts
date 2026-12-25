@@ -473,7 +473,8 @@ export function unwrapBehaviorError(error: unknown): unknown {
 export type SessionHandle = {
   readonly session: RustExecSession;
   readonly collector: Collector;
-  callSlot(slot: number, args: readonly Val[]): Promise<Val>;
+  callSlot(slot: number, args: readonly Val[], callCtx?: Ctx): Promise<Val>;
+  clearCtx(): void;
   dispose(): void;
 };
 
@@ -500,7 +501,7 @@ export function bindingOf(lambda: Lambda): LambdaBinding | undefined {
   return lambdaBindings.get(lambda);
 }
 
-export type CapabilityFactory = (ctx: Ctx, collector: Collector | null) => EnvCapability;
+export type CapabilityFactory = (getCtx: () => Ctx, collector: Collector | null) => EnvCapability;
 
 let capabilityFactory: CapabilityFactory | null = null;
 
@@ -531,39 +532,167 @@ export async function openBehaviorSession(
     pendingArgs: [],
     pendingProcs: [],
   };
-  const cap = capabilityFactory(ctx, collector);
+  let currentCtx: Ctx | null = ctx;
+  const getCtx = (): Ctx => {
+    PluginSurfaceError.invariant(currentCtx != null, "behavior session has no active context");
+    return currentCtx;
+  };
+  const cap = capabilityFactory(getCtx, collector);
   const session = await RustExecSession.create({
     capabilities: [cap],
-    signal: ctx.signal,
-    onCrossing: ctx.onCrossing,
   });
   try {
-    await session.exec(behaviorPrelude(template.environmentNames));
-    await session.exec(template.source);
+    await session.exec(behaviorPrelude(template.environmentNames), {
+      signal: ctx.signal,
+      onCrossing: ctx.onCrossing,
+    });
+    await session.exec(template.source, {
+      signal: ctx.signal,
+      onCrossing: ctx.onCrossing,
+    });
     collector.loading = false;
-    const callSlot = async (slot: number, args: readonly Val[]): Promise<Val> => {
+    currentCtx = null;
+    const clearCtx = (): void => {
+      currentCtx = null;
+      collector.pendingArgs = [];
+      collector.pendingProcs = [];
+    };
+    const callSlot = async (slot: number, args: readonly Val[], callCtx?: Ctx): Promise<Val> => {
       PluginSurfaceError.invariant(slot >= 0 && slot < collector.rawSlots.length, "behavior handler slot missing");
+      const active = callCtx ?? ctx;
+      currentCtx = active;
       collector.pendingArgs = args;
       collector.pendingProcs = [];
-      const argExprs = args.map((arg, index) => {
-        if (arg instanceof Proc) {
-          const procId = collector.pendingProcs.push(arg) - 1;
-          return `(lambda __bargs (behavior/proc-call ${procId} __bargs))`;
-        }
-        return `(behavior/arg ${index})`;
-      });
-      const values = await session.exec(`((behavior/slot ${slot}) ${argExprs.join(" ")})`);
-      return fromArrival(values.at(-1));
+      try {
+        const argExprs = args.map((arg, index) => {
+          if (arg instanceof Proc) {
+            const procId = collector.pendingProcs.push(arg) - 1;
+            return `(lambda __bargs (behavior/proc-call ${procId} __bargs))`;
+          }
+          return `(behavior/arg ${index})`;
+        });
+        const values = await session.exec(`((behavior/slot ${slot}) ${argExprs.join(" ")})`, {
+          signal: active.signal,
+          onCrossing: active.onCrossing,
+        });
+        return fromArrival(values.at(-1));
+      } finally {
+        clearCtx();
+      }
     };
     return {
       session,
       collector,
       callSlot,
-      dispose: () => session.dispose(),
+      clearCtx,
+      dispose: () => {
+        clearCtx();
+        session.dispose();
+      },
     };
   } catch (error) {
+    currentCtx = null;
     session.dispose();
     throw unwrapBehaviorError(error);
+  }
+}
+
+const MAX_POOLED_SESSIONS = 64;
+
+type PooledEntry = {
+  readonly key: string;
+  readonly handle: SessionHandle;
+};
+
+const idleByKey = new Map<string, PooledEntry[]>();
+const idleLru = new Set<PooledEntry>();
+let poolGeneration = 0;
+
+function behaviorPoolKey(template: ProgramTemplate, config: Dict): string {
+  return JSON.stringify([template.filename, template.source, template.environmentNames, toJS(config)]);
+}
+
+async function checkoutBehaviorSession(
+  template: ProgramTemplate,
+  ctx: Ctx,
+): Promise<{ readonly key: string; readonly handle: SessionHandle; readonly generation: number }> {
+  const key = behaviorPoolKey(template, ctx.config);
+  const bucket = idleByKey.get(key);
+  if (bucket != null && bucket.length > 0) {
+    const entry = bucket.pop()!;
+    idleLru.delete(entry);
+    if (bucket.length === 0) idleByKey.delete(key);
+    return { key, handle: entry.handle, generation: poolGeneration };
+  }
+  const generation = poolGeneration;
+  const handle = await openBehaviorSession(template, ctx, true);
+  return { key, handle, generation };
+}
+
+function returnBehaviorSession(
+  checked: { readonly key: string; readonly handle: SessionHandle; readonly generation: number },
+  discard: boolean,
+): void {
+  checked.handle.clearCtx();
+  if (discard || checked.generation !== poolGeneration) {
+    checked.handle.dispose();
+    return;
+  }
+  const entry: PooledEntry = { key: checked.key, handle: checked.handle };
+  let bucket = idleByKey.get(checked.key);
+  if (bucket == null) {
+    bucket = [];
+    idleByKey.set(checked.key, bucket);
+  }
+  bucket.push(entry);
+  idleLru.add(entry);
+  while (idleLru.size > MAX_POOLED_SESSIONS) {
+    const oldest = idleLru.values().next().value;
+    if (oldest == null) break;
+    idleLru.delete(oldest);
+    const oldBucket = idleByKey.get(oldest.key);
+    if (oldBucket != null) {
+      const idx = oldBucket.indexOf(oldest);
+      if (idx >= 0) oldBucket.splice(idx, 1);
+      if (oldBucket.length === 0) idleByKey.delete(oldest.key);
+    }
+    oldest.handle.dispose();
+  }
+}
+
+/** Dispose all warm pooled `RustExecSession` instances and clear the pool. */
+export function clearBehaviorSessionPool(): void {
+  poolGeneration += 1;
+  for (const entry of idleLru) {
+    entry.handle.dispose();
+  }
+  idleLru.clear();
+  idleByKey.clear();
+}
+
+if (typeof process !== "undefined" && typeof process.once === "function") {
+  process.once("exit", clearBehaviorSessionPool);
+}
+
+/** Invoke a single slot on a warm pooled `RustExecSession`. */
+export async function invokePooledSlot(
+  template: ProgramTemplate,
+  slot: number,
+  args: readonly Val[],
+  ctx: Ctx,
+): Promise<Val> {
+  ctx.signal?.throwIfAborted();
+  const checked = await checkoutBehaviorSession(template, ctx);
+  let discard = false;
+  try {
+    const result = await checked.handle.callSlot(slot, args, ctx);
+    ctx.signal?.throwIfAborted();
+    return result;
+  } catch (error) {
+    if (ctx.signal?.aborted) discard = true;
+    throw unwrapBehaviorError(error);
+  } finally {
+    returnBehaviorSession(checked, discard);
   }
 }
 
@@ -612,19 +741,10 @@ export async function applyLambda(lambda: Lambda, args: readonly Val[], ctx: Ctx
       throw unwrapBehaviorError(error);
     }
   }
-  const handle = await openBehaviorSession(binding.template, ctx, true);
-  try {
-    const result = await handle.callSlot(binding.slot, args);
-    ctx.signal?.throwIfAborted();
-    return result;
-  } catch (error) {
-    throw unwrapBehaviorError(error);
-  } finally {
-    handle.dispose();
-  }
+  return invokePooledSlot(binding.template, binding.slot, args, ctx);
 }
 
-/** Run multiple invocations of lambdas from the same template on one `RustExecSession`. */
+/** Run multiple invocations of lambdas from the same template on one warm pooled `RustExecSession`. */
 export async function withProgramSession<T>(
   lambda: Lambda,
   ctx: Ctx,
@@ -634,7 +754,8 @@ export async function withProgramSession<T>(
   if (binding == null) {
     return body((target, args) => applyLambda(target, args, ctx));
   }
-  const handle = await openBehaviorSession(binding.template, ctx, true);
+  const checked = await checkoutBehaviorSession(binding.template, ctx);
+  let discard = false;
   try {
     return await body(async (target, args) => {
       ctx.signal?.throwIfAborted();
@@ -643,14 +764,18 @@ export async function withProgramSession<T>(
         return applyLambda(target, args, ctx);
       }
       try {
-        const result = await handle.callSlot(targetBinding.slot, args);
+        const result = await checked.handle.callSlot(targetBinding.slot, args, ctx);
         ctx.signal?.throwIfAborted();
         return result;
       } catch (error) {
+        if (ctx.signal?.aborted) discard = true;
         throw unwrapBehaviorError(error);
       }
     });
+  } catch (error) {
+    if (ctx.signal?.aborted) discard = true;
+    throw error;
   } finally {
-    handle.dispose();
+    returnBehaviorSession(checked, discard);
   }
 }
