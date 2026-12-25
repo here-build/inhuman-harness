@@ -3,7 +3,7 @@ import { type BotDefinition } from "@inhuman.tools/plugin-sdk";
 
 const OBSERVE = ["glob", "grep", "fff_search", "read_file", "list_dir"] as const;
 const NOTES = [...OBSERVE, "write_file"] as const;
-const PATCH = [...OBSERVE, "write_file", "edit_file", "shell"] as const;
+const PATCH = [...OBSERVE, "write_file", "edit_file", "multi_edit", "shell"] as const;
 
 function sessionBot(
   bot: Omit<BotDefinition, "recipeScope"> & {

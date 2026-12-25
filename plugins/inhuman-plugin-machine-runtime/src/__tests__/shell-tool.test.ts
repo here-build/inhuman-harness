@@ -101,7 +101,7 @@ describe("shellTool spill and stderr handling", () => {
           const pid = Number(raw);
           if (Number.isInteger(pid) && pid > 0) return pid;
         }
-        await new Promise((r) => setTimeout(r, 25));
+        await new Promise((resolve) => setTimeout(resolve, 25));
       }
       throw new Error(`timed out waiting for ${file}`);
     };
@@ -132,7 +132,7 @@ describe("shellTool spill and stderr handling", () => {
     expect(cancelRes.value.exitCode).toBeNull();
     expect(cancelElapsedMs).toBeLessThan(3_000);
     // Give OS a brief tick to reap the killed grandchild.
-    await new Promise((r) => setTimeout(r, 50));
+    await new Promise((resolve) => setTimeout(resolve, 50));
     expect(isPidAlive(cancelChildPid)).toBe(false);
 
     // 2. Timeout via timeoutMs
@@ -149,7 +149,7 @@ describe("shellTool spill and stderr handling", () => {
     if (existsSync(pidFileTimeout)) {
       const timeoutChildPid = Number(readFileSync(pidFileTimeout, "utf8").trim());
       if (Number.isInteger(timeoutChildPid) && timeoutChildPid > 0) {
-        await new Promise((r) => setTimeout(r, 50));
+        await new Promise((resolve) => setTimeout(resolve, 50));
         expect(isPidAlive(timeoutChildPid)).toBe(false);
       }
     }

@@ -3,45 +3,41 @@ import { InhumanPlugin, InhumanTool } from "@inhuman.tools/plugin-sdk";
 import { z } from "zod";
 
 import { MACHINE_RUNTIME_BOTS } from "./bots.js";
-import { MAX_FILE_READ_BYTES, MAX_FILE_WRITE_BYTES } from "./bounds.js";
-import { DIST_TOOLS, ToolError, asToolResult, constrainQuery, type ToolResult } from "./dist-tools.js";
-import { captureEnv, createMachineWorkspaceEnv, readWorkspaceModuleFile, withInstructions } from "./env.js";
-import {
+import { DIST_TOOLS } from "./dist-tools.js";
+import { createMachineWorkspaceEnv } from "./env.js";
+import { FileFinderPool, runWithFileFinderPool } from "./finder.js";
+import { cleanupSessionShellSpills, shellTool } from "./shell-tool.js";
+
+export { MACHINE_RUNTIME_BOTS } from "./bots.js";
+export { MAX_FILE_READ_BYTES, MAX_FILE_WRITE_BYTES } from "./bounds.js";
+export { DIST_TOOLS, multiEdit, ToolError, asToolResult, constrainQuery, type ToolResult } from "./dist-tools.js";
+export { captureEnv, createMachineWorkspaceEnv, readWorkspaceModuleFile, withInstructions } from "./env.js";
+export {
   FileFinderPool,
   disposeDefaultFinders,
   finderFor,
   releaseDefaultFinder,
   runWithFileFinderPool,
 } from "./finder.js";
-import { cleanupSessionShellSpills, shellTool } from "./shell-tool.js";
+export { applyFuzzyEdit, type FuzzyEditResult, type FuzzyMatchStage } from "./fuzzy-match.js";
+export {
+  buildLinuxBwrapArgs,
+  buildMacOsSeatbeltProfile,
+  escapeSeatbeltString,
+  parseSandboxMode,
+  wrapCommandWithSandbox,
+  type SandboxMode,
+  type SandboxOptions,
+  type WrapCommandOptions,
+  type WrappedCommand,
+} from "./sandbox.js";
+export { cleanupSessionShellSpills, shellTool } from "./shell-tool.js";
 
 export const MACHINE_RUNTIME_PLUGIN_NAME = "@inhuman.tools/plugin-machine-runtime";
 
 export const MACHINE_RUNTIME_TOOLS = [...DIST_TOOLS, shellTool] as const;
 
 export const MACHINE_RUNTIME_TOOL_NAMES: readonly string[] = MACHINE_RUNTIME_TOOLS.map((tool) => tool.name);
-
-export {
-  MACHINE_RUNTIME_BOTS,
-  DIST_TOOLS,
-  shellTool,
-  MAX_FILE_READ_BYTES,
-  MAX_FILE_WRITE_BYTES,
-  ToolError,
-  asToolResult,
-  constrainQuery,
-  type ToolResult,
-  FileFinderPool,
-  disposeDefaultFinders,
-  finderFor,
-  releaseDefaultFinder,
-  runWithFileFinderPool,
-  cleanupSessionShellSpills,
-  captureEnv,
-  withInstructions,
-  readWorkspaceModuleFile,
-  createMachineWorkspaceEnv,
-};
 
 function withFinderPool(tool: InhumanTool<any, any>, pool: FileFinderPool): InhumanTool<any, any> {
   const def = tool.toToolDefinition();

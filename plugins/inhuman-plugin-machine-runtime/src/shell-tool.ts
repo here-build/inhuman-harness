@@ -23,6 +23,7 @@ import { InhumanTool } from "@inhuman.tools/plugin-sdk";
 import { z } from "zod";
 
 import { resolveInRoot, ToolError } from "./dist-tools.js";
+import { parseSandboxMode, type SandboxMode, wrapCommandWithSandbox } from "./sandbox.js";
 import { toolResultSchema } from "./tool-result.js";
 
 /** Wire name. Catalog class is `effect`. */
@@ -183,6 +184,11 @@ export type ShellCtx = {
   readonly tailBytes?: number;
   readonly maxSpillBytes?: number;
   readonly onTail?: (frame: ShellTailFrame) => void;
+  readonly sandbox?: SandboxMode;
+  readonly tmpDir?: string;
+  readonly allowNetwork?: boolean;
+  readonly extraWriteRoots?: readonly string[];
+  readonly denyReadPaths?: readonly string[];
 };
 
 export async function runShell(
@@ -288,6 +294,17 @@ export async function runShell(
     }
   };
 
+  const sandboxMode: SandboxMode = ctx.sandbox ?? parseSandboxMode(process.env.INHUMAN_SHELL_SANDBOX) ?? "off";
+  const wrapped = wrapCommandWithSandbox({
+    mode: sandboxMode,
+    command: input.command,
+    workspaceRoot: ctx.root,
+    tmpDir: ctx.tmpDir,
+    allowNetwork: ctx.allowNetwork,
+    extraWriteRoots: ctx.extraWriteRoots,
+    denyReadPaths: ctx.denyReadPaths,
+  });
+
   return await new Promise<ShellResult>((resolve, reject) => {
     const isPosix = process.platform !== "win32";
     let settled = false;
@@ -367,7 +384,7 @@ export async function runShell(
       return;
     }
 
-    const child = spawn("/bin/sh", ["-c", input.command], {
+    const child = spawn(wrapped.file, [...wrapped.args], {
       cwd,
       stdio: ["ignore", "pipe", "pipe"],
       detached: isPosix,
@@ -483,5 +500,7 @@ export const shellTool = new InhumanTool({
       toolCallId: toolCallIdOf(ctx),
       tailBytes: typeof ctx.shellTailBytes === "number" ? ctx.shellTailBytes : undefined,
       onTail: typeof ctx.onTail === "function" ? (ctx.onTail as ShellCtx["onTail"]) : undefined,
+      sandbox: parseSandboxMode(typeof ctx.sandbox === "string" ? ctx.sandbox : undefined),
+      allowNetwork: typeof ctx.allowNetwork === "boolean" ? ctx.allowNetwork : undefined,
     }),
 });

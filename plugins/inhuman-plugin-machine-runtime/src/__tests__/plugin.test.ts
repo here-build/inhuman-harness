@@ -25,7 +25,7 @@ describe("plugin-machine-runtime", () => {
     for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   });
 
-  it("registers the 8 local tools, 8 coding bots, and machineRuntimeSchemeCapability", () => {
+  it("registers the 9 local tools, 8 coding bots, and machineRuntimeSchemeCapability", () => {
     const plugin = createMachineRuntimePlugin();
     const normalized = resolveReferences(
       normalizeDefinitions(plugin, MACHINE_RUNTIME_PLUGIN_NAME),
@@ -38,7 +38,7 @@ describe("plugin-machine-runtime", () => {
       envCapNames: normalized.envCapabilities.map((cap) => cap.name),
     }).toEqual({
       pluginName: "@inhuman.tools/plugin-machine-runtime",
-      tools: ["read_file", "list_dir", "grep", "glob", "fff_search", "write_file", "edit_file", "shell"],
+      tools: ["read_file", "list_dir", "grep", "glob", "fff_search", "write_file", "edit_file", "multi_edit", "shell"],
       bots: [
         "quick-search",
         "explore",
