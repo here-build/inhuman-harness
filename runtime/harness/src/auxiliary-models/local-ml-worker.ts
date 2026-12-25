@@ -3,6 +3,7 @@
  * `~/.harness/runtimes/ml/` via `uv` and serving `/v1/embeddings` + `/v1/decisions`.
  */
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join, resolve as resolvePath } from "node:path";
@@ -10,6 +11,7 @@ import { join, resolve as resolvePath } from "node:path";
 import { assertDiskHeadroom, ESTIMATED_ML_RUNTIME_BYTES } from "./disk-guard.js";
 
 const WORKER_PY_SOURCE = `#!/usr/bin/env python3
+import hmac
 import json
 import math
 import os
@@ -23,6 +25,20 @@ from transformers import AutoModel, AutoTokenizer, pipeline
 LOCK = threading.Lock()
 EMBED_CACHE = {}
 DECISION_CACHE = {}
+EXPECTED_TOKEN = os.environ.get("LOCAL_ML_TOKEN", "")
+TRUST_REMOTE_CODE = os.environ.get("LOCAL_ML_TRUST_REMOTE_CODE", "") == "1"
+
+
+def _watch_parent():
+    """Exit immediately when parent closes stdin pipe (daemon crash / SIGKILL)."""
+    try:
+        while True:
+            chunk = sys.stdin.buffer.read(1024)
+            if not chunk:
+                break
+    except Exception:
+        pass
+    os._exit(0)
 
 
 def pick_device() -> str:
@@ -64,8 +80,8 @@ def load_embedder(model_path: str):
         if model_path in EMBED_CACHE:
             return EMBED_CACHE[model_path]
         dtype = torch.bfloat16 if DEVICE in ("cuda", "mps") else torch.float32
-        tok = AutoTokenizer.from_pretrained(model_path, trust_remote_code=True)
-        mdl = AutoModel.from_pretrained(model_path, trust_remote_code=True, dtype=dtype)
+        tok = AutoTokenizer.from_pretrained(model_path, trust_remote_code=TRUST_REMOTE_CODE)
+        mdl = AutoModel.from_pretrained(model_path, trust_remote_code=TRUST_REMOTE_CODE, dtype=dtype)
         if hasattr(mdl, "language_model") and not hasattr(mdl, "encoder"):
             # Multimodal wrapper (e.g. Qwen3.5 VL joint checkpoint): text tower is language_model
             mdl = mdl.language_model
@@ -109,7 +125,7 @@ def load_decider(model_path: str):
         if model_path in DECISION_CACHE:
             return DECISION_CACHE[model_path]
         dev = 0 if DEVICE == "cuda" else (torch.device("mps") if DEVICE == "mps" else -1)
-        dec = pipeline("decision", model=model_path, trust_remote_code=True, dtype="auto", device=dev)
+        dec = pipeline("decision", model=model_path, trust_remote_code=TRUST_REMOTE_CODE, dtype="auto", device=dev)
         DECISION_CACHE[model_path] = dec
         return dec
 
@@ -173,7 +189,25 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _check_request(self, require_json: bool = False) -> bool:
+        if self.headers.get("Origin") is not None:
+            self._send(403, {"error": "forbidden origin"})
+            return False
+        auth = self.headers.get("Authorization") or ""
+        expected = f"Bearer {EXPECTED_TOKEN}"
+        if not EXPECTED_TOKEN or not hmac.compare_digest(auth, expected):
+            self._send(401, {"error": "unauthorized"})
+            return False
+        if require_json:
+            ctype = (self.headers.get("Content-Type") or "").strip().lower()
+            if not ctype.startswith("application/json"):
+                self._send(415, {"error": "unsupported media type"})
+                return False
+        return True
+
     def do_GET(self):
+        if not self._check_request(require_json=False):
+            return
         if self.path == "/v1/health":
             self._send(200, {"ok": True, "device": DEVICE})
             return
@@ -184,6 +218,8 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, {"error": "not found"})
 
     def do_POST(self):
+        if not self._check_request(require_json=True):
+            return
         length = int(self.headers.get("Content-Length", "0"))
         payload = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
         try:
@@ -215,6 +251,7 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     port = int(sys.argv[1])
+    threading.Thread(target=_watch_parent, name="parent-watchdog", daemon=True).start()
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     print(f"READY http://127.0.0.1:{port} device={DEVICE}", flush=True)
     server.serve_forever()
@@ -309,10 +346,16 @@ export class LocalMlWorkerHost implements Disposable {
   readonly #runtimeRoot: string;
   #child: ChildProcess | null = null;
   #baseUrl: string | null = null;
+  #token: string | null = null;
   #starting: Promise<string> | null = null;
 
   constructor(runtimeRoot: string) {
     this.#runtimeRoot = resolvePath(runtimeRoot);
+  }
+
+  /** Per-spawn bearer token required on all HTTP requests to the managed local-ml worker. */
+  get token(): string | null {
+    return this.#token;
   }
 
   async ensureStarted(options?: { readonly availableBytesOverride?: number }): Promise<string> {
@@ -332,15 +375,19 @@ export class LocalMlWorkerHost implements Disposable {
       availableBytesOverride,
     });
     const port = await allocateLoopbackPort();
+    const token = randomBytes(32).toString("hex");
     const child = spawn(pythonBin, [workerScript, String(port)], {
-      stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env, PYTHONUNBUFFERED: "1" },
+      stdio: ["pipe", "pipe", "pipe"],
+      env: { ...process.env, PYTHONUNBUFFERED: "1", LOCAL_ML_TOKEN: token },
     });
     child.unref();
+    // Do not let the open watchdog pipe keep the Node event loop alive on clean exit.
+    (child.stdin as unknown as { unref?: () => void } | null)?.unref?.();
 
     await new Promise<void>((resolve, reject) => {
       let stderr = "";
       const timer = setTimeout(() => {
+        child.stdin?.end();
         child.kill("SIGTERM");
         reject(new Error(`Local ML worker timed out starting: ${stderr}`));
       }, 30_000);
@@ -362,15 +409,18 @@ export class LocalMlWorkerHost implements Disposable {
     });
 
     this.#child = child;
+    this.#token = token;
     this.#baseUrl = `http://127.0.0.1:${port}/v1`;
     return this.#baseUrl;
   }
 
   stop(): void {
     if (this.#child !== null) {
+      this.#child.stdin?.end();
       this.#child.kill("SIGTERM");
       this.#child = null;
     }
+    this.#token = null;
     this.#baseUrl = null;
   }
 

@@ -98,7 +98,7 @@ export class WebDoorCommand extends KernelCommand {
     }
     const url = `http://127.0.0.1:${app.port}/?token=${app.token}`;
     await writeDoorRecord(kernel, { pid: process.pid, port: app.port, url });
-    this.context.stdout.write(`web-door ${process.pid} ${url}\n`);
+    this.context.stdout.write(`web-door ${process.pid} http://127.0.0.1:${app.port}/\n`);
 
     await new Promise<void>((resolve) => {
       let misses = 0;

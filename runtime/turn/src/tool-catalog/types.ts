@@ -76,6 +76,8 @@ export type CatalogEntry = {
   readonly triggersReactLoop?: boolean;
   /** Skips the license floor. Copied from the tool that declared it. */
   readonly isSideChannel?: boolean;
+  /** Pure sandboxed Arrival behavior tool (zero direct host I/O) exempt from redundant host license. */
+  readonly hostExempt?: boolean;
   readonly tapeHidden?: boolean;
   /**
    * Self-declared retention hint (e.g. ephemeral output). Narrowing only, and

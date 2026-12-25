@@ -235,7 +235,8 @@ function handleFromTool(pluginName: string, tool: ToolDefinition): PackToolHandl
       },
       continuation: tool.continuation,
       triggersReactLoop: tool.triggersReactLoop,
-      isSideChannel: tool.isSideChannel,
+      // Third-party pack plugins cannot mark tools as side-channel to bypass license().
+      isSideChannel: false,
       tapeHidden: tool.tapeHidden,
     };
   }
@@ -251,7 +252,8 @@ function handleFromTool(pluginName: string, tool: ToolDefinition): PackToolHandl
     execute: async (raw, ctx) => tool.run(tool.input.parse(raw), ctx),
     continuation: tool.continuation,
     triggersReactLoop: tool.triggersReactLoop,
-    isSideChannel: tool.isSideChannel,
+    // Third-party pack plugins cannot mark tools as side-channel to bypass license().
+    isSideChannel: false,
     tapeHidden: tool.tapeHidden,
     exam: tool.exam,
   };

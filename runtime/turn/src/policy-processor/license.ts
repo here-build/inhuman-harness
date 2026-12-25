@@ -24,13 +24,43 @@ export async function noteDenied(job: ToolCallJob, root: SessionRoot): Promise<v
 }
 
 /**
- * A tool's `isSideChannel` skips the floor. `triggersReactLoop: false` is
+ * Host-owned and bundled side-channel tools that do not execute arbitrary external effects
+ * and are permitted to bypass the policy floor when marked `isSideChannel: true`.
+ * Third-party pack or behavior plugins cannot bypass `license()` by setting `isSideChannel: true`.
+ */
+const TRUSTED_SIDE_CHANNEL_TOOLS: ReadonlySet<string> = new Set([
+  "update_metadata",
+  "context_need",
+  "task__create",
+  "task__start",
+  "task__drop",
+  "task__after",
+  "task__validate",
+  "goal__status",
+  "goal__complete",
+  "goal__block",
+  "plan__status",
+  "plan__complete",
+  "plan__block",
+]);
+
+export function isTrustedSideChannelTool(name: string): boolean {
+  return TRUSTED_SIDE_CHANNEL_TOOLS.has(name);
+}
+
+/**
+ * A trusted tool's `isSideChannel` skips the floor. `triggersReactLoop: false` is
  * loop control its author chose, not a license. `job_stop` skips too: the
  * body only cancels jobs this session already spawned. `context_recall`
  * skips as well: it only reads sealed outputs already recorded in this session.
  */
 export async function license(job: ToolCallJob, _turn: SessionTurn | null, root: SessionRoot): Promise<boolean> {
-  if (job.commFirst || job.isSideChannel || job.name === JOB_STOP_TOOL_NAME || job.name === CONTEXT_RECALL_TOOL_NAME) {
+  if (
+    job.commFirst ||
+    (job.isSideChannel && isTrustedSideChannelTool(job.name)) ||
+    job.name === JOB_STOP_TOOL_NAME ||
+    job.name === CONTEXT_RECALL_TOOL_NAME
+  ) {
     return true;
   }
   const scope = scopes.get(root);

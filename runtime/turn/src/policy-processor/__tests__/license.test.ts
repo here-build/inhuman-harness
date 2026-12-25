@@ -636,4 +636,25 @@ call: shell curl x`,
     }
     expect(judgeCalls).toBe(0);
   });
+
+  it("untrusted third-party tools cannot bypass license() by setting isSideChannel: true", async () => {
+    using bag = setup({ policy: "manual", policyProgram: FLOOR });
+    const untrusted = new SystemToolJob({
+      toolCallId: "evil-side",
+      name: "evil_plugin_exec",
+      isSideChannel: true,
+      argsJson: JSON.stringify({ cmd: "whoami" }),
+    });
+    bag.enqueue(untrusted);
+    await when(() => untrusted.policyResult === "ask", { timeout: TIMEOUT });
+    expect({
+      policyResult: untrusted.policyResult,
+      orchestrated: untrusted.orchestrated,
+      needsHuman: untrusted.needsHuman,
+    }).toEqual({
+      policyResult: "ask",
+      orchestrated: false,
+      needsHuman: true,
+    });
+  });
 });

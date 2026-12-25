@@ -110,6 +110,7 @@ async function loadAbi(
       source: { kind: "pack", pluginName: plugin.name },
       continuation: decl.continuation,
       triggersReactLoop: decl.triggersReactLoop,
+      // Side-channel ABI tools are further gated by `TRUSTED_SIDE_CHANNEL_TOOLS` in `license()`.
       isSideChannel: decl.isSideChannel,
       representation: decl.representation,
       question: decl.question,

@@ -1,7 +1,7 @@
 /* eslint-disable security/detect-non-literal-fs-filename -- door record and log paths are inside the caller's kernel root */
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { closeSync, openSync } from "node:fs";
+import { closeSync, fchmodSync, mkdirSync, openSync } from "node:fs";
 import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -113,9 +113,29 @@ export async function liveDoor(kernel: string, probe: DoorProbe = realProbe): Pr
 
 const START_TIMEOUT_MS = 15_000;
 
+/** Strip sensitive query tokens before writing a door URL to logs. */
+export function redactDoorUrl(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.searchParams.has("token")) {
+      parsed.searchParams.delete("token");
+      return parsed.toString();
+    }
+    return rawUrl;
+  } catch {
+    return rawUrl.replace(/([?&]token=)[^&\s]+/gi, "$1[REDACTED]");
+  }
+}
+
 /** Spawn a detached `web-door` process at `entry` and wait until it has recorded itself and answers. */
 export async function startDoorProcess(entry: string, kernel: string, port: number): Promise<DoorRecord> {
-  const log = openSync(doorLogPath(kernel), "a");
+  mkdirSync(kernel, { recursive: true, mode: 0o700 });
+  const log = openSync(doorLogPath(kernel), "a", 0o600);
+  try {
+    fchmodSync(log, 0o600);
+  } catch {
+    // Best-effort permission tightening on platforms that do not support fchmod.
+  }
   let exited: number | null = null;
   let child;
   try {

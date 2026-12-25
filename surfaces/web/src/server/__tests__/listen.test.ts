@@ -332,4 +332,124 @@ describe("web surface listenWebApp", () => {
     });
     expect(assetPost.status).toBe(405);
   });
+
+  it("rejects cross-port localhost Origin and same-site Sec-Fetch-Site CSRF on /rpc/* and /file with session cookie", async () => {
+    const dir = tempDir("web-listen-csrf-");
+    const projectDir = join(dir, "project");
+    mkdirSync(projectDir, { recursive: true });
+    writeFileSync(join(projectDir, "secret.txt"), "top-secret");
+
+    const sockPath = join(dir, "harness.sock");
+    const udsServer = createServer((req, res) => {
+      res.statusCode = 200;
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ ok: true, method: req.method, url: req.url }));
+    });
+    await new Promise<void>((resolve) => udsServer.listen(sockPath, resolve));
+    onTestFinished(() => new Promise<void>((resolve) => udsServer.close(() => resolve())));
+
+    const app = await listenWebApp({
+      sockPath,
+      port: 0,
+      pages: "none",
+      fileRoots: [projectDir],
+    });
+    onTestFinished(() => app.close());
+
+    const exchange = await fetch(`http://127.0.0.1:${app.port}/?token=${app.token}`, { redirect: "manual" });
+    expect(exchange.status).toBe(302);
+    const cookie = (exchange.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+    const otherPort = app.port === 65534 ? 65533 : app.port + 1;
+
+    // Cross-port POST to /rpc/* with valid session cookie -> 403
+    expect(
+      (
+        await fetch(`http://127.0.0.1:${app.port}/rpc/control/kernel/config`, {
+          method: "POST",
+          headers: {
+            cookie,
+            origin: `http://127.0.0.1:${otherPort}`,
+            "sec-fetch-site": "same-site",
+            "content-type": "application/json",
+          },
+          body: "{}",
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await fetch(`http://127.0.0.1:${app.port}/rpc/control/kernel/config`, {
+          method: "POST",
+          headers: {
+            cookie,
+            origin: `http://localhost:${otherPort}`,
+            "content-type": "application/json",
+          },
+          body: "{}",
+        })
+      ).status,
+    ).toBe(403);
+    // Spoofed/mismatched Sec-Fetch-Site even with matching Origin -> 403
+    expect(
+      (
+        await fetch(`http://127.0.0.1:${app.port}/rpc/control/kernel/config`, {
+          method: "POST",
+          headers: {
+            cookie,
+            origin: `http://127.0.0.1:${app.port}`,
+            "sec-fetch-site": "same-site",
+            "content-type": "application/json",
+          },
+          body: "{}",
+        })
+      ).status,
+    ).toBe(403);
+
+    // Same-origin POST to /rpc/* with session cookie -> 200
+    expect(
+      (
+        await fetch(`http://127.0.0.1:${app.port}/rpc/control/kernel/config`, {
+          method: "POST",
+          headers: {
+            cookie,
+            origin: `http://127.0.0.1:${app.port}`,
+            "sec-fetch-site": "same-origin",
+            "content-type": "application/json",
+          },
+          body: "{}",
+        })
+      ).status,
+    ).toBe(200);
+
+    // Cross-port GET to /file with valid session cookie -> 403
+    const fileUrl = `http://127.0.0.1:${app.port}/file?path=${encodeURIComponent(join(projectDir, "secret.txt"))}`;
+    expect(
+      (
+        await fetch(fileUrl, {
+          headers: { cookie, origin: `http://127.0.0.1:${otherPort}` },
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await fetch(fileUrl, {
+          headers: { cookie, "sec-fetch-site": "same-site" },
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await fetch(fileUrl, {
+          headers: { cookie, "sec-fetch-site": "cross-site" },
+        })
+      ).status,
+    ).toBe(403);
+
+    // Same-origin GET to /file with session cookie -> 200
+    const okFile = await fetch(fileUrl, {
+      headers: { cookie, origin: `http://127.0.0.1:${app.port}`, "sec-fetch-site": "same-origin" },
+    });
+    expect(okFile.status).toBe(200);
+    expect(await okFile.text()).toBe("top-secret");
+  });
 });

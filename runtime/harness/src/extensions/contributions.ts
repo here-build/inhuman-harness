@@ -27,6 +27,7 @@ export function declaredToolEntries(
         continuation: decl.continuation,
         triggersReactLoop: decl.triggersReactLoop,
         isSideChannel: decl.isSideChannel,
+        hostExempt: true,
         representation: decl.representation,
         execute: async (raw) => toolResultOf(await agent.callTool(decl.name, raw, turnId())),
       },

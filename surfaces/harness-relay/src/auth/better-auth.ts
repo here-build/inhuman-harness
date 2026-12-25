@@ -180,13 +180,13 @@ export function createRelayAuth(env: Env, origin: string, deps: AuthDeps = {}) {
     basePath: "/api/auth",
     trustedOrigins: [baseURL],
     database: createDoAdapter(env),
-    emailAndPassword: { enabled: true },
+    emailAndPassword: { enabled: env.ALLOW_PASSWORD_AUTH === "1" },
     user: {
       additionalFields: {
         workosId: {
           type: "string",
           required: false,
-          input: true,
+          input: false,
         },
       },
     },
@@ -227,14 +227,22 @@ export function createRelayAuth(env: Env, origin: string, deps: AuthDeps = {}) {
           },
           after: async (account) => {
             if (account.providerId !== "workos") return;
-            await authStub(env).authRun('UPDATE "user" SET "workosId" = ? WHERE "id" = ?', [
-              account.accountId,
-              account.userId,
-            ]);
             const existing = await authStubLookupUser(env, account.userId);
-            if (existing) {
-              await userStub(env, account.accountId).setProfile(existing.email, true);
+            if (!existing) return;
+            // Never overwrite an already-bound different workosId.
+            if (existing.workosId !== null && existing.workosId !== account.accountId) {
+              return;
             }
+            if (!existing.emailVerified && existing.workosId !== null) {
+              return;
+            }
+            if (existing.workosId === null) {
+              await authStub(env).authRun(
+                'UPDATE "user" SET "workosId" = ? WHERE "id" = ? AND ("workosId" IS NULL OR "workosId" = "" OR "workosId" = ?)',
+                [account.accountId, account.userId, account.accountId],
+              );
+            }
+            await userStub(env, account.accountId).setProfile(existing.email, true);
           },
         },
       },
@@ -246,9 +254,16 @@ export function createRelayAuth(env: Env, origin: string, deps: AuthDeps = {}) {
 async function authStubLookupUser(
   env: Env,
   userId: string,
-): Promise<{ email: string; workosId: string | null } | undefined> {
-  const rows = await authStub(env).authQuery('SELECT "email", "workosId" FROM "user" WHERE "id" = ? LIMIT 1', [userId]);
+): Promise<{ email: string; emailVerified: boolean; workosId: string | null } | undefined> {
+  const rows = await authStub(env).authQuery(
+    'SELECT "email", "emailVerified", "workosId" FROM "user" WHERE "id" = ? LIMIT 1',
+    [userId],
+  );
   const row = rows[0];
   if (!row || typeof row.email !== "string") return undefined;
-  return { email: row.email, workosId: typeof row.workosId === "string" ? row.workosId : null };
+  return {
+    email: row.email,
+    emailVerified: row.emailVerified === 1,
+    workosId: typeof row.workosId === "string" && row.workosId !== "" ? row.workosId : null,
+  };
 }

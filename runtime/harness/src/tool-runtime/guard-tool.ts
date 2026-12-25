@@ -42,7 +42,7 @@ type GuardHostTool = {
   /** Scheme/RPC callers should pass their origin through this door, not a second path. */
   readonly origin: "model" | "scheme" | "extension" | "rpc";
   readonly agent: AgentBehavior | null | undefined;
-  readonly behaviorEntries: readonly { readonly wireName: string }[];
+  readonly behaviorEntries: readonly { readonly wireName: string; readonly hostExempt?: boolean }[];
   readonly guardedCall: (job: ToolCallJob) => GuardedCall | null;
   readonly license: (job: ToolCallJob) => Promise<boolean>;
   readonly turnId: string;
@@ -94,12 +94,15 @@ export function stampUnentered(
 
 /**
  * Guard phase of a host tool. Origins keep their policy rules; RPC skips
- * plugin guards (floor only). Declared extension tools have no host effect
- * to license.
+ * plugin guards (floor only). Behavior-declared tools still go through
+ * `opts.license(job)` unless explicitly marked `hostExempt: true`.
  */
 export async function guardHostTool(opts: GuardHostTool): Promise<GuardDecision> {
   const { job } = opts;
-  if (job instanceof SystemToolJob && opts.behaviorEntries.some((row) => row.wireName === job.name)) {
+  if (
+    job instanceof SystemToolJob &&
+    opts.behaviorEntries.some((row) => row.wireName === job.name && row.hostExempt === true)
+  ) {
     return { allowed: true };
   }
   const agent = opts.agent;

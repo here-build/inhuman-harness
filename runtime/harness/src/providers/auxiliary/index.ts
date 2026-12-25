@@ -313,12 +313,14 @@ export class LocalMlDriverConnection extends ExpectationDriver<never, LocalMlCon
 
   async embed(req: ConnectionEmbedRequest): Promise<EmbedResult> {
     this.#assertWeightsReady();
-    const baseUrl = await workerHostFor(this.#runtimeRoot()).ensureStarted();
+    const host = workerHostFor(this.#runtimeRoot());
+    const baseUrl = await host.ensureStarted();
     const modelId = req.model || this.settings.model;
     const modelPath = this.#resolveModelPath(modelId);
     const formattedInputs = req.inputs.map((text) => formatTextForEmbedding(modelId, text, req.purpose ?? "document"));
     const out = await callEmbeddingsEndpoint({
       baseUrl,
+      apiKey: host.token ?? undefined,
       model: modelPath,
       inputs: formattedInputs,
       purpose: req.purpose,
@@ -334,11 +336,13 @@ export class LocalMlDriverConnection extends ExpectationDriver<never, LocalMlCon
 
   async decide(req: ConnectionDecisionRequest): Promise<DecisionResult> {
     this.#assertWeightsReady();
-    const baseUrl = await workerHostFor(this.#runtimeRoot()).ensureStarted();
+    const host = workerHostFor(this.#runtimeRoot());
+    const baseUrl = await host.ensureStarted();
     const modelId = req.model || this.settings.model;
     const modelPath = this.#resolveModelPath(modelId);
     const out = await callDecisionsEndpoint({
       baseUrl,
+      apiKey: host.token ?? undefined,
       model: modelPath,
       state: req.state,
       images: req.images,

@@ -148,4 +148,53 @@ describe("deny/ask do not start the effect", () => {
     // The very entry that runs is still skipped.
     expect(behaviorEntriesThatRun([pack], (wire) => catalog.catalogEntry(wire))).toEqual([pack]);
   });
+
+  it("non-hostExempt behavior entries still go through license(); only explicit hostExempt skips", async () => {
+    const customBehavior: CatalogEntry = {
+      wireName: "custom_plugin_tool",
+      description: "custom",
+      parameters: { type: "object", properties: {} },
+      class: "effect",
+      source: { kind: "pack", pluginName: "third-party" },
+      execute: async () => ({ ok: true, text: "ran" }),
+    };
+    const catalog = new KernelToolCatalog();
+    catalog.replacePack([customBehavior]);
+    const job = new ToolCallHandler({ catalog }).admit({
+      id: "c-beh",
+      type: "function",
+      function: { name: "custom_plugin_tool", arguments: "{}" },
+    });
+
+    let licensed = 0;
+    const denied = await guardHostTool({
+      job: job as SystemToolJob,
+      origin: "model",
+      agent: null,
+      behaviorEntries: [{ wireName: "custom_plugin_tool" }],
+      guardedCall: (leaf) => guardedCallOf(leaf, "/tmp"),
+      license: async () => {
+        licensed += 1;
+        return false;
+      },
+      turnId: "t",
+      onUnentered: stampUnentered,
+    });
+    expect({ allowed: denied.allowed, licensed }).toEqual({ allowed: false, licensed: 1 });
+
+    const exempted = await guardHostTool({
+      job: job as SystemToolJob,
+      origin: "model",
+      agent: null,
+      behaviorEntries: [{ wireName: "custom_plugin_tool", hostExempt: true }],
+      guardedCall: (leaf) => guardedCallOf(leaf, "/tmp"),
+      license: async () => {
+        licensed += 100;
+        return false;
+      },
+      turnId: "t",
+      onUnentered: stampUnentered,
+    });
+    expect({ allowed: exempted.allowed, licensed }).toEqual({ allowed: true, licensed: 1 });
+  });
 });

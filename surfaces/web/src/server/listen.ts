@@ -210,13 +210,16 @@ export async function listenWebApp(options: ListenWebAppOptions): Promise<WebApp
     typeof options.fileRoots === "function" ? options.fileRoots() : (options.fileRoots ?? []);
 
   let boundPort = options.port;
-  const allowed = new Set<string>((options.extraOrigins ?? []).map(normalizeOrigin));
+  const extraAllowed = new Set<string>((options.extraOrigins ?? []).map(normalizeOrigin));
+  const allowed = new Set<string>(extraAllowed);
   const app = new Hono<WebBindings>();
   app.use("*", compress());
   app.use("*", async (c, next) => {
     const url = new URL(c.req.url);
     const method = c.req.method.toUpperCase();
     const isRpc = url.pathname === "/rpc" || url.pathname.startsWith("/rpc/");
+    const isFile = url.pathname === "/file";
+    const isSessionAsset = url.pathname.startsWith("/assets/sessions/");
     if (isRpc) {
       if (!ALLOWED_RPC_METHODS.has(method)) {
         return c.text("method not allowed", 405);
@@ -229,12 +232,29 @@ export async function listenWebApp(options: ListenWebAppOptions): Promise<WebApp
     }
     if (isRpc) {
       const origin = c.req.header("origin");
+      const secFetchSite = c.req.header("sec-fetch-site");
       if (MUTATING_METHODS.has(method)) {
-        // Strict CSRF check on mutating /rpc/* calls: require explicit allowed Origin.
-        if (origin === undefined || !allowed.has(normalizeOrigin(origin))) {
+        // Strict CSRF check on mutating /rpc/* calls: require exact allowed Origin and same-origin Fetch Metadata.
+        if (
+          origin === undefined ||
+          !allowed.has(normalizeOrigin(origin)) ||
+          !secFetchSiteAllowed(secFetchSite, origin, extraAllowed, false)
+        ) {
           return c.text("forbidden origin", 403);
         }
-      } else if (origin !== undefined && !allowed.has(normalizeOrigin(origin))) {
+      } else if (
+        (origin !== undefined && !allowed.has(normalizeOrigin(origin))) ||
+        !secFetchSiteAllowed(secFetchSite, origin, extraAllowed, true)
+      ) {
+        return c.text("forbidden origin", 403);
+      }
+    } else if (isFile || isSessionAsset) {
+      const origin = c.req.header("origin");
+      const secFetchSite = c.req.header("sec-fetch-site");
+      if (
+        (origin !== undefined && !allowed.has(normalizeOrigin(origin))) ||
+        !secFetchSiteAllowed(secFetchSite, origin, extraAllowed, true)
+      ) {
         return c.text("forbidden origin", 403);
       }
     }
@@ -343,6 +363,25 @@ export async function listenWebApp(options: ListenWebAppOptions): Promise<WebApp
 
 function normalizeOrigin(origin: string): string {
   return origin.trim().replace(/\/+$/, "").toLowerCase();
+}
+
+/**
+ * Reject cross-site and cross-port (`same-site` on another localhost port) browser requests
+ * using Fetch Metadata, while allowing `same-origin`, optional top-level navigation (`none`),
+ * non-browser callers (absent header), and explicitly configured `extraOrigins`.
+ */
+function secFetchSiteAllowed(
+  secFetchSite: string | undefined,
+  origin: string | undefined,
+  extraAllowed: ReadonlySet<string>,
+  allowNone: boolean,
+): boolean {
+  if (secFetchSite === undefined) return true;
+  const normalized = secFetchSite.trim().toLowerCase();
+  if (normalized === "same-origin") return true;
+  if (allowNone && normalized === "none") return true;
+  if (origin !== undefined && extraAllowed.has(normalizeOrigin(origin))) return true;
+  return false;
 }
 
 /**

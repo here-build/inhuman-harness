@@ -133,9 +133,22 @@ describe("browser routes", () => {
     expect(revoked.status).toBe(403);
   });
 
-  it("supports Better Auth email/password sign-up, allowlist gating, and bearer session auth", async () => {
+  it("disables email/password sign-up unless ALLOW_PASSWORD_AUTH=1 and prevents workosId hijack", async () => {
     const allowedEmail = `ba_${Date.now()}@example.com`;
-    const env = testEnv({ DEV_AUTH_TOKEN: undefined, ALLOWED_EMAILS: allowedEmail });
+    const prodEnv = testEnv({ DEV_AUTH_TOKEN: undefined, ALLOWED_EMAILS: allowedEmail });
+
+    // Disabled by default in production relay.
+    const disabledSignUp = await handle(
+      new Request(`${ORIGIN}/api/auth/sign-up/email`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "Allowed User", email: allowedEmail, password: "password-123456" }),
+      }),
+      prodEnv,
+    );
+    expect(disabledSignUp.status).toBeGreaterThanOrEqual(400);
+
+    const env = testEnv({ DEV_AUTH_TOKEN: undefined, ALLOWED_EMAILS: allowedEmail, ALLOW_PASSWORD_AUTH: "1" });
 
     const blocked = await handle(
       new Request(`${ORIGIN}/api/auth/sign-up/email`, {
@@ -151,18 +164,42 @@ describe("browser routes", () => {
     );
     expect(blocked.status).toBe(403);
 
+    // Attempt to inject another user's workosId during sign-up: rejected (input: false) and never binds victim profile.
+    const victimWorkosId = `user_victim_${Date.now()}`;
+    const hijackAttempt = await handle(
+      new Request(`${ORIGIN}/api/auth/sign-up/email`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          name: "Allowed User",
+          email: allowedEmail,
+          password: "password-123456",
+          workosId: victimWorkosId,
+        }),
+      }),
+      env,
+    );
+    expect(hijackAttempt.status).toBe(400);
+    expect(await userStub(env, victimWorkosId).getProfile()).toBeNull();
+
+    // Legitimate sign-up without workosId works when ALLOW_PASSWORD_AUTH=1.
     const signUp = await handle(
       new Request(`${ORIGIN}/api/auth/sign-up/email`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ name: "Allowed User", email: allowedEmail, password: "password-123456" }),
+        body: JSON.stringify({
+          name: "Allowed User",
+          email: allowedEmail,
+          password: "password-123456",
+        }),
       }),
       env,
     );
     expect(signUp.status).toBe(200);
-    const data = (await signUp.json()) as { token: string; user: { id: string; email: string } };
+    const data = (await signUp.json()) as { token: string; user: { id: string; email: string; workosId?: string | null } };
     expect(data.token).toBeTruthy();
     expect(data.user.email).toBe(allowedEmail);
+    expect(data.user.workosId ?? null).toBeNull();
 
     const setCookie = signUp.headers.getSetCookie().find((c) => c.includes("session_token="))!;
     expect(setCookie).toBeTruthy();
