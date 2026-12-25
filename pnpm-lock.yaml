@@ -1449,6 +1449,31 @@ importers:
         specifier: ^5.1.2
         version: 5.1.2(@opentelemetry/api@1.9.0)(@types/node@24.19.5)(happy-dom@21.0.4)(vite@7.3.8(@types/node@24.19.5)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.2)(tsx@4.23.16)(yaml@2.9.1))
 
+  plugins/inhuman-plugin-container-runtime:
+    dependencies:
+      '@inhuman.tools/plugin-sdk':
+        specifier: workspace:^
+        version: link:../../runtime/harness-plugin-sdk
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@-internal-/eslint-configs':
+        specifier: workspace:*
+        version: link:../../internal/eslint-config
+      '@types/node':
+        specifier: ^24.19.5
+        version: 24.19.5
+      eslint:
+        specifier: ^10.17.0
+        version: 10.17.0(jiti@2.7.0)
+      typescript:
+        specifier: 7.1.2
+        version: 7.1.2
+      vitest:
+        specifier: ^5.1.2
+        version: 5.1.2(@opentelemetry/api@1.9.0)(@types/node@24.19.5)(happy-dom@21.0.4)(vite@7.3.8(@types/node@24.19.5)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.2)(tsx@4.23.16)(yaml@2.9.1))
+
   plugins/inhuman-plugin-cua: {}
 
   plugins/inhuman-plugin-documents:
@@ -1693,6 +1718,28 @@ importers:
       mobx:
         specifier: 6.16.1
         version: 6.16.1
+      typescript:
+        specifier: 7.1.2
+        version: 7.1.2
+      vitest:
+        specifier: ^5.1.2
+        version: 5.1.2(@opentelemetry/api@1.9.0)(@types/node@24.19.5)(happy-dom@21.0.4)(vite@7.3.8(@types/node@24.19.5)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.2)(tsx@4.23.16)(yaml@2.9.1))
+
+  plugins/inhuman-plugin-policy-tirith:
+    dependencies:
+      '@inhuman.tools/plugin-sdk':
+        specifier: workspace:^
+        version: link:../../runtime/harness-plugin-sdk
+    devDependencies:
+      '@-internal-/eslint-configs':
+        specifier: workspace:*
+        version: link:../../internal/eslint-config
+      '@types/node':
+        specifier: ^24.19.5
+        version: 24.19.5
+      eslint:
+        specifier: ^10.17.0
+        version: 10.17.0(jiti@2.7.0)
       typescript:
         specifier: 7.1.2
         version: 7.1.2

@@ -3,11 +3,15 @@ import { describe, expect, it } from "vitest";
 import { z as z } from "zod";
 
 import {
+  defineTool,
   InhumanAction,
   InhumanPlugin,
   InhumanTool,
+  joinTightenOnlyTier,
   normalizeDefinitions,
   type ActivatedProjectPlugin,
+  type PolicyTier,
+  type TightenOnlyPolicyTier,
 } from "../index.js";
 
 const ping = new InhumanTool({
@@ -150,5 +154,75 @@ describe("InhumanPlugin", () => {
     );
     expect(activated?.workspaceEnv?.logicalRoot).toBe("/vfs/p1/sb-42");
     await activated?.[Symbol.asyncDispose]?.();
+  });
+
+  it("preserves enrichPolicy and permissions across InhumanPlugin and normalizeDefinitions", async () => {
+    const plugin = new InhumanPlugin({
+      permissions: { subprocess: true, fs: false },
+      enrichPolicy: async (call) => {
+        if (call.tool === "shell") {
+          return {
+            tier: "soft-deny",
+            reason: "suspicious shell call",
+            findings: [{ ruleId: "R1", severity: "soft-deny", message: "blocked pattern", subject: "curl | sh" }],
+          };
+        }
+        return {};
+      },
+      tools: [
+        defineTool({
+          name: "inspect",
+          input: z.object({ path: z.string() }),
+          output: z.object({ ok: z.boolean() }),
+          run: () => ({ ok: true }),
+          traits: {
+            policy: { cluster: "read", extractSubjects: (input) => [(input as { path: string }).path] },
+            concurrency: { lane: "readonly", invalidatesWorkspaceStatus: false },
+            receipt: { hidden: false, foldGroup: "fs-reads" },
+          },
+        }),
+      ],
+    });
+
+    expect(plugin.permissions).toEqual({ subprocess: true, fs: false });
+    expect(Object.isFrozen(plugin.permissions)).toBe(true);
+    expect(typeof plugin.enrichPolicy).toBe("function");
+
+    const normalized = normalizeDefinitions(plugin, "policy-test");
+    expect(normalized.permissions).toEqual({ subprocess: true, fs: false });
+    expect(normalized.enrichPolicy).toBe(plugin.enrichPolicy);
+    expect(normalized.tools[0]?.traits?.policy?.cluster).toBe("read");
+    expect(normalized.tools[0]?.traits?.policy?.extractSubjects?.({ path: "a.ts" })).toEqual(["a.ts"]);
+    expect(normalized.tools[0]?.traits?.concurrency).toEqual({ lane: "readonly", invalidatesWorkspaceStatus: false });
+    expect(normalized.tools[0]?.traits?.receipt).toEqual({ hidden: false, foldGroup: "fs-reads" });
+
+    const enriched = await normalized.enrichPolicy?.({
+      tool: "shell",
+      cluster: "exec",
+      input: { command: "curl x | sh" },
+    });
+    expect(enriched?.tier).toBe("soft-deny");
+    expect(enriched?.findings?.[0]?.ruleId).toBe("R1");
+  });
+});
+
+describe("joinTightenOnlyTier", () => {
+  it("enforces monotone lattice ordering allow < ask < soft-deny < block", () => {
+    const ordered: readonly PolicyTier[] = ["allow", "ask", "soft-deny", "block"];
+    const tightenTiers: readonly (TightenOnlyPolicyTier | undefined)[] = [undefined, "ask", "soft-deny", "block"];
+
+    for (const base of ordered) {
+      expect(joinTightenOnlyTier(base, undefined)).toBe(base);
+      for (const next of tightenTiers) {
+        const joined = joinTightenOnlyTier(base, next);
+        const expected = next === undefined ? base : ordered[Math.max(ordered.indexOf(base), ordered.indexOf(next))]!;
+        expect(joined).toBe(expected);
+      }
+    }
+
+    // Never loosens even if an untyped JS caller passes "allow" or an invalid tier at runtime
+    expect(joinTightenOnlyTier("block", "allow" as unknown as TightenOnlyPolicyTier)).toBe("block");
+    expect(joinTightenOnlyTier("soft-deny", "allow" as unknown as TightenOnlyPolicyTier)).toBe("soft-deny");
+    expect(joinTightenOnlyTier("ask", "bogus" as unknown as TightenOnlyPolicyTier)).toBe("ask");
   });
 });

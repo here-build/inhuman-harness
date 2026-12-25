@@ -1,0 +1,15 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "policy-tirith",
+  "version": "0.1.0",
+  "description": "Optional tighten-only shell policy enrichment backed by an externally installed tirith binary.",
+  "extensions": {
+    "tools.inhuman": {
+      "plugins": [
+        {
+          "importPath": "./dist/index.js"
+        }
+      ]
+    }
+  }
+}

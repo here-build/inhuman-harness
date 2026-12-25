@@ -26,6 +26,93 @@ const fn = z.custom<(...args: never[]) => unknown>((value) => typeof value === "
 export const toolRepresentation = z.enum(["tool", "symbol", "both"]);
 export type ToolRepresentation = z.infer<typeof toolRepresentation>;
 
+export const toolPolicyCluster = z.enum(["read", "write", "exec", "network", "agent", "state"]);
+export type ToolPolicyCluster = z.infer<typeof toolPolicyCluster>;
+
+export const toolTraitsSchema = z.object({
+  policy: z
+    .object({
+      cluster: toolPolicyCluster,
+      extractSubjects: fn.optional(),
+    })
+    .optional(),
+  concurrency: z
+    .object({
+      lane: z.enum(["readonly", "exclusive"]),
+      invalidatesWorkspaceStatus: z.boolean().optional(),
+    })
+    .optional(),
+  receipt: z
+    .object({
+      hidden: z.boolean().optional(),
+      foldGroup: z.string().trim().min(1).optional(),
+    })
+    .optional(),
+});
+
+export type ToolPolicyTrait = {
+  readonly cluster: ToolPolicyCluster;
+  readonly extractSubjects?: (input: unknown) => readonly string[];
+};
+
+export type ToolConcurrencyTrait = {
+  readonly lane: "readonly" | "exclusive";
+  readonly invalidatesWorkspaceStatus?: boolean;
+};
+
+export type ToolReceiptTrait = {
+  readonly hidden?: boolean;
+  readonly foldGroup?: string;
+};
+
+export type ToolTraits = {
+  readonly policy?: ToolPolicyTrait;
+  readonly concurrency?: ToolConcurrencyTrait;
+  readonly receipt?: ToolReceiptTrait;
+};
+
+export type PolicyTier = "allow" | "ask" | "soft-deny" | "block";
+export type TightenOnlyPolicyTier = "ask" | "soft-deny" | "block";
+
+export type PolicyEnrichFinding = {
+  readonly ruleId: string;
+  readonly severity: TightenOnlyPolicyTier;
+  readonly message: string;
+  readonly subject?: string;
+};
+
+export type PolicyEnrichInput = {
+  readonly tool: string;
+  readonly cluster?: ToolPolicyCluster;
+  readonly input: unknown;
+  readonly subjects?: readonly string[];
+  readonly cwd?: string;
+  readonly sessionId?: string;
+  readonly projectId?: string;
+};
+
+export type PolicyEnrichResult = {
+  readonly tier?: TightenOnlyPolicyTier;
+  readonly reason?: string;
+  readonly findings?: readonly PolicyEnrichFinding[];
+};
+
+export type EnrichPolicyFn = (call: PolicyEnrichInput) => PolicyEnrichResult | Promise<PolicyEnrichResult>;
+
+export const pluginPermissionsDef = z.object({
+  fs: z.boolean().optional(),
+  network: z.boolean().optional(),
+  subprocess: z.boolean().optional(),
+  secrets: z.boolean().optional(),
+});
+
+export type PluginPermissions = {
+  readonly fs?: boolean;
+  readonly network?: boolean;
+  readonly subprocess?: boolean;
+  readonly secrets?: boolean;
+};
+
 export const toolContinuationSchema: z.ZodType<ToolContinuation> = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("observation") }),
   z.strictObject({ kind: z.literal("auxiliary"), note: z.string().trim().min(1).optional() }),
@@ -53,6 +140,7 @@ const toolBase = {
   question: tapeFace,
   effect: tapeFace,
   caption: tapeFace,
+  traits: toolTraitsSchema.optional(),
   exam: z
     .object({
       program: fn,
@@ -278,6 +366,8 @@ export const pluginDef = z
     projection: pluginProjectionDef.optional(),
     projectConfigSchema: zodType.optional(),
     activateProject: fn.optional(),
+    enrichPolicy: fn.optional(),
+    permissions: pluginPermissionsDef.optional(),
   })
   .superRefine((bag, ctx) => {
     const seen = new Set<string>();
@@ -332,6 +422,9 @@ export const inhumanShape = {
   exclusiveSlotsDef,
   toolContext,
   envCapability,
+  toolPolicyCluster,
+  toolTraitsSchema,
+  pluginPermissionsDef,
 } as const;
 
 export { REASONING_EFFORTS } from "@inhuman.tools/harness-commons";

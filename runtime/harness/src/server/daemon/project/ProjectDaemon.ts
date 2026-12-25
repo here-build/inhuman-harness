@@ -335,12 +335,7 @@ export class ProjectDaemon extends PlaneHost {
     const activatedBotFaces: BotSpec[] = [];
     let nextWorkspaceEnv: WorkspaceEnvPort | undefined;
 
-    const candidates = this.globalHost
-      ? {}
-      : {
-          ...HOST_PLUGINS,
-          ...this.kernel.runtimePlugins,
-        };
+    const candidates = this.globalHost ? {} : this.kernel.allRuntimePlugins();
 
     for (const [pluginName, plugin] of Object.entries(candidates)) {
       if (plugin.activateProject === undefined) continue;

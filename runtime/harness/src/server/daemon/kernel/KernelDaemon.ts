@@ -91,7 +91,16 @@ import {
   type PgExecutorPort,
   type UniversalMemoryStore,
 } from "@inhuman.tools/plugin-offload-tingle";
-import type { ActionFn, InhumanPlugin } from "@inhuman.tools/plugin-sdk";
+import {
+  joinTightenOnlyTier,
+  type ActionFn,
+  type InhumanPlugin,
+  type NormalizedPluginDefinition,
+  type PolicyEnrichFinding,
+  type PolicyEnrichInput,
+  type PolicyEnrichResult,
+  type PolicyTier,
+} from "@inhuman.tools/plugin-sdk";
 import { parseSkillMarkdown, qualifySkills, type DiscoveredSkill } from "@inhuman.tools/project-skills";
 import type { ControlContract } from "@inhuman.tools/rpc-control";
 import type { InferContractRouterInputs, InferContractRouterOutputs } from "@inhuman.tools/rpc-core";
@@ -1958,10 +1967,10 @@ export class KernelDaemon extends PlaneHost {
     pluginConfigs: Readonly<Record<string, Readonly<Record<string, unknown>>>> | undefined,
   ): { readonly validatedConfigs?: Record<string, Record<string, unknown>> } {
     const disallowedOnServer = (name: string): boolean => SERVER_DISALLOWED_PLUGINS.has(name);
+    const allPlugins = this.allRuntimePlugins();
     const knownServerPlugins = new Set<string>([
-      ...Object.keys(HOST_PLUGINS).filter((name) => !disallowedOnServer(name)),
+      ...Object.keys(allPlugins).filter((name) => !disallowedOnServer(name)),
       ...[...SYSTEM_PLUGIN_NAMES].filter((name) => !disallowedOnServer(name)),
-      ...Object.keys(this.runtimePlugins),
       ...Object.keys(this.doc.root.plugins).filter((name) => !disallowedOnServer(name)),
     ]);
 
@@ -1986,7 +1995,7 @@ export class KernelDaemon extends PlaneHost {
             "FORBIDDEN",
           );
         }
-        const plugin = this.runtimePlugins[pluginName] ?? HOST_PLUGINS[pluginName];
+        const plugin = allPlugins[pluginName];
         if (this.contour === "server" && plugin == null && !knownServerPlugins.has(pluginName)) {
           throw rpcBadRequest(`projects: unknown plugin config ${pluginName}`);
         }
@@ -2028,8 +2037,9 @@ export class KernelDaemon extends PlaneHost {
     pluginConfigs: Readonly<Record<string, Readonly<Record<string, unknown>>>>,
   ): void {
     if (!pluginsConfigured) return;
+    const allPlugins = this.allRuntimePlugins();
     for (const pluginName of enabledPlugins) {
-      const plugin = this.runtimePlugins[pluginName] ?? HOST_PLUGINS[pluginName];
+      const plugin = allPlugins[pluginName];
       if (plugin?.projectConfigSchema === undefined) continue;
       const rawForPlugin = pluginConfigs[pluginName] ?? {};
       const parsed = plugin.projectConfigSchema.safeParse(rawForPlugin);
@@ -3300,6 +3310,58 @@ export class KernelDaemon extends PlaneHost {
 
   pendingProjectIdFor(workspacePath: string): string | undefined {
     return this.#pendingProjectIds.get(workspacePath);
+  }
+
+  allRuntimePlugins(): Readonly<Record<string, NormalizedPluginDefinition>> {
+    const merged: Record<string, NormalizedPluginDefinition> = {};
+    for (const [name, plugin] of Object.entries(HOST_PLUGINS)) {
+      merged[name] = plugin.definition;
+    }
+    for (const [name, record] of this.catalog.pluginInstall.plugins) {
+      merged[name] = record.definition;
+    }
+    for (const [name, plugin] of Object.entries(this.runtimePlugins)) {
+      merged[name] = plugin.definition;
+    }
+    return merged;
+  }
+
+  async evaluatePluginPolicyEnrichment(
+    call: PolicyEnrichInput,
+    enabledPluginNames?: ReadonlySet<string>,
+  ): Promise<PolicyEnrichResult> {
+    const activeNames = enabledPluginNames ?? this.effectiveEnabledPluginNames();
+    let tier: PolicyTier = "allow";
+    const reasons: string[] = [];
+    const findings: PolicyEnrichFinding[] = [];
+
+    for (const [pluginName, plugin] of Object.entries(this.allRuntimePlugins())) {
+      if (!activeNames.has(pluginName)) continue;
+      if (this.contour === "server" && SERVER_DISALLOWED_PLUGINS.has(pluginName)) continue;
+      if (plugin.enrichPolicy === undefined) continue;
+      try {
+        const result = await plugin.enrichPolicy(call);
+        if (result == null) continue;
+        tier = joinTightenOnlyTier(tier, result.tier);
+        if (result.reason !== undefined && result.reason.trim() !== "") {
+          reasons.push(result.reason.trim());
+        }
+        if (result.findings !== undefined && result.findings.length > 0) {
+          findings.push(...result.findings);
+        }
+      } catch (error) {
+        fail(`policy enrich ${pluginName}`, error);
+        tier = joinTightenOnlyTier(tier, "ask");
+        const detail = error instanceof Error ? error.message : String(error);
+        reasons.push(`${pluginName}: policy enrichment error (${detail})`);
+      }
+    }
+
+    return {
+      ...(tier === "allow" ? {} : { tier }),
+      ...(reasons.length > 0 ? { reason: reasons.join("; ") } : {}),
+      ...(findings.length > 0 ? { findings } : {}),
+    };
   }
 
   effectiveEnabledPluginNames(config: ConfigJson = this.#config()): Set<string> {

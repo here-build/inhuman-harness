@@ -22,7 +22,37 @@ import {
   type ToolDefinition,
 } from "./normalize.js";
 import { type ExamAdmit, type PluginProjection } from "./projection.js";
-import { inhumanBrand, inhumanShape, NormalizedActionDefinition, type ToolRepresentation } from "./schemas/plugin.js";
+import {
+  inhumanBrand,
+  inhumanShape,
+  NormalizedActionDefinition,
+  type EnrichPolicyFn,
+  type PluginPermissions,
+  type PolicyTier,
+  type TightenOnlyPolicyTier,
+  type ToolRepresentation,
+  type ToolTraits,
+} from "./schemas/plugin.js";
+
+const POLICY_TIER_RANK: Readonly<Record<PolicyTier, number>> = {
+  allow: 0,
+  ask: 1,
+  "soft-deny": 2,
+  block: 3,
+};
+
+/**
+ * Monotone lattice join for tighten-only policy enrichment.
+ * Lattice ordering: "allow" < "ask" < "soft-deny" < "block".
+ * Never loosens `base`, even if an untyped caller passes a lower or unknown tier.
+ */
+export function joinTightenOnlyTier(base: PolicyTier, next: TightenOnlyPolicyTier | undefined): PolicyTier {
+  if (next === undefined) return base;
+  const baseRank = POLICY_TIER_RANK[base];
+  const nextRank: number | undefined = Object.hasOwn(POLICY_TIER_RANK, next) ? POLICY_TIER_RANK[next] : undefined;
+  if (nextRank === undefined) return base;
+  return nextRank > baseRank ? next : base;
+}
 
 export * from "./schemas/index.js";
 export type { ToolContinuation } from "@inhuman.tools/harness-commons";
@@ -110,6 +140,8 @@ export type InhumanToolDef<TIn, TOut> = {
   readonly question?: string | null;
   readonly effect?: string | null;
   readonly caption?: string | null;
+  /** Optional microkernel traits for policy clustering, concurrency lanes, and receipt folding. */
+  readonly traits?: ToolTraits;
   /** Admit as a frozen exam bag. Host stamps `admit` sealed on that job. */
   readonly exam?: ExamAdmit<TIn, unknown, unknown>;
 };
@@ -139,6 +171,7 @@ export class InhumanTool<TIn = unknown, TOut = unknown> {
   readonly question: string | null;
   readonly effect: string | null;
   readonly caption: string | null;
+  readonly traits?: ToolTraits;
   readonly exam?: ExamAdmit<TIn, unknown, unknown>;
   private readonly _run?: (input: TIn, ctx: ToolContext) => Promise<TOut> | TOut;
 
@@ -171,6 +204,7 @@ export class InhumanTool<TIn = unknown, TOut = unknown> {
     this.question = normalized.question;
     this.effect = normalized.effect;
     this.caption = normalized.caption;
+    this.traits = normalized.traits;
     this.exam = normalized.type === "function" ? normalized.exam : undefined;
   }
 
@@ -185,6 +219,7 @@ export class InhumanTool<TIn = unknown, TOut = unknown> {
       question: this.question,
       effect: this.effect,
       caption: this.caption,
+      ...(this.traits === undefined ? {} : { traits: this.traits }),
     };
     if (this.type === "bot-call") {
       return {
@@ -316,6 +351,10 @@ export type InhumanPluginDef<TConfig = any> = {
   readonly projectConfigSchema?: z.ZodType<TConfig>;
   /** Optional per-project activation hook returning dynamic tools, bots, or a WorkspaceEnvPort. */
   readonly activateProject?: ActivateProjectFn<TConfig>;
+  /** Optional tighten-only policy enrichment hook (can only raise tier: ask / soft-deny / block). */
+  readonly enrichPolicy?: EnrichPolicyFn;
+  /** Optional capability declarations required by this plugin. */
+  readonly permissions?: PluginPermissions;
 };
 
 const pluginBrand = inhumanBrand.plugin;
@@ -333,6 +372,8 @@ export class InhumanPlugin<TConfig = any> {
   readonly projection?: PluginProjection<any, any>;
   readonly projectConfigSchema?: z.ZodType<TConfig>;
   readonly activateProject?: ActivateProjectFn<TConfig>;
+  readonly enrichPolicy?: EnrichPolicyFn;
+  readonly permissions?: PluginPermissions;
   readonly definition: NormalizedPluginDefinition<TConfig>;
 
   constructor(def: InhumanPluginDef<TConfig> = {}) {
@@ -354,6 +395,9 @@ export class InhumanPlugin<TConfig = any> {
     this.projection = this.definition.projection;
     this.projectConfigSchema = this.definition.projectConfigSchema;
     this.activateProject = this.definition.activateProject;
+    this.enrichPolicy = this.definition.enrichPolicy;
+    this.permissions =
+      this.definition.permissions === undefined ? undefined : Object.freeze({ ...this.definition.permissions });
   }
 
   static isInhumanPlugin(value: unknown): value is InhumanPlugin {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { z as z } from "zod";
 
-import { InhumanTool } from "../index.js";
+import { defineTool, InhumanTool } from "../index.js";
 
 const echo = new InhumanTool({
   name: "echo",
@@ -175,6 +175,29 @@ describe("InhumanTool", () => {
           run: (s) => s,
         }),
     ).toThrow(/name/);
+  });
+
+  it("preserves optional ToolTraits through defineTool and toToolDefinition", () => {
+    const tool = defineTool({
+      name: "exec_cmd",
+      input: z.object({ command: z.string() }),
+      output: z.object({ code: z.number() }),
+      run: () => ({ code: 0 }),
+      traits: {
+        policy: {
+          cluster: "exec",
+          extractSubjects: (input) => [(input as { command: string }).command],
+        },
+        concurrency: { lane: "exclusive", invalidatesWorkspaceStatus: true },
+        receipt: { hidden: false, foldGroup: "exec" },
+      },
+    });
+    expect(tool.traits?.policy?.cluster).toBe("exec");
+    expect(tool.traits?.policy?.extractSubjects?.({ command: "ls" })).toEqual(["ls"]);
+    expect(tool.traits?.concurrency).toEqual({ lane: "exclusive", invalidatesWorkspaceStatus: true });
+    expect(tool.traits?.receipt).toEqual({ hidden: false, foldGroup: "exec" });
+    const roundTrip = new InhumanTool(tool.toToolDefinition());
+    expect(roundTrip.traits).toEqual(tool.traits);
   });
 });
 

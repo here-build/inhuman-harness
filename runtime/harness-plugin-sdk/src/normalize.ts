@@ -17,8 +17,11 @@ import {
   mcpServerDef,
   pluginProjectionDef,
   REASONING_EFFORTS,
+  type EnrichPolicyFn,
+  type PluginPermissions,
   type ProjectPluginContext,
   type ToolRepresentation,
+  type ToolTraits,
   type WorkspaceEnvPort,
   NormalizedActionDefinition,
 } from "./schemas/plugin.js";
@@ -106,6 +109,7 @@ export type FunctionToolDefinition<I = unknown, O = unknown> = {
   readonly question: string | null;
   readonly effect: string | null;
   readonly caption: string | null;
+  readonly traits?: ToolTraits;
   readonly exam?: ExamAdmit<I, unknown, unknown>;
 };
 
@@ -132,6 +136,7 @@ export type BotCallToolDefinition<I = unknown, O = unknown> = {
   readonly question: string | null;
   readonly effect: string | null;
   readonly caption: string | null;
+  readonly traits?: ToolTraits;
 };
 
 export type ToolDefinition<I = unknown, O = unknown> = FunctionToolDefinition<I, O> | BotCallToolDefinition<I, O>;
@@ -162,6 +167,8 @@ export type NormalizedPluginDefinition<TConfig = any> = {
   readonly projection?: PluginProjection<any, any>;
   readonly projectConfigSchema?: ZodType<TConfig>;
   readonly activateProject?: ActivateProjectFn<TConfig>;
+  readonly enrichPolicy?: EnrichPolicyFn;
+  readonly permissions?: PluginPermissions;
 };
 
 function toolRecord(value: unknown): Record<string, unknown> | null {
@@ -202,6 +209,8 @@ function pluginBag(value: unknown): Record<string, unknown> | null {
       projection?: unknown;
       projectConfigSchema?: ZodType;
       activateProject?: unknown;
+      enrichPolicy?: unknown;
+      permissions?: unknown;
       apiVersion?: unknown;
     };
     return {
@@ -215,6 +224,8 @@ function pluginBag(value: unknown): Record<string, unknown> | null {
       projection: plugin.projection,
       projectConfigSchema: plugin.projectConfigSchema,
       activateProject: plugin.activateProject,
+      enrichPolicy: plugin.enrichPolicy,
+      permissions: plugin.permissions,
     };
   }
   if ("default" in record && record.default != null) return pluginBag(record.default);
@@ -256,6 +267,7 @@ function normalizeTool(raw: unknown, index: number, pluginName: string): ToolDef
     question: parsed.question,
     effect: parsed.effect,
     caption: parsed.caption,
+    ...(parsed.traits === undefined ? {} : { traits: parsed.traits as ToolTraits }),
   };
   if (parsed.type === "bot-call") {
     return {
@@ -363,6 +375,22 @@ export function normalizeDefinitions(exported: unknown, pluginName = ""): Normal
           bag.activateProject,
           `${pluginName}: activateProject`,
         ) as ActivateProjectFn<any>);
+  const enrichPolicy =
+    bag.enrichPolicy === undefined
+      ? undefined
+      : (parseNamed(
+          inhumanShape.pluginDef.shape.enrichPolicy,
+          bag.enrichPolicy,
+          `${pluginName}: enrichPolicy`,
+        ) as EnrichPolicyFn);
+  const permissions =
+    bag.permissions === undefined
+      ? undefined
+      : (parseNamed(
+          inhumanShape.pluginDef.shape.permissions,
+          bag.permissions,
+          `${pluginName}: permissions`,
+        ) as PluginPermissions);
   return {
     apiVersion: 1,
     tools,
@@ -374,6 +402,8 @@ export function normalizeDefinitions(exported: unknown, pluginName = ""): Normal
     projection,
     ...(projectConfigSchema === undefined ? {} : { projectConfigSchema }),
     ...(activateProject === undefined ? {} : { activateProject }),
+    ...(enrichPolicy === undefined ? {} : { enrichPolicy }),
+    ...(permissions === undefined ? {} : { permissions }),
   };
 }
 
