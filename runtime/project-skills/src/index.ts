@@ -11,6 +11,13 @@ import { gitDirOf } from "@inhuman.tools/project-instructions";
 import { splitFrontmatter } from "./frontmatter.js";
 
 export { splitFrontmatter, type FrontmatterSplit } from "./frontmatter.js";
+export {
+  runCompiledSkill,
+  resumeCompiledSkill,
+  type CompiledSkillProgram,
+  type CompiledSkillRunOptions,
+  type CompiledSkillRunResult,
+} from "./compiled-skill.js";
 
 const NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const DESCRIPTION_MAX = 1024;

@@ -25,6 +25,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@here.build/arrival": "^0.14.6",
     "@inhuman.tools/project-instructions": "workspace:^",
     "yaml": "^2.9.1"
   },

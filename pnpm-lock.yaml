@@ -2521,6 +2521,9 @@ importers:
 
   runtime/project-skills:
     dependencies:
+      '@here.build/arrival':
+        specifier: ^0.14.6
+        version: 0.14.6
       '@inhuman.tools/project-instructions':
         specifier: workspace:^
         version: link:../project-instructions
@@ -3220,6 +3223,9 @@ importers:
 
   ui/harness-transcript:
     dependencies:
+      '@here.build/arrival':
+        specifier: ^0.14.6
+        version: 0.14.6
       '@here.build/arrival-provenance':
         specifier: ^0.14.1
         version: 0.14.1
@@ -3269,9 +3275,6 @@ importers:
       '@-internal-/eslint-configs':
         specifier: workspace:*
         version: link:../../internal/eslint-config
-      '@here.build/arrival':
-        specifier: ^0.14.6
-        version: 0.14.6
       '@inhuman.tools/expectations':
         specifier: workspace:^
         version: link:../../runtime/expectations
