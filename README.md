@@ -85,7 +85,7 @@ waiting tool calls.
 plugin pack with `npx inhuman install`. Start with the
 [connection commands](docs/usage.md#everyday-commands). For developers, the
 [hello plugin](examples/hello-plugin/README.md) is a complete installable example.
-The [plugin SDK guide](packages/harness-plugin-sdk/README.md) covers the
+The [plugin SDK guide](runtime/harness-plugin-sdk/README.md) covers the
 JavaScript API and the current plugin loading boundary.
 
 ## Local by default
@@ -109,7 +109,7 @@ limits are in the [user guide](docs/usage.md).
 - [Contributing](CONTRIBUTING.md) — source setup, checks, and releasing.
 - [Package map](docs/packages.md) — the CLI, SDKs, libraries, and internal packages.
 - [Package guidelines](docs/package-guidelines.md) — the standard for a consumer-ready package.
-- [RPC contract](packages/harness-contract/spec/README.md) — the daemon's client interface.
+- [RPC contract](plane/harness-contract/spec/README.md) — the daemon's client interface.
 - [Server installation guide](docs/server-installation.md) & [reference deployment](examples/reference-server/README.md) — deploying `@inhuman.tools/harness/server` in a multi-tenant backend behind Caddy, Hono (HTTP + WS upgrade + ElectricSQL), PostgreSQL, and S3.
 - [Report a bug or suggest a feature](https://github.com/here-build/inhuman-harness/issues).
 
@@ -118,6 +118,6 @@ see [SECURITY.md](SECURITY.md).
 
 ### Third-party license notice
 
-`inhuman` and `@inhuman.tools/harness` depend on `@inhuman.tools/policy-tirith`, which bundles [`tirith`](https://github.com/sheeki03/tirith) (`@sheeki03/tirith-*`) licensed under **`AGPL-3.0-only`** (see [packages-policy/policy-tirith/THIRD-PARTY-NOTICES.md](packages-policy/policy-tirith/THIRD-PARTY-NOTICES.md)).
+`inhuman` and `@inhuman.tools/harness` depend on `@inhuman.tools/policy-tirith`, which bundles [`tirith`](https://github.com/sheeki03/tirith) (`@sheeki03/tirith-*`) licensed under **`AGPL-3.0-only`** (see [runtime/policy-tirith/THIRD-PARTY-NOTICES.md](runtime/policy-tirith/THIRD-PARTY-NOTICES.md)).
 
 [MIT](LICENSE.md) · Copyright 2026 Merkle Bonsai.

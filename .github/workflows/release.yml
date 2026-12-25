@@ -48,10 +48,10 @@ jobs:
               echo "::error::missing qd binary for $platform ($src)"
               exit 1
             fi
-            cp "$src" "packages/qd-$platform/qd"
-            chmod +x "packages/qd-$platform/qd"
+            cp "$src" "ui/qd-$platform/qd"
+            chmod +x "ui/qd-$platform/qd"
           done
-          ls -l packages/qd-*/qd
+          ls -l ui/qd-*/qd
       # Trusted publishing needs npm >= 11.5.1; pnpm hands the upload to npm.
       - run: npm install -g npm@11
       - run: pnpm install --frozen-lockfile
@@ -64,7 +64,7 @@ jobs:
           if [ "${{ inputs.dry_run }}" = "true" ]; then args="$args --dry-run"; fi
           # Publish qd-* with npm directly because pnpm pack strips +x on non-bin files.
           for platform in darwin-arm64 darwin-x64 linux-arm64 linux-x64; do
-            dir="packages/qd-$platform"
+            dir="ui/qd-$platform"
             name=$(node -p "require('./$dir/package.json').name")
             ver=$(node -p "require('./$dir/package.json').version")
             if npm view "$name@$ver" version >/dev/null 2>&1; then

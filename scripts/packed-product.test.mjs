@@ -38,27 +38,34 @@ function readJson(path) {
   return JSON.parse(readFileSync(path, "utf8"));
 }
 
-function workspaceForests() {
+function workspaceGlobs() {
   const text = readFileSync(join(ROOT, "pnpm-workspace.yaml"), "utf8");
   return [...text.matchAll(/^\s*-\s+"([^"]+)"/gm)]
     .map((m) => m[1])
-    .filter((glob) => glob.endsWith("/*"))
-    .map((glob) => glob.slice(0, -2))
-    .filter((forest) => forest !== "internal");
+    .filter((glob) => glob.endsWith("/*") && !glob.startsWith("internal/"));
+}
+
+function collectDirs(baseDir, depth, out) {
+  if (!existsSync(baseDir)) return;
+  for (const entry of readdirSync(baseDir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const dir = join(baseDir, entry.name);
+    if (depth === 1) {
+      const manifestPath = join(dir, "package.json");
+      if (existsSync(manifestPath)) out.push({ dir, manifest: readJson(manifestPath) });
+    } else {
+      collectDirs(dir, depth - 1, out);
+    }
+  }
 }
 
 function productPackages() {
   const out = [];
-  for (const forest of workspaceForests()) {
-    const parent = join(ROOT, forest);
-    if (!existsSync(parent)) continue;
-    for (const name of readdirSync(parent, { withFileTypes: true })) {
-      if (!name.isDirectory()) continue;
-      const dir = join(parent, name.name);
-      const manifestPath = join(dir, "package.json");
-      if (!existsSync(manifestPath)) continue;
-      out.push({ dir, manifest: readJson(manifestPath) });
-    }
+  for (const glob of workspaceGlobs()) {
+    const parts = glob.split("/");
+    const depth = parts.filter((p) => p === "*").length;
+    const prefix = parts.filter((p) => p !== "*").join("/");
+    collectDirs(join(ROOT, prefix), depth, out);
   }
   return out;
 }

@@ -1,5 +1,5 @@
 export const barrelForbidden = ["@inhuman.tools/harness-provider-"];
-export const barrels = ["packages/harness-sdk/src/index.ts"];
+export const barrels = ["plane/harness-sdk/src/index.ts"];
 // Packages allowed to reach the core's test door. The TUI and the CLI import it from their tests only.
 export const compositionPackages = [
   "@inhuman.tools/harness-server",
@@ -11,8 +11,8 @@ export const compositionPackages = [
 export const modelPackage = "@inhuman.tools/harness-model";
 export const modelRange = "workspace:^";
 export const internSymbol = "const internByKernel";
-export const internFile = "packages/expectations/src/executor/kernel-intern.ts";
-export const connectionsIntern = "packages/harness/src/connections/intern.ts";
+export const internFile = "runtime/expectations/src/executor/kernel-intern.ts";
+export const connectionsIntern = "runtime/harness/src/connections/intern.ts";
 export const connectionsImport = /from "@inhuman\.tools\/expectations\/executor"/;
 
 export const cli = {

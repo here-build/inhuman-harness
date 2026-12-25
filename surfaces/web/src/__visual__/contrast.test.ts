@@ -11,11 +11,11 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 const tokensCss = readFileSync(
-  fileURLToPath(new URL("../../../../packages/harness-ui/src/styles/tokens.css", import.meta.url)),
+  fileURLToPath(new URL("../../../../ui/harness-ui/src/styles/tokens.css", import.meta.url)),
   "utf8",
 );
 const blocksCss = readFileSync(
-  fileURLToPath(new URL("../../../../packages/harness-ui/src/styles/blocks.css", import.meta.url)),
+  fileURLToPath(new URL("../../../../ui/harness-ui/src/styles/blocks.css", import.meta.url)),
   "utf8",
 );
 const webCss = readFileSync(fileURLToPath(new URL("../styles.css", import.meta.url)), "utf8");
@@ -269,15 +269,15 @@ describe("light elevation", () => {
 describe("axis scope consumption", () => {
   it("consumes --axis-* tokens inside axes.css, primitives.css, and compositions.css", () => {
     const axesCss = readFileSync(
-      fileURLToPath(new URL("../../../../packages/harness-ui/src/styles/axes.css", import.meta.url)),
+      fileURLToPath(new URL("../../../../ui/harness-ui/src/styles/axes.css", import.meta.url)),
       "utf8",
     );
     const primitivesCss = readFileSync(
-      fileURLToPath(new URL("../../../../packages/harness-ui/src/styles/primitives.css", import.meta.url)),
+      fileURLToPath(new URL("../../../../ui/harness-ui/src/styles/primitives.css", import.meta.url)),
       "utf8",
     );
     const compositionsCss = readFileSync(
-      fileURLToPath(new URL("../../../../packages/harness-ui/src/styles/compositions.css", import.meta.url)),
+      fileURLToPath(new URL("../../../../ui/harness-ui/src/styles/compositions.css", import.meta.url)),
       "utf8",
     );
 

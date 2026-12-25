@@ -19,14 +19,14 @@ import {
 import { runInAction, when } from "mobx";
 import { describe, expect, it } from "vitest";
 
-import { reflectKernel } from "../../../../packages/harness/src/server/daemon/kernel/fs-reflection/reflectKernel.js";
-import { KernelDaemon } from "../../../../packages/harness/src/server/daemon/kernel/KernelDaemon.js";
-import { ProjectDaemon } from "../../../../packages/harness/src/server/daemon/project/ProjectDaemon.js";
+import { reflectKernel } from "../../../../runtime/harness/src/server/daemon/kernel/fs-reflection/reflectKernel.js";
+import { KernelDaemon } from "../../../../runtime/harness/src/server/daemon/kernel/KernelDaemon.js";
+import { ProjectDaemon } from "../../../../runtime/harness/src/server/daemon/project/ProjectDaemon.js";
 import {
   attachScriptedModel,
   modelOf,
   scriptedConnectionId,
-} from "../../../../packages/harness/src/server/testkit/scripted-model.js";
+} from "../../../../runtime/harness/src/server/testkit/scripted-model.js";
 import { createOffloadTinglePlugin, InMemoryMemoryStore } from "../plugin.js";
 import { workspaceId } from "../workspace.js";
 

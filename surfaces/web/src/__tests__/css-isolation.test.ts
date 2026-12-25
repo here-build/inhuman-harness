@@ -5,8 +5,8 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
-const uiSrcDir = path.join(rootDir, "packages/harness-ui/src");
-const transcriptSrcDir = path.join(rootDir, "packages/harness-transcript/src");
+const uiSrcDir = path.join(rootDir, "ui/harness-ui/src");
+const transcriptSrcDir = path.join(rootDir, "ui/harness-transcript/src");
 
 function collectSourceFiles(dir: string): string[] {
   const results: string[] = [];
@@ -97,7 +97,7 @@ describe("CSS isolation for white-label UI packages", () => {
   });
 
   test("harness-ui does not depend on or import tailwind-merge", () => {
-    const pkg = JSON.parse(readFileSync(path.join(rootDir, "packages/harness-ui/package.json"), "utf8")) as {
+    const pkg = JSON.parse(readFileSync(path.join(rootDir, "ui/harness-ui/package.json"), "utf8")) as {
       dependencies?: Record<string, string>;
       devDependencies?: Record<string, string>;
     };

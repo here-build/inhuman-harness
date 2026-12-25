@@ -13,7 +13,7 @@ import {
   WorkflowClock,
   runWorkflow,
   type WorkflowName,
-} from "../../../../packages/harness-transcript/stories/workflow-world.js";
+} from "../../../../ui/harness-transcript/stories/workflow-world.js";
 
 type Leaf = Extract<Region, { kind: "leaf" }>;
 type Fanout = Extract<Region, { kind: "fanout" }>;

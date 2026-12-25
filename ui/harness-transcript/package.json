@@ -1,0 +1,231 @@
+{
+  "name": "@inhuman.tools/harness-transcript",
+  "version": "0.5.5",
+  "description": "The session transcript: the tape, without a composer or a model picker.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/tape.d.ts",
+      "import": "./dist/tape.js"
+    },
+    "./blob-cache": {
+      "types": "./dist/blob-cache.d.ts",
+      "import": "./dist/blob-cache.js"
+    },
+    "./context": {
+      "types": "./dist/context.d.ts",
+      "import": "./dist/context.js"
+    },
+    "./diff-model": {
+      "types": "./dist/diff-model.d.ts",
+      "import": "./dist/diff-model.js"
+    },
+    "./diff-view": {
+      "types": "./dist/diff-view.d.ts",
+      "import": "./dist/diff-view.js"
+    },
+    "./names": {
+      "types": "./dist/names.d.ts",
+      "import": "./dist/names.js"
+    },
+    "./outcome": {
+      "types": "./dist/outcome.d.ts",
+      "import": "./dist/outcome.js"
+    },
+    "./pretty-tool": {
+      "types": "./dist/pretty-tool.d.ts",
+      "import": "./dist/pretty-tool.js"
+    },
+    "./read-line": {
+      "types": "./dist/read-line.d.ts",
+      "import": "./dist/read-line.js"
+    },
+    "./row-title": {
+      "types": "./dist/row-title.d.ts",
+      "import": "./dist/row-title.js"
+    },
+    "./scheme-unwrap": {
+      "types": "./dist/scheme-unwrap.d.ts",
+      "import": "./dist/scheme-unwrap.js"
+    },
+    "./session-beats": {
+      "types": "./dist/session-beats.d.ts",
+      "import": "./dist/session-beats.js"
+    },
+    "./session-reducer": {
+      "types": "./dist/session-reducer.d.ts",
+      "import": "./dist/session-reducer.js"
+    },
+    "./tape-beats": {
+      "types": "./dist/tape-beats.d.ts",
+      "import": "./dist/tape-beats.js"
+    },
+    "./tape-live": {
+      "types": "./dist/tape-live.d.ts",
+      "import": "./dist/tape-live.js"
+    },
+    "./tape-read": {
+      "types": "./dist/tape-read.d.ts",
+      "import": "./dist/tape-read.js"
+    },
+    "./tool-label": {
+      "types": "./dist/tool-label.d.ts",
+      "import": "./dist/tool-label.js"
+    },
+    "./tool-receipt": {
+      "types": "./dist/tool-receipt.d.ts",
+      "import": "./dist/tool-receipt.js"
+    },
+    "./ui-slots": {
+      "types": "./dist/ui-slots.d.ts",
+      "import": "./dist/ui-slots.js"
+    },
+    "./workflow/causal": {
+      "types": "./dist/workflow/causal.d.ts",
+      "import": "./dist/workflow/causal.js"
+    },
+    "./workflow/cell": {
+      "types": "./dist/workflow/cell.d.ts",
+      "import": "./dist/workflow/cell.js"
+    },
+    "./workflow/elk": {
+      "types": "./dist/workflow/elk.d.ts",
+      "import": "./dist/workflow/elk.js"
+    },
+    "./workflow/feed": {
+      "types": "./dist/workflow/feed.d.ts",
+      "import": "./dist/workflow/feed.js"
+    },
+    "./workflow/iteration-flow": {
+      "types": "./dist/workflow/iteration-flow.d.ts",
+      "import": "./dist/workflow/iteration-flow.js"
+    },
+    "./workflow/leaf-card": {
+      "types": "./dist/workflow/leaf-card.d.ts",
+      "import": "./dist/workflow/leaf-card.js"
+    },
+    "./workflow/region-elk-layout": {
+      "types": "./dist/workflow/region-elk-layout.d.ts",
+      "import": "./dist/workflow/region-elk-layout.js"
+    },
+    "./workflow/region-geometry": {
+      "types": "./dist/workflow/region-geometry.d.ts",
+      "import": "./dist/workflow/region-geometry.js"
+    },
+    "./workflow/region-nesting": {
+      "types": "./dist/workflow/region-nesting.d.ts",
+      "import": "./dist/workflow/region-nesting.js"
+    },
+    "./workflow/scope-dag": {
+      "types": "./dist/workflow/scope-dag.d.ts",
+      "import": "./dist/workflow/scope-dag.js"
+    },
+    "./workflow/use-region-graph": {
+      "types": "./dist/workflow/use-region-graph.d.ts",
+      "import": "./dist/workflow/use-region-graph.js"
+    },
+    "./workflow/use-workflow-graph": {
+      "types": "./dist/workflow/use-workflow-graph.d.ts",
+      "import": "./dist/workflow/use-workflow-graph.js"
+    },
+    "./workflow/value-summary": {
+      "types": "./dist/workflow/value-summary.d.ts",
+      "import": "./dist/workflow/value-summary.js"
+    },
+    "./workflow/verb-label": {
+      "types": "./dist/workflow/verb-label.d.ts",
+      "import": "./dist/workflow/verb-label.js"
+    },
+    "./workflow/wireframe-regions": {
+      "types": "./dist/workflow/wireframe-regions.d.ts",
+      "import": "./dist/workflow/wireframe-regions.js"
+    },
+    "./workflow/workflow-graph": {
+      "types": "./dist/workflow/workflow-graph.d.ts",
+      "import": "./dist/workflow/workflow-graph.js"
+    },
+    "./workflow/workflow-peek": {
+      "types": "./dist/workflow/workflow-peek.d.ts",
+      "import": "./dist/workflow/workflow-peek.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src",
+    "!**/__tests__/**",
+    "!**/__fixtures__/**",
+    "!**/*.test.*"
+  ],
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "clean": "rm -rf dist",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@here.build/arrival-provenance": "^0.14.1",
+    "@inhuman.tools/harness-contract": "workspace:^",
+    "@inhuman.tools/harness-core": "workspace:^",
+    "@inhuman.tools/harness-model": "workspace:^",
+    "@inhuman.tools/harness-peer": "workspace:^",
+    "@inhuman.tools/harness-scheme": "workspace:^",
+    "@inhuman.tools/harness-ui": "workspace:^",
+    "@inhuman.tools/model": "workspace:^",
+    "@inhuman.tools/pretty-mcp": "workspace:^",
+    "@inhuman.tools/rpc-core": "workspace:^",
+    "@pierre/diffs": "^1.7.3",
+    "@tabler/icons-react": "^3.59.0",
+    "elkjs": "^0.12.2",
+    "mobx": "^6.16.0",
+    "mobx-react-lite": "^4.1.1"
+  },
+  "peerDependencies": {
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@-internal-/eslint-configs": "workspace:*",
+    "@here.build/arrival": "^0.14.6",
+    "@inhuman.tools/expectations": "workspace:^",
+    "@inhuman.tools/harness-commons": "workspace:^",
+    "@storybook/react-vite": "^11.0.7",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "eslint": "^10.17.0",
+    "happy-dom": "^21.0.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "storybook": "^11.0.7",
+    "typescript": "7.1.2",
+    "vitest": "^5.1.2"
+  },
+  "license": "MIT",
+  "author": "Merkle Bonsai",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/here-build/inhuman-harness.git",
+    "directory": "ui/harness-transcript"
+  },
+  "browserslist": {
+    "browser": [
+      "last 2 chrome versions",
+      "last 2 firefox versions",
+      "safari >= 18.7",
+      "ios_saf >= 18.7"
+    ],
+    "node": [
+      "node >= 22"
+    ]
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "homepage": "https://github.com/here-build/inhuman-harness#readme",
+  "bugs": {
+    "url": "https://github.com/here-build/inhuman-harness/issues"
+  }
+}

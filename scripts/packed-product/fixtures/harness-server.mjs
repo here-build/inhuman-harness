@@ -26,7 +26,7 @@ export const packedIncludes = [
   "package.json",
 ];
 export const packLabel = "harness";
-export const barrel = "packages/harness/src/server/index.ts";
+export const barrel = "runtime/harness/src/server/index.ts";
 // The core's test door, by source alias (inside the core) and by package name (from a shell's tests).
 export const testkitSpecifiers = ["#harness/server/testkit", "#/server/testkit", "@/server/testkit", "@inhuman.tools/harness/testkit"];
 export const compositionNeedle = "/composition";

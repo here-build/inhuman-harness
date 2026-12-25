@@ -77,11 +77,13 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            packages/quickdraw/rust/target
-          key: rust-${{ runner.os }}-${{ hashFiles('packages/quickdraw/rust/Cargo.lock') }}
-      - run: cargo test --workspace --manifest-path packages/quickdraw/rust/Cargo.toml
-      - run: cargo run --manifest-path packages/quickdraw/rust/Cargo.toml -p irosashi --bin irosashi-corpus -- --verify
-      - run: cargo check --target wasm32-unknown-unknown --lib --manifest-path packages/quickdraw/rust/qd/Cargo.toml
+            ui/quickdraw/rust/target
+            surfaces/inhuman/rust/target
+          key: rust-${{ runner.os }}-${{ hashFiles('ui/quickdraw/rust/Cargo.lock', 'surfaces/inhuman/rust/Cargo.lock') }}
+      - run: cargo test --workspace --manifest-path surfaces/inhuman/rust/Cargo.toml
+      - run: cargo test --workspace --manifest-path ui/quickdraw/rust/Cargo.toml
+      - run: cargo run --manifest-path ui/quickdraw/rust/Cargo.toml -p irosashi --bin irosashi-corpus -- --verify
+      - run: cargo check --target wasm32-unknown-unknown --lib --manifest-path ui/quickdraw/rust/qd/Cargo.toml
 
   visual-scope:
     runs-on: ubuntu-latest
@@ -101,7 +103,7 @@ jobs:
             echo "changed=$REQUESTED" >> "$GITHUB_OUTPUT"
           elif [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             echo 'changed=true' >> "$GITHUB_OUTPUT"
-          elif git diff --name-only "$BASE" HEAD | rg '^(surfaces/(tui|web)/|packages/(harness-transcript|quickdraw|harness-model|harness-sdk)/|package.json|pnpm-lock.yaml|turbo.json|.github/workflows/verify.yml)' >/dev/null; then
+          elif git diff --name-only "$BASE" HEAD | rg '^(surfaces/(tui|web)/|ui/(harness-ui|harness-transcript|quickdraw)/|runtime/harness-model/|plane/harness-sdk/|package.json|pnpm-lock.yaml|turbo.json|.github/workflows/verify.yml)' >/dev/null; then
             echo 'changed=true' >> "$GITHUB_OUTPUT"
           else
             echo 'changed=false' >> "$GITHUB_OUTPUT"
@@ -126,9 +128,9 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            packages/quickdraw/rust/target
-          key: qd-${{ runner.os }}-${{ hashFiles('packages/quickdraw/rust/Cargo.lock') }}
-      - run: cargo build --release --manifest-path packages/quickdraw/rust/qd/Cargo.toml
+            ui/quickdraw/rust/target
+          key: qd-${{ runner.os }}-${{ hashFiles('ui/quickdraw/rust/Cargo.lock') }}
+      - run: cargo build --release --manifest-path ui/quickdraw/rust/qd/Cargo.toml
       - run: pnpm install --frozen-lockfile
       - name: Locate browser for computed appearance approvals
         run: |

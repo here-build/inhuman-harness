@@ -1,0 +1,95 @@
+{
+  "name": "@inhuman.tools/substrate",
+  "version": "0.10.3",
+  "description": "Doors teaching system for Scheme REPLs: error enrichment, session history replay, futility detection, and optional type hints. Env- and model-agnostic.",
+  "homepage": "https://github.com/here-build/inhuman-harness#readme",
+  "bugs": {
+    "url": "https://github.com/here-build/inhuman-harness/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/here-build/inhuman-harness.git",
+    "directory": "runtime/substrate"
+  },
+  "license": "MIT",
+  "author": "Merkle Bonsai",
+  "publishConfig": {
+    "access": "public"
+  },
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./doors": {
+      "types": "./dist/doors.d.ts",
+      "import": "./dist/doors.js"
+    },
+    "./bound-tool": {
+      "types": "./dist/bound-tool.d.ts",
+      "import": "./dist/bound-tool.js"
+    },
+    "./tool-schema": {
+      "types": "./dist/tool-schema.d.ts",
+      "import": "./dist/tool-schema.js"
+    },
+    "./unwrap-begin": {
+      "types": "./dist/unwrap-begin.d.ts",
+      "import": "./dist/unwrap-begin.js"
+    },
+    "./session-store": {
+      "types": "./dist/session-store.d.ts",
+      "import": "./dist/session-store.js"
+    },
+    "./display": {
+      "types": "./dist/display.d.ts",
+      "import": "./dist/display.js"
+    }
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "src",
+    "!**/__tests__/**",
+    "!**/__research__/**",
+    "!**/__benchmarks__/**",
+    "!**/__custdev__/**",
+    "!**/__visual__/**",
+    "!**/*.test.*",
+    "!**/*.stories.*"
+  ],
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "dev": "tsc -p tsconfig.build.json --watch",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@here.build/arrival": "^0.14.6",
+    "@here.build/arrival-serializer": "^0.14.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@-internal-/eslint-configs": "workspace:*",
+    "@-internal-/tsconfig": "workspace:*",
+    "@types/node": "^24.19.5",
+    "eslint": "^10.17.0",
+    "typescript": "7.1.2",
+    "vitest": "^5.1.2"
+  },
+  "browserslist": [
+    "last 2 chrome versions",
+    "last 2 firefox versions",
+    "last 2 safari versions",
+    "ios_saf >= 16.4",
+    "node >= 22"
+  ],
+  "engines": {
+    "node": ">=22"
+  }
+}

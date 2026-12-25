@@ -36,7 +36,7 @@ describe("store process boundary", () => {
 
       const grep = spawnSync(
         "rg",
-        ["better-sqlite3", "packages/harness/src/server/daemon", "packages/harness/src/server/drivers"],
+        ["better-sqlite3", "runtime/harness/src/server/daemon", "runtime/harness/src/server/drivers"],
         { cwd: REPO_ROOT, encoding: "utf8" },
       );
       expect(grep.stdout ?? "").not.toMatch(/from ["']better-sqlite3["']/);

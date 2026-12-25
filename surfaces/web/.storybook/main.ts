@@ -5,8 +5,8 @@ const config: StorybookConfig = {
   framework: "@storybook/react-vite",
   stories: [
     "../src/**/__stories__/*.stories.tsx",
-    "../../../packages/harness-ui/stories/*.stories.tsx",
-    "../../../packages/harness-transcript/stories/*.stories.tsx",
+    "../../../ui/harness-ui/stories/*.stories.tsx",
+    "../../../ui/harness-transcript/stories/*.stories.tsx",
   ],
   core: { disableTelemetry: true },
 };

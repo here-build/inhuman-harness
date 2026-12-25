@@ -19,7 +19,7 @@ const FRAME_CAP = 32 * 1024 * 1024;
 /** Long enough for one poll and the destructor. Then `SIGTERM`, then `SIGKILL`. */
 const SHUTDOWN_GRACE_MS = 1000;
 const require = createRequire(import.meta.url);
-const CARGO_BUILD = "cargo build --release --manifest-path packages/quickdraw/rust/qd/Cargo.toml";
+const CARGO_BUILD = "cargo build --release --manifest-path ui/quickdraw/rust/qd/Cargo.toml";
 
 export function qdPackageName(platform: string, arch: string): string {
   return `@inhuman.tools/qd-${platform}-${arch}`;
@@ -82,7 +82,7 @@ export function qdBinary(): string {
   return resolveQdBinary({
     platform: process.platform,
     arch: process.arch,
-    devBinary: path.resolve(here, "../../../../packages/quickdraw/rust/target/release/qd"),
+    devBinary: path.resolve(here, "../../../../ui/quickdraw/rust/target/release/qd"),
     resolvePackageJson: (spec) => require.resolve(spec),
     exists: existsSync,
     executable: canExecute,

@@ -9,7 +9,7 @@ import { buildEffortSurface, effortChoices, evalUiSurface, UiNode } from "../uiC
 
 const PLUGINS = fileURLToPath(new URL("../../../../../plugins/", import.meta.url));
 const DEFAULTS = fileURLToPath(
-  new URL("../../../../../packages/harness/src/server/defaults/commands/", import.meta.url),
+  new URL("../../../../../runtime/harness/src/server/defaults/commands/", import.meta.url),
 );
 
 async function surface(path: string, reply: unknown): Promise<{ node: UiNode; reads: unknown[] }> {

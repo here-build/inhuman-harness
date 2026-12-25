@@ -1,15 +1,13 @@
 packages:
-  # Product forests (repo layout = monorepo harness/ content).
-  - "packages/*"
+  # Product layers.
   - "surfaces/*"
-  - "packages-policy/*"
-  - "packages-statusline/*"
-  - "packages-activity/*"
-  - "packages-continuation/*"
-  - "packages-runtime/*"
+  - "plane/*"
+  - "runtime/*"
+  - "ui/*"
   - "env-capabilities/*"
-  - "extras/*"
   - "plugins/*"
+  - "other-harness-integrations/*/*"
+  - "extras/*"
   # Private config quasi-packages. Not product. Scope is @-internal-/*.
   - "internal/*"
 

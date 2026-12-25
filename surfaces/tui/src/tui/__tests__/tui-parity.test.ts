@@ -47,7 +47,7 @@ import { createPaintReader } from "../paint-transport.js";
 import { Tea, type TeaDeps } from "../tea.js";
 
 const DEFAULTS_COMMANDS_DIR = fileURLToPath(
-  new URL("../../../../../packages/harness/src/server/defaults/commands/", import.meta.url),
+  new URL("../../../../../runtime/harness/src/server/defaults/commands/", import.meta.url),
 );
 
 async function flush(): Promise<void> {

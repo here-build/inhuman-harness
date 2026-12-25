@@ -31,7 +31,7 @@ import {
   WORKFLOWS,
   WorkflowClock,
   type WorkflowRun,
-} from "../../../../packages/harness-transcript/stories/workflow-world.js";
+} from "../../../../ui/harness-transcript/stories/workflow-world.js";
 
 const TAPE_READ = `import { ToolCallJob } from "@inhuman.tools/harness-model";
 

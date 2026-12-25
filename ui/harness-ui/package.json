@@ -1,0 +1,141 @@
+{
+  "name": "@inhuman.tools/harness-ui",
+  "version": "0.5.5",
+  "description": "White-label primitives, contextual axes, voice catalogs, and Safari 18.7+ positioning helpers for Inhuman Harness.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./lib/names": {
+      "types": "./dist/lib/names.d.ts",
+      "import": "./dist/lib/names.js"
+    },
+    "./primitives": {
+      "types": "./dist/primitives/index.d.ts",
+      "import": "./dist/primitives/index.js"
+    },
+    "./primitives/*": {
+      "types": "./dist/primitives/*.d.ts",
+      "import": "./dist/primitives/*.js"
+    },
+    "./theme": {
+      "types": "./dist/theme/index.d.ts",
+      "import": "./dist/theme/index.js"
+    },
+    "./voice": {
+      "types": "./dist/voice/index.d.ts",
+      "import": "./dist/voice/index.js"
+    },
+    "./positioning": {
+      "types": "./dist/positioning/index.d.ts",
+      "import": "./dist/positioning/index.js"
+    },
+    "./blocks": {
+      "types": "./dist/blocks/index.d.ts",
+      "import": "./dist/blocks/index.js"
+    },
+    "./blocks/*": {
+      "types": "./dist/blocks/*.d.ts",
+      "import": "./dist/blocks/*.js"
+    },
+    "./compositions": {
+      "types": "./dist/compositions/index.d.ts",
+      "import": "./dist/compositions/index.js"
+    },
+    "./compositions/*": {
+      "types": "./dist/compositions/*.d.ts",
+      "import": "./dist/compositions/*.js"
+    },
+    "./styles.css": "./dist/styles/index.css",
+    "./styles/tokens.css": "./dist/styles/tokens.css",
+    "./styles/axes.css": "./dist/styles/axes.css",
+    "./styles/primitives.css": "./dist/styles/primitives.css",
+    "./styles/blocks.css": "./dist/styles/blocks.css",
+    "./styles/compositions.css": "./dist/styles/compositions.css"
+  },
+  "files": [
+    "dist",
+    "src",
+    "!**/__tests__/**",
+    "!**/*.test.*"
+  ],
+  "sideEffects": [
+    "./src/**/*.css",
+    "./dist/**/*.css"
+  ],
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && node scripts/copy-styles.mjs",
+    "clean": "rm -rf dist",
+    "lint": "eslint .",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "tsc -p tsconfig.json --noEmit && vitest run"
+  },
+  "dependencies": {
+    "@floating-ui/react-dom": "^2.1.9",
+    "@inhuman.tools/harness-core": "workspace:^",
+    "@inhuman.tools/rpc-core": "workspace:^",
+    "@tabler/icons-react": "^3.59.0",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "react-aria": "^3.54.0",
+    "react-aria-components": "^1.23.0",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
+    "remend": "^1.5.2",
+    "unbash": "^4.0.12"
+  },
+  "peerDependencies": {
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@-internal-/eslint-configs": "workspace:*",
+    "@internationalized/date": "^3.12.4",
+    "@storybook/react-vite": "^11.0.7",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "eslint": "^10.17.0",
+    "happy-dom": "^21.0.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "storybook": "^11.0.7",
+    "typescript": "7.1.2",
+    "vitest": "^5.1.2"
+  },
+  "license": "MIT",
+  "author": "Merkle Bonsai",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/here-build/inhuman-harness.git",
+    "directory": "ui/harness-ui"
+  },
+  "browserslist": {
+    "production": [
+      "last 2 chrome versions",
+      "last 2 firefox versions",
+      "safari >= 18.7",
+      "ios_saf >= 18.7"
+    ],
+    "browser": [
+      "last 2 chrome versions",
+      "last 2 firefox versions",
+      "safari >= 18.7",
+      "ios_saf >= 18.7"
+    ],
+    "node": [
+      "node >= 22"
+    ]
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "homepage": "https://github.com/here-build/inhuman-harness#readme",
+  "bugs": {
+    "url": "https://github.com/here-build/inhuman-harness/issues"
+  }
+}

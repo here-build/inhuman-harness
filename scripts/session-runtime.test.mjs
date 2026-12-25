@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const turn = join(repository, "packages-runtime/turn");
+const turn = join(repository, "runtime/turn");
 const fixtures = join(repository, "scripts/session-runtime-fixtures");
 
 function packageAt(from, name) {

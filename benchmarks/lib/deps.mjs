@@ -5,8 +5,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(here, "../..");
 
-const scopeRequire = createRequire(resolve(REPO_ROOT, "packages/scope-plane/package.json"));
-const harnessRequire = createRequire(resolve(REPO_ROOT, "packages/harness/package.json"));
+const scopeRequire = createRequire(resolve(REPO_ROOT, "plane/scope-plane/package.json"));
+const harnessRequire = createRequire(resolve(REPO_ROOT, "runtime/harness/package.json"));
 
 export const mobx = scopeRequire("mobx");
 export const wsPkg = harnessRequire("ws");
@@ -17,9 +17,9 @@ function importDist(relPath) {
   return import(pathToFileURL(resolve(REPO_ROOT, relPath)).href);
 }
 
-export const modelPkg = await importDist("packages/model/dist/index.js");
-export const postgresPkg = await importDist("packages/scope-plane-postgres/dist/index.js");
-export const pglitePkg = await importDist("packages/scope-plane-postgres/dist/pglite-driver.js");
-export const documentKvPkg = await importDist("packages/scope-plane/dist/document-kv.js");
-export const shapeSourcePkg = await importDist("packages/scope-plane/dist/shape-source.js");
-export const liveShapePkg = await importDist("packages/scope-plane/dist/live-shape.js");
+export const modelPkg = await importDist("runtime/model/dist/index.js");
+export const postgresPkg = await importDist("plane/scope-plane-postgres/dist/index.js");
+export const pglitePkg = await importDist("plane/scope-plane-postgres/dist/pglite-driver.js");
+export const documentKvPkg = await importDist("plane/scope-plane/dist/document-kv.js");
+export const shapeSourcePkg = await importDist("plane/scope-plane/dist/shape-source.js");
+export const liveShapePkg = await importDist("plane/scope-plane/dist/live-shape.js");

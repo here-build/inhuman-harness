@@ -1,0 +1,159 @@
+{
+  "name": "@inhuman.tools/harness",
+  "version": "0.5.5",
+  "description": "Harness core: the daemon (kernel and session planes), runtime, providers and PostgreSQL/PGlite reactivity plane. Shells attach over harness-peer or harness-sdk.",
+  "type": "module",
+  "bin": {
+    "harness-daemon": "./dist/server/bin.js"
+  },
+  "imports": {
+    "#harness/*": "./dist/*"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/server/index.d.ts",
+      "import": "./dist/server/index.js",
+      "default": "./dist/server/index.js"
+    },
+    "./server": {
+      "types": "./dist/server/portable-server.d.ts",
+      "import": "./dist/server/portable-server.js",
+      "default": "./dist/server/portable-server.js"
+    },
+    "./testkit": {
+      "types": "./dist/server/testkit/index.d.ts",
+      "import": "./dist/server/testkit/index.js",
+      "default": "./dist/server/testkit/index.js"
+    },
+    "./daemon": {
+      "types": "./dist/server/bin.d.ts",
+      "import": "./dist/server/bin.js",
+      "default": "./dist/server/bin.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "compact.scm",
+    "compact.prompt",
+    "src/server/defaults/commands",
+    "src/server/defaults/system-prompt",
+    "src/server/defaults/compact.scm",
+    "src/server/defaults/index.ts",
+    "src/server/defaults/policy-asset.ts",
+    "!**/__tests__/**"
+  ],
+  "scripts": {
+    "build": "rm -rf dist && node ./scripts/compact-assets.mjs && tsc -p tsconfig.build.json",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "tsc -p tsconfig.json --noEmit && vitest run --project logic --project server",
+    "test:process": "pnpm build && vitest run --project server-process",
+    "research": "vitest run --project research"
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "^0.6.3",
+    "@here.build/arrival": "^0.14.6",
+    "@here.build/collections": "^0.10.0",
+    "@inhuman.tools/activity": "workspace:^",
+    "@inhuman.tools/chunked-websocket": "workspace:^",
+    "@inhuman.tools/decision-protocol": "workspace:^",
+    "@inhuman.tools/continuation": "workspace:^",
+    "@inhuman.tools/env-capability-module-prompt": "workspace:^",
+    "@inhuman.tools/error-with-invariant": "workspace:^",
+    "@inhuman.tools/expectations": "workspace:^",
+    "@inhuman.tools/harness-commons": "workspace:^",
+    "@inhuman.tools/harness-contract": "workspace:^",
+    "@inhuman.tools/harness-core": "workspace:^",
+    "@inhuman.tools/harness-diagnostics": "workspace:^",
+    "@inhuman.tools/harness-model": "workspace:^",
+    "@inhuman.tools/harness-peer": "workspace:^",
+    "@inhuman.tools/harness-protocols": "workspace:^",
+    "@inhuman.tools/harness-provider-sdk": "workspace:^",
+    "@inhuman.tools/harness-scheme": "workspace:^",
+    "@inhuman.tools/harness-sdk": "workspace:^",
+    "@inhuman.tools/model": "workspace:^",
+    "@inhuman.tools/plugin-fusion": "workspace:^",
+    "@inhuman.tools/plugin-goal": "workspace:^",
+    "@inhuman.tools/plugin-metadata": "workspace:^",
+    "@inhuman.tools/plugin-named-agents": "workspace:^",
+    "@inhuman.tools/plugin-offload-tingle": "workspace:^",
+    "@inhuman.tools/plugin-scheme-repl": "workspace:^",
+    "@inhuman.tools/plugin-sdk": "workspace:^",
+    "@inhuman.tools/plugin-tasks": "workspace:^",
+    "@inhuman.tools/plugin-web-search": "workspace:^",
+    "@inhuman.tools/policy": "workspace:^",
+    "@inhuman.tools/pretty-mcp": "workspace:^",
+    "@inhuman.tools/project-skills": "workspace:^",
+    "@inhuman.tools/rpc-control": "workspace:^",
+    "@inhuman.tools/rpc-core": "workspace:^",
+    "@inhuman.tools/rpc-runtime": "workspace:^",
+    "@inhuman.tools/scheme-program": "workspace:^",
+    "@inhuman.tools/scheme-watch": "workspace:^",
+    "@inhuman.tools/scope-plane": "workspace:^",
+    "@inhuman.tools/scope-plane-postgres": "workspace:^",
+    "@inhuman.tools/substrate": "workspace:^",
+    "@inhuman.tools/tool-call-normalize": "workspace:^",
+    "@inhuman.tools/turn": "workspace:^",
+    "@hono/node-server": "^2.1.13",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@orpc/client": "^1.17.4",
+    "@orpc/server": "^1.17.4",
+    "@types/ws": "^8.18.2",
+    "aws4fetch": "^1.0.20",
+    "dedent": "^1.7.2",
+    "eventsource-parser": "^4.1.3",
+    "fast-xml-parser": "^5.12.1",
+    "fast-deep-equal": "3.1.3",
+    "fs-extra": "11.4.1",
+    "hono": "^5.0.3",
+    "ipaddr.js": "2.5.0",
+    "mobx": "^6.16.0",
+    "oauth4webapi": "^3.8.9",
+    "sharp": "^0.35.6",
+    "tldts": "^7.6.9",
+    "undici": "^8.14.1",
+    "ws": "^8.23.3",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@-internal-/eslint-configs": "workspace:*",
+    "@here.build/arrival-provenance": "^0.14.1",
+    "@inhuman.tools/harness-client": "workspace:^",
+    "@inhuman.tools/plugin-machine-runtime": "workspace:^",
+    "@inhuman.tools/plugin-system-bots": "workspace:^",
+    "@inhuman.tools/rpc-local": "workspace:*",
+    "@modelcontextprotocol/server-filesystem": "2026.7.10",
+    "@types/express": "5.0.6",
+    "@types/fs-extra": "11.0.4",
+    "@types/node": "^24.19.5",
+    "@types/pg": "^8.23.1",
+    "eslint": "^10.17.0",
+    "express": "5.3.0",
+    "pg": "^8.23.0",
+    "typescript": "7.1.2",
+    "vitest": "^5.1.2"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/here-build/inhuman-harness.git",
+    "directory": "runtime/harness"
+  },
+  "browserslist": [
+    "node >= 22"
+  ],
+  "author": "Merkle Bonsai",
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "homepage": "https://github.com/here-build/inhuman-harness#readme",
+  "bugs": {
+    "url": "https://github.com/here-build/inhuman-harness/issues"
+  }
+}

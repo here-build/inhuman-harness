@@ -20,8 +20,8 @@ type Playable = { run(context: { readonly canvasElement: HTMLElement }): Promise
 const modules: Record<string, StoryModule> = import.meta.glob<StoryModule>(
   [
     "../__stories__/*.stories.tsx",
-    "../../../../packages/harness-ui/stories/*.stories.tsx",
-    "../../../../packages/harness-transcript/stories/*.stories.tsx",
+    "../../../../ui/harness-ui/stories/*.stories.tsx",
+    "../../../../ui/harness-transcript/stories/*.stories.tsx",
   ],
   { eager: true },
 );
@@ -50,8 +50,8 @@ it("includes every story file in the current catalog", () => {
   const here = dirname(fileURLToPath(import.meta.url));
   const expected = [
     "../__stories__",
-    "../../../../packages/harness-ui/stories",
-    "../../../../packages/harness-transcript/stories",
+    "../../../../ui/harness-ui/stories",
+    "../../../../ui/harness-transcript/stories",
   ].flatMap((rel) =>
     readdirSync(resolvePath(here, rel))
       .filter((file) => file.endsWith(".stories.tsx"))

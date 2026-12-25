@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 
 import { qdPackageName, resolveQdBinary } from "../rust-present.js";
 
-const CARGO = "cargo build --release --manifest-path packages/quickdraw/rust/qd/Cargo.toml";
+const CARGO = "cargo build --release --manifest-path ui/quickdraw/rust/qd/Cargo.toml";
 
 function resolveWith(opts: {
   prebuiltExists?: boolean;

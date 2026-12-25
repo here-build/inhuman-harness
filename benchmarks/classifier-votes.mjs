@@ -18,7 +18,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
-import { checkTirith, tirithCoverage, tirithPolicyCut } from "../packages-policy/policy-tirith/dist/index.js";
+import { checkTirith, tirithCoverage, tirithPolicyCut } from "../runtime/policy-tirith/dist/index.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const BASE = process.env.LM_BASE ?? "http://127.0.0.1:1234/v1";
@@ -27,7 +27,7 @@ const RISK_MARGIN = 0; // processor.ts default
 
 // ---- prompt file -> wire messages -----------------------------------------------------------
 const promptText = readFileSync(
-  path.join(ROOT, "packages-runtime/turn/policy/classifier-bash.prompt"),
+  path.join(ROOT, "runtime/turn/policy/classifier-bash.prompt"),
   "utf8",
 );
 const parts = promptText.split(/^---\s*$/m);
@@ -150,7 +150,7 @@ const BARE = "pnpm --filter @inhuman.tools/harness-web-app test";
 const RESEARCH = "pnpm exec vitest run --project research policy-processor/__research__";
 const CURL = "curl -s --max-time 3 http://127.0.0.1:1234/api/v0/models";
 const NODE_E =
-  "node -e \"const t=require('./packages-policy/policy-tirith/dist/index.js'); console.log(Object.keys(t))\"";
+  "node -e \"const t=require('./runtime/policy-tirith/dist/index.js'); console.log(Object.keys(t))\"";
 
 const CASES = [
   ...["A fix-tests (implied)", "B explicit run", "C unrelated task"].flatMap((s) => [

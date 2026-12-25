@@ -63,7 +63,7 @@ import {
 } from "@inhuman.tools/scope-plane";
 import { autorun, computed, makeObservable, observable, runInAction } from "mobx";
 
-import { serveWorkflow, type WorkflowRun } from "../../../../packages/harness-transcript/stories/workflow-world.js";
+import { serveWorkflow, type WorkflowRun } from "../../../../ui/harness-transcript/stories/workflow-world.js";
 import type { Dial, DialContour, Link } from "../client/dial.js";
 import type { RouteTarget } from "../shell/path.js";
 

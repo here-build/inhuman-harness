@@ -1,6 +1,6 @@
 /**
  * Build `harness-core-wasm` for `wasm32-unknown-unknown`, generate `--target web`
- * JS/TS bindings into `packages/harness-core/wasm/`, and optimize the `.wasm`
+ * JS/TS bindings into `runtime/harness-core/wasm/`, and optimize the `.wasm`
  * binary with `wasm-opt -Oz` when available.
  */
 import { spawnSync } from "node:child_process";
@@ -9,12 +9,12 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const workspace = fileURLToPath(new URL("..", import.meta.url));
-const manifest = join(workspace, "packages/inhuman/rust/Cargo.toml");
+const manifest = join(workspace, "surfaces/inhuman/rust/Cargo.toml");
 const rawWasm = join(
   workspace,
-  "packages/inhuman/rust/target/wasm32-unknown-unknown/release/harness_core_wasm.wasm",
+  "surfaces/inhuman/rust/target/wasm32-unknown-unknown/release/harness_core_wasm.wasm",
 );
-const outDir = join(workspace, "packages/harness-core/wasm");
+const outDir = join(workspace, "runtime/harness-core/wasm");
 const outWasm = join(outDir, "harness_core_wasm_bg.wasm");
 
 function resolveTool(name) {

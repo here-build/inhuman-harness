@@ -24,11 +24,11 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: qd-darwin-arm64
-          path: packages/qd-darwin-arm64/qd
+          path: ui/qd-darwin-arm64/qd
       - uses: actions/upload-artifact@v7
         with:
           name: qd-darwin-x64
-          path: packages/qd-darwin-x64/qd
+          path: ui/qd-darwin-x64/qd
 
   linux:
     runs-on: ubuntu-22.04
@@ -50,8 +50,8 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: qd-linux-x64
-          path: packages/qd-linux-x64/qd
+          path: ui/qd-linux-x64/qd
       - uses: actions/upload-artifact@v7
         with:
           name: qd-linux-arm64
-          path: packages/qd-linux-arm64/qd
+          path: ui/qd-linux-arm64/qd

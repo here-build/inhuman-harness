@@ -31,29 +31,33 @@ function run(cmd, args, opts = {}) {
 
 function collectPublicPackageDirs() {
   const dirs = [];
-  for (const parent of [
-    "packages",
-    "surfaces",
-    "packages-policy",
-    "packages-statusline",
-    "packages-activity",
-    "packages-continuation",
-    "packages-runtime",
-    "env-capabilities",
-    "extras",
-    "plugins",
-  ]) {
-    const absParent = join(ROOT, parent);
-    if (!existsSync(absParent)) continue;
+  const collect = (absParent, depth) => {
+    if (!existsSync(absParent)) return;
     for (const entry of readdirSync(absParent, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
-      const pkgDir = join(absParent, entry.name);
-      const pkgPath = join(pkgDir, "package.json");
+      const child = join(absParent, entry.name);
+      if (depth > 1) {
+        collect(child, depth - 1);
+        continue;
+      }
+      const pkgPath = join(child, "package.json");
       if (!existsSync(pkgPath)) continue;
       const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
       if (pkg.private === true) continue;
-      dirs.push({ dir: pkgDir, name: pkg.name });
+      dirs.push({ dir: child, name: pkg.name });
     }
+  };
+  for (const [parent, depth] of [
+    ["surfaces", 1],
+    ["plane", 1],
+    ["runtime", 1],
+    ["ui", 1],
+    ["env-capabilities", 1],
+    ["plugins", 1],
+    ["other-harness-integrations", 2],
+    ["extras", 1],
+  ]) {
+    collect(join(ROOT, parent), depth);
   }
   return dirs;
 }

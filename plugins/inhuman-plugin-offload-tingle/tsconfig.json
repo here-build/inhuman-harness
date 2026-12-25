@@ -8,8 +8,8 @@
     ],
     "paths": {
       "#harness/*.js": [
-        "../../packages/harness/src/*.ts",
-        "../../packages/harness/src/*.tsx"
+        "../../runtime/harness/src/*.ts",
+        "../../runtime/harness/src/*.tsx"
       ]
     }
   },

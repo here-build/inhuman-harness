@@ -1,0 +1,76 @@
+{
+  "name": "@inhuman.tools/harness-peer",
+  "version": "0.5.2",
+  "description": "Browser- and React-Native-safe dial onto the harness daemon: Electric LiveShape lanes, structured presence, and HTTP blob asset loading. No node:, no ws.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./frames": {
+      "types": "./dist/frames.d.ts",
+      "import": "./dist/frames.js",
+      "default": "./dist/frames.js"
+    },
+    "./awareness": {
+      "types": "./dist/awareness.d.ts",
+      "import": "./dist/awareness.js",
+      "default": "./dist/awareness.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src",
+    "!**/__tests__/**"
+  ],
+  "sideEffects": true,
+  "browserslist": [
+    "last 2 chrome versions",
+    "last 2 firefox versions",
+    "last 2 safari versions",
+    "ios_saf >= 16.4",
+    "node >= 22"
+  ],
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "tsc -p tsconfig.json --noEmit && vitest run"
+  },
+  "dependencies": {
+    "@inhuman.tools/harness-contract": "workspace:^",
+    "@inhuman.tools/harness-model": "workspace:^",
+    "@inhuman.tools/model": "workspace:^",
+    "@inhuman.tools/expectations": "workspace:^"
+  },
+  "devDependencies": {
+    "@-internal-/eslint-configs": "workspace:*",
+    "@types/node": "^24.19.5",
+    "eslint": "^10.17.0",
+    "mobx": "6.16.1",
+    "typescript": "7.1.2",
+    "vitest": "^5.1.2"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/here-build/inhuman-harness.git",
+    "directory": "plane/harness-peer"
+  },
+  "author": "Merkle Bonsai",
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "homepage": "https://github.com/here-build/inhuman-harness#readme",
+  "bugs": {
+    "url": "https://github.com/here-build/inhuman-harness/issues"
+  }
+}

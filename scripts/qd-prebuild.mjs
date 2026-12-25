@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const workspace = fileURLToPath(new URL("..", import.meta.url));
-const manifest = join(workspace, "packages/quickdraw/rust/qd/Cargo.toml");
+const manifest = join(workspace, "ui/quickdraw/rust/qd/Cargo.toml");
 
 const TARGETS = [
   { rust: "aarch64-apple-darwin", dir: "qd-darwin-arm64", host: "darwin-arm64" },
@@ -55,8 +55,8 @@ for (const target of targets) {
     { cwd: workspace, stdio: "inherit" },
   );
   if (built.status !== 0) process.exit(built.status ?? 1);
-  const from = join(workspace, "packages/quickdraw/rust/target", target.rust, "release", "qd");
-  const to = join(workspace, "packages", target.dir, "qd");
+  const from = join(workspace, "ui/quickdraw/rust/target", target.rust, "release", "qd");
+  const to = join(workspace, "ui", target.dir, "qd");
   copyFileSync(from, to);
   chmodSync(to, 0o755);
   // The linker signature is not a valid page signature on this OS. An unsigned

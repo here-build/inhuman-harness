@@ -23,14 +23,14 @@ import { runInAction, when } from "mobx";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { connectMemoryMcp, parseToolJson } from "./test-helpers.js";
-import { privateConnectionKey } from "../../../../packages/harness/src/runtime/private-plugin-mcp.js";
-import { KernelDaemon } from "../../../../packages/harness/src/server/daemon/kernel/KernelDaemon.js";
-import { ProjectDaemon } from "../../../../packages/harness/src/server/daemon/project/ProjectDaemon.js";
+import { privateConnectionKey } from "../../../../runtime/harness/src/runtime/private-plugin-mcp.js";
+import { KernelDaemon } from "../../../../runtime/harness/src/server/daemon/kernel/KernelDaemon.js";
+import { ProjectDaemon } from "../../../../runtime/harness/src/server/daemon/project/ProjectDaemon.js";
 import {
   attachScriptedModel,
   modelOf,
   scriptedConnectionId,
-} from "../../../../packages/harness/src/server/testkit/scripted-model.js";
+} from "../../../../runtime/harness/src/server/testkit/scripted-model.js";
 import createOffloadTinglePluginModule, { workspaceId } from "../plugin.js";
 
 const TIMEOUT = 15_000;

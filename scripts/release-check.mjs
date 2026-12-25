@@ -75,17 +75,32 @@ function workspaceGlobs() {
   return [...text.matchAll(/^\s*-\s+"([^"]+)"/gm)].map((m) => m[1]).filter((g) => g.endsWith("/*"));
 }
 
+function walkGlobDirs(baseDir, relPrefix, depth, visit) {
+  if (!existsSync(baseDir)) return;
+  for (const entry of readdirSync(baseDir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const abs = join(baseDir, entry.name);
+    const rel = `${relPrefix}/${entry.name}`;
+    if (depth === 1) {
+      visit(abs, rel);
+    } else {
+      walkGlobDirs(abs, rel, depth - 1, visit);
+    }
+  }
+}
+
 export function loadWorkspace() {
   const byName = new Map();
   for (const glob of workspaceGlobs()) {
-    const parent = join(ROOT, glob.slice(0, -2));
-    if (!existsSync(parent)) continue;
-    for (const entry of readdirSync(parent, { withFileTypes: true })) {
-      const file = join(parent, entry.name, "package.json");
-      if (!entry.isDirectory() || !existsSync(file)) continue;
+    const parts = glob.split("/");
+    const depth = parts.filter((p) => p === "*").length;
+    const prefix = parts.filter((p) => p !== "*").join("/");
+    walkGlobDirs(join(ROOT, prefix), prefix, depth, (abs, rel) => {
+      const file = join(abs, "package.json");
+      if (!existsSync(file)) return;
       const manifest = JSON.parse(readFileSync(file, "utf8"));
-      if (manifest.name) byName.set(manifest.name, { dir: `${glob.slice(0, -2)}/${entry.name}`, manifest });
-    }
+      if (manifest.name) byName.set(manifest.name, { dir: rel, manifest });
+    });
   }
   return byName;
 }
