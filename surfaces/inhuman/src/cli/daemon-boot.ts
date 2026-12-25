@@ -62,11 +62,25 @@ function resolveSeedPackage(npmName: string): SeedPackageInfo | null {
   return { root: dirname(manifestPath), range };
 }
 
-export function clientRuntimePlugins(): Record<string, InhumanPlugin> {
-  return {
-    [MACHINE_RUNTIME_PLUGIN_NAME]: createMachineRuntimePlugin(),
+export type LocalRuntimeMode = "host" | "none";
+
+export function resolveLocalRuntimeMode(env: NodeJS.ProcessEnv = process.env): LocalRuntimeMode {
+  const raw = env.HARNESS_RUNTIME?.trim().toLowerCase();
+  if (raw === undefined || raw === "" || raw === "host") return "host";
+  if (raw === "none") return "none";
+  throw new Error(
+    `Invalid HARNESS_RUNTIME="${env.HARNESS_RUNTIME}": local CLI daemon supports "host" (default) or "none".`,
+  );
+}
+
+export function clientRuntimePlugins(mode: LocalRuntimeMode = resolveLocalRuntimeMode()): Record<string, InhumanPlugin> {
+  const plugins: Record<string, InhumanPlugin> = {
     [SYSTEM_BOTS_PLUGIN_NAME]: createSystemBotsPlugin(),
   };
+  if (mode === "host") {
+    plugins[MACHINE_RUNTIME_PLUGIN_NAME] = createMachineRuntimePlugin();
+  }
+  return plugins;
 }
 
 /** Mount `@inhuman.tools/rpc-local` (`local` plane) for the local CLI/TUI/web daemon composition root. */

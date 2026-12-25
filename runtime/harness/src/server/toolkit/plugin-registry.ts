@@ -12,6 +12,7 @@ import { NAMED_AGENTS_PLUGIN_NAME } from "../system-plugins/named-agents/agent-c
 export const SYSTEM_BOT_PLUGIN_NAMES: ReadonlySet<string> = new Set([
   NAMED_AGENTS_PLUGIN_NAME,
   "@inhuman.tools/plugin-machine-runtime",
+  "@inhuman.tools/plugin-container-runtime",
   "@inhuman.tools/plugin-system-bots",
 ]);
 

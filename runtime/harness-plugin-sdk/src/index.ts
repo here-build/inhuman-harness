@@ -55,7 +55,7 @@ export function joinTightenOnlyTier(base: PolicyTier, next: TightenOnlyPolicyTie
 }
 
 export * from "./schemas/index.js";
-export type { ToolContinuation } from "@inhuman.tools/harness-commons";
+export { asSystemPrompt, prompt, type SystemPrompt, type ToolContinuation } from "@inhuman.tools/harness-commons";
 export {
   normalizeDefinitions as normalizeDefinitions,
   resolveReferences as resolveReferences,

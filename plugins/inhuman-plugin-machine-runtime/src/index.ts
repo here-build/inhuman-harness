@@ -23,6 +23,7 @@ export { applyFuzzyEdit, type FuzzyEditResult, type FuzzyMatchStage } from "./fu
 export { cleanupSessionShellSpills, shellTool } from "./shell-tool.js";
 
 export const MACHINE_RUNTIME_PLUGIN_NAME = "@inhuman.tools/plugin-machine-runtime";
+export const WORKSPACE_ENVIRONMENT_SLOT = "workspace-environment";
 
 export const MACHINE_RUNTIME_TOOLS = [...DIST_TOOLS, shellTool] as const;
 
@@ -57,6 +58,7 @@ export const machineRuntimeProjectConfigSchema = z.object({
 export function createMachineRuntimePlugin(): InhumanPlugin {
   const finders = new FileFinderPool();
   return new InhumanPlugin({
+    exclusiveSlots: [WORKSPACE_ENVIRONMENT_SLOT],
     tools: MACHINE_RUNTIME_TOOLS.map((tool) => withFinderPool(tool, finders)),
     bots: MACHINE_RUNTIME_BOTS,
     envCapabilities: [machineRuntimeSchemeCapability],

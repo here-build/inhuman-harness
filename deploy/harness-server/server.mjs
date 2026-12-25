@@ -14,7 +14,7 @@ import {
   S3BlobBucket,
   sha256OfBlobKey,
 } from "@inhuman.tools/harness/server";
-import { createContainerRuntimePlugin } from "@inhuman.tools/plugin-container-runtime";
+import { CONTAINER_RUNTIME_PLUGIN_NAME, createContainerRuntimePlugin } from "@inhuman.tools/plugin-container-runtime";
 import { pgPoolDriver, PostgresKvStore, PostgresSecretsBackend } from "@inhuman.tools/scope-plane-postgres";
 import { Pool } from "pg";
 
@@ -228,8 +228,22 @@ export function loadConfig(env = process.env) {
   const autoMigrate = autoMigrateRaw !== "0" && autoMigrateRaw.toLowerCase() !== "false";
 
   const runnerUrl = readEnv(env, "HARNESS_RUNNER_URL");
+  const rawRuntime = readEnv(env, "HARNESS_RUNTIME")?.toLowerCase();
+  const runtime = rawRuntime ?? (runnerUrl !== undefined ? "container" : "none");
+  if (runtime === "host") {
+    throw new Error(
+      "HARNESS_RUNTIME=host is disallowed in harness-server (server DMZ contour); use 'container' or 'none'.",
+    );
+  }
+  if (runtime !== "none" && runtime !== "container") {
+    throw new Error(`Invalid HARNESS_RUNTIME="${rawRuntime}": expected "none" or "container".`);
+  }
+  if (runtime === "container" && runnerUrl === undefined) {
+    throw new Error("HARNESS_RUNTIME=container requires HARNESS_RUNNER_URL to be set.");
+  }
+
   const egressAllowlist = splitCsv(readEnv(env, "HARNESS_EGRESS_ALLOWLIST"));
-  if (runnerUrl !== undefined) {
+  if (runtime === "container" && runnerUrl !== undefined) {
     try {
       const host = new URL(runnerUrl).hostname;
       if (host && !egressAllowlist.includes(host)) {
@@ -266,17 +280,19 @@ export function loadConfig(env = process.env) {
           secretAccessKey: s3SecretAccessKey,
         }
       : null,
-    runner: runnerUrl
-      ? {
-          url: runnerUrl,
-          token: readEnv(env, "HARNESS_RUNNER_TOKEN"),
-          timeoutMs: readIntEnv(env, "HARNESS_RUNNER_TIMEOUT_MS", 30_000, { min: 1000, max: 300_000 }),
-        }
-      : null,
+    runtime,
+    runner:
+      runtime === "container" && runnerUrl !== undefined
+        ? {
+            url: runnerUrl,
+            token: readEnv(env, "HARNESS_RUNNER_TOKEN"),
+            timeoutMs: readIntEnv(env, "HARNESS_RUNNER_TIMEOUT_MS", 30_000, { min: 1000, max: 300_000 }),
+          }
+        : null,
   };
 }
 
-function attachPostgresHealthcheck(httpServer, pool, hasRunner) {
+function attachPostgresHealthcheck(httpServer, pool, runtime) {
   const existingListeners = httpServer.listeners("request");
   httpServer.removeAllListeners("request");
 
@@ -287,11 +303,11 @@ function attachPostgresHealthcheck(httpServer, pool, hasRunner) {
         .query("SELECT 1")
         .then(() => {
           res.writeHead(200, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ ok: true, db: "ok", runner: hasRunner }));
+          res.end(JSON.stringify({ ok: true, db: "ok", runtime, runner: runtime === "container" }));
         })
         .catch(() => {
           res.writeHead(503, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ ok: false, db: "error", runner: hasRunner }));
+          res.end(JSON.stringify({ ok: false, db: "error", runtime, runner: runtime === "container" }));
         });
       return;
     }
@@ -343,8 +359,8 @@ export async function startHarnessServer(config = loadConfig()) {
     };
 
     const runtimePlugins = {};
-    if (config.runner !== null) {
-      runtimePlugins["container-runtime"] = createContainerRuntimePlugin({
+    if (config.runtime === "container" && config.runner !== null) {
+      runtimePlugins[CONTAINER_RUNTIME_PLUGIN_NAME] = createContainerRuntimePlugin({
         runnerUrl: config.runner.url,
         token: config.runner.token,
         timeoutMs: config.runner.timeoutMs,
@@ -424,7 +440,7 @@ export async function startHarnessServer(config = loadConfig()) {
       },
     });
 
-    attachPostgresHealthcheck(portable.server, pool, config.runner !== null);
+    attachPostgresHealthcheck(portable.server, pool, config.runtime);
 
     const address = await portable.listen(config.port, config.host);
 

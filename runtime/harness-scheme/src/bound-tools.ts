@@ -42,6 +42,8 @@ const POSITIONAL_HOST_SLUGS = new Set([
   "shell",
   "machine-runtime",
   "@inhuman.tools/plugin-machine-runtime",
+  "container-runtime",
+  "@inhuman.tools/plugin-container-runtime",
   "web-search",
 ]);
 const BUILTIN_POSITIONAL_TOOLS = new Set([

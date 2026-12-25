@@ -46,4 +46,4 @@ HARNESS_AUTO_MIGRATE=0
 ## Storage & Optional L3 Workspace Runner
 
 - **Blob storage**: When `HARNESS_S3_ENDPOINT`, `HARNESS_S3_BUCKET`, `HARNESS_S3_ACCESS_KEY_ID`, and `HARNESS_S3_SECRET_ACCESS_KEY` are all set, blobs use `S3BlobBucket` + `AsyncCachedBlobBucket`. Otherwise, blobs fall back to the local `/data/blobs` Docker volume.
-- **L3 isolated workspace runner**: Set `HARNESS_RUNNER_URL` and `HARNESS_RUNNER_TOKEN` to activate `@inhuman.tools/plugin-container-runtime` over an internal HTTP network (no Docker socket, no host filesystem). Leave unset to run in pure `kind: "virtual"` mode.
+- **Workspace runtime (`HARNESS_RUNTIME`)**: Choose `"none"` (pure `kind: "virtual"` mode) or `"container"` (activates `@inhuman.tools/plugin-container-runtime` over an internal HTTP network with `HARNESS_RUNNER_URL` and `HARNESS_RUNNER_TOKEN`, zero Docker socket, zero host filesystem). Defaults to `"container"` when `HARNESS_RUNNER_URL` is set, otherwise `"none"`. `"host"` is explicitly disallowed in the server DMZ contour.

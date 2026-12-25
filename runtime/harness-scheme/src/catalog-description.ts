@@ -29,12 +29,17 @@ const HOST_SLUGS = new Set([
   "agent-comms",
   "web-search",
   "machine-runtime",
+  "container-runtime",
   "system-bots",
   "metadata",
   "scheme-repl",
 ]);
 const MODEL_INVENTORY_ENUMERATE_MAX = 12;
-const ANNOTATION_SKIP_SLUGS = new Set([...HOST_SLUGS, "@inhuman.tools/plugin-machine-runtime"]);
+const ANNOTATION_SKIP_SLUGS = new Set([
+  ...HOST_SLUGS,
+  "@inhuman.tools/plugin-machine-runtime",
+  "@inhuman.tools/plugin-container-runtime",
+]);
 const COMMON_PARAM_MIN_COUNT = 4;
 const COMPACT_ANNOTATION_BUDGET = 24_000;
 const TOOL_DESC_MAX = 140;

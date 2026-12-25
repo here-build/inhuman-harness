@@ -5,6 +5,8 @@ import type { InhumanTool, ProjectPluginContext } from "@inhuman.tools/plugin-sd
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
+  CONTAINER_RUNTIME_BOTS,
+  CONTAINER_RUNTIME_TOOL_NAMES,
   ContainerRunnerError,
   type ContainerWorkspaceEnvPort,
   createContainerRuntimePlugin,
@@ -38,7 +40,7 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
 async function startMockRunner(expectedToken: string): Promise<MockRunnerHandle> {
   const requests: RecordedRequest[] = [];
   const files = new Map<string, string>([
-    ["README.md", "# Hello from L3 runner\n"],
+    ["README.md", "# Hello from L3 runner\nline 2\nline 3\n"],
     ["lib/helper.scm", "(define (add a b) (+ a b))\n"],
   ]);
   let override: ((req: RecordedRequest, res: ServerResponse) => Promise<boolean> | boolean) | null = null;
@@ -116,12 +118,26 @@ async function startMockRunner(expectedToken: string): Promise<MockRunnerHandle>
     }
 
     if (req.url === "/v1/cells/exec") {
-      const runtime = String(body.runtime ?? "");
+      const env = (body.env ?? {}) as Record<string, string>;
+      if (typeof env.HARNESS_GREP_PATTERN === "string") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            exitCode: 0,
+            stdout: `README.md:1:# Hello from L3 runner (${env.HARNESS_GREP_PATTERN})\n`,
+            stderr: "",
+            durationMs: 7,
+            timedOut: false,
+          }),
+        );
+        return;
+      }
+      const cmd = Array.isArray(body.command) ? body.command : [];
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(
         JSON.stringify({
           exitCode: 0,
-          stdout: `executed:${runtime}:${String(body.code ?? JSON.stringify(body.command))}`,
+          stdout: `executed:${JSON.stringify(cmd)}`,
           stderr: "",
           durationMs: 12,
           timedOut: false,
@@ -191,6 +207,7 @@ describe("@inhuman.tools/plugin-container-runtime", () => {
     expect(emptyPlugin.exclusiveSlots).toEqual([WORKSPACE_ENVIRONMENT_SLOT]);
     expect(unsetPlugin.tools).toHaveLength(0);
     expect(emptyPlugin.tools).toHaveLength(0);
+    expect(unsetPlugin.definition.bots).toHaveLength(0);
 
     const activatedUnset = await unsetPlugin.activateProject?.(projectContext(), {});
     const activatedEmpty = await emptyPlugin.activateProject?.(projectContext(), {});
@@ -199,7 +216,7 @@ describe("@inhuman.tools/plugin-container-runtime", () => {
     expect(activatedEmpty).toBeUndefined();
   });
 
-  it("communicates with the L3 HTTP runner with bearer auth, project/workspace headers, tools, and WorkspaceEnvPort", async () => {
+  it("exposes well-known workspace tools, coding bots, bearer auth, and WorkspaceEnvPort over L3 HTTP", async () => {
     const runner = await startMockRunner("l3-secret-token");
     cleanups.push(() => runner.close());
 
@@ -209,28 +226,33 @@ describe("@inhuman.tools/plugin-container-runtime", () => {
       timeoutMs: 5_000,
     });
     expect(plugin.exclusiveSlots).toEqual([WORKSPACE_ENVIRONMENT_SLOT]);
+    expect(plugin.definition.bots?.map((b) => b.name)).toEqual(CONTAINER_RUNTIME_BOTS.map((b) => b.name));
 
     const activated = await plugin.activateProject?.(projectContext(), {});
     expect(activated).toBeDefined();
     expect(activated?.workspaceEnv).toBeDefined();
-    expect(Array.isArray(activated?.tools)).toBe(true);
 
     const tools = activated?.tools as readonly InhumanTool[];
+    expect(tools.map((t) => t.name)).toEqual([...CONTAINER_RUNTIME_TOOL_NAMES]);
     expect(tools.map((t) => t.name)).toEqual([
-      "container_read_file",
-      "container_write_file",
-      "container_list_dir",
-      "container_exec_cell",
+      "read_file",
+      "list_dir",
+      "grep",
+      "glob",
+      "write_file",
+      "edit_file",
+      "shell",
     ]);
 
-    // 1. container_read_file
-    const readResult = await toolByName(tools, "container_read_file").execute({ path: "README.md" });
-    expect(readResult).toEqual({
+    // 1. read_file with offset/limit/lineNumbers
+    const readResult = (await toolByName(tools, "read_file").execute({
       path: "README.md",
-      content: "# Hello from L3 runner\n",
-      bytes: 23,
-      truncated: false,
-    });
+      offset: 1,
+      limit: 2,
+      lineNumbers: true,
+    })) as { ok: boolean; text: string };
+    expect(readResult.ok).toBe(true);
+    expect(readResult.text).toBe("1: # Hello from L3 runner\n2: line 2");
 
     const firstReq = runner.requests[0]!;
     expect(firstReq.headers.authorization).toBe("Bearer l3-secret-token");
@@ -238,54 +260,58 @@ describe("@inhuman.tools/plugin-container-runtime", () => {
     expect(firstReq.headers["x-harness-workspace"]).toBe("/workspace/proj-42");
     expect(firstReq.headers["x-harness-kernel-id"]).toBe("tenant-a:user-1");
 
-    // 2. container_write_file
-    const writeResult = await toolByName(tools, "container_write_file").execute({
+    // 2. write_file
+    const writeResult = (await toolByName(tools, "write_file").execute({
       path: "src/index.ts",
-      content: "export const ok = true;\n",
-    });
-    expect(writeResult).toEqual({
-      ok: true,
-      path: "src/index.ts",
-      bytes: 24,
-    });
-    expect(runner.files.get("src/index.ts")).toBe("export const ok = true;\n");
+      content: "export function hi() {\n  const x = 1;\n  return x;\n}\n",
+    })) as { ok: boolean; text: string };
+    expect(writeResult.ok).toBe(true);
+    expect(writeResult.text).toContain("wrote src/index.ts");
 
-    // 3. container_list_dir
-    const listResult = (await toolByName(tools, "container_list_dir").execute({
+    // 3. edit_file (fuzzy uniform-indent match over read+write)
+    const editResult = (await toolByName(tools, "edit_file").execute({
+      path: "src/index.ts",
+      old_string: "const x = 1;\nreturn x;",
+      new_string: "const x = 42;\nreturn x;",
+    })) as { ok: boolean; text: string };
+    expect(editResult.ok).toBe(true);
+    expect(editResult.text).toContain("via indent match");
+    expect(runner.files.get("src/index.ts")).toBe("export function hi() {\n  const x = 42;\n  return x;\n}\n");
+
+    // 4. list_dir
+    const listResult = (await toolByName(tools, "list_dir").execute({
       path: ".",
-      recursive: true,
-    })) as { path: string; entries: Array<{ path: string }> };
-    expect(listResult.path).toBe(".");
-    expect(listResult.entries.map((e) => e.path)).toEqual(["README.md", "lib/helper.scm", "src/index.ts"]);
+      depth: 2,
+    })) as { ok: boolean; value: { path: string; entries: Array<{ path: string }> } };
+    expect(listResult.ok).toBe(true);
+    expect(listResult.value.entries.map((e) => e.path)).toEqual(["README.md", "lib/helper.scm", "src/index.ts"]);
 
-    // 4. container_exec_cell (node + command)
-    const nodeExec = await toolByName(tools, "container_exec_cell").execute({
-      runtime: "node",
-      code: "console.log(2 + 2)",
+    // 5. glob
+    const globResult = (await toolByName(tools, "glob").execute({
+      pattern: "*.ts",
+    })) as { ok: boolean; text: string; value: { paths: string[] } };
+    expect(globResult.ok).toBe(true);
+    expect(globResult.value.paths).toEqual(["src/index.ts"]);
+
+    // 6. grep
+    const grepResult = (await toolByName(tools, "grep").execute({
+      pattern: "Hello",
+    })) as { ok: boolean; text: string };
+    expect(grepResult.ok).toBe(true);
+    expect(grepResult.text).toContain("README.md:1:# Hello from L3 runner (Hello)");
+
+    // 7. shell
+    const shellResult = (await toolByName(tools, "shell").execute({
+      command: "echo hi",
       cwd: "src",
-    });
-    expect(nodeExec).toEqual({
-      exitCode: 0,
-      stdout: "executed:node:console.log(2 + 2)",
-      stderr: "",
-      durationMs: 12,
-      timedOut: false,
-    });
+    })) as { ok: boolean; text: string };
+    expect(shellResult.ok).toBe(true);
+    expect(shellResult.text).toBe('executed:["/bin/sh","-c","echo hi"]');
 
-    const cmdExec = await toolByName(tools, "container_exec_cell").execute({
-      runtime: "command",
-      command: ["python3", "--version"],
-    });
-    expect(cmdExec).toMatchObject({
-      exitCode: 0,
-      stdout: 'executed:command:["python3","--version"]',
-    });
-
-    // 5. WorkspaceEnvPort.canonicalizePath & readModuleFile
+    // 8. WorkspaceEnvPort.canonicalizePath & readModuleFile
     const env = activated?.workspaceEnv as ContainerWorkspaceEnvPort;
     expect(env.logicalRoot).toBe("/workspace/proj-42");
     expect(env.canonicalizePath("src/index.ts")).toBe("/workspace/proj-42/src/index.ts");
-    expect(env.canonicalizePath("/workspace/proj-42/README.md")).toBe("/workspace/proj-42/README.md");
     expect(env.canonicalizePath("../../etc/passwd")).toBeNull();
     expect(env.canonicalizePath("/etc/passwd")).toBeNull();
     expect(env.resolveCanonicalPathSync?.("src/../README.md")).toBe("/workspace/proj-42/README.md");
@@ -306,14 +332,13 @@ describe("@inhuman.tools/plugin-container-runtime", () => {
     const runner = await startMockRunner("expected-token");
     cleanups.push(() => runner.close());
 
-    // 403 Unauthorized / Forbidden
     const badTokenPlugin = createContainerRuntimePlugin({
       runnerUrl: runner.url,
       token: "wrong-token",
       timeoutMs: 2_000,
     });
     const badActivated = await badTokenPlugin.activateProject?.(projectContext(), {});
-    const badReadTool = toolByName(badActivated?.tools as readonly InhumanTool[], "container_read_file");
+    const badReadTool = toolByName(badActivated?.tools as readonly InhumanTool[], "read_file");
 
     await expect(badReadTool.execute({ path: "README.md" })).rejects.toMatchObject({
       name: "ContainerRunnerError",
@@ -321,14 +346,13 @@ describe("@inhuman.tools/plugin-container-runtime", () => {
       status: 403,
     });
 
-    // 500 Internal Server Error
     const goodPlugin = createContainerRuntimePlugin({
       runnerUrl: runner.url,
       token: "expected-token",
       timeoutMs: 150,
     });
     const activated = await goodPlugin.activateProject?.(projectContext(), {});
-    const readTool = toolByName(activated?.tools as readonly InhumanTool[], "container_read_file");
+    const readTool = toolByName(activated?.tools as readonly InhumanTool[], "read_file");
 
     runner.setNextBehavior((_req, res) => {
       res.writeHead(500, { "Content-Type": "application/json" });
@@ -342,7 +366,6 @@ describe("@inhuman.tools/plugin-container-runtime", () => {
       status: 500,
     });
 
-    // Timeout
     runner.setNextBehavior(async (_req, res) => {
       await new Promise((resolve) => setTimeout(resolve, 600));
       if (!res.writableEnded) {

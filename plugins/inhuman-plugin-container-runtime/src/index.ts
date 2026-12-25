@@ -9,14 +9,37 @@ import {
 } from "@inhuman.tools/plugin-sdk";
 import { z } from "zod";
 
+import { CONTAINER_RUNTIME_BOTS } from "./bots.js";
+import { applyFuzzyEdit } from "./fuzzy-match.js";
+
+export { CONTAINER_RUNTIME_BOTS } from "./bots.js";
+export { applyFuzzyEdit, type FuzzyEditResult, type FuzzyMatchStage } from "./fuzzy-match.js";
+
 export const CONTAINER_RUNTIME_PLUGIN_NAME = "@inhuman.tools/plugin-container-runtime";
 export const WORKSPACE_ENVIRONMENT_SLOT = "workspace-environment";
+export const CONTAINER_RUNTIME_TOOL_NAMES = [
+  "read_file",
+  "list_dir",
+  "grep",
+  "glob",
+  "write_file",
+  "edit_file",
+  "shell",
+] as const;
+
 export const DEFAULT_RUNNER_TIMEOUT_MS = 30_000;
 const MAX_READ_BYTES = 10 * 1024 * 1024;
 const MAX_EXEC_TIMEOUT_MS = 300_000;
+const DEFAULT_GLOB_LIMIT = 500;
+const DEFAULT_GREP_LIMIT = 50;
 
 export type ContainerRunnerErrorCode =
-  "INVALID_CONFIG" | "INVALID_PATH" | "HTTP_ERROR" | "TIMEOUT" | "NETWORK_ERROR" | "INVALID_RESPONSE";
+  | "INVALID_CONFIG"
+  | "INVALID_PATH"
+  | "HTTP_ERROR"
+  | "TIMEOUT"
+  | "NETWORK_ERROR"
+  | "INVALID_RESPONSE";
 
 export class ContainerRunnerError extends Error {
   readonly code: ContainerRunnerErrorCode;
@@ -57,12 +80,43 @@ export const containerRuntimeProjectConfigSchema = z.object({
 
 export type ContainerRuntimeProjectConfig = z.infer<typeof containerRuntimeProjectConfigSchema>;
 
-const readFileInputSchema = z.object({
-  path: z.string().min(1),
-  maxBytes: z.number().int().positive().max(MAX_READ_BYTES).optional(),
+function optionalInt(description: string, min: number) {
+  return z.preprocess(
+    (value) => (value === "" || value === null ? undefined : typeof value === "string" ? Number(value) : value),
+    z.number().int().min(min).optional().describe(description),
+  );
+}
+
+function optionalString(description: string) {
+  return z.preprocess(
+    (value) => (value === "" || value === null ? undefined : value),
+    z.string().optional().describe(description),
+  );
+}
+
+function optionalBool(description: string) {
+  return z.preprocess((value) => {
+    if (value === "true") return true;
+    if (value === "false") return false;
+    return value;
+  }, z.boolean().optional().describe(description));
+}
+
+const toolOutcomeSchema = z.object({
+  ok: z.boolean(),
+  text: z.string().optional(),
+  value: z.unknown().optional(),
+  code: z.string().optional(),
 });
 
-const readFileOutputSchema = z.object({
+const readFileInputSchema = z.object({
+  path: z.string().min(1).describe("File path, relative to the project root."),
+  offset: optionalInt("First line to return, 1-based.", 1),
+  limit: optionalInt("How many lines to return from offset.", 1),
+  lineNumbers: optionalBool("Prefix each returned line with its 1-based line number ('42: ...'). Defaults to false."),
+});
+
+const runnerReadFileOutputSchema = z.object({
   path: z.string(),
   content: z.string(),
   bytes: z.number().int().nonnegative(),
@@ -70,15 +124,24 @@ const readFileOutputSchema = z.object({
 });
 
 const writeFileInputSchema = z.object({
-  path: z.string().min(1),
-  content: z.string(),
-  createDirs: z.boolean().default(true),
+  path: z.string().min(1).describe("File path, relative to the project root."),
+  content: z.string().describe("The file's complete new contents."),
+  overwriteExisting: optionalBool("Set true to replace an existing file."),
+  description: optionalString("Short human-readable description of the file write."),
 });
 
-const writeFileOutputSchema = z.object({
+const runnerWriteFileOutputSchema = z.object({
   ok: z.literal(true),
   path: z.string(),
   bytes: z.number().int().nonnegative(),
+});
+
+const editFileInputSchema = z.object({
+  path: z.string().min(1).describe("File path, relative to the project root."),
+  old_string: z.string().describe("The text to replace. Must not be empty."),
+  new_string: z.string().describe("The replacement text. Empty deletes the old text."),
+  replace_all: optionalBool("Replace every occurrence instead of failing when the old text is not unique."),
+  description: optionalString("Short human-readable description of the edit."),
 });
 
 const listDirEntrySchema = z.object({
@@ -89,45 +152,49 @@ const listDirEntrySchema = z.object({
 });
 
 const listDirInputSchema = z.object({
-  path: z.string().default("."),
-  recursive: z.boolean().default(false),
+  path: z.string().default(".").describe("Directory path, relative to the project root. Use '.' for the root."),
+  depth: optionalInt("How many levels to descend. Defaults to 1.", 1),
 });
 
-const listDirOutputSchema = z.object({
+const runnerListDirOutputSchema = z.object({
   path: z.string(),
   entries: z.array(listDirEntrySchema),
 });
 
-const execCellInputSchema = z
-  .object({
-    runtime: z.enum(["node", "python", "command"]),
-    code: z.string().min(1).optional(),
-    command: z.array(z.string().min(1)).min(1).optional(),
-    cwd: z.string().min(1).optional(),
-    env: z.record(z.string(), z.string()).optional(),
-    timeoutMs: z.number().int().positive().max(MAX_EXEC_TIMEOUT_MS).optional(),
-  })
-  .superRefine((value, ctx) => {
-    if (value.runtime === "command") {
-      if (value.command === undefined || value.command.length === 0) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["command"],
-          message: "command array is required when runtime is 'command'",
-        });
-      }
-      return;
-    }
-    if (value.code === undefined || value.code.trim() === "") {
-      ctx.addIssue({
-        code: "custom",
-        path: ["code"],
-        message: `code is required when runtime is '${value.runtime}'`,
-      });
-    }
-  });
+const grepInputSchema = z.object({
+  pattern: z.string().min(1).describe("Text or regex pattern to search for."),
+  path: optionalString("Directory or file to search. Defaults to the project root."),
+  glob: optionalString("Only search paths matching this glob, e.g. '*.ts' or 'src/**/*.ts'."),
+  mode: optionalString("plain (default) or regex."),
+  limit: optionalInt("Maximum matches to return. Defaults to 50.", 1),
+  before: optionalInt("Context lines before each match.", 0),
+  after: optionalInt("Context lines after each match.", 0),
+});
 
-const execCellOutputSchema = z.object({
+const globInputSchema = z.object({
+  pattern: z
+    .string()
+    .min(1)
+    .describe("Glob, e.g. '**/*.ts' or 'src/**/*.json'. Patterns without '/' match recursively across subdirectories."),
+  cwd: optionalString("Directory to search, relative to the project root. Defaults to the project root."),
+  path: optionalString("Alias of cwd."),
+  limit: optionalInt("Maximum paths to return. Defaults to 500.", 1),
+});
+
+const shellInputSchema = z.object({
+  command: z.string().min(1).describe("The shell command to run."),
+  cwd: optionalString("Working directory for this call, relative to the project root."),
+  timeoutMs: z
+    .number()
+    .int()
+    .min(1)
+    .max(MAX_EXEC_TIMEOUT_MS)
+    .optional()
+    .describe("Optional per-call timeout in milliseconds."),
+  description: optionalString("Short human-readable description of the command."),
+});
+
+const runnerExecCellOutputSchema = z.object({
   exitCode: z.number().int(),
   stdout: z.string(),
   stderr: z.string(),
@@ -323,6 +390,98 @@ async function callRunnerJson<TOut>(
   return parsed.data;
 }
 
+function globToRegExp(rawPattern: string): RegExp {
+  const normalized = rawPattern.replace(/^\.\//, "");
+  const effective = normalized.includes("/") ? normalized : `**/${normalized}`;
+  let out = "^";
+  for (let i = 0; i < effective.length; i++) {
+    const ch = effective[i]!;
+    if (ch === "*") {
+      if (effective[i + 1] === "*") {
+        if (effective[i + 2] === "/") {
+          out += "(?:.*/)?";
+          i += 2;
+        } else {
+          out += ".*";
+          i += 1;
+        }
+      } else {
+        out += "[^/]*";
+      }
+    } else if (ch === "?") {
+      out += "[^/]";
+    } else if (/[.+^${}()|[\]\\]/.test(ch)) {
+      out += `\\${ch}`;
+    } else {
+      out += ch;
+    }
+  }
+  out += "$";
+  return new RegExp(out);
+}
+
+function formatReadSlice(content: string, offset?: number, limit?: number, lineNumbers?: boolean): string {
+  if (offset === undefined && limit === undefined && !lineNumbers) {
+    return content;
+  }
+  const lines = content.split("\n");
+  const startIdx = Math.max(0, (offset ?? 1) - 1);
+  const endIdx = limit === undefined ? lines.length : startIdx + limit;
+  const slice = lines.slice(startIdx, endIdx);
+  if (lineNumbers) {
+    return slice.map((line, i) => `${startIdx + i + 1}: ${line}`).join("\n");
+  }
+  return slice.join("\n");
+}
+
+function relativeDepth(basePath: string, entryPath: string): number {
+  const cleanBase = basePath === "." ? "" : basePath.replace(/^\/+|\/+$/g, "");
+  const cleanEntry = entryPath.replace(/^\/+|\/+$/g, "");
+  const rel =
+    cleanBase !== "" && cleanEntry.startsWith(`${cleanBase}/`) ? cleanEntry.slice(cleanBase.length + 1) : cleanEntry;
+  if (rel === "" || rel === ".") return 0;
+  return rel.split("/").length;
+}
+
+const CONTAINER_GREP_SCRIPT = `
+set -eu
+TARGET="$HARNESS_GREP_TARGET"
+LIMIT="$HARNESS_GREP_LIMIT"
+if command -v rg >/dev/null 2>&1; then
+  set -- --no-heading --line-number --color=never
+  if [ "$HARNESS_GREP_MODE" != "regex" ]; then
+    set -- "$@" -F
+  fi
+  if [ -n "\${HARNESS_GREP_GLOB:-}" ]; then
+    set -- "$@" --glob "$HARNESS_GREP_GLOB"
+  fi
+  if [ "\${HARNESS_GREP_BEFORE:-0}" -gt 0 ]; then
+    set -- "$@" -B "$HARNESS_GREP_BEFORE"
+  fi
+  if [ "\${HARNESS_GREP_AFTER:-0}" -gt 0 ]; then
+    set -- "$@" -A "$HARNESS_GREP_AFTER"
+  fi
+  rg "$@" -- "$HARNESS_GREP_PATTERN" "$TARGET" | head -n "$LIMIT" || true
+else
+  set -- -rn
+  if [ "$HARNESS_GREP_MODE" != "regex" ]; then
+    set -- "$@" -F
+  else
+    set -- "$@" -E
+  fi
+  if [ -n "\${HARNESS_GREP_GLOB:-}" ]; then
+    set -- "$@" --include="$HARNESS_GREP_GLOB"
+  fi
+  if [ "\${HARNESS_GREP_BEFORE:-0}" -gt 0 ]; then
+    set -- "$@" -B "$HARNESS_GREP_BEFORE"
+  fi
+  if [ "\${HARNESS_GREP_AFTER:-0}" -gt 0 ]; then
+    set -- "$@" -A "$HARNESS_GREP_AFTER"
+  fi
+  grep "$@" -- "$HARNESS_GREP_PATTERN" "$TARGET" | head -n "$LIMIT" || true
+fi
+`.trim();
+
 function createContainerWorkspaceEnv(logicalRoot: string, transport: RunnerTransportConfig): ContainerWorkspaceEnvPort {
   const canonicalize = (rawPath: string): string | null => canonicalizeWorkspacePath(logicalRoot, rawPath);
 
@@ -344,7 +503,7 @@ function createContainerWorkspaceEnv(logicalRoot: string, transport: RunnerTrans
         transport,
         "/v1/files/read",
         { path: relPath, maxBytes: MAX_READ_BYTES },
-        readFileOutputSchema,
+        runnerReadFileOutputSchema,
       );
       return result.content;
     },
@@ -360,100 +519,241 @@ function createContainerWorkspaceEnv(logicalRoot: string, transport: RunnerTrans
 
 function createContainerTools(logicalRoot: string, transport: RunnerTransportConfig) {
   const readFileTool = defineTool({
-    name: "container_read_file",
-    description: "Read a UTF-8 file from the isolated L3 container workspace over HTTP.",
+    name: "read_file",
+    description: "Read a UTF-8 file from the workspace.",
     class: "read",
-    representation: "tool",
+    representation: "both",
     input: readFileInputSchema,
-    output: readFileOutputSchema,
+    output: toolOutcomeSchema,
     async run(input, ctx) {
       const relPath = toRelativeWorkspacePath(logicalRoot, input.path);
-      return await callRunnerJson(
+      const result = await callRunnerJson(
         transport,
         "/v1/files/read",
-        {
-          path: relPath,
-          ...(input.maxBytes === undefined ? {} : { maxBytes: input.maxBytes }),
-        },
-        readFileOutputSchema,
+        { path: relPath, maxBytes: MAX_READ_BYTES },
+        runnerReadFileOutputSchema,
         { signal: ctx.signal },
       );
+      const text = formatReadSlice(result.content, input.offset, input.limit, input.lineNumbers);
+      return { ok: true, text, value: result };
+    },
+  });
+
+  const listDirTool = defineTool({
+    name: "list_dir",
+    description: "List files and directories inside the workspace.",
+    class: "read",
+    representation: "both",
+    input: listDirInputSchema,
+    output: toolOutcomeSchema,
+    async run(input, ctx) {
+      const relPath = toRelativeWorkspacePath(logicalRoot, input.path);
+      const depth = input.depth ?? 1;
+      const result = await callRunnerJson(
+        transport,
+        "/v1/files/list",
+        { path: relPath, recursive: depth > 1 },
+        runnerListDirOutputSchema,
+        { signal: ctx.signal },
+      );
+      const entries =
+        depth > 1 ? result.entries.filter((entry) => relativeDepth(relPath, entry.path) <= depth) : result.entries;
+      const text = entries.map((entry) => (entry.kind === "directory" ? `${entry.path}/` : entry.path)).join("\n");
+      return { ok: true, text, value: { path: result.path, entries } };
+    },
+  });
+
+  const globTool = defineTool({
+    name: "glob",
+    description: "Find file paths in the workspace matching a glob pattern.",
+    class: "read",
+    representation: "both",
+    input: globInputSchema,
+    output: toolOutcomeSchema,
+    async run(input, ctx) {
+      const base = input.cwd ?? input.path ?? ".";
+      const relBase = toRelativeWorkspacePath(logicalRoot, base);
+      const limit = input.limit ?? DEFAULT_GLOB_LIMIT;
+      const result = await callRunnerJson(
+        transport,
+        "/v1/files/list",
+        { path: relBase, recursive: true },
+        runnerListDirOutputSchema,
+        { signal: ctx.signal },
+      );
+      const re = globToRegExp(input.pattern);
+      const basePrefix = relBase === "." ? "" : `${relBase}/`;
+      const matches: string[] = [];
+      for (const entry of result.entries) {
+        if (entry.kind === "directory") continue;
+        const candidate = basePrefix !== "" && entry.path.startsWith(basePrefix)
+          ? entry.path.slice(basePrefix.length)
+          : entry.path;
+        if (re.test(candidate)) {
+          matches.push(entry.path);
+          if (matches.length >= limit) break;
+        }
+      }
+      return { ok: true, text: matches.join("\n"), value: { paths: matches } };
+    },
+  });
+
+  const grepTool = defineTool({
+    name: "grep",
+    description: "Search file contents in the workspace using plain text or regex.",
+    class: "read",
+    representation: "both",
+    input: grepInputSchema,
+    output: toolOutcomeSchema,
+    async run(input, ctx) {
+      const target = toRelativeWorkspacePath(logicalRoot, input.path ?? ".");
+      const limit = input.limit ?? DEFAULT_GREP_LIMIT;
+      const mode = input.mode === "regex" ? "regex" : "plain";
+      const result = await callRunnerJson(
+        transport,
+        "/v1/cells/exec",
+        {
+          runtime: "command",
+          command: ["/bin/sh", "-c", CONTAINER_GREP_SCRIPT],
+          env: {
+            HARNESS_GREP_PATTERN: input.pattern,
+            HARNESS_GREP_TARGET: target,
+            HARNESS_GREP_MODE: mode,
+            HARNESS_GREP_LIMIT: String(limit),
+            ...(input.glob === undefined ? {} : { HARNESS_GREP_GLOB: input.glob }),
+            ...(input.before === undefined ? {} : { HARNESS_GREP_BEFORE: String(input.before) }),
+            ...(input.after === undefined ? {} : { HARNESS_GREP_AFTER: String(input.after) }),
+          },
+          timeoutMs: transport.timeoutMs,
+        },
+        runnerExecCellOutputSchema,
+        { signal: ctx.signal, timeoutMs: transport.timeoutMs + 2_000 },
+      );
+      const text = result.stdout.trimEnd();
+      return { ok: true, text, value: result };
     },
   });
 
   const writeFileTool = defineTool({
-    name: "container_write_file",
-    description: "Write a UTF-8 file inside the isolated L3 container workspace over HTTP.",
+    name: "write_file",
+    description: "Write a UTF-8 file inside the workspace.",
     class: "write",
-    representation: "tool",
+    representation: "both",
     input: writeFileInputSchema,
-    output: writeFileOutputSchema,
+    output: toolOutcomeSchema,
     async run(input, ctx) {
       const relPath = toRelativeWorkspacePath(logicalRoot, input.path);
-      return await callRunnerJson(
+      const result = await callRunnerJson(
         transport,
         "/v1/files/write",
         {
           path: relPath,
           content: input.content,
-          createDirs: input.createDirs,
+          createDirs: true,
         },
-        writeFileOutputSchema,
+        runnerWriteFileOutputSchema,
         { signal: ctx.signal },
       );
+      return {
+        ok: true,
+        text: `wrote ${result.path} (${result.bytes} bytes)`,
+        value: result,
+      };
     },
   });
 
-  const listDirTool = defineTool({
-    name: "container_list_dir",
-    description: "List files and directories inside the isolated L3 container workspace over HTTP.",
-    class: "read",
-    representation: "tool",
-    input: listDirInputSchema,
-    output: listDirOutputSchema,
+  const editFileTool = defineTool({
+    name: "edit_file",
+    description:
+      "Replace a stretch of text in an existing workspace file (supports exact, CRLF-normalized, trailing-whitespace, and uniform-indent matching).",
+    class: "write",
+    representation: "both",
+    input: editFileInputSchema,
+    output: toolOutcomeSchema,
     async run(input, ctx) {
+      if (input.old_string === "") {
+        return { ok: false, text: `edit_file: "old_string" must not be empty — use write_file instead.` };
+      }
+      if (input.old_string === input.new_string) {
+        return { ok: false, text: `edit_file: "old_string" and "new_string" are identical — nothing to change.` };
+      }
       const relPath = toRelativeWorkspacePath(logicalRoot, input.path);
-      return await callRunnerJson(
+      const readRes = await callRunnerJson(
         transport,
-        "/v1/files/list",
+        "/v1/files/read",
+        { path: relPath, maxBytes: MAX_READ_BYTES },
+        runnerReadFileOutputSchema,
+        { signal: ctx.signal },
+      );
+      const fuzzy = applyFuzzyEdit(readRes.content, input.old_string, input.new_string, input.replace_all === true);
+      if (!fuzzy.ok) {
+        return {
+          ok: false,
+          text:
+            fuzzy.reason === "not_found"
+              ? `edit_file: that exact text does not appear in ${relPath}.`
+              : `edit_file: that text appears ${fuzzy.occurrences} times in ${relPath}. Include more surrounding lines or pass replace_all=true.`,
+        };
+      }
+      const writeRes = await callRunnerJson(
+        transport,
+        "/v1/files/write",
         {
           path: relPath,
-          recursive: input.recursive,
+          content: fuzzy.content,
+          createDirs: false,
         },
-        listDirOutputSchema,
+        runnerWriteFileOutputSchema,
         { signal: ctx.signal },
       );
+      const stageSuffix = fuzzy.stage === "exact" ? "" : ` via ${fuzzy.stage} match`;
+      return {
+        ok: true,
+        text: `edited ${writeRes.path} (${fuzzy.occurrences} replacement${fuzzy.occurrences === 1 ? "" : "s"}${stageSuffix}, ${writeRes.bytes} bytes)`,
+        value: writeRes,
+      };
     },
   });
 
-  const execCellTool = defineTool({
-    name: "container_exec_cell",
-    description: "Execute a structured Node, Python, or command cell inside the isolated L3 container workspace.",
+  const shellTool = defineTool({
+    name: "shell",
+    description: "Run a command through /bin/sh inside the isolated container workspace.",
     class: "effect",
-    representation: "tool",
-    input: execCellInputSchema,
-    output: execCellOutputSchema,
+    representation: "both",
+    input: shellInputSchema,
+    output: toolOutcomeSchema,
     async run(input, ctx) {
       const relCwd = input.cwd === undefined ? undefined : toRelativeWorkspacePath(logicalRoot, input.cwd);
       const effectiveTimeoutMs = input.timeoutMs ?? transport.timeoutMs;
-      return await callRunnerJson(
+      const result = await callRunnerJson(
         transport,
         "/v1/cells/exec",
         {
-          runtime: input.runtime,
-          ...(input.code === undefined ? {} : { code: input.code }),
-          ...(input.command === undefined ? {} : { command: input.command }),
+          runtime: "command",
+          command: ["/bin/sh", "-c", input.command],
           ...(relCwd === undefined ? {} : { cwd: relCwd }),
-          ...(input.env === undefined ? {} : { env: input.env }),
           timeoutMs: effectiveTimeoutMs,
         },
-        execCellOutputSchema,
+        runnerExecCellOutputSchema,
         { signal: ctx.signal, timeoutMs: effectiveTimeoutMs + 2_000 },
       );
+      const parts: string[] = [];
+      if (result.stdout !== "") parts.push(result.stdout.trimEnd());
+      if (result.stderr !== "") parts.push(`stderr:\n${result.stderr.trimEnd()}`);
+      if (result.timedOut) parts.push(`timed out after ${effectiveTimeoutMs}ms`);
+      const ok = result.exitCode === 0 && !result.timedOut;
+      if (!ok && parts.length === 0) {
+        parts.push(`exit code ${result.exitCode}`);
+      }
+      return {
+        ok,
+        text: parts.join("\n"),
+        value: result,
+      };
     },
   });
 
-  return [readFileTool, writeFileTool, listDirTool, execCellTool] as const;
+  return [readFileTool, listDirTool, grepTool, globTool, writeFileTool, editFileTool, shellTool] as const;
 }
 
 export function createContainerRuntimePlugin(
@@ -472,6 +772,7 @@ export function createContainerRuntimePlugin(
 
   return new InhumanPlugin<ContainerRuntimeProjectConfig>({
     exclusiveSlots: [WORKSPACE_ENVIRONMENT_SLOT],
+    bots: normalizedUrl === null ? [] : CONTAINER_RUNTIME_BOTS,
     projectConfigSchema: containerRuntimeProjectConfigSchema,
     activateProject(ctx: ProjectPluginContext, rawConfig: ContainerRuntimeProjectConfig = {}) {
       if (normalizedUrl === null) {
