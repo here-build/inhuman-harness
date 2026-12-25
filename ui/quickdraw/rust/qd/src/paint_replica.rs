@@ -15,11 +15,22 @@
 //! object: an in-place field replace keeps it; a structural replace of that
 //! child allocates a new one. A one-field replace does not clone the tree.
 
-use std::collections::BTreeMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, HashMap};
 
 use crate::paint_widget::{parse as parse_widget, FieldMut, Kind, Widget};
 use crate::syntax::{self, Polarity};
 use crate::widgets::{AgentRow, RewindPin};
+
+/// Per-node cached Ratatui render buffer keyed by `(width, polarity, revision)`.
+#[derive(Clone, Debug)]
+pub struct CachedNodeRender {
+    pub width: u16,
+    pub polarity: SyntaxPolarity,
+    pub revision: u64,
+    pub height: u16,
+    pub buffer: ratatui::buffer::Buffer,
+}
 
 /// Local object identity. Not a wire id. Equal across an in-place field replace.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -160,7 +171,11 @@ pub struct PaintReplica {
     polarity: SyntaxPolarity,
     theme: crate::theme::Theme,
     depth: crate::theme::ColorDepth,
-    tape_scroll: usize,
+    tape_scroll: Cell<usize>,
+    last_tape_max_scroll: Cell<usize>,
+    render_cache: RefCell<HashMap<NodeRef, CachedNodeRender>>,
+    cache_hits: Cell<u64>,
+    cache_misses: Cell<u64>,
     /// Stall copy for the root wait pin. `None` means the label is off.
     phase: Option<String>,
 }
@@ -189,7 +204,11 @@ impl PaintReplica {
             polarity: SyntaxPolarity::Dark,
             theme: crate::theme::default_theme().clone(),
             depth: crate::theme::ColorDepth::Truecolor,
-            tape_scroll: 0,
+            tape_scroll: Cell::new(0),
+            last_tape_max_scroll: Cell::new(0),
+            render_cache: RefCell::new(HashMap::new()),
+            cache_hits: Cell::new(0),
+            cache_misses: Cell::new(0),
             phase: None,
         }
     }
@@ -206,27 +225,62 @@ impl PaintReplica {
             crate::theme::CanvasPolarity::Light => SyntaxPolarity::Light,
             crate::theme::CanvasPolarity::Dark => SyntaxPolarity::Dark,
         };
+        self.render_cache.borrow_mut().clear();
         self.set_syntax_polarity(next_pol);
     }
 
     pub fn set_color_depth(&mut self, depth: crate::theme::ColorDepth) {
-        self.depth = depth;
+        if self.depth != depth {
+            self.depth = depth;
+            self.render_cache.borrow_mut().clear();
+        }
     }
 
     pub fn scroll_tape_up(&mut self, lines: usize) {
-        self.tape_scroll = self.tape_scroll.saturating_add(lines);
+        let next = self.tape_scroll.get().saturating_add(lines);
+        let max_scroll = self.last_tape_max_scroll.get();
+        self.tape_scroll.set(if max_scroll > 0 {
+            next.min(max_scroll)
+        } else {
+            next
+        });
     }
 
     pub fn scroll_tape_down(&mut self, lines: usize) {
-        self.tape_scroll = self.tape_scroll.saturating_sub(lines);
+        self.tape_scroll
+            .set(self.tape_scroll.get().saturating_sub(lines));
+    }
+
+    pub fn scroll_tape_to_top(&mut self) {
+        let max_scroll = self.last_tape_max_scroll.get();
+        self.tape_scroll.set(if max_scroll > 0 {
+            max_scroll
+        } else {
+            usize::MAX
+        });
     }
 
     pub fn reset_tape_scroll(&mut self) {
-        self.tape_scroll = 0;
+        self.tape_scroll.set(0);
     }
 
     pub fn tape_scroll(&self) -> usize {
-        self.tape_scroll
+        self.tape_scroll.get()
+    }
+
+    /// True when any modal overlay or scrollable composer picker owns keyboard navigation.
+    pub fn has_modal_or_picker(&self) -> bool {
+        self.agents_open() || self.agents_preview_open() || self.composer_scrollable()
+    }
+
+    /// Number of currently cached node renders.
+    pub fn render_cache_len(&self) -> usize {
+        self.render_cache.borrow().len()
+    }
+
+    /// Cumulative `(hits, misses)` for the per-node render cache.
+    pub fn render_cache_stats(&self) -> (u64, u64) {
+        (self.cache_hits.get(), self.cache_misses.get())
     }
 
     pub fn epoch(&self) -> Option<&str> {
@@ -447,7 +501,9 @@ impl PaintReplica {
         self.epoch = Some(epoch);
         self.seq = 0;
         self.open_tally = None;
-        self.tape_scroll = 0;
+        self.tape_scroll.set(0);
+        self.last_tape_max_scroll.set(0);
+        self.render_cache.borrow_mut().clear();
         Ok(node_ref)
     }
 
@@ -546,6 +602,7 @@ impl PaintReplica {
         }
         let old = std::mem::replace(&mut self.arena.data_mut(parent)?.children, new_ids);
         for id in old {
+            self.evict_subtree(id);
             self.arena.free_tree(id);
         }
         self.taint_chain(parent);
@@ -571,6 +628,7 @@ impl PaintReplica {
         let child = self.ingest_node(value, Some(parent))?;
         let old = self.arena.data_mut(parent)?.children[index];
         self.arena.data_mut(parent)?.children[index] = child;
+        self.evict_subtree(old);
         self.arena.free_tree(old);
         self.taint_chain(parent);
         Ok(())
@@ -582,9 +640,21 @@ impl PaintReplica {
             return Err(fail("child index"));
         }
         let old = self.arena.data_mut(parent)?.children.remove(index);
+        self.evict_subtree(old);
         self.arena.free_tree(old);
         self.taint_chain(parent);
         Ok(())
+    }
+
+    fn evict_subtree(&mut self, index: u32) {
+        let mut stack = vec![index];
+        let mut cache = self.render_cache.borrow_mut();
+        while let Some(id) = stack.pop() {
+            if let Some(nr) = self.arena.node_ref(id) {
+                cache.remove(&nr);
+            }
+            stack.extend(self.arena.child_ids(id));
+        }
     }
 
     fn apply_field(
@@ -682,13 +752,19 @@ impl PaintReplica {
     }
 
     /// Dirty this node and ancestors. Does not walk siblings or children.
+    /// Increments each node's revision and evicts its cached render entry.
     fn taint_chain(&mut self, mut index: u32) {
+        let mut cache = self.render_cache.borrow_mut();
         loop {
+            if let Some(nr) = self.arena.node_ref(index) {
+                cache.remove(&nr);
+            }
             let (kind, parent) = {
                 let Ok(node) = self.arena.data_mut(index) else {
                     return;
                 };
                 node.dirty = true;
+                node.revision = node.revision.wrapping_add(1);
                 (node.widget.kind(), node.parent)
             };
             match parent {
@@ -882,7 +958,9 @@ impl PaintReplica {
                 let face = self.extract_composer_replica_face(comp_id);
                 let comp_widget =
                     ComposerReplicaWidget::new(&face).with_palette(palette.clone());
-                let comp_h = comp_widget.height().min(bot_y.saturating_sub(top_y));
+                let comp_h = comp_widget
+                    .height_for_width(area.width)
+                    .min(bot_y.saturating_sub(top_y));
                 if comp_h >= 2 {
                     bot_y = bot_y.saturating_sub(comp_h);
                     let comp_rect = RRect::new(area.left(), bot_y, area.width, comp_h);
@@ -1193,8 +1271,7 @@ impl PaintReplica {
 
         use crate::widgets::{
             CompactBlock, CompactWidget, FailureBlock, FailureWidget, ReplicaRecallWidget,
-            ReplicaThinkingBlock, ReplicaThinkingWidget, ReplicaWorkCellItem,
-            ReplicaWorkCellWidget, SpeechWidget,
+            ReplicaThinkingBlock, ReplicaThinkingWidget, ReplicaWorkCellWidget, SpeechWidget,
         };
 
         if area.is_empty() {
@@ -1202,38 +1279,23 @@ impl PaintReplica {
         }
 
         enum TapeRenderItem<'a> {
-            Speech(SpeechWidget),
+            Cached(NodeRef),
             Thinking(ReplicaThinkingBlock),
             Recall(String),
             Compact(CompactBlock),
             Failure(FailureBlock),
-            WorkCell(ReplicaWorkCellItem),
             UiSlot(&'a harness_core::ui::UiNode),
         }
 
         impl TapeRenderItem<'_> {
-            fn height(&self, width: u16, palette: &crate::widgets::WidgetPalette) -> u16 {
-                match self {
-                    TapeRenderItem::Speech(w) => w.height_for_width(width),
-                    TapeRenderItem::Thinking(b) => ReplicaThinkingWidget::new(b).height(),
-                    TapeRenderItem::Recall(_)
-                    | TapeRenderItem::Compact(_)
-                    | TapeRenderItem::Failure(_) => 1,
-                    TapeRenderItem::WorkCell(c) => ReplicaWorkCellWidget::new(c)
-                        .with_palette(palette.clone())
-                        .height_for_width(width),
-                    TapeRenderItem::UiSlot(node) => crate::ui_slot::ui_node_height(node),
-                }
-            }
-
-            fn render_into(
+            fn render_live(
                 self,
                 rect: RRect,
                 target: &mut RBuffer,
                 palette: &crate::widgets::WidgetPalette,
             ) {
                 match self {
-                    TapeRenderItem::Speech(w) => w.render(rect, target),
+                    TapeRenderItem::Cached(_) => {}
                     TapeRenderItem::Thinking(b) => ReplicaThinkingWidget::new(&b)
                         .with_palette(palette.clone())
                         .render(rect, target),
@@ -1246,15 +1308,22 @@ impl PaintReplica {
                     TapeRenderItem::Failure(b) => FailureWidget::new(&b)
                         .with_palette(palette.clone())
                         .render(rect, target),
-                    TapeRenderItem::WorkCell(c) => ReplicaWorkCellWidget::new(&c)
-                        .with_palette(palette.clone())
-                        .render(rect, target),
                     TapeRenderItem::UiSlot(node) => {
                         crate::ui_slot::render_ui_node(node, rect, target, palette);
                     }
                 }
             }
         }
+
+        let cache_lookup = |node_ref: NodeRef, revision: u64| -> Option<u16> {
+            let cache = self.render_cache.borrow();
+            cache.get(&node_ref).and_then(|entry| {
+                (entry.width == area.width
+                    && entry.polarity == self.polarity
+                    && entry.revision == revision)
+                    .then_some(entry.height)
+            })
+        };
 
         let mut walk_ids = Vec::new();
         for child in self.arena.child_ids(container_id) {
@@ -1278,12 +1347,24 @@ impl PaintReplica {
             };
             match kind {
                 Kind::Speech => {
-                    if let Some(sp) = self.arena.data(id).ok().and_then(|d| d.widget.speech()) {
-                        let hotkeys = self
-                            .arena
-                            .data(id)
-                            .ok()
-                            .and_then(|d| d.tail.get("recapHotkeys"))
+                    let Some(node_ref) = self.arena.node_ref(id) else {
+                        continue;
+                    };
+                    let Ok(node_data) = self.arena.data(id) else {
+                        continue;
+                    };
+                    let revision = node_data.revision;
+                    if let Some(h) = cache_lookup(node_ref, revision) {
+                        self.cache_hits.set(self.cache_hits.get().saturating_add(1));
+                        if h > 0 {
+                            items.push((h, TapeRenderItem::Cached(node_ref)));
+                        }
+                        continue;
+                    }
+                    if let Some(sp) = node_data.widget.speech() {
+                        let hotkeys = node_data
+                            .tail
+                            .get("recapHotkeys")
                             .map(|j| chrome_hotkeys_of(Some(j)))
                             .unwrap_or_default();
                         let w = if sp.voice == "user" {
@@ -1296,10 +1377,25 @@ impl PaintReplica {
                                 .with_at_ms(sp.at_ms)
                                 .with_palette(palette.clone())
                         };
-                        let item = TapeRenderItem::Speech(w);
-                        let h = item.height(area.width, palette);
+                        let h = w.height_for_width(area.width);
+                        let mut rendered = RBuffer::empty(RRect::new(0, 0, area.width, h));
                         if h > 0 {
-                            items.push((h, item));
+                            w.render(RRect::new(0, 0, area.width, h), &mut rendered);
+                        }
+                        self.render_cache.borrow_mut().insert(
+                            node_ref,
+                            CachedNodeRender {
+                                width: area.width,
+                                polarity: self.polarity,
+                                revision,
+                                height: h,
+                                buffer: rendered,
+                            },
+                        );
+                        self.cache_misses
+                            .set(self.cache_misses.get().saturating_add(1));
+                        if h > 0 {
+                            items.push((h, TapeRenderItem::Cached(node_ref)));
                         }
                     }
                 }
@@ -1310,10 +1406,9 @@ impl PaintReplica {
                             .collapsed(true)
                             .sealed(true)
                             .with_timing(None, None, None, Some(now_ms));
-                        let item = TapeRenderItem::Thinking(block);
-                        let h = item.height(area.width, palette);
+                        let h = ReplicaThinkingWidget::new(&block).height();
                         if h > 0 {
-                            items.push((h, item));
+                            items.push((h, TapeRenderItem::Thinking(block)));
                         }
                     }
                 }
@@ -1356,37 +1451,69 @@ impl PaintReplica {
                                 .with_timing(started_at, None, duration_ms, Some(now_ms))
                                 .with_model(model)
                                 .with_thought_kind(thought_kind);
-                            let item = TapeRenderItem::Thinking(t_block);
-                            let h = item.height(area.width, palette);
+                            let h = ReplicaThinkingWidget::new(&t_block).height();
                             if h > 0 {
-                                items.push((h, item));
+                                items.push((h, TapeRenderItem::Thinking(t_block)));
                             }
                         }
                     }
 
                     if let Some(sp_id) = self.child_kind(id, Kind::Speech) {
-                        if let Some(sp) =
-                            self.arena.data(sp_id).ok().and_then(|d| d.widget.speech())
+                        if let (Some(node_ref), Ok(sp_node)) =
+                            (self.arena.node_ref(sp_id), self.arena.data(sp_id))
                         {
-                            if !sp.text.is_empty() {
-                                let sw = SpeechWidget::assistant(&sp.text)
-                                    .live(live)
-                                    .failed(failed)
-                                    .with_at_ms(sp.at_ms)
-                                    .with_palette(palette.clone());
-                                let item = TapeRenderItem::Speech(sw);
-                                let h = item.height(area.width, palette);
-                                if h > 0 {
-                                    items.push((h, item));
-                                }
-                            } else if failed {
-                                if let Some(f_id) = self.child_kind(id, Kind::Failure) {
-                                    if let Some((detail, reason)) =
-                                        self.arena.data(f_id).ok().and_then(|d| d.widget.failure())
-                                    {
-                                        let f_block =
-                                            FailureBlock::new(detail, reason).with_at_ms(sp.at_ms);
-                                        items.push((1, TapeRenderItem::Failure(f_block)));
+                            let revision = sp_node.revision;
+                            if let Some(sp) = sp_node.widget.speech() {
+                                if !sp.text.is_empty() {
+                                    if let Some(h) = cache_lookup(node_ref, revision) {
+                                        self.cache_hits
+                                            .set(self.cache_hits.get().saturating_add(1));
+                                        if h > 0 {
+                                            items.push((h, TapeRenderItem::Cached(node_ref)));
+                                        }
+                                    } else {
+                                        let sw = SpeechWidget::assistant(&sp.text)
+                                            .live(live)
+                                            .failed(failed)
+                                            .with_at_ms(sp.at_ms)
+                                            .with_palette(palette.clone());
+                                        let h = sw.height_for_width(area.width);
+                                        let mut rendered =
+                                            RBuffer::empty(RRect::new(0, 0, area.width, h));
+                                        if h > 0 {
+                                            sw.render(
+                                                RRect::new(0, 0, area.width, h),
+                                                &mut rendered,
+                                            );
+                                        }
+                                        self.render_cache.borrow_mut().insert(
+                                            node_ref,
+                                            CachedNodeRender {
+                                                width: area.width,
+                                                polarity: self.polarity,
+                                                revision,
+                                                height: h,
+                                                buffer: rendered,
+                                            },
+                                        );
+                                        self.cache_misses
+                                            .set(self.cache_misses.get().saturating_add(1));
+                                        if h > 0 {
+                                            items.push((h, TapeRenderItem::Cached(node_ref)));
+                                        }
+                                    }
+                                } else if failed {
+                                    if let Some(f_id) = self.child_kind(id, Kind::Failure) {
+                                        if let Some((detail, reason)) = self
+                                            .arena
+                                            .data(f_id)
+                                            .ok()
+                                            .and_then(|d| d.widget.failure())
+                                        {
+                                            let f_block = FailureBlock::new(detail, reason)
+                                                .with_at_ms(sp.at_ms);
+                                            items.push((1, TapeRenderItem::Failure(f_block)));
+                                        }
                                     }
                                 }
                             }
@@ -1401,11 +1528,41 @@ impl PaintReplica {
                         .and_then(|d| d.widget.work())
                         .is_some_and(|w| w.fuse);
                     if !fused {
-                        if let Some(cell) = self.extract_work_cell_item(id, false) {
-                            let item = TapeRenderItem::WorkCell(cell);
-                            let h = item.height(area.width, palette);
+                        let Some(node_ref) = self.arena.node_ref(id) else {
+                            continue;
+                        };
+                        let Ok(node_data) = self.arena.data(id) else {
+                            continue;
+                        };
+                        let revision = node_data.revision;
+                        if let Some(h) = cache_lookup(node_ref, revision) {
+                            self.cache_hits.set(self.cache_hits.get().saturating_add(1));
                             if h > 0 {
-                                items.push((h, item));
+                                items.push((h, TapeRenderItem::Cached(node_ref)));
+                            }
+                            continue;
+                        }
+                        if let Some(cell) = self.extract_work_cell_item(id, false) {
+                            let w = ReplicaWorkCellWidget::new(&cell).with_palette(palette.clone());
+                            let h = w.height_for_width(area.width);
+                            let mut rendered = RBuffer::empty(RRect::new(0, 0, area.width, h));
+                            if h > 0 {
+                                w.render(RRect::new(0, 0, area.width, h), &mut rendered);
+                            }
+                            self.render_cache.borrow_mut().insert(
+                                node_ref,
+                                CachedNodeRender {
+                                    width: area.width,
+                                    polarity: self.polarity,
+                                    revision,
+                                    height: h,
+                                    buffer: rendered,
+                                },
+                            );
+                            self.cache_misses
+                                .set(self.cache_misses.get().saturating_add(1));
+                            if h > 0 {
+                                items.push((h, TapeRenderItem::Cached(node_ref)));
                             }
                         }
                     }
@@ -1424,11 +1581,14 @@ impl PaintReplica {
 
         let total_height: usize = items.iter().map(|(h, _)| *h as usize).sum();
         let view_h = area.height as usize;
+        let max_scroll = total_height.saturating_sub(view_h);
+        self.last_tape_max_scroll.set(max_scroll);
         let (view_start, view_end) = if total_height <= view_h {
+            self.tape_scroll.set(0);
             (0usize, total_height)
         } else {
-            let max_scroll = total_height - view_h;
-            let scroll_up = self.tape_scroll.min(max_scroll);
+            let scroll_up = self.tape_scroll.get().min(max_scroll);
+            self.tape_scroll.set(scroll_up);
             let start = max_scroll - scroll_up;
             (start, start + view_h)
         };
@@ -1446,13 +1606,29 @@ impl PaintReplica {
             let vis_bottom = item_bottom.min(view_end);
             let dst_y = area.top() + (vis_top - view_start) as u16;
             let dst_h = (vis_bottom - vis_top) as u16;
+            let clip_top = (vis_top - item_top) as u16;
 
-            if vis_top == item_top && vis_bottom == item_bottom {
-                item.render_into(RRect::new(area.left(), dst_y, area.width, dst_h), buf, palette);
+            if let TapeRenderItem::Cached(node_ref) = item {
+                let cache = self.render_cache.borrow();
+                if let Some(entry) = cache.get(&node_ref) {
+                    for row_off in 0..dst_h {
+                        let sy = clip_top + row_off;
+                        let dy = dst_y + row_off;
+                        for col in 0..area.width {
+                            if let (Some(src), Some(dst)) = (
+                                entry.buffer.cell((col, sy)),
+                                buf.cell_mut((area.left() + col, dy)),
+                            ) {
+                                *dst = src.clone();
+                            }
+                        }
+                    }
+                }
+            } else if vis_top == item_top && vis_bottom == item_bottom {
+                item.render_live(RRect::new(area.left(), dst_y, area.width, dst_h), buf, palette);
             } else {
                 let mut scratch = RBuffer::empty(RRect::new(0, 0, area.width, h));
-                item.render_into(RRect::new(0, 0, area.width, h), &mut scratch, palette);
-                let clip_top = (vis_top - item_top) as u16;
+                item.render_live(RRect::new(0, 0, area.width, h), &mut scratch, palette);
                 for row_off in 0..dst_h {
                     let sy = clip_top + row_off;
                     let dy = dst_y + row_off;
@@ -1794,6 +1970,7 @@ struct NodeData {
     children: Vec<u32>,
     dirty: bool,
     expands: u32,
+    revision: u64,
 }
 
 struct Slot {
@@ -1851,6 +2028,7 @@ impl Arena {
                 children: Vec::new(),
                 dirty,
                 expands: u32::from(is_speech && !dirty),
+                revision: 1,
             },
         );
         let mut children = Vec::with_capacity(children_json.len());
@@ -2369,5 +2547,111 @@ fn fail(detail: impl Into<String>) -> PaintError {
 fn parse_err(detail: impl Into<String>) -> PaintError {
     PaintError::Parse {
         detail: detail.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_init_frame() -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({
+            "kind": "paint_init",
+            "epoch": "e1",
+            "snapshot": {
+                "kind": "root",
+                "children": [
+                    {
+                        "kind": "stack",
+                        "children": [
+                            {
+                                "kind": "speech",
+                                "voice": "user",
+                                "text": "Explain Rust lifetimes"
+                            },
+                            {
+                                "kind": "speech",
+                                "voice": "assistant",
+                                "text": "Here is a code block:\n```rust\nfn id<'a>(x: &'a str) -> &'a str { x }\n```"
+                            },
+                            {
+                                "kind": "tool",
+                                "name": "edit_file",
+                                "object": "src/main.rs",
+                                "state": "done",
+                                "receiptKind": "diff",
+                                "diffOld": "fn main() {\n    println!(\"old\");\n}\n",
+                                "diffNew": "fn main() {\n    println!(\"new\");\n}\n",
+                                "diffPath": "src/main.rs"
+                            }
+                        ]
+                    },
+                    {
+                        "kind": "composer",
+                        "draft": "",
+                        "cursor": 0,
+                        "interactive": true
+                    }
+                ]
+            }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn render_cache_hits_on_scroll_and_invalidates_only_patched_node() {
+        let mut replica = PaintReplica::new();
+        replica.apply(&sample_init_frame()).unwrap();
+
+        // First render populates all 3 cacheable nodes (2 speeches + 1 work cell).
+        let _ = replica.render_to_buffer(60, 12, 0.0);
+        assert_eq!(replica.render_cache_len(), 3);
+        assert_eq!(replica.render_cache_stats(), (0, 3));
+
+        // Second render (e.g. scroll frame) hits all 3 cached nodes with zero misses.
+        replica.scroll_tape_up(2);
+        let _ = replica.render_to_buffer(60, 12, 0.0);
+        assert_eq!(replica.render_cache_stats(), (3, 3));
+
+        // Patch ONLY the first speech node (children/0/children/0/text).
+        let patch = serde_json::to_vec(&serde_json::json!({
+            "kind": "paint_patch",
+            "epoch": "e1",
+            "seq": 1,
+            "patches": [
+                {
+                    "op": "replace",
+                    "path": "/children/0/children/0/text",
+                    "value": "Explain Rust lifetimes and borrow checking"
+                }
+            ]
+        }))
+        .unwrap();
+        replica.apply(&patch).unwrap();
+        // Only the mutated node was evicted; the other 2 remain cached.
+        assert_eq!(replica.render_cache_len(), 2);
+
+        // Next render recomputes ONLY the 1 mutated node and hits the other 2.
+        let _ = replica.render_to_buffer(60, 12, 0.0);
+        assert_eq!(replica.render_cache_stats(), (5, 4));
+        assert_eq!(replica.render_cache_len(), 3);
+    }
+
+    #[test]
+    fn scroll_tape_to_top_clamps_and_resets_cleanly() {
+        let mut replica = PaintReplica::new();
+        replica.apply(&sample_init_frame()).unwrap();
+        let _ = replica.render_to_buffer(40, 8, 0.0);
+
+        replica.scroll_tape_to_top();
+        let _ = replica.render_to_buffer(40, 8, 0.0);
+        let at_top = replica.tape_scroll();
+        assert!(at_top > 0, "expected positive scroll offset at top");
+
+        replica.scroll_tape_down(1);
+        assert_eq!(replica.tape_scroll(), at_top - 1);
+
+        replica.reset_tape_scroll();
+        assert_eq!(replica.tape_scroll(), 0);
     }
 }

@@ -17,8 +17,8 @@ use crate::theme::{
 
 pub use agents_meter::AgentsMeterReplicaWidget;
 pub use composer::{
-    ComposerReplicaChoice, ComposerReplicaCommandAction, ComposerReplicaFace,
-    ComposerReplicaWidget,
+    soft_wrap_draft, ComposerReplicaChoice, ComposerReplicaCommandAction, ComposerReplicaFace,
+    ComposerReplicaWidget, WrappedRow,
 };
 pub use drawer::{AgentRow, AgentsPeekWidget, AgentsReplicaDrawerWidget};
 pub use pierre_diff::PierreDiffWidget;

@@ -8,7 +8,11 @@ pub mod syntax;
 pub mod wasm;
 
 #[cfg(not(target_arch = "wasm32"))]
+pub mod app;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod capabilities;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod client;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod input;
 #[cfg(not(target_arch = "wasm32"))]

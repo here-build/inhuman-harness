@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crossterm::event::{self, Event, MouseEventKind};
+use crossterm::event::{self, Event, KeyCode, KeyModifiers, MouseEventKind};
 use crossterm::queue;
 use crossterm::terminal::{
     enable_raw_mode, size as tty_size, BeginSynchronizedUpdate, EndSynchronizedUpdate,
@@ -674,6 +674,38 @@ fn run() -> io::Result<ExitCode> {
                             continue;
                         }
                         quit_armed = false;
+                        if !replica.has_modal_or_picker() {
+                            let no_ctrl_alt = !ke
+                                .modifiers
+                                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+                            match ke.code {
+                                KeyCode::PageUp if no_ctrl_alt => {
+                                    replica.scroll_tape_up((rows as usize / 2).max(1));
+                                    paint_dirty = true;
+                                    continue;
+                                }
+                                KeyCode::PageDown if no_ctrl_alt => {
+                                    replica.scroll_tape_down((rows as usize / 2).max(1));
+                                    paint_dirty = true;
+                                    continue;
+                                }
+                                KeyCode::Home
+                                    if no_ctrl_alt && ke.modifiers.contains(KeyModifiers::SHIFT) =>
+                                {
+                                    replica.scroll_tape_to_top();
+                                    paint_dirty = true;
+                                    continue;
+                                }
+                                KeyCode::End
+                                    if no_ctrl_alt && ke.modifiers.contains(KeyModifiers::SHIFT) =>
+                                {
+                                    replica.reset_tape_scroll();
+                                    paint_dirty = true;
+                                    continue;
+                                }
+                                _ => {}
+                            }
+                        }
                         if let Some(wire) =
                             key_event_to_wire(ke, layout_enabled, read_system_clipboard)
                         {
