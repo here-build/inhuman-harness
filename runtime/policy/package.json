@@ -31,7 +31,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@here.build/arrival": "^0.14.6",
+    "@here.build/arrival": "^0.15.1",
     "@inhuman.tools/error-with-invariant": "workspace:^",
     "@inhuman.tools/policy-bash-disassembler": "workspace:^",
     "brace-expansion": "^5.1.6",

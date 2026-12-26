@@ -54,7 +54,7 @@
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.6.3",
-    "@here.build/arrival": "^0.14.6",
+    "@here.build/arrival": "^0.15.1",
     "@here.build/collections": "^0.10.0",
     "@inhuman.tools/activity": "workspace:^",
     "@inhuman.tools/chunked-websocket": "workspace:^",
@@ -120,7 +120,7 @@
   },
   "devDependencies": {
     "@-internal-/eslint-configs": "workspace:*",
-    "@here.build/arrival-provenance": "^0.14.1",
+    "@here.build/arrival-provenance": "^0.15.1",
     "@inhuman.tools/harness-client": "workspace:^",
     "@inhuman.tools/plugin-machine-runtime": "workspace:^",
     "@inhuman.tools/plugin-system-bots": "workspace:^",

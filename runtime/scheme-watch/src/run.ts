@@ -165,7 +165,10 @@ export async function runWatch(chunk: ProgrammaticJob, host: ProgramHost): Promi
               maxInternalCalls: opened.maxInternalCalls,
               tick: { origin: chunk.periodChildAt },
               trace,
-              warm,
+              // Reusing a warm RunContext across ticks advances its monotonic stamp counter
+              // (`1`, `2`, `3`, ...), which breaks per-tick numeric provenance key stability
+              // for meta-reactivity baselines when `keyOf` is omitted.
+              ...(mayObserveBaseline ? {} : { warm }),
               preparedForms,
             },
             runtime,

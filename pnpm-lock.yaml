@@ -5,7 +5,7 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  '@here.build/arrival-syntax': ^0.14.1
+  '@here.build/arrival-syntax': ^0.15.1
   mobx: 6.16.1
   nanoid@5: 5.1.16
   node-gyp: ^13.1.0
@@ -32,8 +32,8 @@ importers:
   env-capabilities/env-capability-decision:
     dependencies:
       '@here.build/arrival':
-        specifier: ^0.14.6
-        version: 0.14.6
+        specifier: ^0.15.1
+        version: 0.15.1
       '@inhuman.tools/decision-protocol':
         specifier: workspace:^
         version: link:../../runtime/decision-protocol
@@ -60,8 +60,8 @@ importers:
   env-capabilities/env-capability-decision-jev:
     dependencies:
       '@here.build/arrival':
-        specifier: ^0.14.6
-        version: 0.14.6
+        specifier: ^0.15.1
+        version: 0.15.1
       '@typesafe-ai/sdk':
         specifier: 0.7.0
         version: 0.7.0
@@ -88,8 +88,8 @@ importers:
   env-capabilities/env-capability-decision-sage:
     dependencies:
       '@here.build/arrival':
-        specifier: ^0.14.6
-        version: 0.14.6
+        specifier: ^0.15.1
+        version: 0.15.1
       sage-sdk:
         specifier: 0.1.0
         version: 0.1.0
@@ -116,8 +116,8 @@ importers:
   env-capabilities/env-capability-decision-structured:
     dependencies:
       '@here.build/arrival':
-        specifier: ^0.14.6
-        version: 0.14.6
+        specifier: ^0.15.1
+        version: 0.15.1
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -141,8 +141,8 @@ importers:
   env-capabilities/env-capability-dotprompt:
     dependencies:
       '@here.build/arrival':
-        specifier: ^0.14.6
-        version: 0.14.6
+        specifier: ^0.15.1
+        version: 0.15.1
       '@inhuman.tools/harness-commons':
         specifier: workspace:^
         version: link:../../runtime/harness-commons
@@ -178,8 +178,8 @@ importers:
   env-capabilities/env-capability-meta-reactivity:
     dependencies:
       '@here.build/arrival':
-        specifier: ^0.14.6
-        version: 0.14.6
+        specifier: ^0.15.1
+        version: 0.15.1
       tiny-invariant:
         specifier: ^1.3.3
         version: 1.3.3
@@ -206,11 +206,11 @@ importers:
   env-capabilities/env-capability-module-prompt:
     dependencies:
       '@here.build/arrival':
-        specifier: ^0.14.6
-        version: 0.14.6
+        specifier: ^0.15.1
+        version: 0.15.1
       '@here.build/arrival-modules':
-        specifier: ^0.14.1
-        version: 0.14.1(handlebars@4.7.10)(yaml@2.9.1)
+        specifier: ^0.15.1
+        version: 0.15.1(handlebars@4.7.10)(yaml@2.9.1)
       '@inhuman.tools/env-capability-dotprompt':
         specifier: workspace:^
         version: link:../env-capability-dotprompt
@@ -255,8 +255,8 @@ importers:
   extras/arrival-manifold:
     dependencies:
       '@here.build/arrival':
-        specifier: ^0.14.6
-        version: 0.14.6
+        specifier: ^0.15.1
+        version: 0.15.1
       '@inhuman.tools/substrate':
         specifier: workspace:^
         version: link:../../runtime/substrate
@@ -365,8 +365,8 @@ importers:
   other-harness-integrations/aider/aider-auto-mode:
     dependencies:
       '@here.build/arrival':
-        specifier: ^0.14.6
-        version: 0.14.6
+        specifier: ^0.15.1
+        version: 0.15.1
       '@inhuman.tools/env-capability-decision':
         specifier: workspace:^
         version: link:../../../env-capabilities/env-capability-decision
@@ -446,8 +446,8 @@ importers:
   other-harness-integrations/continue/continue-auto-mode:
     dependencies:
       '@here.build/arrival':
-        specifier: ^0.14.6
-        version: 0.14.6
+        specifier: ^0.15.1
+        version: 0.15.1
       '@inhuman.tools/env-capability-decision':
         specifier: workspace:^
         version: link:../../../env-capabilities/env-capability-decision
@@ -527,8 +527,8 @@ importers:
   other-harness-integrations/crush/crush-auto-mode:
     dependencies:
       '@here.build/arrival':
-        specifier: ^0.14.6
-        version: 0.14.6
+        specifier: ^0.15.1
+        version: 0.15.1
       '@inhuman.tools/env-capability-decision':
         specifier: workspace:^
         version: link:../../../env-capabilities/env-capability-decision
@@ -820,8 +820,8 @@ importers:
   other-harness-integrations/pi/pi-auto-mode:
     dependencies:
       '@here.build/arrival':
-        specifier: ^0.14.6
-        version: 0.14.6
+        specifier: ^0.15.1
+        version: 0.15.1
       '@inhuman.tools/env-capability-decision':
         specifier: workspace:^
         version: link:../../../env-capabilities/env-capability-decision
@@ -1123,14 +1123,14 @@ importers:
   plane/harness-sdk:
     dependencies:
       '@here.build/arrival':
-        specifier: ^0.14.6
-        version: 0.14.6
+        specifier: ^0.15.1
+        version: 0.15.1
       '@here.build/arrival-serializer':
-        specifier: ^0.14.1
-        version: 0.14.1
+        specifier: ^0.15.1
+        version: 0.15.1
       '@here.build/arrival-sugarcoat':
-        specifier: ^0.14.1
-        version: 0.14.1
+        specifier: ^0.15.1
+        version: 0.15.1
       '@here.build/collections':
         specifier: ^0.10.0
         version: 0.10.0(mobx@6.16.1)
@@ -1956,8 +1956,8 @@ importers:
         specifier: ^0.6.3
         version: 0.6.3
       '@here.build/arrival':
-        specifier: ^0.14.6
-        version: 0.14.6
+        specifier: ^0.15.1
+        version: 0.15.1
       '@here.build/collections':
         specifier: ^0.10.0
         version: 0.10.0(mobx@6.16.1)
@@ -2149,8 +2149,8 @@ importers:
         specifier: workspace:*
         version: link:../../internal/eslint-config
       '@here.build/arrival-provenance':
-        specifier: ^0.14.1
-        version: 0.14.1
+        specifier: ^0.15.1
+        version: 0.15.1
       '@inhuman.tools/harness-client':
         specifier: workspace:^
         version: link:../../plane/harness-client
@@ -2258,8 +2258,8 @@ importers:
   runtime/harness-model:
     dependencies:
       '@here.build/arrival':
-        specifier: ^0.14.6
-        version: 0.14.6
+        specifier: ^0.15.1
+        version: 0.15.1
       '@inhuman.tools/activity':
         specifier: workspace:^
         version: link:../activity
@@ -2310,8 +2310,8 @@ importers:
   runtime/harness-plugin-sdk:
     dependencies:
       '@here.build/arrival':
-        specifier: ^0.14.6
-        version: 0.14.6
+        specifier: ^0.15.1
+        version: 0.15.1
       '@inhuman.tools/harness-commons':
         specifier: workspace:^
         version: link:../harness-commons
@@ -2366,14 +2366,14 @@ importers:
   runtime/harness-scheme:
     dependencies:
       '@here.build/arrival':
-        specifier: ^0.14.6
-        version: 0.14.6
+        specifier: ^0.15.1
+        version: 0.15.1
       '@here.build/arrival-modules':
-        specifier: ^0.14.1
-        version: 0.14.1(handlebars@4.7.10)(yaml@2.9.1)
+        specifier: ^0.15.1
+        version: 0.15.1(handlebars@4.7.10)(yaml@2.9.1)
       '@here.build/arrival-serializer':
-        specifier: ^0.14.1
-        version: 0.14.1
+        specifier: ^0.15.1
+        version: 0.15.1
       '@inhuman.tools/env-capability-module-prompt':
         specifier: workspace:^
         version: link:../../env-capabilities/env-capability-module-prompt
@@ -2415,8 +2415,8 @@ importers:
         specifier: workspace:*
         version: link:../../internal/eslint-config
       '@here.build/arrival-provenance':
-        specifier: ^0.14.1
-        version: 0.14.1
+        specifier: ^0.15.1
+        version: 0.15.1
       '@inhuman.tools/harness-commons':
         specifier: workspace:^
         version: link:../harness-commons
@@ -2458,8 +2458,8 @@ importers:
   runtime/policy:
     dependencies:
       '@here.build/arrival':
-        specifier: ^0.14.6
-        version: 0.14.6
+        specifier: ^0.15.1
+        version: 0.15.1
       '@inhuman.tools/error-with-invariant':
         specifier: workspace:^
         version: link:../error-with-invariant
@@ -2569,8 +2569,8 @@ importers:
   runtime/project-skills:
     dependencies:
       '@here.build/arrival':
-        specifier: ^0.14.6
-        version: 0.14.6
+        specifier: ^0.15.1
+        version: 0.15.1
       '@inhuman.tools/project-instructions':
         specifier: workspace:^
         version: link:../project-instructions
@@ -2597,14 +2597,14 @@ importers:
   runtime/scheme-program:
     dependencies:
       '@here.build/arrival':
-        specifier: ^0.14.6
-        version: 0.14.6
+        specifier: ^0.15.1
+        version: 0.15.1
       '@here.build/arrival-modules':
-        specifier: ^0.14.1
-        version: 0.14.1(handlebars@4.7.10)(yaml@2.9.1)
+        specifier: ^0.15.1
+        version: 0.15.1(handlebars@4.7.10)(yaml@2.9.1)
       '@here.build/arrival-serializer':
-        specifier: ^0.14.1
-        version: 0.14.1
+        specifier: ^0.15.1
+        version: 0.15.1
       '@inhuman.tools/error-with-invariant':
         specifier: workspace:^
         version: link:../error-with-invariant
@@ -2637,8 +2637,8 @@ importers:
   runtime/scheme-watch:
     dependencies:
       '@here.build/arrival':
-        specifier: ^0.14.6
-        version: 0.14.6
+        specifier: ^0.15.1
+        version: 0.15.1
       '@inhuman.tools/env-capability-meta-reactivity':
         specifier: workspace:^
         version: link:../../env-capabilities/env-capability-meta-reactivity
@@ -2653,8 +2653,8 @@ importers:
         specifier: workspace:*
         version: link:../../internal/eslint-config
       '@here.build/arrival-modules':
-        specifier: ^0.14.1
-        version: 0.14.1(handlebars@4.7.10)(yaml@2.9.1)
+        specifier: ^0.15.1
+        version: 0.15.1(handlebars@4.7.10)(yaml@2.9.1)
       '@inhuman.tools/substrate':
         specifier: workspace:^
         version: link:../substrate
@@ -2699,11 +2699,11 @@ importers:
   runtime/substrate:
     dependencies:
       '@here.build/arrival':
-        specifier: ^0.14.6
-        version: 0.14.6
+        specifier: ^0.15.1
+        version: 0.15.1
       '@here.build/arrival-serializer':
-        specifier: ^0.14.1
-        version: 0.14.1
+        specifier: ^0.15.1
+        version: 0.15.1
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -2767,14 +2767,14 @@ importers:
   runtime/turn:
     dependencies:
       '@here.build/arrival':
-        specifier: ^0.14.6
-        version: 0.14.6
+        specifier: ^0.15.1
+        version: 0.15.1
       '@here.build/arrival-modules':
-        specifier: ^0.14.1
-        version: 0.14.1(handlebars@4.7.10)(yaml@2.9.1)
+        specifier: ^0.15.1
+        version: 0.15.1(handlebars@4.7.10)(yaml@2.9.1)
       '@here.build/arrival-serializer':
-        specifier: ^0.14.1
-        version: 0.14.1
+        specifier: ^0.15.1
+        version: 0.15.1
       '@here.build/collections':
         specifier: ^0.10.0
         version: 0.10.0(mobx@6.16.1)
@@ -2904,8 +2904,8 @@ importers:
   surfaces/inhuman:
     dependencies:
       '@here.build/arrival-serializer':
-        specifier: ^0.14.1
-        version: 0.14.1
+        specifier: ^0.15.1
+        version: 0.15.1
       '@inhuman.tools/harness':
         specifier: workspace:^
         version: link:../../runtime/harness
@@ -2965,8 +2965,8 @@ importers:
         specifier: workspace:*
         version: link:../../internal/eslint-config
       '@here.build/arrival':
-        specifier: ^0.14.6
-        version: 0.14.6
+        specifier: ^0.15.1
+        version: 0.15.1
       '@inhuman.tools/expectations':
         specifier: workspace:^
         version: link:../../runtime/expectations
@@ -3106,14 +3106,14 @@ importers:
         specifier: ^5.3.1
         version: 5.3.1
       '@here.build/arrival':
-        specifier: ^0.14.6
-        version: 0.14.6
+        specifier: ^0.15.1
+        version: 0.15.1
       '@here.build/arrival-provenance':
-        specifier: ^0.14.1
-        version: 0.14.1
+        specifier: ^0.15.1
+        version: 0.15.1
       '@here.build/arrival-syntax':
-        specifier: ^0.14.1
-        version: 0.14.1
+        specifier: ^0.15.1
+        version: 0.15.1
       '@inhuman.tools/chunked-websocket':
         specifier: workspace:^
         version: link:../../plane/chunked-websocket
@@ -3271,11 +3271,11 @@ importers:
   ui/harness-transcript:
     dependencies:
       '@here.build/arrival':
-        specifier: ^0.14.6
-        version: 0.14.6
+        specifier: ^0.15.1
+        version: 0.15.1
       '@here.build/arrival-provenance':
-        specifier: ^0.14.1
-        version: 0.14.1
+        specifier: ^0.15.1
+        version: 0.15.1
       '@inhuman.tools/harness-contract':
         specifier: workspace:^
         version: link:../../plane/harness-contract
@@ -4296,12 +4296,12 @@ packages:
   '@fontsource/monaspace-krypton@5.3.1':
     resolution: {integrity: sha512-oOdXaqX/IIqaWkXDcpU4F5Hz6xW6Ncn1TB8WJef+CPnLs14wqUGfAKXrUG42Iik1vHIc23nqkD5tubk2vQ+XOQ==}
 
-  '@here.build/arrival-env@0.14.1':
-    resolution: {integrity: sha512-Pkkcjggu0mfQiNNc4CYe/GMnEQbw4Q7JrNeBLfG9/jMhPNxwCHZk+Ux5NOT10EbBRw5WkKulGmVlyMjBxRv87A==}
+  '@here.build/arrival-env@0.15.1':
+    resolution: {integrity: sha512-5AtORGu+L1DQfMiV+d5BH4raYkjOI7hZs4oI1eVSgwEPue67/wSWi55LiVwpIXhDbjRptgipC05APKyPltTTFQ==}
     engines: {node: '>=22'}
 
-  '@here.build/arrival-modules@0.14.1':
-    resolution: {integrity: sha512-8NBFB+YaDO4enbKSFvjtmecs+wIfW++53NI4bMuqWGb6pIx0JiWO7/XwGQCRLrxBST7CRWILOD/ZKCe3OOinig==}
+  '@here.build/arrival-modules@0.15.1':
+    resolution: {integrity: sha512-hWOScRMnthNVFVfM+ChaDSNraFQSZKDQ2vLCdDB7ek/Yd3f0dnR2zkJyMmXKchRbtm2TfjLe+6UyU5O/Iw0pkQ==}
     engines: {node: '>=22'}
     peerDependencies:
       handlebars: ^4.7.9
@@ -4315,24 +4315,24 @@ packages:
       yaml:
         optional: true
 
-  '@here.build/arrival-provenance@0.14.1':
-    resolution: {integrity: sha512-wOKxFD2EZazfc1tEcN0QgjzNFu05hLpLmCdgSDW4AHW56w2/U45Fcb20b23FysrHNwXDaqsXFjXu6wCZ+MMKdw==}
+  '@here.build/arrival-provenance@0.15.1':
+    resolution: {integrity: sha512-7wtIWBeOC2jVkkiPiEAhO5G1T+nZTbBJoX5yJD+4U30ufULjaTqlNHrJeqPqK1vJRTjCWJLHvHWxwjkMjv3XJA==}
     engines: {node: '>=22'}
 
-  '@here.build/arrival-serializer@0.14.1':
-    resolution: {integrity: sha512-Y+S/SUugIVYABahiD+cEQVVSOYpVFdZkl5wVWu05cLZ1UDXGdx/LRR1T5YFmo1SHMYmmwOJ0xxMfGJ6TzlYkUg==}
+  '@here.build/arrival-serializer@0.15.1':
+    resolution: {integrity: sha512-Gky11/d2PPPXiWqsJ8QUZQtDBHbbkHDoIF1A6OFahNVl4C/Srag7YbZhYiSC7uF22bJ6yyQUqpcEZ1e0COnMvQ==}
     engines: {node: '>=22'}
 
-  '@here.build/arrival-sugarcoat@0.14.1':
-    resolution: {integrity: sha512-4CS6+hclfTK3ePnMVLBm2lFLMHp3fX3yIVLoJhmjYNsRi0Rhbsb6Tfge9juDO6LVfA3fZCoeJusTiXqoJByjzQ==}
+  '@here.build/arrival-sugarcoat@0.15.1':
+    resolution: {integrity: sha512-feeo0eT9IUCFTOauU2X4GWAonxJ0BCHb8pQ2lAAin31X/VsijVIhwKrm7w9zz/zKUlj9lyacny75P+m5lq4d2Q==}
     engines: {node: '>=22'}
 
-  '@here.build/arrival-syntax@0.14.1':
-    resolution: {integrity: sha512-0ag1jzMi6nL0uMGS6+jiCS8GEbzQcEFIppRMuAKO3O5fB/SoJSIf2dElooZy1KY2C8b89IP+MZ4S67n4zJlgQQ==}
+  '@here.build/arrival-syntax@0.15.1':
+    resolution: {integrity: sha512-WhZsa1wnGGECOMw8Ly/KE6dgMYc0C2ov2y5Q+ePFY6tRZzNZ8pWLXtbFTv56+qILcvDb/62zaObzAMOAajFr0w==}
     engines: {node: '>=22'}
 
-  '@here.build/arrival@0.14.6':
-    resolution: {integrity: sha512-LE7ypqJhKNWd3mHTyxx0YmSWWTKNQ9edxzKjOWQLWZy3Od5rClu10uA2yNl6bNIJ6Vik/9PNFE1nREnwU7Brxw==}
+  '@here.build/arrival@0.15.1':
+    resolution: {integrity: sha512-1/VYa7uBh+UdN7Tru2M5hZQ0EI1dTG+brCa5tUq07/KaH0cTdovZS+5V1/N/DRqsCJGXDkcxvahv4sUnVQfjvQ==}
     engines: {node: '>=22'}
 
   '@here.build/collections@0.10.0':
@@ -7353,9 +7353,6 @@ packages:
   flatted@3.4.4:
     resolution: {integrity: sha512-5+ybhBZANEJxaH3X5evAFatUxLfEHSr7n6kYJ+1Qd0mUqr4eu9gIf6GDbWHf8RJijHrjjO8G+la14SlL2SeS1Q==}
 
-  fold-case@1.0.0:
-    resolution: {integrity: sha512-Lid3ZK8Cnbo1xl3vAwfvNvHlXHYGaGCWigE9RTkpk35Cr5FURZ6YcoQ2Kh0fywRA4IBN9SywnTqCGkxAgabqxQ==}
-
   for-each@0.3.5:
     resolution: {integrity: sha512-dKx12eRCVIzqCxFGplyFKJMPvLEWgmNtUrpTiJIR5u97zEhRG8ySrtboPHZXx7daLxQVrl643cTzbab2tkQjxg==}
     engines: {node: '>= 0.4'}
@@ -7979,10 +7976,6 @@ packages:
   lru-cache@10.4.3:
     resolution: {integrity: sha512-JNAzZcXrCt42VGLuYz0zfAzDfAvJWW6AfYlDBQyDV5DClI2m5sAmK+OIO7s59XfsRsWHp02jAJrRadPRGTt6SQ==}
 
-  lru-cache@11.5.2:
-    resolution: {integrity: sha512-4pfM1Ff0x50o0tQwb5ucw/RzNyD0/YJME6IVcStalZuMWxdt3sR3huStTtxz4PUmvZfRguvDejasvQ2kifR11g==}
-    engines: {node: 20 || >=22}
-
   lru-cache@11.6.0:
     resolution: {integrity: sha512-YkzBl7mf6lJnQyG73hQg/cP4ScPVne3glI5MWlBRdHawpugolNHSQE6hQQ98JhSLldiMpC0JC38DUgZsKqXrDQ==}
     engines: {node: 20 || >=22}
@@ -8362,9 +8355,6 @@ packages:
 
   package-json-from-dist@1.0.1:
     resolution: {integrity: sha512-UEZIS3/by4OC8vL3P2dTXRETpebLI2NiI5vIrjaD/5UtrkFX/tNbwjTSRAGC/+7CAo2pIcBaRgWmcBBHcsaCIw==}
-
-  pako@0.2.9:
-    resolution: {integrity: sha512-NUcwaKxUxWrZLpDG+z/xZaCgQITkA/Dv4V/T6bw7VON6l1Xz/VnrBqrYjZQ12TamKHzITTfOEIYUj48y2KXImA==}
 
   pako@1.0.11:
     resolution: {integrity: sha512-4hLB8Py4zZce5s4yd9XzopqwVv/yGNhV1Bl8NTmCq1763HeK2+EwVTv+leGeL13Dnh2wfbqowVPXCIO0z4taYw==}
@@ -9007,9 +8997,6 @@ packages:
     engines: {node: '>=10'}
     hasBin: true
 
-  tiny-inflate@1.0.3:
-    resolution: {integrity: sha512-pkY1fj1cKHb2seWDy0B16HeWyczlJA9/WW3u3c4z/NiWDsO3DOU5D7nhTLE9CF0yXv/QZFY7sEJmj24dK+Rrqw==}
-
   tiny-invariant@1.3.3:
     resolution: {integrity: sha512-+FbBPE1o9QAYvviau/qC5SE3caw21q3xkvWKBtja5vgqOWIHHJ3ioaq1VPfn/Szqctz2bU/oYeKd9/z5BL+PVg==}
 
@@ -9069,9 +9056,6 @@ packages:
 
   tslib@1.14.1:
     resolution: {integrity: sha512-Xni35NKzjgMrwevysHTCArtLDpPvye8zV/0E4EyYn43P7/7qvQwPh9BGkHewbMulVntbigmcT7rdX3BNo9wRJg==}
-
-  tslib@2.8.1:
-    resolution: {integrity: sha512-oJFu94HQb+KVduSUQL7wnpmqnfmLsOA/nAh6b6EH0wCEoK0/mPeXU6c3wKDV83MkOuHPRHtSXKKU99IBazS/2w==}
 
   tslib@2.9.1:
     resolution: {integrity: sha512-a4Ux9VKuIMHsOS7ENbEq6hK2ZGYIT27Rtl0E4eD9KqwxhKiQeMZE/9xb3IdYwWaSOyIBQLExhQgXDTYoiCxnWA==}
@@ -9170,12 +9154,6 @@ packages:
 
   unenv@2.0.0-rc.24:
     resolution: {integrity: sha512-i7qRCmY42zmCwnYlh9H2SvLEypEFGye5iRmEMKjcGi7zk9UquigRjFtTLz0TYqr0ZGLZhaMHl/foy1bZR+Cwlw==}
-
-  unicode-properties@1.4.1:
-    resolution: {integrity: sha512-CLjCCLQ6UuMxWnbIylkisbRj31qxHPAurvena/0iwSVbQ2G1VY5/HjV0IRabOEbDHlzZlRdCrD4NhB0JtU40Pg==}
-
-  unicode-trie@2.0.0:
-    resolution: {integrity: sha512-x7bc76x0bm4prf1VLg79uhAzKw8DVboClSN5VxJuQ+LKDOVEW9CdH+VY7SP+vX7xCYQqzzgQpFqz15zeLvAtZQ==}
 
   unified@11.0.5:
     resolution: {integrity: sha512-xKvGhPWw3k84Qjh8bI3ZeJjqnyadK+GEFtazSfZv/rKeTkTjOJho6mFqh2SM96iIcZokxiOpg78GazTSg8+KHA==}
@@ -10100,13 +10078,13 @@ snapshots:
 
   '@fontsource/monaspace-krypton@5.3.1': {}
 
-  '@here.build/arrival-env@0.14.1': {}
+  '@here.build/arrival-env@0.15.1': {}
 
-  '@here.build/arrival-modules@0.14.1(handlebars@4.7.10)(yaml@2.9.1)':
+  '@here.build/arrival-modules@0.15.1(handlebars@4.7.10)(yaml@2.9.1)':
     dependencies:
-      '@here.build/arrival': 0.14.6
+      '@here.build/arrival': 0.15.1
       jsonc-parser: 3.3.1
-      lru-cache: 11.5.2
+      lru-cache: 11.6.0
       tiny-invariant: 1.3.3
     optionalDependencies:
       handlebars: 4.7.10
@@ -10114,37 +10092,34 @@ snapshots:
     transitivePeerDependencies:
       - babel-plugin-macros
 
-  '@here.build/arrival-provenance@0.14.1':
+  '@here.build/arrival-provenance@0.15.1':
     dependencies:
-      '@here.build/arrival': 0.14.6
-      '@here.build/arrival-sugarcoat': 0.14.1
-      '@here.build/arrival-syntax': 0.14.1
-      tslib: 2.8.1
+      '@here.build/arrival': 0.15.1
+      '@here.build/arrival-sugarcoat': 0.15.1
+      '@here.build/arrival-syntax': 0.15.1
+      tslib: 2.9.1
     transitivePeerDependencies:
       - babel-plugin-macros
 
-  '@here.build/arrival-serializer@0.14.1':
+  '@here.build/arrival-serializer@0.15.1':
     dependencies:
-      '@here.build/arrival-env': 0.14.1
+      '@here.build/arrival-env': 0.15.1
 
-  '@here.build/arrival-sugarcoat@0.14.1':
+  '@here.build/arrival-sugarcoat@0.15.1':
     dependencies:
-      '@here.build/arrival-syntax': 0.14.1
+      '@here.build/arrival-syntax': 0.15.1
       '@here.build/lexical-namer': 0.9.0
       pluralize: 8.0.0
-      tiny-invariant: 1.3.3
 
-  '@here.build/arrival-syntax@0.14.1': {}
+  '@here.build/arrival-syntax@0.15.1': {}
 
-  '@here.build/arrival@0.14.6':
+  '@here.build/arrival@0.15.1':
     dependencies:
-      '@here.build/arrival-syntax': 0.14.1
+      '@here.build/arrival-syntax': 0.15.1
       '@here.build/error-invariant': 0.9.0
       dedent: 1.7.2
-      fold-case: 1.0.0
       tiny-invariant: 1.3.3
-      tslib: 2.8.1
-      unicode-properties: 1.4.1
+      tslib: 2.9.1
       zod: 4.6.7
     transitivePeerDependencies:
       - babel-plugin-macros
@@ -12888,8 +12863,6 @@ snapshots:
 
   flatted@3.4.4: {}
 
-  fold-case@1.0.0: {}
-
   for-each@0.3.5:
     dependencies:
       is-callable: 1.2.7
@@ -13528,10 +13501,7 @@ snapshots:
 
   lru-cache@10.4.3: {}
 
-  lru-cache@11.5.2: {}
-
-  lru-cache@11.6.0:
-    optional: true
+  lru-cache@11.6.0: {}
 
   lru-cache@5.1.1:
     dependencies:
@@ -14148,8 +14118,6 @@ snapshots:
       p-limit: 3.1.0
 
   package-json-from-dist@1.0.1: {}
-
-  pako@0.2.9: {}
 
   pako@1.0.11: {}
 
@@ -14985,8 +14953,6 @@ snapshots:
       source-map-support: 0.5.21
     optional: true
 
-  tiny-inflate@1.0.3: {}
-
   tiny-invariant@1.3.3: {}
 
   tinybench@6.2.5: {}
@@ -15031,8 +14997,6 @@ snapshots:
       typescript: 7.1.2
 
   tslib@1.14.1: {}
-
-  tslib@2.8.1: {}
 
   tslib@2.9.1: {}
 
@@ -15176,16 +15140,6 @@ snapshots:
   unenv@2.0.0-rc.24:
     dependencies:
       pathe: 2.0.3
-
-  unicode-properties@1.4.1:
-    dependencies:
-      base64-js: 1.5.1
-      unicode-trie: 2.0.0
-
-  unicode-trie@2.0.0:
-    dependencies:
-      pako: 0.2.9
-      tiny-inflate: 1.0.3
 
   unified@11.0.5:
     dependencies:
