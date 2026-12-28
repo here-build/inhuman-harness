@@ -25,10 +25,8 @@ import type { Job } from "../expectations/index.js";
 import {
   createLaneScheduler,
   isReadOnlyShellCommand,
-  planRoundLanes,
   type LaneCall,
   type LaneKey,
-  type LanePlanInput,
   type WasmLaneScheduler,
 } from "@inhuman.tools/harness-core";
 
@@ -239,17 +237,6 @@ function toCoreLaneCall(claim: LaneClaim, tool = ""): LaneCall {
     lane: toCoreLaneKey(claim),
     access: claim.readOnly ? "read" : "mutate",
   };
-}
-
-function toCoreLaneInput(claim: LaneClaim, tool = ""): LanePlanInput {
-  return toCoreLaneCall(claim, tool);
-}
-
-/** Whether two lane claims conflict and must serialize. */
-export function lanesOverlap(a: LaneClaim, b: LaneClaim): boolean {
-  const planned = planRoundLanes([toCoreLaneInput(a), toCoreLaneInput(b)]);
-  const second = planned[1];
-  return second?.decision === "run" && second.deps.length > 0;
 }
 
 /**

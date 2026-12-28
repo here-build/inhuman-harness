@@ -4,7 +4,6 @@ import {
   REASONING_EFFORTS,
   formatReasoningEffortLabel,
   isReasoningEffort,
-  parseReasoningEffort,
   reasoningEffortOf,
   reasoningProfileFor,
   willEffortSwitchDropCache,
@@ -15,7 +14,6 @@ describe("reasoning-effort vocabulary", () => {
     for (const effort of REASONING_EFFORTS) {
       expect(reasoningEffortOf(effort)).toBe(effort);
       expect(isReasoningEffort(effort)).toBe(true);
-      expect(parseReasoningEffort(`  ${effort.toUpperCase()} `)).toBe(effort);
     }
 
     expect(reasoningEffortOf("")).toBeNull();
@@ -23,7 +21,6 @@ describe("reasoning-effort vocabulary", () => {
     expect(reasoningEffortOf(null)).toBeNull();
     expect(reasoningEffortOf(undefined)).toBeNull();
     expect(isReasoningEffort("auto")).toBe(false);
-    expect(parseReasoningEffort(123)).toBeNull();
   });
 
   it("formats reasoning effort labels", () => {

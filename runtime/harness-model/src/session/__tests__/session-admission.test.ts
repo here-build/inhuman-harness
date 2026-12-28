@@ -14,10 +14,8 @@ import {
   CompletionExpectation,
   CompletionJob,
   demoteSteers,
-  contextNeedRound,
   isTitledOnlyCompletion,
   ReACTChunk,
-  responseCall,
   removeQueuedItem,
   SessionAdmission,
   SessionTurnEvalSpec,
@@ -221,10 +219,6 @@ function settledCompletion(outcome: "successful" | "failed"): CompletionJob {
   return new CompletionJob({ expectation: node });
 }
 
-function callsOf(names: readonly string[]) {
-  return names.map((name, i) => responseCall(`c${i}`, name));
-}
-
 describe("isTitledOnlyCompletion", () => {
   it.each([
     ["empty prose plus only update_metadata", ["update_metadata"], "", true],
@@ -239,21 +233,6 @@ describe("isTitledOnlyCompletion", () => {
         responseCalls: names.map((name) => ({ name, isSideChannel: name !== "read_file" })),
       }),
     ).toBe(want);
-  });
-});
-
-describe("contextNeedRound", () => {
-  it.each([
-    ["empty context_need keeps the loop", ["context_need"], "", "keep"],
-    ["speech with only context_need seals", ["context_need"], "tables lack archive columns", "seal"],
-    ["context_need beside metadata is not this case", ["context_need", "update_metadata"], "", "other"],
-    ["a real tool is not this case", ["context_need", "read_file"], "", "other"],
-    ["no calls is not this case", [], "", "other"],
-  ] as const)("%s", (_name, names, prose, want) => {
-    const node = new CompletionExpectation({ connectionId: "c1", promptText: prompt.user`hi` });
-    node.setResponseCalls(callsOf(names));
-    node.responseText = prose;
-    expect(contextNeedRound(node)).toBe(want);
   });
 });
 

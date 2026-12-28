@@ -6,7 +6,7 @@ import {
   useSyntaxHighlighter,
   useVoice,
 } from "@inhuman.tools/harness-ui";
-import { FileDiff, type FileDiffMetadata, type ThemedDiffResult } from "@pierre/diffs";
+import { FileDiff, type FileDiffMetadata } from "@pierre/diffs";
 
 import { projectDiff, type DiffInput } from "./diff-model.js";
 
@@ -35,9 +35,6 @@ const DIFF_CSS = `
     border-radius: 0 !important;
   }
 `;
-
-/** Color variables only. Weight, style, and background would change the line box. */
-const TOKEN_COLOR = ["--diffs-token-light", "--diffs-token-dark"] as const;
 
 const MAX_CONCURRENT_HIGHLIGHTS = 2;
 const VIEWPORT_PRIORITY_MARGIN_PX = 300;
@@ -103,79 +100,7 @@ function enqueueHighlight(node: HTMLElement, run: () => Promise<void>): () => vo
   };
 }
 
-type HastNode = {
-  readonly type?: string;
-  readonly value?: string;
-  readonly properties?: { readonly style?: unknown; readonly [key: string]: unknown };
-  readonly children?: readonly unknown[];
-};
-
-function isHastNode(value: unknown): value is HastNode {
-  return value != null && typeof value === "object";
-}
-
-function isStyleRecord(value: unknown): value is Record<string, unknown> {
-  return value != null && typeof value === "object";
-}
-
-function tokenColor(style: unknown): string | null {
-  const kept: string[] = [];
-  if (typeof style === "string") {
-    for (const part of style.split(";")) {
-      const name = part.slice(0, part.indexOf(":")).trim();
-      const value = part.slice(part.indexOf(":") + 1).trim();
-      if (name === "--diffs-token-light" || name === "--diffs-token-dark") kept.push(`${name}:${value}`);
-    }
-  } else if (isStyleRecord(style)) {
-    for (const name of TOKEN_COLOR) {
-      const value = style[name];
-      if (typeof value === "string" && value !== "") kept.push(`${name}:${value}`);
-    }
-  }
-  return kept.length > 0 ? kept.join(";") : null;
-}
-
 type TokenRun = { readonly text: string; readonly color: string | null };
-
-function collectRuns(node: unknown, inherited: string | null, runs: TokenRun[]): void {
-  if (!isHastNode(node)) return;
-  if (node.type === "text") {
-    if (typeof node.value === "string" && node.value !== "") runs.push({ text: node.value, color: inherited });
-    return;
-  }
-  if (node.type !== "element" || node.children == null) return;
-  const color = tokenColor(node.properties?.style) ?? inherited;
-  for (const child of node.children) collectRuns(child, color, runs);
-}
-
-function lineKey(type: unknown, line: unknown): string | null {
-  if (typeof line !== "number" && typeof line !== "string") return null;
-  const kind = typeof type === "string" ? type : "";
-  return `${kind}\0${line}`;
-}
-
-/**
- * Set token color on the lines already in the shadow root.
- * The line elements and their text stay put, so wrapping does not move.
- */
-export function paintTokenColors(root: ParentNode, result: ThemedDiffResult): void {
-  const byLine = new Map<string, TokenRun[]>();
-  for (const node of [...result.code.deletionLines, ...result.code.additionLines]) {
-    if (node.type !== "element") continue;
-    const key = lineKey(node.properties["data-line-type"], node.properties["data-line"]);
-    if (key == null) continue;
-    const runs: TokenRun[] = [];
-    collectRuns(node, null, runs);
-    if (runs.some((run) => run.color != null)) byLine.set(key, runs);
-  }
-  for (const line of root.querySelectorAll<HTMLElement>("[data-content] [data-line]")) {
-    const runs = byLine.get(lineKey(line.dataset.lineType, line.dataset.line) ?? "");
-    if (runs == null) continue;
-    const expected = runs.map((run) => run.text).join("");
-    if (line.textContent !== expected) continue;
-    paintLine(line, runs);
-  }
-}
 
 export function paintDiffRuns(root: ParentNode, diff: DiffHighlightResult, baseLine = 1): void {
   for (const line of root.querySelectorAll<HTMLElement>("[data-content] [data-line]")) {

@@ -15,7 +15,7 @@ import {
   daemonSpawnLockPath,
   ensure,
   GRACE_MS,
-  parseProcNetUnixInode,
+  parseProcNetUnixInodes,
   readDaemonPid,
   requestDaemonShutdown,
   RPC_SHUTDOWN_TIMEOUT_MS,
@@ -62,15 +62,15 @@ describe("portable ensure (#27)", () => {
     const staleInode = readDaemonPid(root, sock);
 
     expect({
-      procFound: parseProcNetUnixInode(table, "/var/run/harness/daemon.sock"),
-      procMissing: parseProcNetUnixInode(table, "/var/run/harness/missing.sock"),
+      procFound: [...parseProcNetUnixInodes(table, "/var/run/harness/daemon.sock")],
+      procMissing: [...parseProcNetUnixInodes(table, "/var/run/harness/missing.sock")],
       ownPid,
       deadPid,
       alivePid,
       staleInode,
     }).toEqual({
-      procFound: "554433",
-      procMissing: null,
+      procFound: ["554433"],
+      procMissing: [],
       ownPid: null,
       deadPid: null,
       alivePid: foreignAlivePid,

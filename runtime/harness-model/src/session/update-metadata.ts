@@ -8,7 +8,6 @@ import {
   isTitledOnlyCompletion as isTitledOnly,
   METADATA_SAME_ROUND_TEXT,
   SESSION_TITLE_MAX_CHARS,
-  spokenResponseText,
 } from "@inhuman.tools/tool-call-normalize/activity";
 import { prompt } from "@inhuman.tools/harness-commons";
 import { computed, type IComputedValue } from "mobx";
@@ -47,20 +46,6 @@ export function isTitledOnlyCompletion(chunk: {
   readonly responseCalls: readonly { readonly name: string; readonly isSideChannel?: boolean }[];
 }): boolean {
   return isTitledOnly(chunk, NO_FOLLOWUP_SIDE_CHANNEL_NAMES);
-}
-
-/**
- * Legacy content classification for a round whose only calls are `context_need`.
- * `keep` / `seal` are historical labels, not admission decisions.
- * @deprecated The round boundary owns continuation policy; context metadata cannot seal it.
- */
-export function contextNeedRound(chunk: {
-  readonly responseText: string;
-  readonly responseCalls: readonly { readonly name: string }[];
-}): "keep" | "seal" | "other" {
-  if (chunk.responseCalls.length === 0) return "other";
-  if (!chunk.responseCalls.every((call) => call.name === CONTEXT_NEED_TOOL_NAME)) return "other";
-  return spokenResponseText(chunk.responseText) === "" ? "keep" : "seal";
 }
 
 /** Collapse whitespace, then code-point clamp. No ellipsis. */

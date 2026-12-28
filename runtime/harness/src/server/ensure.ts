@@ -94,14 +94,8 @@ function canonicalRoot(root: string): string {
   }
 }
 
-/** Extract the socket inode from `/proc/net/unix` lines matching `canonicalSocketPath`. */
-export function parseProcNetUnixInode(procNetUnix: string, canonicalSocketPath: string): string | null {
-  const inodes = parseProcNetUnixInodes(procNetUnix, canonicalSocketPath);
-  for (const inode of inodes) return inode;
-  return null;
-}
-
-function parseProcNetUnixInodes(procNetUnix: string, canonicalSocketPath: string): Set<string> {
+/** Extract socket inodes from `/proc/net/unix` lines matching `canonicalSocketPath`. */
+export function parseProcNetUnixInodes(procNetUnix: string, canonicalSocketPath: string): Set<string> {
   const inodes = new Set<string>();
   for (const line of procNetUnix.split(/\r?\n/)) {
     const match = /^\s*\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+(\d+)\s+(.+)$/.exec(line);

@@ -8,16 +8,11 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { DriverSpec } from "@inhuman.tools/harness-model/expectations";
-import type {
-  ConnectionSecretsView,
-  DriverConnectionClass,
-  ExpectationDriver,
-} from "@inhuman.tools/harness-model/expectations/driver";
+import type { DriverConnectionClass } from "@inhuman.tools/harness-model/expectations/driver";
 import { applyDriverDefinition } from "@inhuman.tools/turn/provider-sdk";
 
 import { adoptDriver, type AdoptCallback, type DriverAdoptArgs, type DriverAdoptBags } from "./adopt.js";
-import { type CredentialsStore, secretsView } from "./credentials.js";
-import { ensureRegisteredConnection, type InternKernel } from "./intern.js";
+import type { InternKernel } from "./intern.js";
 import type { DriverRegistry } from "./registry.js";
 import type { ResolveOptions } from "./resolve.js";
 
@@ -99,50 +94,6 @@ export async function loadDriverModule(
   return registry.resolve(driver, { ...options, purpose: "execution" });
 }
 
-/** `probeCompletionCatalog` intern-probe. Shares expectation intern with session ensure. */
-export async function internForDiscovery(
-  registry: DriverRegistry,
-  kernel: InternKernel,
-  owner: object,
-  connectionId: string,
-  options: {
-    readonly secrets: CredentialsStore | ConnectionSecretsView;
-    readonly awareness?: ExpectationDriver["awareness"];
-    readonly loadExternal?: ResolveOptions["loadExternal"];
-  },
-): Promise<ExpectationDriver> {
-  const spec = kernel.connections[connectionId];
-  if (spec === undefined) {
-    throw new Error(`unknown connection ${connectionId}`);
-  }
-  return ensureRegisteredConnection(registry, kernel, owner, connectionId, {
-    purpose: "discovery",
-    secrets: isCredentialsStore(options.secrets) ? secretsView(options.secrets, connectionId) : options.secrets,
-    awareness: options.awareness,
-    loadExternal: options.loadExternal,
-  });
-}
-
-/** Session ensure over the same intern as discovery. */
-export async function internForExecution(
-  registry: DriverRegistry,
-  kernel: InternKernel,
-  owner: object,
-  connectionId: string,
-  options: {
-    readonly secrets: CredentialsStore | ConnectionSecretsView;
-    readonly awareness?: ExpectationDriver["awareness"];
-    readonly loadExternal?: ResolveOptions["loadExternal"];
-  },
-): Promise<ExpectationDriver> {
-  return ensureRegisteredConnection(registry, kernel, owner, connectionId, {
-    purpose: "execution",
-    secrets: isCredentialsStore(options.secrets) ? secretsView(options.secrets, connectionId) : options.secrets,
-    awareness: options.awareness,
-    loadExternal: options.loadExternal,
-  });
-}
-
 export function completionConnectionIds(connections: InternKernel["connections"], id?: string): string[] {
   if (id != null) {
     const spec = connections[id];
@@ -161,8 +112,4 @@ export function completionConnectionIds(connections: InternKernel["connections"]
       return spec != null && spec.driver.abilityClaim.includes("completion") && spec.configuration.enabled !== false;
     })
     .sort();
-}
-
-function isCredentialsStore(value: CredentialsStore | { get(field: string): unknown }): value is CredentialsStore {
-  return typeof (value as CredentialsStore).read === "function";
 }

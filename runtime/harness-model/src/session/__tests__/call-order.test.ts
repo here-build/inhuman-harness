@@ -5,8 +5,8 @@ import {
   isReadOnlyShellCommand,
   laneClaimOf,
   LaneScheduler,
-  lanesOverlap,
   laneTaintedError,
+  type LaneClaim,
   type LaneClaimFacts,
   type LaneToolEntry,
 } from "../call-order.js";
@@ -110,6 +110,12 @@ describe("unified lane claims & LaneScheduler", () => {
     ]);
   });
 
+  function claimsOverlap(a: LaneClaim, b: LaneClaim): boolean {
+    const scheduler = new LaneScheduler();
+    scheduler.acquire(a, Promise.withResolvers<void>().promise);
+    return scheduler.acquire(b, Promise.withResolvers<void>().promise).length > 0;
+  }
+
   it("serializes unknown local tools, local MCP, and Scheme programs on local root barrier", () => {
     const shell = system("shell", { command: "touch a" });
     const localMcp = mcp("local", "get_file");
@@ -120,7 +126,7 @@ describe("unified lane claims & LaneScheduler", () => {
       const b = laneClaimOf(job, facts)!;
       expect(a.scope).toEqual(["local"]);
       expect(b.scope).toEqual(["local"]);
-      expect(lanesOverlap(a, b)).toBe(true);
+      expect(claimsOverlap(a, b)).toBe(true);
     }
   });
 
@@ -131,10 +137,10 @@ describe("unified lane claims & LaneScheduler", () => {
     const w1 = laneClaimOf(mcp("github", "create_issue"), facts)!;
     const del = laneClaimOf(mcp("github", "delete_issue"), facts)!;
     const other = laneClaimOf(mcp("linear", "create_issue"), facts)!;
-    expect(lanesOverlap(r1, r2)).toBe(false);
-    expect(lanesOverlap(r1, w1)).toBe(true);
-    expect(lanesOverlap(w1, del)).toBe(true);
-    expect(lanesOverlap(w1, other)).toBe(false);
+    expect(claimsOverlap(r1, r2)).toBe(false);
+    expect(claimsOverlap(r1, w1)).toBe(true);
+    expect(claimsOverlap(w1, del)).toBe(true);
+    expect(claimsOverlap(w1, other)).toBe(false);
     expect(del.readOnly).toBe(false);
   });
 
@@ -143,8 +149,8 @@ describe("unified lane claims & LaneScheduler", () => {
     const t2 = laneClaimOf(system("task__update"), facts)!;
     const g1 = laneClaimOf(system("goal__set"), facts)!;
     expect(t1.lane.id).toBe("plugin:tasks");
-    expect(lanesOverlap(t1, t2)).toBe(true);
-    expect(lanesOverlap(t1, g1)).toBe(false);
+    expect(claimsOverlap(t1, t2)).toBe(true);
+    expect(claimsOverlap(t1, g1)).toBe(false);
   });
 
   it("leaves web, agent calls, and completed calls free", () => {

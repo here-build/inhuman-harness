@@ -17,14 +17,6 @@ export function reasoningEffortOf(value: unknown): ReasoningEffort | null {
   return null;
 }
 
-/** Parse and normalize an arbitrary value into a ReasoningEffort or null. */
-export function parseReasoningEffort(value: unknown): ReasoningEffort | null {
-  if (typeof value !== "string") {
-    return null;
-  }
-  return reasoningEffortOf(value.trim().toLowerCase());
-}
-
 export type ReasoningCacheImpact = "preserve" | "drops-messages" | "drops-full";
 
 export type ModelReasoningProfile = {

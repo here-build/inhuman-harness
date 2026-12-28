@@ -6,8 +6,6 @@ import { describe, expect, it } from "vitest";
 import {
   requireFreeConnectionId,
   ensureRegisteredConnection,
-  internForDiscovery,
-  internForExecution,
   memoryCredentialsStore,
   openDriverRegistry,
   secretsView,
@@ -49,14 +47,17 @@ describe("expectation intern adapter", () => {
     const discovery = {};
     const sessionA = {};
     const sessionB = {};
-    const first = await internForDiscovery(registry, kernel, discovery, "row", {
-      secrets: store,
+    const first = await ensureRegisteredConnection(registry, kernel, discovery, "row", {
+      purpose: "discovery",
+      secrets: secretsView(store, "row"),
     });
-    const second = await internForExecution(registry, kernel, sessionA, "row", {
-      secrets: store,
+    const second = await ensureRegisteredConnection(registry, kernel, sessionA, "row", {
+      purpose: "execution",
+      secrets: secretsView(store, "row"),
     });
-    const third = await internForExecution(registry, kernel, sessionB, "row", {
-      secrets: store,
+    const third = await ensureRegisteredConnection(registry, kernel, sessionB, "row", {
+      purpose: "execution",
+      secrets: secretsView(store, "row"),
     });
     expect(second).toBe(first);
     expect(third).toBe(first);
@@ -106,8 +107,9 @@ describe("expectation intern adapter", () => {
       }),
     ).rejects.toThrow(/descriptor is incompatible/);
     await expect(
-      internForDiscovery(registry, kernel, {}, "row", {
-        secrets: memoryCredentialsStore(),
+      ensureRegisteredConnection(registry, kernel, {}, "row", {
+        purpose: "discovery",
+        secrets: secretsView(memoryCredentialsStore(), "row"),
       }),
     ).rejects.toThrow(/descriptor is incompatible/);
   });

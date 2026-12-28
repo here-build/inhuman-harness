@@ -2,34 +2,16 @@
 
 import { act, createElement, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { paintTokenColors } from "@inhuman.tools/harness-transcript/diff-view";
-import type { ThemedDiffResult } from "@pierre/diffs";
+import { paintDiffRuns } from "@inhuman.tools/harness-transcript/diff-view";
+import type { DiffHighlightResult } from "@inhuman.tools/harness-ui";
 import { expect, it, vi } from "vitest";
 
 import { DiffView } from "../diff-view.js";
 
-function themed(text: string, type: string, line: string, light: string, dark: string): ThemedDiffResult {
+function highlighted(text: string, light: string, dark: string): DiffHighlightResult {
   return {
-    themeStyles: "",
-    baseThemeType: "light",
-    code: {
-      deletionLines: [],
-      additionLines: [
-        {
-          type: "element",
-          tagName: "div",
-          properties: { "data-line": line, "data-line-type": type },
-          children: [
-            {
-              type: "element",
-              tagName: "span",
-              properties: { style: `--diffs-token-light:${light};--diffs-token-dark:${dark};font-weight:700` },
-              children: [{ type: "text", value: text }],
-            },
-          ],
-        },
-      ],
-    },
+    oldLines: [],
+    newLines: [[{ text, color: `--diffs-token-light:${light};--diffs-token-dark:${dark}` }]],
   };
 }
 
@@ -41,7 +23,7 @@ it("colors a painted line without moving its text or its box", () => {
   const content = document.createElement("div");
   content.dataset.content = "";
   content.append(line);
-  paintTokenColors(content, themed("const value = 2", "change-addition", "46", "#112233", "#aabbcc"));
+  paintDiffRuns(content, highlighted("const value = 2", "#112233", "#aabbcc"), 46);
   expect(line.textContent).toBe("const value = 2");
   expect(content.contains(line)).toBe(true);
   expect(content.querySelectorAll("[data-line]")).toHaveLength(1);
@@ -58,7 +40,7 @@ it("leaves a line alone when the tokens are not that line", () => {
   const content = document.createElement("div");
   content.dataset.content = "";
   content.append(line);
-  paintTokenColors(content, themed("other", "change-addition", "46", "#112233", "#aabbcc"));
+  paintDiffRuns(content, highlighted("other", "#112233", "#aabbcc"), 46);
   expect(line.childNodes).toHaveLength(1);
   expect(line.firstChild?.nodeType).toBe(Node.TEXT_NODE);
 });
