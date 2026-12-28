@@ -90,46 +90,93 @@ describe("DocumentContainer snapshot & hydration round-trip", () => {
     const hydratedContainer = DocumentContainer.fromSnapshot<SnapshotRoot>(parsedSnapshot);
     const hydratedRoot = hydratedContainer.root;
 
-    expect(hydratedRoot).toBeInstanceOf(SnapshotRoot);
-    expect(hydratedRoot.jobs).toHaveLength(3);
-    expect(hydratedRoot.expectations).toHaveLength(1);
-
     const [hA, hB, hC] = hydratedRoot.jobs as [SnapshotJob, SnapshotJob, SnapshotJob];
     const [hExp1] = hydratedRoot.expectations as [SnapshotExpectation];
+    const hD = hC?.children[0] as SnapshotJob | undefined;
 
-    expect(hA.uuid).toBe(jobA.uuid);
-    expect(hB.uuid).toBe(jobB.uuid);
-    expect(hC.uuid).toBe(jobC.uuid);
-    expect(hExp1.uuid).toBe(exp1.uuid);
+    expect({
+      rootIsSnapshotRoot: hydratedRoot instanceof SnapshotRoot,
+      jobCount: hydratedRoot.jobs.length,
+      expectationCount: hydratedRoot.expectations.length,
+      uuids: {
+        a: hA?.uuid,
+        b: hB?.uuid,
+        c: hC?.uuid,
+        d: hD?.uuid,
+        exp1: hExp1?.uuid,
+      },
+      hA: {
+        completed: hA?.completed,
+        startedAtMs: hA?.startedAtMs,
+        endedAtMs: hA?.endedAtMs,
+        durationMs: hA?.durationMs(),
+        customPayload: hA?.customPayload,
+      },
+      hB: {
+        afterCount: hB?.after.length,
+        afterIsHA: hB?.after[0] === hA,
+      },
+      hC: {
+        childCount: hC?.children.length,
+      },
+      hD: {
+        customPayload: hD?.customPayload,
+        parentIsHC: hD?.parent === hC,
+        afterCount: hD?.after.length,
+        afterIsHB: hD?.after[0] === hB,
+      },
+      hExp1: {
+        outcome: hExp1?.outcome,
+        endCause: hExp1?.endCause,
+        endDetail: hExp1?.endDetail,
+        memo: hExp1?.memo,
+        report: hExp1?.report,
+        isDone: hExp1?.isDone,
+      },
+    }).toEqual({
+      rootIsSnapshotRoot: true,
+      jobCount: 3,
+      expectationCount: 1,
+      uuids: {
+        a: jobA.uuid,
+        b: jobB.uuid,
+        c: jobC.uuid,
+        d: jobD.uuid,
+        exp1: exp1.uuid,
+      },
+      hA: {
+        completed: true,
+        startedAtMs: 1000,
+        endedAtMs: 1500,
+        durationMs: 500,
+        customPayload: "payload-A",
+      },
+      hB: {
+        afterCount: 1,
+        afterIsHA: true,
+      },
+      hC: {
+        childCount: 1,
+      },
+      hD: {
+        customPayload: "payload-D",
+        parentIsHC: true,
+        afterCount: 1,
+        afterIsHB: true,
+      },
+      hExp1: {
+        outcome: "successful",
+        endCause: "settled",
+        endDetail: "ok",
+        memo: "settled-val",
+        report: { note: "report-1" },
+        isDone: true,
+      },
+    });
 
-    expect(hA.completed).toBe(true);
-    expect(hA.startedAtMs).toBe(1000);
-    expect(hA.endedAtMs).toBe(1500);
-    expect(hA.durationMs()).toBe(500);
-    expect(hA.customPayload).toBe("payload-A");
-
-    expect(hB.after).toHaveLength(1);
-    expect(hB.after[0]).toBe(hA);
-
-    expect(hC.children).toHaveLength(1);
-    const hD = hC.children[0] as SnapshotJob;
-    expect(hD.uuid).toBe(jobD.uuid);
-    expect(hD.customPayload).toBe("payload-D");
-    expect(hD.parent).toBe(hC);
-    expect(hD.after).toHaveLength(1);
-    expect(hD.after[0]).toBe(hB);
-
-    expect(hExp1.outcome).toBe("successful");
-    expect(hExp1.endCause).toBe("settled");
-    expect(hExp1.endDetail).toBe("ok");
-    expect(hExp1.memo).toBe("settled-val");
-    expect(hExp1.report).toEqual({ note: "report-1" });
-    expect(hExp1.isDone).toBe(true);
-
-    await expect(hA).resolves.toBe("payload-A");
-    await expect(hExp1).resolves.toBe("successful");
+    expect(await Promise.all([hA, hExp1])).toEqual(["payload-A", "successful"]);
 
     hB.markComplete(2000);
-    expect(hD.after[0]?.completed).toBe(true);
+    expect(hD?.after[0]?.completed).toBe(true);
   });
 });

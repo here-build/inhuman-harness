@@ -26,10 +26,17 @@ describe("DocumentContainer synchronization and replica convergence", () => {
         revision: initialDelta.revision,
       });
 
-      expect(replica).not.toBe(server);
-      expect(replica.root).not.toBe(server.root);
-      expect(replica.root.sessionId).toBe(server.root.sessionId);
-      expect(replica.root.path).toBe(server.root.path);
+      expect({
+        distinctDoc: replica !== server,
+        distinctRoot: replica.root !== server.root,
+        sessionId: replica.root.sessionId,
+        path: replica.root.path,
+      }).toEqual({
+        distinctDoc: true,
+        distinctRoot: true,
+        sessionId: server.root.sessionId,
+        path: server.root.path,
+      });
 
       const batches: ModelPatchBatch[] = [];
       server.onPatch((batch) => {
@@ -60,25 +67,37 @@ describe("DocumentContainer synchronization and replica convergence", () => {
         server.root.head = turn;
       });
 
-      expect(batches.length).toBeGreaterThan(0);
+      const viewSession = (doc: SessionDocument) => {
+        const call = doc.root.head?.doneWork[0] as AgentCallJob | undefined;
+        return {
+          sessionId: doc.root.sessionId,
+          manualTitle: doc.root.manualTitle,
+          permissionMode: doc.root.permissionMode,
+          headUuid: doc.root.head?.uuid,
+          headPrompt: doc.root.head?.prompt,
+          call: call && {
+            uuid: call.uuid,
+            name: call.name,
+            toolCallId: call.toolCallId,
+            background: call.background,
+          },
+          title: doc.root.title,
+          openTurn: doc.root.openTurn,
+          midMotion: doc.root.midMotion,
+          unfinished: doc.root.unfinished,
+        };
+      };
 
-      expect(replica.root.sessionId).toBe(server.root.sessionId);
-      expect(replica.root.manualTitle).toBe(server.root.manualTitle);
-      expect(replica.root.permissionMode).toBe(server.root.permissionMode);
-      expect(replica.root.head?.uuid).toBe(server.root.head?.uuid);
-      expect(replica.root.head?.prompt).toBe(server.root.head?.prompt);
+      expect({
+        emittedBatches: batches.length > 0,
+        replica: viewSession(replica),
+      }).toEqual({
+        emittedBatches: true,
+        replica: viewSession(server),
+      });
 
       const serverCall = server.root.head?.doneWork[0] as AgentCallJob;
       const replicaCall = replica.root.head?.doneWork[0] as AgentCallJob;
-      expect(replicaCall.uuid).toBe(serverCall.uuid);
-      expect(replicaCall.name).toBe(serverCall.name);
-      expect(replicaCall.toolCallId).toBe(serverCall.toolCallId);
-      expect(replicaCall.background).toBe(serverCall.background);
-
-      expect(replica.root.title).toBe(server.root.title);
-      expect(replica.root.openTurn).toBe(server.root.openTurn);
-      expect(replica.root.midMotion).toBe(server.root.midMotion);
-      expect(replica.root.unfinished).toBe(server.root.unfinished);
 
       server.transact(() => {
         serverCall.notifications.push(new AgentCallNotification({ message: "Task 50% done" }));
@@ -86,18 +105,31 @@ describe("DocumentContainer synchronization and replica convergence", () => {
         server.root.head!.reducerExited = true;
       });
 
-      expect(replicaCall.completed).toBe(true);
-      expect(replicaCall.outcome instanceof SuccessfulOutcome).toBe(true);
-      expect((replicaCall.outcome as SuccessfulOutcome).value).toEqual({ ok: true });
-      expect(replicaCall.notifications).toHaveLength(2);
-      expect(replicaCall.notifications[0].message).toBe("Task 50% done");
-      expect(replicaCall.notifications[1].result).toBe(true);
-      expect(replicaCall.notifications.map((n) => n.message)).toEqual(serverCall.notifications.map((n) => n.message));
-      expect(replica.root.head?.reducerExited).toBe(true);
-
-      expect(replica.root.openTurn).toBe(server.root.openTurn);
-      expect(replica.root.midMotion).toBe(server.root.midMotion);
-      expect(replica.root.unfinished).toBe(server.root.unfinished);
+      expect({
+        completed: replicaCall.completed,
+        isSuccessfulOutcome: replicaCall.outcome instanceof SuccessfulOutcome,
+        outcomeValue: (replicaCall.outcome as SuccessfulOutcome | undefined)?.value,
+        notificationCount: replicaCall.notifications.length,
+        firstNotificationMessage: replicaCall.notifications[0]?.message,
+        secondNotificationResult: replicaCall.notifications[1]?.result,
+        notificationMessages: replicaCall.notifications.map((n) => n.message),
+        reducerExited: replica.root.head?.reducerExited,
+        openTurn: replica.root.openTurn,
+        midMotion: replica.root.midMotion,
+        unfinished: replica.root.unfinished,
+      }).toEqual({
+        completed: true,
+        isSuccessfulOutcome: true,
+        outcomeValue: { ok: true },
+        notificationCount: 2,
+        firstNotificationMessage: "Task 50% done",
+        secondNotificationResult: true,
+        notificationMessages: serverCall.notifications.map((n) => n.message),
+        reducerExited: true,
+        openTurn: server.root.openTurn,
+        midMotion: server.root.midMotion,
+        unfinished: server.root.unfinished,
+      });
 
       server.destroy();
       replica.destroy();
@@ -105,12 +137,6 @@ describe("DocumentContainer synchronization and replica convergence", () => {
 
     it("unifies SessionRoot.mode to agentic, normalizes legacy act images, and exposes typed SessionOverview.lifecyclePhase", () => {
       const fresh = new SessionRoot({ sessionId: "s-fresh", path: "/tmp/fresh" });
-      expect(fresh.mode).toBe("agentic");
-      expect(normalizeSessionMode("act")).toBe("agentic");
-      expect(normalizeSessionMode("agentic")).toBe("agentic");
-      expect(normalizeSessionMode("plan")).toBe("assistant");
-      expect(normalizeSessionMode("assistant")).toBe("assistant");
-
       const legacyRoot = new SessionRoot({ sessionId: "s-legacy", path: "/tmp/legacy", mode: "act" });
       const legacyDoc = new SessionDocument(legacyRoot, { guid: "harness:session:s-legacy" });
       const hydrated = SessionDocument.fromNodeRows(legacyDoc.toNodeRows(), {
@@ -118,21 +144,55 @@ describe("DocumentContainer synchronization and replica convergence", () => {
         sessionId: "s-legacy",
         revision: legacyDoc.revision,
       });
-      expect(hydrated.root.mode).toBe("agentic");
+
+      expect({
+        freshMode: fresh.mode,
+        normalized: {
+          act: normalizeSessionMode("act"),
+          agentic: normalizeSessionMode("agentic"),
+          plan: normalizeSessionMode("plan"),
+          assistant: normalizeSessionMode("assistant"),
+        },
+        hydratedLegacyMode: hydrated.root.mode,
+      }).toEqual({
+        freshMode: "agentic",
+        normalized: {
+          act: "agentic",
+          agentic: "agentic",
+          plan: "assistant",
+          assistant: "assistant",
+        },
+        hydratedLegacyMode: "agentic",
+      });
 
       const overview = new SessionOverview({});
-      expect(overview.lifecyclePhase).toBe("idle");
+      const initialPhase = overview.lifecyclePhase;
       overview.openTurn = true;
-      expect(overview.lifecyclePhase).toBe("active");
+      const openTurnPhase = overview.lifecyclePhase;
       overview.asking = true;
-      expect(overview.lifecyclePhase).toBe("blocked");
+      const askingPhase = overview.lifecyclePhase;
 
-      expect(sessionLifecyclePhaseOf(null)).toBe("idle");
-      expect(sessionLifecyclePhaseOf(undefined, { openCall: true })).toBe("active");
-      expect(sessionLifecyclePhaseOf({ unfinished: "question" })).toBe("idle");
-      expect(sessionLifecyclePhaseOf({ unfinished: "question" }, { includeQuestion: true })).toBe("blocked");
-      expect(sessionLifecyclePhaseOf({ openToolCount: Number.NaN })).toBe("idle");
-      expect(sessionLifecyclePhaseOf({ openCallbackCount: 2 })).toBe("active");
+      expect({
+        overviewPhases: [initialPhase, openTurnPhase, askingPhase],
+        derived: {
+          nullInput: sessionLifecyclePhaseOf(null),
+          openCall: sessionLifecyclePhaseOf(undefined, { openCall: true }),
+          questionExcluded: sessionLifecyclePhaseOf({ unfinished: "question" }),
+          questionIncluded: sessionLifecyclePhaseOf({ unfinished: "question" }, { includeQuestion: true }),
+          nanToolCount: sessionLifecyclePhaseOf({ openToolCount: Number.NaN }),
+          openCallbacks: sessionLifecyclePhaseOf({ openCallbackCount: 2 }),
+        },
+      }).toEqual({
+        overviewPhases: ["idle", "active", "blocked"],
+        derived: {
+          nullInput: "idle",
+          openCall: "active",
+          questionExcluded: "idle",
+          questionIncluded: "blocked",
+          nanToolCount: "idle",
+          openCallbacks: "active",
+        },
+      });
     });
   });
 });

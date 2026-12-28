@@ -426,63 +426,121 @@ describe("Client HTTP oRPC v2 + pure WS rooms", () => {
         }),
     );
 
+    const scopeState = (client: Client) => ({
+      projectionOnlyScope: client.projectionOnlyScope,
+      projectProvider: client.projectProvider,
+      hasPlane: client.plane !== null,
+      hasKernelView: client.kernelView !== null,
+      readOnlySession: client.sessionDoc.readOnly,
+    });
+
     // 1. Client.start on an unregistered project creates project & session via HTTP BEFORE WS /session upgrade.
     // Defaults to projectionOnlyScope: true (no /project room, no scope_nodes, read-only sessionDoc).
     const started = await Client.start(root, projectPath);
     cleanups.push(() => started[Symbol.asyncDispose]());
 
-    expect(events).toEqual([
-      "http:runtime.sessions.create",
-      "http:control.projects.create",
-      "http:runtime.sessions.create",
-      `ws:${harnessUpgradePath({ host: "session", sessionId: started.sessionId, path: projectPath })}`,
-      "ws:/kernel",
-    ]);
-    expect(started.lost).toBe(false);
-    expect(started.projectionOnlyScope).toBe(true);
-    expect(started.projectProvider).toBeNull();
-    expect(started.plane).not.toBeNull();
-    expect(started.kernelView).not.toBeNull();
-    expect(started.sessionDoc.readOnly).toBe(true);
+    expect({
+      events,
+      lost: started.lost,
+      ...scopeState(started),
+    }).toEqual({
+      events: [
+        "http:runtime.sessions.create",
+        "http:control.projects.create",
+        "http:runtime.sessions.create",
+        `ws:${harnessUpgradePath({ host: "session", sessionId: started.sessionId, path: projectPath })}`,
+        "ws:/kernel",
+      ],
+      lost: false,
+      projectionOnlyScope: true,
+      projectProvider: null,
+      hasPlane: true,
+      hasKernelView: true,
+      readOnlySession: true,
+    });
 
     // 2. Second Client.start on already-registered project skips control.projects.create.
     events.length = 0;
     await using second = await Client.start(root, projectPath);
-    expect(events).toEqual([
-      "http:runtime.sessions.create",
-      `ws:${harnessUpgradePath({ host: "session", sessionId: second.sessionId, path: projectPath })}`,
-      "ws:/kernel",
-    ]);
-    expect(second.projectionOnlyScope).toBe(true);
-    expect(second.projectProvider).toBeNull();
-    expect(second.sessionDoc.readOnly).toBe(true);
+    expect({
+      events,
+      projectionOnlyScope: second.projectionOnlyScope,
+      projectProvider: second.projectProvider,
+      readOnlySession: second.sessionDoc.readOnly,
+    }).toEqual({
+      events: [
+        "http:runtime.sessions.create",
+        `ws:${harnessUpgradePath({ host: "session", sessionId: second.sessionId, path: projectPath })}`,
+        "ws:/kernel",
+      ],
+      projectionOnlyScope: true,
+      projectProvider: null,
+      readOnlySession: true,
+    });
 
     // 3. Client.connect to existing session handles CONFLICT cleanly; new explicit id creates via HTTP first.
     await using reattached = await Client.connect(root, projectPath, started.sessionId);
-    expect(reattached.sessionId).toBe(started.sessionId);
-    expect(reattached.projectionOnlyScope).toBe(true);
-    expect(reattached.projectProvider).toBeNull();
-    expect(reattached.sessionDoc.readOnly).toBe(true);
-
     const explicitId = "explicit-s1";
     await using explicitClient = await Client.connect(root, projectPath, explicitId);
-    expect(explicitClient.sessionId).toBe(explicitId);
-    expect(explicitClient.sessionDoc.readOnly).toBe(true);
+    expect({
+      reattached: {
+        sessionId: reattached.sessionId,
+        projectionOnlyScope: reattached.projectionOnlyScope,
+        projectProvider: reattached.projectProvider,
+        readOnlySession: reattached.sessionDoc.readOnly,
+      },
+      explicit: {
+        sessionId: explicitClient.sessionId,
+        readOnlySession: explicitClient.sessionDoc.readOnly,
+      },
+    }).toEqual({
+      reattached: {
+        sessionId: started.sessionId,
+        projectionOnlyScope: true,
+        projectProvider: null,
+        readOnlySession: true,
+      },
+      explicit: {
+        sessionId: explicitId,
+        readOnlySession: true,
+      },
+    });
 
     // 4. Client.restore & Client.sessionExists never mint.
     events.length = 0;
     await using restored = await Client.restore(root, started.sessionId);
-    expect(restored.sessionId).toBe(started.sessionId);
-    expect(restored.projectPath).toBe(projectPath);
-    expect(restored.projectionOnlyScope).toBe(true);
-    expect(restored.projectProvider).toBeNull();
-    expect(restored.sessionDoc.readOnly).toBe(true);
-    expect(events.some((entry) => entry.startsWith("http:"))).toBe(false);
+    const restoreHadHttpEvents = events.some((entry) => entry.startsWith("http:"));
 
     await expect(Client.restore(root, "does-not-exist")).rejects.toBeInstanceOf(RestoreNotFound);
-    expect(await Client.sessionExists(root, started.sessionId)).toBe(true);
-    expect(await Client.sessionExists(root, "does-not-exist")).toBe(false);
-    expect(await Client.sessionExists(root, "  ")).toBe(false);
+    expect({
+      restored: {
+        sessionId: restored.sessionId,
+        projectPath: restored.projectPath,
+        projectionOnlyScope: restored.projectionOnlyScope,
+        projectProvider: restored.projectProvider,
+        readOnlySession: restored.sessionDoc.readOnly,
+        hadHttpEvents: restoreHadHttpEvents,
+      },
+      exists: {
+        existing: await Client.sessionExists(root, started.sessionId),
+        missing: await Client.sessionExists(root, "does-not-exist"),
+        blank: await Client.sessionExists(root, "  "),
+      },
+    }).toEqual({
+      restored: {
+        sessionId: started.sessionId,
+        projectPath,
+        projectionOnlyScope: true,
+        projectProvider: null,
+        readOnlySession: true,
+        hadHttpEvents: false,
+      },
+      exists: {
+        existing: true,
+        missing: false,
+        blank: false,
+      },
+    });
 
     // 5. Client.kernel & Client.rpc + custom plane client + flow + assets.
     await using kHandle = await Client.kernel(root);
@@ -491,44 +549,76 @@ describe("Client HTTP oRPC v2 + pure WS rooms", () => {
       source: { kind: "driver", driver: "openrouter" },
       name: "primary",
     });
-    expect(flowStart.status).toBe("needs_input");
-    if (flowStart.status !== "needs_input") throw new Error("expected needs_input");
-    expect(await rpcOnly.flow.submit({ flowId: flowStart.flowId, answer: { kind: "text", input: "secret" } })).toEqual({
-      status: "done",
-      result: { connectionId: "primary-secret" },
-    });
-
+    const flowResult =
+      flowStart.status === "needs_input"
+        ? await rpcOnly.flow.submit({ flowId: flowStart.flowId, answer: { kind: "text", input: "secret" } })
+        : null;
     const localPlane = started.createPlaneClient(customPlaneContract);
-    expect(await localPlane.demo.cancel({ flowId: "f-ok" })).toEqual({ cancelled: true });
-
-    expect(started.assetUrl("s-asset", "blobs", "sha-1")).toBe("http://localhost/assets/sessions/s-asset/blobs/sha-1");
+    const cancelResult = await localPlane.demo.cancel({ flowId: "f-ok" });
     const assetRes = await started.fetchAsset("s-asset", "blobs", "sha-1");
-    expect(assetRes.status).toBe(200);
-    expect(await assetRes.text()).toBe("blob-body");
     const cachedRes = await started.fetchAsset("s-asset", "blobs", "sha-1", {
       headers: { "if-none-match": '"sha256-sha-1"' },
     });
-    expect(cachedRes.status).toBe(304);
-    expect((await started.fetchAsset("s-asset", "blobs", "missing")).status).toBe(404);
+    const missingRes = await started.fetchAsset("s-asset", "blobs", "missing");
+
+    expect({
+      flowStartStatus: flowStart.status,
+      flowResult,
+      cancelResult,
+      assetUrl: started.assetUrl("s-asset", "blobs", "sha-1"),
+      assetStatus: assetRes.status,
+      assetBody: await assetRes.text(),
+      cachedStatus: cachedRes.status,
+      missingStatus: missingRes.status,
+    }).toEqual({
+      flowStartStatus: "needs_input",
+      flowResult: {
+        status: "done",
+        result: { connectionId: "primary-secret" },
+      },
+      cancelResult: { cancelled: true },
+      assetUrl: "http://localhost/assets/sessions/s-asset/blobs/sha-1",
+      assetStatus: 200,
+      assetBody: "blob-body",
+      cachedStatus: 304,
+      missingStatus: 404,
+    });
 
     // 6. Runtime helper methods forward cleanly to runtime.* oRPC procedures.
     await started.patchSettings({ connectionId: "primary", model: "m-1" });
     await started.decideApproval({ approvalId: "apr-1", decision: "allow" });
-    expect(await started.startTurn("hello")).toEqual({ turnId: "turn-1" });
+    const startTurn = await started.startTurn("hello");
     await started.steerTurn("turn-1", "pivot");
     await started.continueTurn("turn-1");
     await started.cancelTurn("turn-1");
-    expect(await started.rewindTurn("turn-1")).toEqual({ turnId: "turn-1" });
-    expect(await started.retryTurn("turn-1")).toEqual({ turnId: "turn-1" });
-    expect(await started.enqueuePrompt("next")).toEqual({ itemId: "q-1" });
-    expect(await started.steerQueued("q-1", "turn-1")).toEqual({ promoted: true });
-    expect(await started.removeQueued("q-1")).toEqual({ removed: true });
+    const rewindTurn = await started.rewindTurn("turn-1");
+    const retryTurn = await started.retryTurn("turn-1");
+    const enqueuePrompt = await started.enqueuePrompt("next");
+    const steerQueued = await started.steerQueued("q-1", "turn-1");
+    const removeQueued = await started.removeQueued("q-1");
 
-    expect(runtimeCalls.map((c) => c.op)).toContain("sessions.patchSettings");
-    expect(runtimeCalls.find((c) => c.op === "approvals.decide")?.input).toEqual({
-      sessionId: started.sessionId,
-      approvalId: "apr-1",
-      decision: "allow",
+    expect({
+      startTurn,
+      rewindTurn,
+      retryTurn,
+      enqueuePrompt,
+      steerQueued,
+      removeQueued,
+      patchedSettings: runtimeCalls.some((c) => c.op === "sessions.patchSettings"),
+      approvalDecideInput: runtimeCalls.find((c) => c.op === "approvals.decide")?.input,
+    }).toEqual({
+      startTurn: { turnId: "turn-1" },
+      rewindTurn: { turnId: "turn-1" },
+      retryTurn: { turnId: "turn-1" },
+      enqueuePrompt: { itemId: "q-1" },
+      steerQueued: { promoted: true },
+      removeQueued: { removed: true },
+      patchedSettings: true,
+      approvalDecideInput: {
+        sessionId: started.sessionId,
+        approvalId: "apr-1",
+        decision: "allow",
+      },
     });
 
     // 7. Electric pending_approvals lane updates client.pendingApprovals LiveShape.
@@ -564,10 +654,15 @@ describe("Client HTTP oRPC v2 + pure WS rooms", () => {
     // 8. Dynamic token rotation on disk is reflected by subsequent HTTP RPCs, and disposal marks lost.
     activeToken = "client-token-v2";
     writeFileSync(daemonTokenPath(root), `${activeToken}\n`, { encoding: "utf8", mode: 0o600 });
-    await expect(started.patchSettings({ mode: "auto" })).resolves.toEqual({ ok: true });
-
+    const rotatedPatchResult = await started.patchSettings({ mode: "auto" });
     await started[Symbol.asyncDispose]();
-    expect(started.lost).toBe(true);
+    expect({
+      rotatedPatchResult,
+      lostAfterDispose: started.lost,
+    }).toEqual({
+      rotatedPatchResult: { ok: true },
+      lostAfterDispose: true,
+    });
 
     // 9. Default Client.start and Client.kernel (without passing projectionOnlyScope) use projectionOnlyScope: true,
     // skip the /project room, send zero scope_nodes subscriptions on /kernel, and keep sessionDoc read-only.
@@ -601,16 +696,6 @@ describe("Client HTTP oRPC v2 + pure WS rooms", () => {
     events.length = 0;
     shapeFrames.length = 0;
     await using projClient = await Client.start(root, projectPath);
-    expect(events).toEqual([
-      "http:runtime.sessions.create",
-      `ws:${harnessUpgradePath({ host: "session", sessionId: projClient.sessionId, path: projectPath })}`,
-      "ws:/kernel",
-    ]);
-    expect(projClient.projectionOnlyScope).toBe(true);
-    expect(projClient.projectProvider).toBeNull();
-    expect(projClient.plane).not.toBeNull();
-    expect(projClient.kernelView).not.toBeNull();
-    expect(projClient.sessionDoc.readOnly).toBe(true);
     await when(
       () =>
         projClient.kernelView?.synced === true &&
@@ -618,25 +703,55 @@ describe("Client HTTP oRPC v2 + pure WS rooms", () => {
         projClient.projectView?.title === "SDK Projection Project",
       { timeout: 2_000 },
     );
-    expect(projClient.kernelView?.compactTriggers).toEqual({ soft: "70%", hard: "90%" });
-    expect(projClient.projectView?.botsRoster).toEqual({ reviewer: "w-reviewer" });
-    expect(projClient.botsRoster).toEqual([
-      { scope: "project", name: "reviewer", sessionId: "w-reviewer" },
-      { scope: "global", name: "helper", sessionId: "w-helper" },
-    ]);
-    expect(shapeFrames.filter((entry) => entry.url === "/kernel" && entry.lane === "scope_nodes")).toEqual([]);
-    expect(shapeFrames.some((entry) => entry.url.startsWith("/session?") && entry.lane === "session_nodes")).toBe(true);
+    expect({
+      events,
+      ...scopeState(projClient),
+      compactTriggers: projClient.kernelView?.compactTriggers,
+      projectBotsRoster: projClient.projectView?.botsRoster,
+      botsRoster: projClient.botsRoster,
+      kernelScopeNodeFrames: shapeFrames.filter((entry) => entry.url === "/kernel" && entry.lane === "scope_nodes"),
+      hasSessionNodesFrame: shapeFrames.some(
+        (entry) => entry.url.startsWith("/session?") && entry.lane === "session_nodes",
+      ),
+    }).toEqual({
+      events: [
+        "http:runtime.sessions.create",
+        `ws:${harnessUpgradePath({ host: "session", sessionId: projClient.sessionId, path: projectPath })}`,
+        "ws:/kernel",
+      ],
+      projectionOnlyScope: true,
+      projectProvider: null,
+      hasPlane: true,
+      hasKernelView: true,
+      readOnlySession: true,
+      compactTriggers: { soft: "70%", hard: "90%" },
+      projectBotsRoster: { reviewer: "w-reviewer" },
+      botsRoster: [
+        { scope: "project", name: "reviewer", sessionId: "w-reviewer" },
+        { scope: "global", name: "helper", sessionId: "w-helper" },
+      ],
+      kernelScopeNodeFrames: [],
+      hasSessionNodesFrame: true,
+    });
 
     events.length = 0;
     shapeFrames.length = 0;
     await using projKernel = await Client.kernel(root);
-    expect(events).toEqual(["ws:/kernel"]);
-    expect(projKernel.projectionOnlyScope).toBe(true);
-    expect(projKernel.plane).not.toBeNull();
-    expect(projKernel.kernelView).not.toBeNull();
     await when(() => projKernel.kernelView?.synced === true && projKernel.kernelView.superKey === "cmd", {
       timeout: 2_000,
     });
-    expect(shapeFrames.filter((entry) => entry.lane === "scope_nodes")).toEqual([]);
+    expect({
+      events,
+      projectionOnlyScope: projKernel.projectionOnlyScope,
+      hasPlane: projKernel.plane !== null,
+      hasKernelView: projKernel.kernelView !== null,
+      scopeNodeFrames: shapeFrames.filter((entry) => entry.lane === "scope_nodes"),
+    }).toEqual({
+      events: ["ws:/kernel"],
+      projectionOnlyScope: true,
+      hasPlane: true,
+      hasKernelView: true,
+      scopeNodeFrames: [],
+    });
   });
 });
