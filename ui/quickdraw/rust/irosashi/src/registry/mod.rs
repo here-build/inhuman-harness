@@ -824,9 +824,15 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{lang} compile_patterns: {e}"));
             assert!(!root.is_empty(), "{lang} produced empty root patterns");
         }
-        assert!(r.theme("github-dark").is_ok());
-        assert!(r.theme("github-dark-default").is_ok());
-        assert!(r.theme("github-light").is_ok());
-        assert!(r.theme("github-light-high-contrast").is_ok());
+        for (name, expected_kind) in [
+            ("github-dark", "dark"),
+            ("github-dark-default", "dark"),
+            ("github-light", "light"),
+            ("github-light-high-contrast", "light"),
+        ] {
+            let theme = r.theme(name).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(theme.name, name);
+            assert_eq!(theme.kind, expected_kind);
+        }
     }
 }

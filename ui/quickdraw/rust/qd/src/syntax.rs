@@ -439,7 +439,7 @@ mod tests {
             .and_then(|line| line.iter().find(|run| run.text.contains("note")))
             .and_then(|run| run.color.clone());
         assert_eq!(marker_color, comment_color, "hard cut is a comment");
-        assert!(marker_color.is_some(), "hard cut comment has a color");
+        assert_ne!(marker_color, None, "hard cut comment has a color");
         let string_color = cut_lines
             .first()
             .and_then(|line| line.iter().find(|run| run.text.contains("ab")))

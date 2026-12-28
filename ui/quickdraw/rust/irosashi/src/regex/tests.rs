@@ -264,11 +264,7 @@ fn test_real_grammar_patterns() {
     for case in cases {
         let got = find(&[case.pattern], case.input, 0);
         match case.want {
-            None => assert!(
-                got.is_none(),
-                "{}: expected no match, got {got:?}",
-                case.name
-            ),
+            None => assert_eq!(got, None, "{}", case.name),
             Some(want) => {
                 let m = got.unwrap_or_else(|| panic!("{}: expected a match", case.name));
                 assert_eq!(m.captures, want, "{}", case.name);
@@ -514,12 +510,9 @@ fn cache_reuses_a_match_at_or_after_the_new_start() {
 #[test]
 fn cache_keeps_a_no_match_for_later_positions() {
     let mut ps = set(&["zzz"]);
-    assert!(
-        ps.find_next_match("hello", 0, SearchOptions::NONE)
-            .is_none()
-    );
-    assert!(ps.same_line("hello", 2, SearchOptions::NONE).is_none());
-    assert!(ps.same_line("hello", 5, SearchOptions::NONE).is_none());
+    assert_eq!(ps.find_next_match("hello", 0, SearchOptions::NONE), None);
+    assert_eq!(ps.same_line("hello", 2, SearchOptions::NONE), None);
+    assert_eq!(ps.same_line("hello", 5, SearchOptions::NONE), None);
     assert_eq!((ps.stats().searches, ps.stats().cache_hits), (1, 2));
 }
 
@@ -542,8 +535,8 @@ fn cache_ignores_g_anchor_patterns() {
     assert_eq!((ps.stats().searches, ps.stats().cache_hits), (2, 0));
 
     let dead = SearchOptions::NOT_BEGIN_POSITION;
-    assert!(ps.same_line("abc", 1, dead).is_none());
-    assert!(ps.same_line("abc", 2, dead).is_none());
+    assert_eq!(ps.same_line("abc", 1, dead), None);
+    assert_eq!(ps.same_line("abc", 2, dead), None);
     assert_eq!(
         (ps.stats().searches, ps.stats().cache_hits),
         (3, 1),
@@ -579,9 +572,15 @@ fn cache_is_keyed_on_options_and_generation() {
     let mut ps = set(&[r"\A\w+"]);
     let none = SearchOptions::NONE;
     let not_begin = SearchOptions::NOT_BEGIN_STRING;
-    assert!(ps.find_next_match("hello", 0, none).is_some());
-    assert!(ps.same_line("hello", 0, not_begin).is_none());
-    assert!(ps.same_line("hello", 0, none).is_some());
+    assert_eq!(
+        ps.find_next_match("hello", 0, none).map(|m| m.range()),
+        Some((0, 5))
+    );
+    assert_eq!(ps.same_line("hello", 0, not_begin), None);
+    assert_eq!(
+        ps.same_line("hello", 0, none).map(|m| m.range()),
+        Some((0, 5))
+    );
     assert_eq!(ps.stats().searches, 3);
 
     let mut words = set(&[r"\w+"]);
@@ -623,11 +622,12 @@ fn same_source_is_compiled_once() {
     assert_eq!((a.len(), b.len()), (2, 3));
     assert_eq!(table.len(), 3);
     assert_eq!(table.stats().compiles, 3);
-    assert!(table.scanner(&["("]).is_err());
-    assert!(
-        table.scanner(&["("]).is_err(),
-        "failures are remembered too"
-    );
+    let Err(Error::RegexCompilation { index: 0, .. }) = table.scanner(&["("]) else {
+        panic!("expected RegexCompilation at index 0");
+    };
+    let Err(Error::RegexCompilation { index: 0, .. }) = table.scanner(&["("]) else {
+        panic!("expected cached RegexCompilation at index 0");
+    };
     assert_eq!(table.len(), 3);
 }
 
