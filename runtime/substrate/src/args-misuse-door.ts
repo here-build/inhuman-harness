@@ -14,7 +14,7 @@
 //   `\n  This is rejected shape #<n> for :<param> on this tool.`  (L3 head)
 //   `the key you want is :<key>.`         (case-B explicit-fact clause)
 
-import type { ArgsClue, Localized } from "./args-misuse.js";
+import type { Localized } from "./args-misuse.js";
 import { isTightKeyMatch, nonBareKwargKeys } from "./doors.js";
 import { renderExampleLiteral, stubValue, synthesizeParamValue } from "./example-call.js";
 import { orderedFields, type JsonSchemaProperty, type ToolJsonSchema } from "./tool-schema.js";
@@ -85,13 +85,6 @@ function keyListOf(subSchema: JsonSchemaProperty): string {
 const isPlainObject = (v: unknown): v is Record<string, unknown> =>
   v !== null && typeof v === "object" && !Array.isArray(v);
 
-/** The scheme-face type word for a sent JS value (fact-line vocabulary). */
-function sentKindOf(v: unknown): string {
-  if (v === null || v === undefined) return "nil";
-  if (Array.isArray(v)) return "array";
-  return typeof v;
-}
-
 interface RetryShape {
   /** The composed retry expr — parseable by construction (holes are reader block comments). */
   expr: string;
@@ -123,43 +116,6 @@ function tightKeyRename(
   return { renamed, from: bad, to };
 }
 
-/** Compose the L1 `Retry shape:` value for the failing param (design doc §2.6's priority
- *  order): (1) tight-match key rename of the model's own sent object; (2) a first-key hole
- *  skeleton with the pick-a-key menu when the sub-schema declares keys; (3) a synthesized
- *  minimal stub. Never the model's sent SCALAR relocated under an arbitrarily picked key
- *  (§2.3: a relocated value under OUR pick becomes the model's next call — silent guessing),
- *  and never invented concrete data outside a declared enum member (holes instead). */
-function retryParamValue(localized: Localized): { rendered: string; menu?: string } {
-  const rename = tightKeyRename(localized);
-  if (rename) return { rendered: renderExampleLiteral(rename.renamed) };
-
-  const { subSchema } = localized;
-  const fields = orderedFields(subSchema);
-  if ((subSchema.type === "object" || subSchema.properties) && fields.length > 0) {
-    const first = fields[0]!;
-    // stubValue, not a blind #|string|# hole: an enum/const first field shows a REAL
-    // member (schema fact, hole rule exempt), a typed scalar shows its own type's hole,
-    // a nested object its required-key skeleton — the same rules synthesizeExampleCall
-    // follows: a blind string hole would mis-teach an enum slot's type.
-    const skeleton = { [first.name]: stubValue(first.prop, 0) };
-    const menuEntries = fields
-      .map(({ name, prop }) => {
-        const gloss = firstClause(prop.description);
-        return gloss ? `${name} (${gloss})` : name;
-      })
-      .join(", ");
-    // No trailing "see the signature" pointer: the menu's glosses come from the SAME
-    // schema descriptions the signature renders — when they exist they're already inline
-    // here, and when they don't, the signature has none either, so a pointer there would
-    // be a false claim.
-    return {
-      rendered: renderExampleLiteral(skeleton),
-      menu: `:${first.name} is one example key; pick the key matching your intent: ${menuEntries}`,
-    };
-  }
-  return { rendered: synthesizeParamValue(subSchema) };
-}
-
 /** Compose the whole `Retry shape:` expr — the model's OWN call with ONLY the failing param
  *  rewritten (design doc §2.3). `undefined` when no faithful expr exists: a nested failing
  *  path (rewriting the container would drop its healthy siblings), absent sent args (nothing
@@ -175,7 +131,31 @@ export function buildRetryShape(
   const param = localized.path[0]!;
   const withParam = param in sentArgs ? sentArgs : { ...sentArgs, [param]: undefined };
   if (nonBareKwargKeys(withParam).length > 0) return undefined;
-  const { rendered, menu } = retryParamValue(localized);
+
+  let rendered: string;
+  let menu: string | undefined;
+  const rename = tightKeyRename(localized);
+  if (rename) {
+    rendered = renderExampleLiteral(rename.renamed);
+  } else {
+    const { subSchema } = localized;
+    const fields = orderedFields(subSchema);
+    if ((subSchema.type === "object" || subSchema.properties) && fields.length > 0) {
+      const first = fields[0]!;
+      const skeleton = { [first.name]: stubValue(first.prop, 0) };
+      const menuEntries = fields
+        .map(({ name, prop }) => {
+          const gloss = firstClause(prop.description);
+          return gloss ? `${name} (${gloss})` : name;
+        })
+        .join(", ");
+      rendered = renderExampleLiteral(skeleton);
+      menu = `:${first.name} is one example key; pick the key matching your intent: ${menuEntries}`;
+    } else {
+      rendered = synthesizeParamValue(subSchema);
+    }
+  }
+
   const kwargs = Object.entries(withParam)
     .map(([k, v]) => `:${k} ${k === param ? rendered : renderExampleLiteral(v)}`)
     .join(" ");
@@ -192,103 +172,6 @@ const DISCOVERY_NUDGE =
   " If you don't have a value for it, discover it with a listing/search tool from the bound set" +
   " (enumerate the resource) rather than asking the user for it.";
 
-/** The L1 fact clause after `Failing argument: :<param> — `, per clue family. Every clause is
- *  built from held facts only (the sent value, the schema, the upstream's own quoted tokens) —
- *  never a guess phrased as one (doors.ts's central discipline). */
-function factClauseOf(localized: Localized, paramHead: string): string {
-  const { clue, subSchema, sentValue } = localized;
-  const shape = subSchema.properties
-    ? `an object with keys ${keyListOf(subSchema)}`
-    : `a value of type ${dumpToken(subSchema)}`;
-  switch (clue.kind) {
-    case "value-mismatch":
-      return `you sent the ${sentKindOf(sentValue)} ${previewOf(sentValue)}; :${paramHead} takes ${shape}.`;
-    case "unexpected-keys": {
-      const bad = clue.tokens.map((k) => `:${k}`).join(", ");
-      const rename = tightKeyRename(localized);
-      if (rename) return `it has no key :${rename.from}; the key you want is :${rename.to}.`;
-      return `it has no key${clue.tokens.length > 1 ? "s" : ""} ${bad}; its keys are ${keyListOf(subSchema)}.`;
-    }
-    case "required-key":
-      return clue.tokens[0] === paramHead
-        ? `it is required and was not sent; it takes ${shape}.${DISCOVERY_NUDGE}`
-        : `it is missing the required key :${clue.tokens[0]}.`;
-    // A TOP-LEVEL keyword typo: the localized path names the tight-matched REAL param; the
-    // clue token keeps the model's own bad spelling. Renders the frozen explicit-fact
-    // rename clause (H-4 §4 — bridges machine-read it), which is sound here by the
-    // resolver's exactly-one-tight-match gate.
-    case "own-unknown-key":
-      return `you sent :${clue.tokens[0]} — no such parameter; the key you want is :${paramHead}.`;
-    case "own-decode":
-      // A missing-required own-decode carries the discovery nudge too (the dominant Phase-1
-      // shape at OUR layer — the strict kwargs decode rejects an omitted required kwarg here,
-      // before invoke); a type-mismatch own-decode does not (the model HAS a value, it's just
-      // the wrong type).
-      if (clue.issue?.startsWith("missing")) {
-        return `it is required and was not sent; it takes ${shape}.${DISCOVERY_NUDGE}`;
-      }
-      return `the tool's schema rejected it; :${paramHead} takes ${shape}.`;
-    case "zod-path":
-      return `the tool's schema rejected it; :${paramHead} takes ${shape}.`;
-  }
-}
-
-/** The L2 full-parameter dump: head + one line per declared key (`name:type?` + the FULL
- *  schema description — the one place full descriptions ride an error, earned by a repeat
- *  failure), capped at {@link MAX_DUMP_KEY_LINES} with a loud `+N more` marker (never a silent
- *  truncation). The closed-world clause renders ONLY when it is a fact (design doc T10):
- *  `additionalProperties: false` on the sub-schema, or the current clue is itself an
- *  unexpected-keys rejection (the upstream just demonstrated closed-world behavior). */
-function parameterDump(paramHead: string, subSchema: JsonSchemaProperty, clue: ArgsClue): string {
-  // Deliberately NOT closed-world for the own-decode families: our strict kwargs decode is
-  // closed-world about the TOP-LEVEL parameter names, but this dump describes the failing
-  // param's INNER keys — validated by the upstream, whose openness we only know from the
-  // schema's own additionalProperties or from an unexpected-keys rejection it just emitted.
-  // Marking own-decode clues closed-world here would over-claim one level down.
-  const closedWorld = subSchema.additionalProperties === false || clue.kind === "unexpected-keys";
-  const fields = orderedFields(subSchema);
-  if (fields.length === 0) {
-    const desc = subSchema.description ? ` — ${subSchema.description}` : "";
-    return `\n  Parameter :${paramHead} in full — ${dumpToken(subSchema)}${desc}`;
-  }
-  const head = closedWorld
-    ? `\n  Parameter :${paramHead} in full — an object; only these keys exist (any other key is rejected):`
-    : `\n  Parameter :${paramHead} in full — an object with keys:`;
-  const shown = fields.slice(0, MAX_DUMP_KEY_LINES);
-  const lines = shown.map(({ name, optional, prop }) => {
-    const desc = prop.description ? ` — ${prop.description}` : "";
-    return `\n    ${name}:${dumpToken(prop)}${optional ? "?" : ""}${desc}`;
-  });
-  const overflow =
-    fields.length > shown.length
-      ? `\n    … +${fields.length - shown.length} more keys — narrow with the signature above`
-      : "";
-  return head + lines.join("") + overflow;
-}
-
-/** The L3 anti-guess script (futility voice). `#<n>` is the tracker's escalation rung —
- *  capped at 3 by the tracker's own contract, so a 4th-and-later failure re-reads `#3`
- *  ("third-or-later", the floor we actually hold, never a fabricated higher count). Every
- *  clause stays factual: "COMPLETE" only under a closed world; the key-list clause only when
- *  L2's dump actually enumerated keys (a scalar param's L2 shows a type, not a list — a
- *  "key list above" reference there would teach distrust); a keyless param gets the
- *  type-framed variant instead. */
-function antiGuessScript(paramHead: string, level: number, subSchema: JsonSchemaProperty, clue: ArgsClue): string {
-  const closedWorld = subSchema.additionalProperties === false || clue.kind === "unexpected-keys";
-  const hasKeys = orderedFields(subSchema).length > 0;
-  const listClause = hasKeys
-    ? closedWorld
-      ? "The key list above is COMPLETE — do not invent further key names or syntaxes."
-      : "The key list above is everything the schema declares — do not invent further key names or syntaxes."
-    : "The type shown above is what the schema declares — do not invent further value shapes or syntaxes.";
-  const escape = hasKeys
-    ? "If none of these keys expresses your intent, this tool cannot express it: pick a "
-    : "If this parameter cannot express your intent, this tool cannot express it: pick a ";
-  return `\n  This is rejected shape #${level} for :${paramHead} on this tool. ${listClause} ${
-    escape
-  }different tool, or work from the evidence you already have.`;
-}
-
 /** Render the full localized teaching body for one misuse failure at escalation `level` —
  *  the suffix appended below the verbatim first line (before the `Signature:` echo). L1
  *  always re-renders (the model may not have the first door in a compacted context, design
@@ -301,12 +184,89 @@ export function renderArgsMisuseTeaching(input: {
   level: 1 | 2 | 3;
 }): string {
   const { qualifiedName, sentArgs, localized, level } = input;
+  const { clue, subSchema, sentValue } = localized;
   const paramHead = localized.path.join(".");
-  let body = `\n  Failing argument: :${paramHead} — ${factClauseOf(localized, paramHead)}`;
+  const shape = subSchema.properties
+    ? `an object with keys ${keyListOf(subSchema)}`
+    : `a value of type ${dumpToken(subSchema)}`;
+
+  let factClause: string;
+  switch (clue.kind) {
+    case "value-mismatch": {
+      const sentKind = sentValue === null || sentValue === undefined ? "nil" : Array.isArray(sentValue) ? "array" : typeof sentValue;
+      factClause = `you sent the ${sentKind} ${previewOf(sentValue)}; :${paramHead} takes ${shape}.`;
+      break;
+    }
+    case "unexpected-keys": {
+      const bad = clue.tokens.map((k) => `:${k}`).join(", ");
+      const rename = tightKeyRename(localized);
+      factClause = rename
+        ? `it has no key :${rename.from}; the key you want is :${rename.to}.`
+        : `it has no key${clue.tokens.length > 1 ? "s" : ""} ${bad}; its keys are ${keyListOf(subSchema)}.`;
+      break;
+    }
+    case "required-key":
+      factClause =
+        clue.tokens[0] === paramHead
+          ? `it is required and was not sent; it takes ${shape}.${DISCOVERY_NUDGE}`
+          : `it is missing the required key :${clue.tokens[0]}.`;
+      break;
+    case "own-unknown-key":
+      factClause = `you sent :${clue.tokens[0]} — no such parameter; the key you want is :${paramHead}.`;
+      break;
+    case "own-decode":
+      factClause = clue.issue?.startsWith("missing")
+        ? `it is required and was not sent; it takes ${shape}.${DISCOVERY_NUDGE}`
+        : `the tool's schema rejected it; :${paramHead} takes ${shape}.`;
+      break;
+    case "zod-path":
+      factClause = `the tool's schema rejected it; :${paramHead} takes ${shape}.`;
+      break;
+  }
+
+  let body = `\n  Failing argument: :${paramHead} — ${factClause}`;
   const retry = buildRetryShape(qualifiedName, sentArgs, localized);
   if (retry) body += `\n  Retry shape: ${retry.expr}${retry.menu ? ` — ${retry.menu}` : ""}`;
-  if (level >= 2) body += parameterDump(paramHead, localized.subSchema, localized.clue);
-  if (level >= 3) body += antiGuessScript(paramHead, level, localized.subSchema, localized.clue);
+
+  const closedWorld = subSchema.additionalProperties === false || clue.kind === "unexpected-keys";
+  const fields = orderedFields(subSchema);
+
+  if (level >= 2) {
+    if (fields.length === 0) {
+      const desc = subSchema.description ? ` — ${subSchema.description}` : "";
+      body += `\n  Parameter :${paramHead} in full — ${dumpToken(subSchema)}${desc}`;
+    } else {
+      const head = closedWorld
+        ? `\n  Parameter :${paramHead} in full — an object; only these keys exist (any other key is rejected):`
+        : `\n  Parameter :${paramHead} in full — an object with keys:`;
+      const shown = fields.slice(0, MAX_DUMP_KEY_LINES);
+      const lines = shown.map(({ name, optional, prop }) => {
+        const desc = prop.description ? ` — ${prop.description}` : "";
+        return `\n    ${name}:${dumpToken(prop)}${optional ? "?" : ""}${desc}`;
+      });
+      const overflow =
+        fields.length > shown.length
+          ? `\n    … +${fields.length - shown.length} more keys — narrow with the signature above`
+          : "";
+      body += head + lines.join("") + overflow;
+    }
+  }
+
+  if (level >= 3) {
+    const hasKeys = fields.length > 0;
+    const listClause = hasKeys
+      ? closedWorld
+        ? "The key list above is COMPLETE — do not invent further key names or syntaxes."
+        : "The key list above is everything the schema declares — do not invent further key names or syntaxes."
+      : "The type shown above is what the schema declares — do not invent further value shapes or syntaxes.";
+    const escape = hasKeys
+      ? "If none of these keys expresses your intent, this tool cannot express it: pick a "
+      : "If this parameter cannot express your intent, this tool cannot express it: pick a ";
+    body += `\n  This is rejected shape #${level} for :${paramHead} on this tool. ${listClause} ${
+      escape
+    }different tool, or work from the evidence you already have.`;
+  }
+
   return body;
 }
 

@@ -323,24 +323,6 @@ const bareNameOf = (qualified: string): string => {
   return i <= 0 || i === qualified.length - 1 ? qualified : qualified.slice(i + 1);
 };
 
-/** Group qualified tool names by SERVER SLUG (the segment before the first `/`). A name with no
- *  `/` (a single-server empty-slug binding) has no server concept and never contributes here or
- *  to {@link detectServerToolSplit} — it can only ever be a tier-1/tier-3 hit. */
-function groupToolsByServer(
-  qualifiedToolNames: readonly string[],
-  tools: ReadonlyMap<string, BoundTool>,
-): Map<string, string[]> {
-  const groups = new Map<string, string[]>();
-  for (const qualified of qualifiedToolNames) {
-    const slug = tools.get(qualified)?.slug;
-    if (!slug) continue;
-    const bucket = groups.get(slug);
-    if (bucket) bucket.push(qualified);
-    else groups.set(slug, [qualified]);
-  }
-  return groups;
-}
-
 /** Wrong-shape separators a model might reach for in place of the manifold's `/` — kebab-case's
  *  `-` is deliberately EXCLUDED (a legitimate word separator inside a bare tool name, not a
  *  namespace mistake, and folded into tier 1 via {@link normalizeSymbolName} instead). */
@@ -373,18 +355,6 @@ function detectServerToolSplit(
     if (found) return found;
   }
   return undefined;
-}
-
-/** TIER 1: every bound tool whose bare name canonicalizes equal to `attempted`'s bare part (a
- *  real `/` prefix on `attempted`, if any, is stripped first via {@link bareNameOf} — everything
- *  else about the string, including a garbled prefix, folds into the canonical form). */
-function tier1Matches(
-  attempted: string,
-  qualifiedToolNames: readonly string[],
-  tools: ReadonlyMap<string, BoundTool>,
-): string[] {
-  const target = normalizeSymbolName(bareNameOf(attempted));
-  return qualifiedToolNames.filter((tool) => normalizeSymbolName(tools.get(tool)?.tool ?? tool) === target);
 }
 
 /** A ≥3-char prefix relation either direction — hoisted out of {@link isCloseName} (no closure
@@ -437,23 +407,6 @@ export function isTightKeyMatch(attempted: string, candidate: string): boolean {
   const a = normalizeSymbolName(attempted);
   const c = normalizeSymbolName(candidate);
   return a === c || editDistance(a, c) <= 1;
-}
-
-/** Data-literal shape classifier: `"null"` (its own nil/omit teaching), `"general"` (a value
- *  that should have been quoted), or `undefined` (no literal shape — leave the wall untouched
- *  rather than teach something false, the task's rule 4). */
-function classifyLiteral(x: string): "null" | "general" | undefined {
-  if (/^null$/i.test(x)) return "null";
-  if (/^(?:true|false)$/i.test(x)) return "general"; // JSON booleans
-  if (/^\d{4}-\d{2}-\d{2}/.test(x)) return "general"; // ISO date
-  if (/^[+-]?\d[\d.,:]*[a-z%]*$/i.test(x)) return "general"; // a number with stray chars
-  if (/^[A-Z][A-Z0-9_]+$/.test(x)) return "general"; // ALL-CAPS enum/const token
-  if (/\w\.\w/.test(x)) return "general"; // dotted — domain / filename
-  // Markdown *starred phrase* (has a space). Not Scheme earmuffs (*features*).
-  if (x.length > 2 && x.startsWith("*") && x.endsWith("*") && x.slice(1, -1).includes(" ")) {
-    return "general";
-  }
-  return undefined;
 }
 
 /** The quoting hint for a data-literal-shaped symbol. `null` gets the arrival-specific nil/omit
@@ -554,33 +507,6 @@ function tier1Door(
   };
 }
 
-/** TIER 2's door: the server part was real but no tool on it matched — list every tool bound on
- *  that server (bare names, read off `tools` — the form the model actually calls them by
- *  inside a namespaced symbol) so the model sees the whole menu instead of guessing blind a
- *  second time. Deliberately NOT upgraded with the example-call teaching (unlike
- *  {@link explicitToolDoor}/{@link tier1Door}/{@link tier3Door} below): this is a discovery
- *  menu over a whole server's toolset (zero of them matched the guess), not a set of candidates
- *  that DID match — rendering one example per listed tool here risks a response that scales
- *  with server size rather than with actual ambiguity. */
-function tier2Door(
-  server: string,
-  toolGuess: string,
-  toolsOnServer: readonly string[],
-  literal: "null" | "general" | undefined,
-  attempted: string,
-  tools: ReadonlyMap<string, BoundTool>,
-): Door {
-  const bareTools = toolsOnServer.map((t) => tools.get(t)?.tool ?? t).join(", ");
-  return {
-    code: "envelope/unbound-in-expr",
-    verbosityKey: "envelope/unbound-in-expr#server-menu",
-    fact: `server \`${server}\` has no tool \`${toolGuess}\` — its tools are: ${bareTools}.`,
-    reason: literal === undefined ? "" : quotingHint(attempted, literal),
-    script: "",
-    terse: `server \`${server}\` has no tool \`${toolGuess}\` — its tools: ${bareTools}.`,
-  };
-}
-
 /** TIER 3's fuzzy-fallback candidate count — widened from the old did-you-mean's 3 toward ~10
  *  (still `isCloseName`-gated, so the wider net doesn't admit distant junk). */
 const TIER3_TOP = 10;
@@ -630,18 +556,38 @@ export function unboundInExprDoor(
    *  {@link TIER3_TOP} — today's value, unchanged for every caller that doesn't pass one. */
   tier3Top: number = TIER3_TOP,
 ): Door | undefined {
-  const literal = classifyLiteral(attempted);
+  const literal: "null" | "general" | undefined = /^null$/i.test(attempted)
+    ? "null"
+    : /^(?:true|false)$/i.test(attempted) ||
+        /^\d{4}-\d{2}-\d{2}/.test(attempted) ||
+        /^[+-]?\d[\d.,:]*[a-z%]*$/i.test(attempted) ||
+        /^[A-Z][A-Z0-9_]+$/.test(attempted) ||
+        /\w\.\w/.test(attempted) ||
+        (attempted.length > 2 &&
+          attempted.startsWith("*") &&
+          attempted.endsWith("*") &&
+          attempted.slice(1, -1).includes(" "))
+      ? "general"
+      : undefined;
 
   // STEP 1 — normalized bare-name match, no server prefix assumed. Exactly one match is
   // certain (an exact canonical-form equality) → the explicit fact; several is a genuine tie.
-  const direct = tier1Matches(attempted, qualifiedToolNames, tools);
+  const target = normalizeSymbolName(bareNameOf(attempted));
+  const direct = qualifiedToolNames.filter((tool) => normalizeSymbolName(tools.get(tool)?.tool ?? tool) === target);
   if (direct.length === 1) return explicitToolDoor(direct[0]!, literal, attempted, tools, toolSchemas, toolNaming);
   if (direct.length > 1) return tier1Door(direct, literal, attempted, tools, toolSchemas, toolNaming);
 
   // STEP 2 — a recognizable `server<sep>tool` split whose head is a REAL bound server. A
   // SINGLE tool match on that server is really a step-1 hit reached via the split (explicit);
   // several ties the same way step 1 does; no match is the server's tool menu.
-  const serverGroups = groupToolsByServer(qualifiedToolNames, tools);
+  const serverGroups = new Map<string, string[]>();
+  for (const qualified of qualifiedToolNames) {
+    const slug = tools.get(qualified)?.slug;
+    if (!slug) continue;
+    const bucket = serverGroups.get(slug);
+    if (bucket) bucket.push(qualified);
+    else serverGroups.set(slug, [qualified]);
+  }
   const split = detectServerToolSplit(attempted, serverGroups);
   if (split) {
     const toolsOnServer = serverGroups.get(split.server)!;
@@ -649,7 +595,15 @@ export function unboundInExprDoor(
     const matches = toolsOnServer.filter((t) => normalizeSymbolName(tools.get(t)?.tool ?? t) === normalizedGuess);
     if (matches.length === 1) return explicitToolDoor(matches[0]!, literal, attempted, tools, toolSchemas, toolNaming);
     if (matches.length > 1) return tier1Door(matches, literal, attempted, tools, toolSchemas, toolNaming);
-    return tier2Door(split.server, split.toolGuess, toolsOnServer, literal, attempted, tools);
+    const bareTools = toolsOnServer.map((t) => tools.get(t)?.tool ?? t).join(", ");
+    return {
+      code: "envelope/unbound-in-expr",
+      verbosityKey: "envelope/unbound-in-expr#server-menu",
+      fact: `server \`${split.server}\` has no tool \`${split.toolGuess}\` — its tools are: ${bareTools}.`,
+      reason: literal === undefined ? "" : quotingHint(attempted, literal),
+      script: "",
+      terse: `server \`${split.server}\` has no tool \`${split.toolGuess}\` — its tools: ${bareTools}.`,
+    };
   }
 
   // STEP 3 — fuzzy fallback, drawn only from tool names, closeness-gated (short attempts are
@@ -720,71 +674,6 @@ export function importDoor(attempted: string): Door | undefined {
 //
 // Facts are supplied by the caller; this function only classifies.
 
-/** Build the scope-confusion door's CASCADE case: X has a top-level define attempt earlier in
- *  this SAME program, but it never bound because an earlier statement failed first. Points at
- *  the ROOT (the first failing statement), never the symptom. */
-function cascadeScopeDoor(name: string, firstErrorStatementNumber: number): Door {
-  const fact =
-    `\`${name}' was defined above in this program, but an earlier statement failed, so its ` +
-    `(define) never ran — every statement after the first error is skipped. Fix the FIRST ` +
-    `error (see the error at statement ${firstErrorStatementNumber}) and the rest will bind.`;
-  return {
-    code: "envelope/scope-confusion",
-    verbosityKey: "envelope/scope-confusion#cascade",
-    fact,
-    reason: "",
-    script: "",
-    terse: `\`${name}' never bound — statement ${firstErrorStatementNumber} failed first; fix that and the rest will bind.`,
-  };
-}
-
-/** Build the scope-confusion door's CROSS-SCOPE case: X was only ever locally bound (a
- *  let/lambda body or a nested define), never at top level — a local binding's lifetime is its
- *  enclosing form, so it never persisted to begin with. */
-function crossScopeDoor(name: string, messagesAgo: number): Door {
-  const when =
-    messagesAgo <= 0 ? "earlier in this message" : `${messagesAgo} message${messagesAgo === 1 ? "" : "s"} ago`;
-  const fact =
-    `\`${name}' was defined inside a local scope (a let/lambda body) ${when}, not globally — a ` +
-    `local binding doesn't survive its form. Re-declare it at top level with (define ${name} …), ` +
-    `or bind it locally with (let ((${name} …)) …) in the statement that uses it.`;
-  return {
-    code: "envelope/scope-confusion",
-    verbosityKey: "envelope/scope-confusion#cross-scope",
-    fact,
-    reason: "",
-    script: "",
-    terse: `\`${name}' was only ever locally bound (${when}) — re-declare it at top level or bind it locally where you use it.`,
-  };
-}
-
-/** Build the scope-confusion door's ≥2-LOCAL special case (V's flag, spec header): X has been
- *  locally bound this way twice or more — a consistent style, not a one-off. Acknowledges both
- *  paths without prescribing one (never push a model with a working local-binding style toward
- *  global `(define)`). */
-function repeatedLocalScopeDoor(name: string): Door {
-  const fact =
-    `\`${name}' is a local binding you've used before — it doesn't persist across statements. ` +
-    `Either bind it in the same statement that uses it, or (define ${name} …) it at top level ` +
-    `to reuse it across calls.`;
-  return {
-    code: "envelope/scope-confusion",
-    verbosityKey: "envelope/scope-confusion#repeated-local",
-    fact,
-    reason: "",
-    script: "",
-    terse: `\`${name}' is a local binding again — bind it in the statement that uses it, or (define ${name} …) at top level.`,
-  };
-}
-
-/** THE SCOPE-CONFUSION CLASSIFIER — the LAST branch of the unbound-in-expr enrichment chain
- *  (manifold-tool.ts: tool-name (unboundInExprDoor's three tiers) → library-symbol (arrival's
- *  own polyglot-rich-errors, already riding in the raw message) → data-literal (also
- *  unboundInExprDoor) → THIS → bare fallthrough). Priority mirrors the spec's (a)/(b)/(c)/(d): a
- *  same-program cascade explanation wins over a cross-scope one (a name that ALSO happens to
- *  have local-binding history is still, first and foremost, explained by the failure in front of
- *  the model right now); ≥2 local occurrences win over exactly one (the "don't force a style"
- *  case is strictly more specific); zero of either ⇒ undefined (case (d), not this door's job). */
 export interface ScopeConfusionInput {
   /** The unbound name. */
   name: string;
@@ -800,13 +689,49 @@ export interface ScopeConfusionInput {
 
 export function scopeConfusionDoor(input: ScopeConfusionInput): Door | undefined {
   if (input.topLevelDefineStatementNumber !== undefined) {
-    return cascadeScopeDoor(input.name, input.firstErrorStatementNumber);
+    const fact =
+      `\`${input.name}' was defined above in this program, but an earlier statement failed, so its ` +
+      `(define) never ran — every statement after the first error is skipped. Fix the FIRST ` +
+      `error (see the error at statement ${input.firstErrorStatementNumber}) and the rest will bind.`;
+    return {
+      code: "envelope/scope-confusion",
+      verbosityKey: "envelope/scope-confusion#cascade",
+      fact,
+      reason: "",
+      script: "",
+      terse: `\`${input.name}' never bound — statement ${input.firstErrorStatementNumber} failed first; fix that and the rest will bind.`,
+    };
   }
   if (input.localBindingCallIndexes.length >= 2) {
-    return repeatedLocalScopeDoor(input.name);
+    const fact =
+      `\`${input.name}' is a local binding you've used before — it doesn't persist across statements. ` +
+      `Either bind it in the same statement that uses it, or (define ${input.name} …) it at top level ` +
+      `to reuse it across calls.`;
+    return {
+      code: "envelope/scope-confusion",
+      verbosityKey: "envelope/scope-confusion#repeated-local",
+      fact,
+      reason: "",
+      script: "",
+      terse: `\`${input.name}' is a local binding again — bind it in the statement that uses it, or (define ${input.name} …) at top level.`,
+    };
   }
   if (input.localBindingCallIndexes.length === 1) {
-    return crossScopeDoor(input.name, input.currentCallIndex - input.localBindingCallIndexes[0]!);
+    const messagesAgo = input.currentCallIndex - input.localBindingCallIndexes[0]!;
+    const when =
+      messagesAgo <= 0 ? "earlier in this message" : `${messagesAgo} message${messagesAgo === 1 ? "" : "s"} ago`;
+    const fact =
+      `\`${input.name}' was defined inside a local scope (a let/lambda body) ${when}, not globally — a ` +
+      `local binding doesn't survive its form. Re-declare it at top level with (define ${input.name} …), ` +
+      `or bind it locally with (let ((${input.name} …)) …) in the statement that uses it.`;
+    return {
+      code: "envelope/scope-confusion",
+      verbosityKey: "envelope/scope-confusion#cross-scope",
+      fact,
+      reason: "",
+      script: "",
+      terse: `\`${input.name}' was only ever locally bound (${when}) — re-declare it at top level or bind it locally where you use it.`,
+    };
   }
   return undefined;
 }

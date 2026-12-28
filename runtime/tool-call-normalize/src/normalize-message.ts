@@ -36,19 +36,6 @@ function emptyMeta(dialect: string): NormalizeMeta {
   };
 }
 
-/** Best-effort parse of an arguments JSON string for the required-key gate. */
-function parseArgsObject(argsJson: string): Record<string, unknown> {
-  try {
-    const parsed = JSON.parse(argsJson || "{}");
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return parsed as Record<string, unknown>;
-    }
-  } catch {
-    /* unparseable → treat as empty, no keys present */
-  }
-  return {};
-}
-
 function cleanupContent(text: string, spans: Array<{ start: number; end: number }>): string | null {
   if (spans.length === 0) {
     const t = text.trimEnd();
@@ -358,160 +345,130 @@ function resolveDialectSoft(masked: string, opts: NormalizeOptions): { dialect: 
   return withHint;
 }
 
-/** Merge natives + recovered, remapping recovered-local partial indices. */
-function mergeWithPartial(
-  natives: ToolCall[],
-  recovered: ToolCall[],
-  recoveredPartialLocal: number[],
-): { tool_calls: ToolCall[]; partial: number[] } {
-  const used = new Set<number>();
-  const out: ToolCall[] = [...natives];
-  const partial: number[] = [];
-  const partialSet = new Set(recoveredPartialLocal);
-  for (const [ri, element] of recovered.entries()) {
-    const r = element!;
-    let matched = false;
-    for (const [i, native] of natives.entries()) {
-      if (used.has(i)) continue;
-      const n = native!;
-      if (n.function.name === r.function.name && argsEqual(n.function.arguments, r.function.arguments)) {
-        used.add(i);
-        matched = true;
-        break;
-      }
-    }
-    if (!matched) {
-      if (partialSet.has(ri)) partial.push(out.length);
-      out.push(r);
-    }
-  }
-  return { tool_calls: out, partial };
-}
-
 /**
- * Whether batch tools+finish may be defined as assemble(single-chunk stream).
- * Forced dialect + repair/strict; rescan is batch-only on the stream path.
- */
-function canAssembleBatch(opts: NormalizeOptions): boolean {
-  const mode = opts.mode ?? "repair";
-  if (mode !== "repair" && mode !== "strict") return false;
-  if (!opts.dialect || opts.dialect === "auto") return false;
-  if ((opts.nativePolicy ?? "merge") === "rescan") return false;
-  return true;
-}
-
-/** Build stream chunks that preserve content + native tool_calls + reasoning. */
-function messageToStreamChunks(input: MessageInput, opts: NormalizeOptions): Array<string | OpenAiChatChunk> {
-  if (typeof input === "string") {
-    const chunks: Array<string | OpenAiChatChunk> = [input];
-    if (opts.finishReasonIn) {
-      chunks.push({
-        choices: [{ delta: {}, finish_reason: opts.finishReasonIn }],
-      });
-    }
-    return chunks;
-  }
-  const content = input.content ?? "";
-  const natives = input.tool_calls ?? [];
-  const reasoning = input.reasoning_content ?? null;
-  const chunks: Array<string | OpenAiChatChunk> = [];
-
-  if (natives.length > 0 || reasoning) {
-    chunks.push({
-      choices: [
-        {
-          delta: {
-            content: content || undefined,
-            reasoning_content: reasoning || undefined,
-            tool_calls:
-              natives.length > 0
-                ? natives.map((t, i) => ({
-                    index: i,
-                    id: t.id,
-                    function: {
-                      name: t.function.name,
-                      arguments: t.function.arguments ?? "{}",
-                    },
-                  }))
-                : undefined,
-          },
-        },
-      ],
-    });
-  } else {
-    chunks.push(content);
-  }
-  chunks.push({
-    choices: [
-      {
-        delta: {},
-        finish_reason: opts.finishReasonIn ?? "stop",
-      },
-    ],
-  });
-  return chunks;
-}
-
-/** Name + parsed-args multiset equality (order/ids ignored). */
-function toolsNameArgsEqual(a: ToolCall[], b: ToolCall[]): boolean {
-  if (a.length !== b.length) return false;
-  if (a.length === 0) return true;
-  let exactMatch = true;
-  for (let i = 0; i < a.length; i++) {
-    const ai = a[i]!;
-    const bi = b[i]!;
-    if (ai.function.name !== bi.function.name || (ai.function.arguments || "{}") !== (bi.function.arguments || "{}")) {
-      exactMatch = false;
-      break;
-    }
-  }
-  if (exactMatch) return true;
-  const key = (t: ToolCall) => {
-    let args = t.function.arguments || "{}";
-    try {
-      args = JSON.stringify(JSON.parse(args));
-    } catch {
-      /* keep raw */
-    }
-    return `${t.function.name}\0${args}`;
-  };
-  const ca = a.map(key).sort();
-  const cb = b.map(key).sort();
-  return ca.every((k, i) => k === cb[i]);
-}
-
-/**
- * Fold path (§9.7): tools+finish defined relative to
- * assembleEvents(collectStreamSync(singleChunk)).
+ * Public batch API.
  *
- * Dual-path honesty:
- * - When assemble tool multiset (name+args) matches the extract engine: finish_reason
- *   comes from the assemble (by construction); tool_calls/meta/content from extract
- *   (native ids, merge order, fence law, cleanupContent seams).
- * - When they diverge (fence-in-arg premature close residual, live id order):
- *   public API keeps extract engine entirely — documented remaining gaps.
+ * Under repair/strict + forced dialect (not rescan): tools + finish_reason
+ * are defined as assemble(single-chunk stream) — §9.7 by construction.
+ * Content remains the extract-engine path (seams diverge; not claimed equal).
+ * pass / detect / auto / rescan keep the extract engine only.
  */
-function normalizeMessageViaAssemble(input: MessageInput, opts: NormalizeOptions): NormalizeMessageResult {
+export function normalizeMessage(input: MessageInput, opts: NormalizeOptions = {}): NormalizeMessageResult {
+  // Shared validation before either path (throws must match)
+  if (typeof input !== "string") {
+    NormalizeError.invariant(
+      input != null && typeof input === "object" && !Array.isArray(input),
+      "invalid_input",
+      "message input must be a string or object",
+    );
+    if (input.content !== undefined && input.content !== null) {
+      NormalizeError.invariant(
+        typeof input.content === "string",
+        "invalid_input",
+        "message content must be a string or null",
+      );
+    }
+    if (input.tool_calls !== undefined && input.tool_calls !== null) {
+      NormalizeError.invariant(Array.isArray(input.tool_calls), "invalid_input", "message tool_calls must be an array");
+    }
+  }
+  ensureBuiltins();
+  const mode = opts.mode ?? "repair";
+  NormalizeError.invariant(mode !== "strict" || opts.tools, "strict_without_tools", "mode strict requires tools[]");
+  if (opts.dialect && opts.dialect !== "auto") {
+    const forced = resolveDialectId("", { dialect: opts.dialect });
+    NormalizeError.invariant(forced.dialect != null, "unknown_dialect", `unknown dialect: ${opts.dialect}`);
+  }
+
   const core = normalizeMessageImpl(input, opts);
+  const canAssemble =
+    (mode === "repair" || mode === "strict") &&
+    Boolean(opts.dialect && opts.dialect !== "auto") &&
+    (opts.nativePolicy ?? "merge") !== "rescan";
+  if (!canAssemble) return core;
+
+  // Fold path (§9.7): tools+finish defined relative to assembleEvents(collectStreamSync(singleChunk)).
   let assembled: NormalizeMessageResult;
   try {
-    const events = collectStreamSync(messageToStreamChunks(input, opts), opts);
+    const chunks: Array<string | OpenAiChatChunk> = [];
+    if (typeof input === "string") {
+      chunks.push(input);
+      if (opts.finishReasonIn) {
+        chunks.push({ choices: [{ delta: {}, finish_reason: opts.finishReasonIn }] });
+      }
+    } else {
+      const content = input.content ?? "";
+      const natives = input.tool_calls ?? [];
+      const reasoning = input.reasoning_content ?? null;
+      if (natives.length > 0 || reasoning) {
+        chunks.push({
+          choices: [
+            {
+              delta: {
+                content: content || undefined,
+                reasoning_content: reasoning || undefined,
+                tool_calls:
+                  natives.length > 0
+                    ? natives.map((t, i) => ({
+                        index: i,
+                        id: t.id,
+                        function: {
+                          name: t.function.name,
+                          arguments: t.function.arguments ?? "{}",
+                        },
+                      }))
+                    : undefined,
+              },
+            },
+          ],
+        });
+      } else {
+        chunks.push(content);
+      }
+      chunks.push({ choices: [{ delta: {}, finish_reason: opts.finishReasonIn ?? "stop" }] });
+    }
+    const events = collectStreamSync(chunks, opts);
     assembled = assembleEvents(events, { dropPartials: false });
     for (const pi of assembled.meta.partial) {
       const t = assembled.tool_calls[pi];
       if (!t) continue;
-      assembled.tool_calls[pi] = {
-        ...t,
-        function: { ...t.function, arguments: "{}" },
-      };
+      assembled.tool_calls[pi] = { ...t, function: { ...t.function, arguments: "{}" } };
     }
   } catch {
     return core;
   }
 
-  if (!toolsNameArgsEqual(core.tool_calls, assembled.tool_calls)) {
-    return core;
+  // Name + parsed-args multiset equality (order/ids ignored).
+  const a = core.tool_calls;
+  const b = assembled.tool_calls;
+  let sameTools = a.length === b.length;
+  if (sameTools && a.length > 0) {
+    let exactMatch = true;
+    for (let i = 0; i < a.length; i++) {
+      const ai = a[i]!;
+      const bi = b[i]!;
+      if (ai.function.name !== bi.function.name || (ai.function.arguments || "{}") !== (bi.function.arguments || "{}")) {
+        exactMatch = false;
+        break;
+      }
+    }
+    if (!exactMatch) {
+      const key = (t: ToolCall) => {
+        let args = t.function.arguments || "{}";
+        try {
+          args = JSON.stringify(JSON.parse(args));
+        } catch {
+          /* keep raw */
+        }
+        return `${t.function.name}\0${args}`;
+      };
+      const ca = a.map(key).sort();
+      const cb = b.map(key).sort();
+      sameTools = ca.every((k, i) => k === cb[i]);
+    }
   }
+
+  if (!sameTools) return core;
 
   return {
     content: core.content,
@@ -521,50 +478,6 @@ function normalizeMessageViaAssemble(input: MessageInput, opts: NormalizeOptions
     finish_reason: assembled.finish_reason,
     meta: core.meta,
   };
-}
-
-/**
- * Public batch API.
- *
- * Under repair/strict + forced dialect (not rescan): tools + finish_reason
- * are defined as assemble(single-chunk stream) — §9.7 by construction.
- * Content remains the extract-engine path (seams diverge; not claimed equal).
- * pass / detect / auto / rescan keep the extract engine only.
- */
-function validateMessageInput(input: MessageInput): void {
-  if (typeof input === "string") return;
-  NormalizeError.invariant(
-    input != null && typeof input === "object" && !Array.isArray(input),
-    "invalid_input",
-    "message input must be a string or object",
-  );
-  if (input.content !== undefined && input.content !== null) {
-    NormalizeError.invariant(
-      typeof input.content === "string",
-      "invalid_input",
-      "message content must be a string or null",
-    );
-  }
-  if (input.tool_calls !== undefined && input.tool_calls !== null) {
-    NormalizeError.invariant(Array.isArray(input.tool_calls), "invalid_input", "message tool_calls must be an array");
-  }
-}
-
-export function normalizeMessage(input: MessageInput, opts: NormalizeOptions = {}): NormalizeMessageResult {
-  // Shared validation before either path (throws must match)
-  validateMessageInput(input);
-  ensureBuiltins();
-  const mode = opts.mode ?? "repair";
-  NormalizeError.invariant(mode !== "strict" || opts.tools, "strict_without_tools", "mode strict requires tools[]");
-  if (opts.dialect && opts.dialect !== "auto") {
-    const forced = resolveDialectId("", { dialect: opts.dialect });
-    NormalizeError.invariant(forced.dialect != null, "unknown_dialect", `unknown dialect: ${opts.dialect}`);
-  }
-
-  if (canAssembleBatch(opts)) {
-    return normalizeMessageViaAssemble(input, opts);
-  }
-  return normalizeMessageImpl(input, opts);
 }
 
 /**
@@ -761,9 +674,29 @@ export function normalizeMessageImpl(input: MessageInput, opts: NormalizeOptions
     tool_calls = natives;
     meta.partial = [];
   } else {
-    const merged = mergeWithPartial(natives, recovered, recoveredPartialLocal);
-    tool_calls = merged.tool_calls;
-    meta.partial = merged.partial;
+    const used = new Set<number>();
+    const out: ToolCall[] = [...natives];
+    const partial: number[] = [];
+    const partialSet = new Set(recoveredPartialLocal);
+    for (const [ri, element] of recovered.entries()) {
+      const r = element!;
+      let matched = false;
+      for (const [i, native] of natives.entries()) {
+        if (used.has(i)) continue;
+        const n = native!;
+        if (n.function.name === r.function.name && argsEqual(n.function.arguments, r.function.arguments)) {
+          used.add(i);
+          matched = true;
+          break;
+        }
+      }
+      if (!matched) {
+        if (partialSet.has(ri)) partial.push(out.length);
+        out.push(r);
+      }
+    }
+    tool_calls = out;
+    meta.partial = partial;
   }
 
   // S1: a call missing a schema-required argument must never be executable.
@@ -777,7 +710,18 @@ export function normalizeMessageImpl(input: MessageInput, opts: NormalizeOptions
     for (const [i, tool_call] of tool_calls.entries()) {
       if (partialSet.has(i)) continue;
       const tc = tool_call!;
-      const argsObj = parsedArgsByCall?.get(tc) ?? parseArgsObject(tc.function.arguments);
+      let argsObj = parsedArgsByCall?.get(tc);
+      if (argsObj === undefined) {
+        argsObj = {};
+        try {
+          const parsed = JSON.parse(tc.function.arguments || "{}");
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            argsObj = parsed as Record<string, unknown>;
+          }
+        } catch {
+          /* unparseable → treat as empty, no keys present */
+        }
+      }
       if (isMissingRequired(tc.function.name, argsObj, opts.tools)) {
         meta.partial.push(i);
       }

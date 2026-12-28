@@ -266,153 +266,77 @@ function findRequiredKeyNodes(
   }
 }
 
-// ─── per-family resolution — each returns a sound Localized or undefined, never a guess ───
-
-/** zod-path: authoritative — the path IS the answer, just verified against the schema (and,
- *  when available, read off the sent-args tree for `sentValue`). */
-function resolveZodPath(
-  clue: ArgsClue,
-  sentArgs: Record<string, unknown> | undefined,
-  schema: ToolJsonSchema | undefined,
-): Localized | undefined {
-  if (clue.tokens.length === 0) return undefined;
-  const subSchema = walkSchema(schema, clue.tokens);
-  if (subSchema === undefined) return undefined;
-  return { path: clue.tokens, clue, subSchema, sentValue: sentArgs ? walkValue(sentArgs, clue.tokens) : undefined };
-}
-
-/** value-mismatch: exactly-one-candidate-or-undefined over the sent-args string leaves. */
-function resolveValueMismatch(
-  clue: ArgsClue,
-  sentArgs: Record<string, unknown> | undefined,
-  schema: ToolJsonSchema | undefined,
-): Localized | undefined {
-  const token = clue.tokens[0];
-  if (token === undefined || sentArgs === undefined) return undefined;
-  const candidates: string[][] = [];
-  collectStringLeafPaths(sentArgs, token, [], candidates);
-  if (candidates.length !== 1) return undefined;
-  const path = candidates[0]!;
-  const subSchema = walkSchema(schema, path);
-  if (subSchema === undefined) return undefined;
-  return { path, clue, subSchema, sentValue: token };
-}
-
-/** unexpected-keys: exactly-one-candidate-or-undefined over object nodes carrying every bad
- *  key; cross-checked against the schema declaring `properties` at that path (design doc's
- *  truthfulness requirement — the "only these keys exist" teaching must be a fact). */
-function resolveUnexpectedKeys(
-  clue: ArgsClue,
-  sentArgs: Record<string, unknown> | undefined,
-  schema: ToolJsonSchema | undefined,
-): Localized | undefined {
-  if (clue.tokens.length === 0 || sentArgs === undefined) return undefined;
-  const candidates: string[][] = [];
-  collectObjectNodesWithKeys(sentArgs, clue.tokens, [], candidates, true);
-  if (candidates.length !== 1) return undefined;
-  const path = candidates[0]!;
-  const subSchema = walkSchema(schema, path);
-  if (subSchema?.properties === undefined) return undefined;
-  return { path, clue, subSchema, sentValue: walkValue(sentArgs, path) };
-}
-
-/** required-key: schema-only walk for the containing node(s), tie-broken toward the node the
- *  model actually sent (evidence it meant to fill that container in, just dropped one key).
- *  A root-level match (`nodePath: []`, the missing key IS a top-level kwarg) reports `path:
- *  [token]` — there is no shallower container to point at than the missing kwarg itself; a
- *  nested match reports the CONTAINING node's path (mirrors unexpected-keys — the container is
- *  what needs teaching, not a path to a key that was never written). */
-function resolveRequiredKey(
-  clue: ArgsClue,
-  sentArgs: Record<string, unknown> | undefined,
-  schema: ToolJsonSchema | undefined,
-): Localized | undefined {
-  const token = clue.tokens[0];
-  if (token === undefined) return undefined;
-  const nodePaths: string[][] = [];
-  findRequiredKeyNodes(schema, token, [], nodePaths);
-  if (nodePaths.length === 0) return undefined;
-  let chosen = nodePaths;
-  if (nodePaths.length > 1 && sentArgs !== undefined) {
-    const backed = nodePaths.filter((p) => {
-      const v = walkValue(sentArgs, p);
-      return v !== null && typeof v === "object" && !Array.isArray(v);
-    });
-    if (backed.length > 0) chosen = backed;
-  }
-  if (chosen.length !== 1) return undefined;
-  const nodePath = chosen[0]!;
-  const path = nodePath.length === 0 ? [token] : nodePath;
-  const subSchema = walkSchema(schema, path);
-  if (subSchema === undefined) return undefined;
-  return { path, clue, subSchema, sentValue: sentArgs ? walkValue(sentArgs, path) : undefined };
-}
-
-/** own-unknown-key: the strict decode rejected a TOP-LEVEL keyword that matches no declared
- *  param — there is no schema path to walk, so soundness comes from the tight-match gate
- *  instead: EXACTLY one declared top-level param within canonical edit distance 1 of the
- *  rejected key ⇒ that param is the lesson (the model typo'd its name); zero or several ⇒
- *  decline (never a guessed rename). `path` names the MATCHED param (the tracker's lesson
- *  key and the sub-schema to teach); the clue's token keeps the model's own bad spelling
- *  for the fact line. */
-function resolveOwnUnknownKey(
-  clue: ArgsClue,
-  _sentArgs: Record<string, unknown> | undefined,
-  schema: ToolJsonSchema | undefined,
-): Localized | undefined {
-  const bad = clue.tokens[0];
-  if (bad === undefined || schema?.properties === undefined) return undefined;
-  const matches = Object.keys(schema.properties).filter((k) => isTightKeyMatch(bad, k));
-  if (matches.length !== 1) return undefined;
-  const path = [matches[0]!];
-  const subSchema = walkSchema(schema, path);
-  if (subSchema === undefined) return undefined;
-  return { path, clue, subSchema };
-}
-
-/** One resolver per {@link ArgsClue} family — a lookup table instead of a nested ternary chain,
- *  so adding a family (the own-decode clues, design doc §2.5) is a one-line addition, not
- *  a re-threaded conditional. */
-const RESOLVERS: {
-  readonly [K in ArgsClue["kind"]]: (
-    clue: ArgsClue,
-    sentArgs: Record<string, unknown> | undefined,
-    schema: ToolJsonSchema | undefined,
-  ) => Localized | undefined;
-} = {
-  "own-unknown-key": resolveOwnUnknownKey,
-  // own-decode resolves exactly like zod-path: the path IS the answer (our own frozen grammar
-  // named it), verified against the schema before it may be taught (same soundness gate).
-  "own-decode": resolveZodPath,
-  "zod-path": resolveZodPath,
-  "value-mismatch": resolveValueMismatch,
-  "unexpected-keys": resolveUnexpectedKeys,
-  "required-key": resolveRequiredKey,
-};
-
-/** Localize a misuse rejection's failing parameter — the args-as-ground-truth pipeline (design
- *  doc §2.2): extract every clue, try each in family-priority order, return the FIRST that
- *  resolves against both the sent-args tree and the tool's schema. Zero clues, or every clue
- *  ambiguous (0 or several candidates) ⇒ `undefined` — the caller falls back to today's
- *  Signature + Example echo, NEVER a guessed param name (S2's soundness law, shared with
- *  doors.ts's "never phrase a guess as a fact" discipline). `sentArgs` absent (schema-only
- *  resolution) still localizes zod-path/required-key clues (no walk needed / schema-only by
- *  nature); value-mismatch/unexpected-keys need args to walk and correctly decline without
- *  them.
- *
- *  First-sound-wins is deliberate for a MULTI-clue rejection (a multi-issue zod blob names
- *  several failing paths): every schema-verified zod path is an authoritative fact about a
- *  genuinely failing param, so teaching the first one is never a guess — the model fixes it,
- *  the next rejection carries only the remaining issues, and the ladder converges one true
- *  lesson at a time. */
 export function localizeFailingParam(
   errorText: string,
   sentArgs: Record<string, unknown> | undefined,
   schema: ToolJsonSchema | undefined,
 ): Localized | undefined {
   for (const clue of extractClues(errorText)) {
-    const localized = RESOLVERS[clue.kind](clue, sentArgs, schema);
-    if (localized) return localized;
+    switch (clue.kind) {
+      case "own-unknown-key": {
+        const bad = clue.tokens[0];
+        if (bad === undefined || schema?.properties === undefined) break;
+        const matches = Object.keys(schema.properties).filter((k) => isTightKeyMatch(bad, k));
+        if (matches.length !== 1) break;
+        const path = [matches[0]!];
+        const subSchema = walkSchema(schema, path);
+        if (subSchema !== undefined) return { path, clue, subSchema };
+        break;
+      }
+      case "own-decode":
+      case "zod-path": {
+        if (clue.tokens.length === 0) break;
+        const subSchema = walkSchema(schema, clue.tokens);
+        if (subSchema !== undefined) {
+          return { path: clue.tokens, clue, subSchema, sentValue: sentArgs ? walkValue(sentArgs, clue.tokens) : undefined };
+        }
+        break;
+      }
+      case "value-mismatch": {
+        const token = clue.tokens[0];
+        if (token === undefined || sentArgs === undefined) break;
+        const candidates: string[][] = [];
+        collectStringLeafPaths(sentArgs, token, [], candidates);
+        if (candidates.length !== 1) break;
+        const path = candidates[0]!;
+        const subSchema = walkSchema(schema, path);
+        if (subSchema !== undefined) return { path, clue, subSchema, sentValue: token };
+        break;
+      }
+      case "unexpected-keys": {
+        if (clue.tokens.length === 0 || sentArgs === undefined) break;
+        const candidates: string[][] = [];
+        collectObjectNodesWithKeys(sentArgs, clue.tokens, [], candidates, true);
+        if (candidates.length !== 1) break;
+        const path = candidates[0]!;
+        const subSchema = walkSchema(schema, path);
+        if (subSchema?.properties !== undefined) return { path, clue, subSchema, sentValue: walkValue(sentArgs, path) };
+        break;
+      }
+      case "required-key": {
+        const token = clue.tokens[0];
+        if (token === undefined) break;
+        const nodePaths: string[][] = [];
+        findRequiredKeyNodes(schema, token, [], nodePaths);
+        if (nodePaths.length === 0) break;
+        let chosen = nodePaths;
+        if (nodePaths.length > 1 && sentArgs !== undefined) {
+          const backed = nodePaths.filter((p) => {
+            const v = walkValue(sentArgs, p);
+            return v !== null && typeof v === "object" && !Array.isArray(v);
+          });
+          if (backed.length > 0) chosen = backed;
+        }
+        if (chosen.length !== 1) break;
+        const nodePath = chosen[0]!;
+        const path = nodePath.length === 0 ? [token] : nodePath;
+        const subSchema = walkSchema(schema, path);
+        if (subSchema !== undefined) {
+          return { path, clue, subSchema, sentValue: sentArgs ? walkValue(sentArgs, path) : undefined };
+        }
+        break;
+      }
+    }
   }
   return undefined;
 }

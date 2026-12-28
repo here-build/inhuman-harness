@@ -52,19 +52,6 @@ export function extractExactCodeTokens(text: string): string[] {
 }
 
 /**
- * Escapes and wraps each token as a quoted phrase for SQLite FTS5 `MATCH`
- * so `-`, `:`, `/`, `.`, and FTS5 keywords (`NOT`, `AND`, `OR`, `NEAR`) never fail syntax parsing.
- */
-export function buildFts5MatchQuery(tokens: readonly string[]): string | null {
-  const escaped = tokens
-    .map((t) => t.trim())
-    .filter((t) => t !== "")
-    .map((t) => `"${t.replaceAll('"', '""')}"`);
-  if (escaped.length === 0) return null;
-  return escaped.join(" OR ");
-}
-
-/**
  * Formats safe `'simple'` dictionary lexemes joined by `|` for PostgreSQL `to_tsquery('simple', $n)`.
  */
 export function buildPostgresTsQuery(tokens: readonly string[]): string | null {

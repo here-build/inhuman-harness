@@ -1,5 +1,4 @@
 import type { SessionRoot } from "@inhuman.tools/harness-model";
-import { readListParts, type ReadPart } from "@inhuman.tools/harness-ui/blocks/read-line";
 
 import type { TranscriptHost, TranscriptSessionGlance } from "./context.js";
 import { agentSpans, modelSpans, stickyBeats } from "./tape-beats.js";
@@ -76,18 +75,4 @@ export function lookSentences(items: readonly LookItem[]): LookItem[][] {
     else sentences.push([item]);
   }
   return sentences;
-}
-
-/** The labels as one list sentence. A runtime without `Intl.ListFormat` still gets "a, b and c". */
-export function lookParts(labels: readonly string[], locales?: readonly string[]): readonly ReadPart[] {
-  try {
-    return readListParts(labels, locales);
-  } catch {
-    const parts: ReadPart[] = [];
-    for (const [index, label] of labels.entries()) {
-      if (index > 0) parts.push({ kind: "text", text: index === labels.length - 1 ? " and " : ", " });
-      parts.push({ kind: "path", label });
-    }
-    return parts;
-  }
 }

@@ -97,77 +97,6 @@ function splitTopLevel(source: string): string[] {
   return starts.map((s, i) => source.slice(s, starts[i + 1] ?? source.length).trim()).filter(Boolean);
 }
 
-/** End offset of the form that starts at `start` — its own closer, not the
- *  enclosing `(begin …)` closer. Used when location-anchored display text would
- *  otherwise slice to EOF after a splice. */
-function formEndOffset(source: string, start: number): number {
-  const tokens = tokenize(source, true) as { token: string; offset: number }[];
-  let depth = 0;
-  let end = start;
-  let started = false;
-  for (const { token, offset } of tokens) {
-    if (offset < start) continue;
-    if (isSkippable(token)) continue;
-    const tokenEnd = offset + token.length;
-    started = true;
-    if (isOpen(token)) depth++;
-    else if (CLOSE.has(token)) {
-      if (depth > 0) depth--;
-      end = tokenEnd;
-      if (depth === 0) return end;
-    } else if (depth === 0 && !QUOTE_PREFIX.has(token)) {
-      return tokenEnd;
-    } else {
-      end = tokenEnd;
-    }
-  }
-  return started ? end : start;
-}
-
-// ─── Form display text ───
-//
-// The execution/analysis loop works directly on `forms` (the real parsed `SchemeValue[]` from
-// arrival's reader). `splitTopLevel` is retained only to produce human-readable text for
-// session history, context rings, signature echoes, and type hints.
-//
-// Alignment: `forms.length` may differ from the text split count because `#;` datum comments
-// are dropped by the real parser but still appear in the lexer split, and because a spliced
-// top-level begin keeps inner forms whose source still sits inside the wrapper. The call site
-// trusts the text split only when unwrap was a no-op AND the counts match; otherwise it falls
-// back to location-anchored slicing (capped at the form's own closer) or `toSExprString`.
-// Display text is never used for execution or semantic analysis.
-
-/** The next form (from `fromIndex` onward) that carries `[LOCATION]` metadata, or `undefined` if
- *  none of the remaining forms have one. Looking ahead past location-less forms (rather than only
- *  checking the IMMEDIATE next form) guarantees a form's display-text slice never crosses into a
- *  LATER form's own located text, however many location-less atoms/vectors sit in between. */
-function nextLocatedOffset(forms: readonly SchemeValue[], fromIndex: number): number | undefined {
-  for (let i = fromIndex; i < forms.length; i++) {
-    const f = forms[i];
-    if (f instanceof APair) {
-      const loc = f.getLocation();
-      if (loc !== undefined) return loc.offset;
-    }
-  }
-  return undefined;
-}
-
-/** Cosmetic display text for one form — NEVER consulted by `exec`/`analyzeStatement` (both read
- *  `forms` directly at the call site). Prefers a location-anchored slice into the original `expr`
- *  (preserving the statement's exact original formatting/comments); falls back to `toSExprString`
- *  for a form with no location metadata. */
-function displayTextFor(form: SchemeValue, index: number, forms: readonly SchemeValue[], expr: string): string {
-  if (form instanceof APair) {
-    const loc = form.getLocation();
-    if (loc !== undefined) {
-      const next = nextLocatedOffset(forms, index + 1);
-      const end = next ?? formEndOffset(expr, loc.offset);
-      return expr.slice(loc.offset, end).trim();
-    }
-  }
-  return toSExprString(form);
-}
-
 /** Find the statement number of an earlier top-level `(define name ...)` for the given name. */
 function topLevelDefineStatementNumber(
   name: string,
@@ -190,23 +119,6 @@ const NOTES_HEADER = "── environment notes ──";
  *  header plus one line per contributing producer. */
 function renderEnvironmentNotes(notes: readonly string[]): string {
   return [`#| ${NOTES_HEADER}`, ...notes, "|#"].join("\n");
-}
-
-/** ONE line for a call that middle-elided one or more arrays/entries (serializer-elision plan
- *  §6), regardless of how many collections/forms contributed — E2/S5
- *  (experimental/arrival/packages/arrival-bench/docs/benchmark-defect-register.md §E/ADDENDUM).
- *  Per-collection enumeration is the rejected alternative: arrival-serializer already emits an
- *  inline `#| N similar items were not rendered… |#` marker at the exact elision site (strictly
- *  better placement), and a separate enumeration both bloats the output (measured at 33% of one
- *  benchmark file) and READS AS DATA LOSS — both models in the corpus concluded the VALUE itself
- *  had been cut and abandoned the REPL for python. This line's only job is the one fact that
- *  matters: the value is intact. */
-function renderElisionNote(elisions: readonly ElisionRecord[]): string | undefined {
-  if (elisions.length === 0) return undefined;
-  return (
-    "large results were sampled for display — the full value is intact in the session; " +
-    "bind it and filter/aggregate in-program rather than reading it all."
-  );
 }
 
 export interface RunInput {
@@ -482,7 +394,51 @@ export function createDoorsRunner(options: DoorsRunnerOptions): DoorsRunner {
       const textAligned = forms === parsed && statements.length === forms.length;
       const unwrappedSources = textAligned ? statements : unwrapTopLevelSources(expr).forms;
       const sourceAligned = unwrappedSources.length === forms.length;
-      const displayText = forms.map((form, i) => (textAligned ? statements[i]! : displayTextFor(form, i, forms, expr)));
+      const displayText = forms.map((form, i) => {
+        if (textAligned) return statements[i]!;
+        if (form instanceof APair) {
+          const loc = form.getLocation();
+          if (loc !== undefined) {
+            let next: number | undefined;
+            for (let j = i + 1; j < forms.length; j++) {
+              const f = forms[j];
+              if (f instanceof APair) {
+                const fl = f.getLocation();
+                if (fl !== undefined) {
+                  next = fl.offset;
+                  break;
+                }
+              }
+            }
+            let end = next;
+            if (end === undefined) {
+              const tokens = tokenize(expr, true) as { token: string; offset: number }[];
+              let depth = 0;
+              let cursor = loc.offset;
+              let started = false;
+              for (const { token, offset } of tokens) {
+                if (offset < loc.offset || isSkippable(token)) continue;
+                const tokenEnd = offset + token.length;
+                started = true;
+                if (isOpen(token)) depth++;
+                else if (CLOSE.has(token)) {
+                  if (depth > 0) depth--;
+                  cursor = tokenEnd;
+                  if (depth === 0) break;
+                } else if (depth === 0 && !QUOTE_PREFIX.has(token)) {
+                  cursor = tokenEnd;
+                  break;
+                } else {
+                  cursor = tokenEnd;
+                }
+              }
+              end = started ? cursor : loc.offset;
+            }
+            return expr.slice(loc.offset, end).trim();
+          }
+        }
+        return toSExprString(form);
+      });
 
       const statementFacts = forms.map((form) => analyzeStatement(form));
       localBindingTracker.record(
@@ -711,8 +667,12 @@ export function createDoorsRunner(options: DoorsRunnerOptions): DoorsRunner {
       // ONE line for every array/entries collection middle-elided this call (any form, any
       // observation) — serializer-elision plan §6. Never emitted when nothing elided (the
       // `observationElision` calibration knob is off, or every observation fit).
-      const elisionLine = renderElisionNote(allElisions);
-      if (elisionLine !== undefined) notes.push(elisionLine);
+      if (allElisions.length > 0) {
+        notes.push(
+          "large results were sampled for display — the full value is intact in the session; " +
+            "bind it and filter/aggregate in-program rather than reading it all.",
+        );
+      }
 
       if (tracker) {
         for (const { tool, door } of tracker.drainPending()) {

@@ -43,11 +43,6 @@ export const SCHEME_REPL_NAME = "scheme_repl";
 /** Wire name of the scheme-watch bag. Same string as SCHEME_WATCH_TOOL_NAME. */
 export const SCHEME_WATCH_NAME = "scheme_watch";
 
-/** Collapsed caption XOR the program. Both bags, not only the repl. */
-export function isSchemeBagName(name: string): boolean {
-  return name === SCHEME_REPL_NAME || name === SCHEME_WATCH_NAME;
-}
-
 export type IdentityLine = {
   readonly name: string;
   readonly object: string;
@@ -209,13 +204,6 @@ export function pluginFaceIdentity(
     caption,
     block,
   });
-}
-
-/** Path + optional status. No wire name — the gutter already marks the row. */
-export function formatMutateIdentity(line: Pick<IdentityLine, "object" | "status">, width: number): string {
-  const suffix = line.status === "" ? "" : `  ${line.status}`;
-  const budget = Math.max(4, width - suffix.length);
-  return `${tailEllipsis(line.object, budget)}${suffix}`;
 }
 
 function withCaption(line: IdentityLine, caption: string | undefined): IdentityLine {

@@ -39,25 +39,6 @@ const isTruncationMarker = (x: SExpr): boolean =>
 
 const isKeyToken = (x: SExpr): boolean => typeof x === "string" && x.startsWith(":");
 
-/** A dict key from `toSExpr` is always the string `":name"` (toSExprDispatch always
- *  emits `` `:${key}` ``, for both plain objects and Maps — serializer.ts's plain-object
- *  and Map branches never emit a bare/quoted string key). Render it as the bare
- *  keyword `:name` when `name` reads back as one — the same "looks like a symbol"
- *  heuristic formatSExpr itself uses for primitive strings (`/^[a-z][\w-]*$/i`,
- *  serializer.ts ~line 529) — else fall back to the OTHER key shape the `{}` reader
- *  admits, a quoted string,
- *  so an odd key (spaces, punctuation) still round-trips instead of emitting an
- *  unreadable bare token. */
-function renderKey(key: SExpr): string {
-  if (typeof key === "string" && key.startsWith(":")) {
-    const name = key.slice(1);
-    if (/^[a-z][\w-]*$/i.test(name)) return key;
-    const escaped = name.replaceAll('"', String.raw`\"`);
-    return `"${escaped}"`;
-  }
-  return format(key, 0);
-}
-
 function formatDict(tail: SExpr[]): string {
   const pairs: string[] = [];
   for (let i = 0; i < tail.length; i += 2) {
@@ -70,7 +51,16 @@ function formatDict(tail: SExpr[]): string {
       continue;
     }
     const value = tail[i + 1];
-    if (value !== undefined) pairs.push(`${renderKey(item)} ${format(value, 0)}`);
+    if (value !== undefined) {
+      let renderedKey: string;
+      if (typeof item === "string" && item.startsWith(":")) {
+        const name = item.slice(1);
+        renderedKey = /^[a-z][\w-]*$/i.test(name) ? item : `"${name.replaceAll('"', String.raw`\"`)}"`;
+      } else {
+        renderedKey = format(item, 0);
+      }
+      pairs.push(`${renderedKey} ${format(value, 0)}`);
+    }
   }
   return `{${pairs.join(" ")}}`;
 }
@@ -132,59 +122,50 @@ function formatList(tail: SExpr[], indent: number): string {
   return isSimple ? renderFlat(null, tail) : renderBlock(null, tail, indent);
 }
 
-/** formatSExpr's "map" head — head-preserving, word+parens; ported so nested dict/list
- *  values still get braces/brackets via `format`. */
-function formatMap(strHead: string, tail: SExpr[], indent: number): string {
-  const pairs: string[] = [];
-  for (let i = 0; i < tail.length; i += 2) {
-    const keyItem = tail[i] as SExpr;
-    if (isTruncationMarker(keyItem)) {
-      // Same trailing-odd-marker handling as formatDict — never drop a truncation note.
-      pairs.push(formatSExpr(keyItem, 0));
-      i -= 1;
-      continue;
+/** Formatter over `toSExpr`'s intermediate tree: "dict"/"list" heads render braced/
+ *  bracketed; every other node delegates as documented in the file header. */
+function format(node: SExpr, indent = 0): string {
+  if (!Array.isArray(node)) return formatSExpr(node, indent);
+  if (node.length === 0) return "()";
+  const [head, ...tail] = node;
+  if (head === "dict") return formatDict(tail);
+  if (head === "list") return formatList(tail, indent);
+
+  const strHead = typeof head === "string" && !head.startsWith(":") ? head : format(head as SExpr, 0);
+
+  if (head === "map") {
+    const pairs: string[] = [];
+    for (let i = 0; i < tail.length; i += 2) {
+      const keyItem = tail[i] as SExpr;
+      if (isTruncationMarker(keyItem)) {
+        pairs.push(formatSExpr(keyItem, 0));
+        i -= 1;
+        continue;
+      }
+      const valueItem = tail[i + 1];
+      if (valueItem === undefined) continue;
+      const key = format(keyItem, 0);
+      const isComplexValue = Array.isArray(valueItem) || (typeof valueItem === "string" && valueItem.length > 40);
+      const value = isComplexValue ? format(valueItem, indent + 2 + key.length + 1) : format(valueItem, 0);
+      pairs.push(`${key} ${value}`);
     }
-    const valueItem = tail[i + 1];
-    if (valueItem === undefined) continue;
-    const key = format(keyItem, 0);
-    const isComplexValue = Array.isArray(valueItem) || (typeof valueItem === "string" && valueItem.length > 40);
-    const value = isComplexValue ? format(valueItem, indent + 2 + key.length + 1) : format(valueItem, 0);
-    pairs.push(`${key} ${value}`);
+    const totalLength = pairs.reduce((sum, p) => sum + p.length, 0) + pairs.length * 2;
+    if (pairs.length <= 2 && totalLength < 60) return `(${strHead} ${pairs.join(" ")})`;
+    const spaces = " ".repeat(indent);
+    const indentedPairs = pairs.map((p) => `${spaces}  ${p}`).join("\n");
+    return `(${strHead}\n${indentedPairs})`;
   }
-  const totalLength = pairs.reduce((sum, p) => sum + p.length, 0) + pairs.length * 2;
-  if (pairs.length <= 2 && totalLength < 60) return `(${strHead} ${pairs.join(" ")})`;
-  const spaces = " ".repeat(indent);
-  const indentedPairs = pairs.map((p) => `${spaces}  ${p}`).join("\n");
-  return `(${strHead}\n${indentedPairs})`;
-}
-
-/** formatSExpr's `Stateful`/`Calculator` unquoted-bare-symbol special case, or `null`
- *  when this node doesn't match that shape (the caller falls through to the generic
- *  path). Vanishingly rare in observation data — ported for parity, not because
- *  manifold results are expected to hit it. */
-function formatStatefulLike(head: SExpr, strHead: string, tail: SExpr[]): string | null {
-  if (typeof head !== "string" || head.startsWith(":") || head.startsWith('"')) return null;
-  if (head !== "Stateful" && head !== "Calculator") return null;
-  const isSymbol = tail.some((item) => typeof item === "string" && !item.startsWith(":") && !item.includes(" "));
-  if (!isSymbol) return null;
-  const formattedTail = tail
-    .map((item) => (typeof item === "string" && !item.startsWith(":") && !item.includes(" ") ? item : format(item, 0)))
-    .join(" ");
-  return `(${strHead} ${formattedTail})`;
-}
-
-/** Everything except dict/list — ported from formatSExpr's generic-head path
- *  (serializer.ts), minus the dict/list special cases (handled above, before this is
- *  ever reached), recursing through `format` so a rare nested dict/list under e.g.
- *  `values`/`map` still gets braces/brackets. */
-function formatOther(head: SExpr, tail: SExpr[], indent: number): string {
-  const strHead = typeof head === "string" && !head.startsWith(":") ? head : format(head, 0);
-
-  if (head === "map") return formatMap(strHead, tail, indent);
   if (strHead === "<function>") return "<function>";
 
-  const statefulLike = formatStatefulLike(head, strHead, tail);
-  if (statefulLike !== null) return statefulLike;
+  if (
+    (head === "Stateful" || head === "Calculator") &&
+    tail.some((item) => typeof item === "string" && !item.startsWith(":") && !item.includes(" "))
+  ) {
+    const formattedTail = tail
+      .map((item) => (typeof item === "string" && !item.startsWith(":") && !item.includes(" ") ? item : format(item, 0)))
+      .join(" ");
+    return `(${strHead} ${formattedTail})`;
+  }
 
   if (head === "reference" || head === "definition" || head === "diagnostic" || head === "symbol" || head === "type") {
     const hasLongString = tail.some((item) => typeof item === "string" && item.length > 80 && !item.startsWith(":"));
@@ -194,17 +175,6 @@ function formatOther(head: SExpr, tail: SExpr[], indent: number): string {
 
   const isSimple = tail.length <= 3 && tail.every((item) => !Array.isArray(item) || item.length <= 2);
   return isSimple ? renderFlat(strHead, tail) : renderBlock(strHead, tail, indent);
-}
-
-/** Formatter over `toSExpr`'s intermediate tree: "dict"/"list" heads render braced/
- *  bracketed; every other node delegates as documented in the file header. */
-function format(node: SExpr, indent = 0): string {
-  if (!Array.isArray(node)) return formatSExpr(node, indent);
-  if (node.length === 0) return "()";
-  const [head, ...tail] = node;
-  if (head === "dict") return formatDict(tail);
-  if (head === "list") return formatList(tail, indent);
-  return formatOther(head as SExpr, tail, indent);
 }
 
 /**
