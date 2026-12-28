@@ -217,7 +217,16 @@ export async function probeCachePolicy(args: {
       });
       if (!response.ok) return null;
       const data = (await response.json()) as { usage?: unknown };
-      return cachedTokensOf(data.usage);
+      if (typeof data.usage !== "object" || data.usage === null) return null;
+      const rec = data.usage as {
+        prompt_tokens_details?: { cached_tokens?: unknown };
+        input_tokens_details?: { cached_tokens?: unknown };
+        cached_tokens?: unknown;
+      };
+      const raw =
+        rec.prompt_tokens_details?.cached_tokens ?? rec.input_tokens_details?.cached_tokens ?? rec.cached_tokens;
+      const n = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw) : Number.NaN;
+      return Number.isFinite(n) ? n : null;
     } catch {
       return null;
     } finally {
@@ -230,17 +239,4 @@ export async function probeCachePolicy(args: {
   const second = await once("repeat");
   if (second === null) return "none";
   return second > 0 ? "openai" : "none";
-}
-
-/** `usage.prompt_tokens_details.cached_tokens` (Chat) or `input_tokens_details` (Responses). */
-function cachedTokensOf(usage: unknown): number | null {
-  if (typeof usage !== "object" || usage === null) return null;
-  const rec = usage as {
-    prompt_tokens_details?: { cached_tokens?: unknown };
-    input_tokens_details?: { cached_tokens?: unknown };
-    cached_tokens?: unknown;
-  };
-  const raw = rec.prompt_tokens_details?.cached_tokens ?? rec.input_tokens_details?.cached_tokens ?? rec.cached_tokens;
-  const n = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw) : Number.NaN;
-  return Number.isFinite(n) ? n : null;
 }

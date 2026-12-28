@@ -338,19 +338,6 @@ export function bindSessionMediaReaders(root: SessionRoot, readers: SessionMedia
   sessionMediaReaders.set(root, readers);
 }
 
-/**
- * The blob reader the projection gets. A body the document stores beside itself and the bucket cannot give
- * reaches the model as its head (the projection's rule); this is where the log says which hash was missing.
- */
-function readBlobReportedFrom(reader: (sha256: string) => Uint8Array | null, sha256: string): Uint8Array | null {
-  const bytes = reader(sha256);
-  if (bytes === null && !missingBlobsReported.has(sha256)) {
-    missingBlobsReported.add(sha256);
-    fail(`blob ${sha256} is missing from the bucket: the prompt carries its head`);
-  }
-  return bytes;
-}
-
 export function* viewWire(
   tip: CompletionExpectation,
   options: {
@@ -371,7 +358,14 @@ export function* viewWire(
   for (const message of projectModelHistory(tip, {
     catalog,
     echoEmptyThought: echo === "always",
-    readBlob: (sha256) => readBlobReportedFrom(blobReader, sha256),
+    readBlob: (sha256) => {
+      const bytes = blobReader(sha256);
+      if (bytes === null && !missingBlobsReported.has(sha256)) {
+        missingBlobsReported.add(sha256);
+        fail(`blob ${sha256} is missing from the bucket: the prompt carries its head`);
+      }
+      return bytes;
+    },
     ...(visualReader === undefined ? {} : { readVisual: visualReader }),
     ...(attachmentReader === undefined ? {} : { readAttachment: attachmentReader }),
   })) {
@@ -559,20 +553,6 @@ function catalogToolDefs(
   }));
 }
 
-/** Final non-delta `message.reasoning_content` — stream ingest only reads `delta`. */
-function chunkMessageReasoning(raw: unknown): string {
-  if (typeof raw !== "object" || raw === null) return "";
-  const choices = readField(raw, "choices");
-  const first = Array.isArray(choices) ? choices[0] : undefined;
-  if (typeof first !== "object" || first === null) return "";
-  const message = readField(first, "message");
-  if (typeof message !== "object" || message === null) return "";
-  const content = readField(message, "reasoning_content");
-  if (typeof content === "string" && content !== "") return content;
-  const alt = readField(message, "reasoning");
-  return typeof alt === "string" && alt !== "" ? alt : "";
-}
-
 /** A no-progress deadline is terminal, unlike explicitly configured transient retries. */
 async function withProgressDeadline<T>(
   pending: Promise<T>,
@@ -611,78 +591,6 @@ function readBulkText(response: Response, signal: AbortSignal, ms: number): Prom
     // The fetch signal owns network cancellation. A synthetic response may not
     // observe it; deadline rejection must not depend on its cancel implementation.
     void response.body?.cancel(reason).catch(() => undefined);
-  });
-}
-
-/** Only model output or an authoritative terminal can extend the no-progress deadline. */
-function streamFrameProgress(frame: unknown): boolean {
-  if (typeof frame !== "object" || frame === null) return false;
-  const text = (value: unknown): boolean => typeof value === "string" && value.length > 0;
-  const type = readField(frame, "type");
-  if (
-    type === "error" ||
-    type === "response.completed" ||
-    type === "response.done" ||
-    type === "response.failed" ||
-    type === "response.incomplete"
-  )
-    return true;
-  if (typeof type === "string" && type.startsWith("response.") && type.endsWith(".delta"))
-    return text(readField(frame, "delta"));
-  if (type === "response.output_item.added" || type === "response.output_item.done") {
-    const item = readField(frame, "item");
-    if (typeof item !== "object" || item === null) return false;
-    const content = splitMessageContent(readField(item, "content"));
-    return (
-      text(readField(item, "name")) ||
-      text(readField(item, "arguments")) ||
-      text(readField(item, "encrypted_content")) ||
-      text(reasoningPartText(readField(item, "summary"))) ||
-      text(reasoningPartText(readField(item, "content"))) ||
-      text(content.text) ||
-      text(content.thought)
-    );
-  }
-  const choices = readField(frame, "choices");
-  if (!Array.isArray(choices)) return false;
-  return choices.some((choice: unknown) => {
-    if (typeof choice !== "object" || choice === null) return false;
-    if (text(readField(choice, "finish_reason"))) return true;
-    const delta = readField(choice, "delta");
-    if (typeof delta !== "object" || delta === null) return false;
-    const content = splitMessageContent(readField(delta, "content"));
-    if (
-      text(content.text) ||
-      text(content.thought) ||
-      content.sawThinking ||
-      text(readField(delta, "reasoning_content")) ||
-      text(readField(delta, "reasoning")) ||
-      text(readField(delta, "thinking"))
-    )
-      return true;
-    const reasoningDetails = readField(delta, "reasoning_details");
-    if (
-      Array.isArray(reasoningDetails) &&
-      reasoningDetails.some(
-        (entry: unknown) =>
-          typeof entry === "object" &&
-          entry !== null &&
-          (text(readField(entry, "text")) || text(readField(entry, "summary")) || text(readField(entry, "data"))),
-      )
-    )
-      return true;
-    const calls = readField(delta, "tool_calls");
-    return (
-      Array.isArray(calls) &&
-      calls.some((call: unknown) => {
-        if (typeof call !== "object" || call === null) return false;
-        if (text(readField(call, "id"))) return true;
-        const fn = readField(call, "function");
-        return (
-          typeof fn === "object" && fn !== null && (text(readField(fn, "name")) || text(readField(fn, "arguments")))
-        );
-      })
-    );
   });
 }
 
@@ -743,7 +651,83 @@ export async function* readSseJson(
       if (trimmed === "") continue;
       if (trimmed === "[DONE]") return;
       const parsed = parseJsonUnknown(event.data);
-      if (streamFrameProgress(parsed)) arm();
+      let progressed = false;
+      if (typeof parsed === "object" && parsed !== null) {
+        const text = (value: unknown): boolean => typeof value === "string" && value.length > 0;
+        const type = readField(parsed, "type");
+        if (
+          type === "error" ||
+          type === "response.completed" ||
+          type === "response.done" ||
+          type === "response.failed" ||
+          type === "response.incomplete"
+        ) {
+          progressed = true;
+        } else if (typeof type === "string" && type.startsWith("response.") && type.endsWith(".delta")) {
+          progressed = text(readField(parsed, "delta"));
+        } else if (type === "response.output_item.added" || type === "response.output_item.done") {
+          const item = readField(parsed, "item");
+          if (typeof item === "object" && item !== null) {
+            const content = splitMessageContent(readField(item, "content"));
+            progressed =
+              text(readField(item, "name")) ||
+              text(readField(item, "arguments")) ||
+              text(readField(item, "encrypted_content")) ||
+              text(reasoningPartText(readField(item, "summary"))) ||
+              text(reasoningPartText(readField(item, "content"))) ||
+              text(content.text) ||
+              text(content.thought);
+          }
+        } else {
+          const choices = readField(parsed, "choices");
+          if (Array.isArray(choices)) {
+            progressed = choices.some((choice: unknown) => {
+              if (typeof choice !== "object" || choice === null) return false;
+              if (text(readField(choice, "finish_reason"))) return true;
+              const delta = readField(choice, "delta");
+              if (typeof delta !== "object" || delta === null) return false;
+              const content = splitMessageContent(readField(delta, "content"));
+              if (
+                text(content.text) ||
+                text(content.thought) ||
+                content.sawThinking ||
+                text(readField(delta, "reasoning_content")) ||
+                text(readField(delta, "reasoning")) ||
+                text(readField(delta, "thinking"))
+              )
+                return true;
+              const reasoningDetails = readField(delta, "reasoning_details");
+              if (
+                Array.isArray(reasoningDetails) &&
+                reasoningDetails.some(
+                  (entry: unknown) =>
+                    typeof entry === "object" &&
+                    entry !== null &&
+                    (text(readField(entry, "text")) ||
+                      text(readField(entry, "summary")) ||
+                      text(readField(entry, "data"))),
+                )
+              )
+                return true;
+              const calls = readField(delta, "tool_calls");
+              return (
+                Array.isArray(calls) &&
+                calls.some((call: unknown) => {
+                  if (typeof call !== "object" || call === null) return false;
+                  if (text(readField(call, "id"))) return true;
+                  const fn = readField(call, "function");
+                  return (
+                    typeof fn === "object" &&
+                    fn !== null &&
+                    (text(readField(fn, "name")) || text(readField(fn, "arguments")))
+                  );
+                })
+              );
+            });
+          }
+        }
+      }
+      if (progressed) arm();
       yield parsed;
     }
   } finally {
@@ -1468,7 +1452,17 @@ export class OpenAiCompatChatActor extends OpenAiCompatActor {
         }
         for (const ev of session.ingest(chunk)) onEvent(ev);
       }
-      if (thoughtAcc === "") thoughtAcc = chunkMessageReasoning(raw);
+      if (thoughtAcc === "" && typeof raw === "object" && raw !== null) {
+        const choices = readField(raw, "choices");
+        const first = Array.isArray(choices) ? choices[0] : undefined;
+        const message = typeof first === "object" && first !== null ? readField(first, "message") : undefined;
+        if (typeof message === "object" && message !== null) {
+          const content = readField(message, "reasoning_content");
+          const alt = readField(message, "reasoning");
+          if (typeof content === "string" && content !== "") thoughtAcc = content;
+          else if (typeof alt === "string" && alt !== "") thoughtAcc = alt;
+        }
+      }
       if (sawTerminal) break;
     }
     if (!sawTerminal) throw new Error("Chat completion stream ended without a terminal finish reason");

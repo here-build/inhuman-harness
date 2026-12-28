@@ -70,7 +70,16 @@ export function selectCompletionTools(
           ),
         )
       : unfiltered;
-  return receivesCalls(root) ? [...rest, AGENT_RESPOND_TOOL] : rest;
+  let receivesCalls = root.openCallbackCount > 0;
+  if (!receivesCalls) {
+    for (const turn of root.liveTurns) {
+      if (turn.inbound || turn.agentRequestId !== "") {
+        receivesCalls = true;
+        break;
+      }
+    }
+  }
+  return receivesCalls ? [...rest, AGENT_RESPOND_TOOL] : rest;
 }
 
 /**
@@ -94,10 +103,3 @@ const AGENT_RESPOND_TOOL: ContextTool = {
     additionalProperties: false,
   },
 };
-
-/** The session was ever asked: a call is open now, or an inbound call turn is on the tail. */
-function receivesCalls(root: SessionRoot): boolean {
-  if (root.openCallbackCount > 0) return true;
-  for (const turn of root.liveTurns) if (turn.inbound || turn.agentRequestId !== "") return true;
-  return false;
-}

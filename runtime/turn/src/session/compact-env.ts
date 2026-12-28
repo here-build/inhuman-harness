@@ -461,7 +461,35 @@ export async function applyCompact(
   try {
     const fn = names.map((name) => state.scope.lookup(name)).find(is_callable_value);
     invariant(fn !== undefined, `compact strategy: program does not define ${names.join(" or ")}`);
-    const raw = await abortable(() => callLoaded(state.runCtx, fn, compactTranscript, fullTranscript), opts);
+    let raw: unknown;
+    const signal = opts.signal;
+    if (signal == null) {
+      raw = await callLoaded(state.runCtx, fn, compactTranscript, fullTranscript);
+    } else {
+      const before = new Set(opts.job?.children);
+      const pending = callLoaded(state.runCtx, fn, compactTranscript, fullTranscript);
+      let onAbort = (): void => {};
+      const aborted = new Promise<never>((_resolve, reject) => {
+        onAbort = () => {
+          for (const child of opts.job?.children ?? []) {
+            if (before.has(child) || !(child instanceof CompletionJob)) continue;
+            const round = child.expectation;
+            if (round == null || round.isDone) continue;
+            void opts.complete
+              ?.({ connectionId: round.connectionId, model: round.model, round, signal })
+              .catch(() => {});
+          }
+          reject(signal.reason);
+        };
+        if (signal.aborted) onAbort();
+        else signal.addEventListener("abort", onAbort, { once: true });
+      });
+      try {
+        raw = await Promise.race([pending, aborted]);
+      } finally {
+        signal.removeEventListener("abort", onAbort);
+      }
+    }
     if (!Array.isArray(raw) || raw.length === 0) {
       return { ok: false, reason: "empty-check-in" };
     }
@@ -476,36 +504,6 @@ export async function applyCompact(
     return { ok: true, checkIn };
   } finally {
     await disposeRunContext(state.runCtx);
-  }
-}
-
-/**
- * The strategy cannot be interrupted mid-eval, so abort stops waiting for it.
- * A summarizer round it opened joins the abort; the driver owns that round.
- */
-async function abortable(run: () => Promise<unknown>, opts: CompactStrategyOpts): Promise<unknown> {
-  const signal = opts.signal;
-  if (signal == null) return run();
-  const before = new Set(opts.job?.children);
-  const pending = run();
-  let onAbort = (): void => {};
-  const aborted = new Promise<never>((_resolve, reject) => {
-    onAbort = () => {
-      for (const child of opts.job?.children ?? []) {
-        if (before.has(child) || !(child instanceof CompletionJob)) continue;
-        const round = child.expectation;
-        if (round == null || round.isDone) continue;
-        void opts.complete?.({ connectionId: round.connectionId, model: round.model, round, signal }).catch(() => {});
-      }
-      reject(signal.reason);
-    };
-    if (signal.aborted) onAbort();
-    else signal.addEventListener("abort", onAbort, { once: true });
-  });
-  try {
-    return await Promise.race([pending, aborted]);
-  } finally {
-    signal.removeEventListener("abort", onAbort);
   }
 }
 

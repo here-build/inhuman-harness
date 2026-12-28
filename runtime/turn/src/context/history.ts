@@ -179,17 +179,6 @@ function bodyText(body: StoredText, readBlob: ProjectHistoryOptions["readBlob"])
   return bytes === null ? body.blob.head : UTF8.decode(bytes);
 }
 
-/**
- * {@link CompletionExpectation.userPrompt} with every body read in full: the same rule (authored user messages
- * win; with none, the stored line), but a body stored beside the document comes back through `readBlob`
- * instead of as its head.
- */
-function userPromptOf(expectation: CompletionExpectation, readBlob: ProjectHistoryOptions["readBlob"]): string {
-  const users = expectation.promptMessages.filter((row) => row.role === "user");
-  if (users.length === 0) return bodyText(expectation.promptTextBody, readBlob);
-  return users.map((row) => bodyText(row.body, readBlob)).join("\n\n");
-}
-
 // --- prelude --------------------------------------------------------------------------------
 
 function completionOfCell(cell: unknown): CompletionExpectation | null {
@@ -541,33 +530,6 @@ function toolImageRow(
   return parts.length === 0 ? null : { role: "user", content: parts };
 }
 
-/** A `context_recall visual:<id>` result: the bytes ride in a user row (Chat tool rows are text-only). */
-function recalledVisual(job: ToolCallJob, ctx: Projection): HistoryMessage | null {
-  if (job.name !== "context_recall" || ctx.readVisual == null) return null;
-  const json = job.outcomeSnap?.json;
-  const id = json != null && typeof json === "object" ? (json as { visualId?: unknown }).visualId : undefined;
-  if (typeof id !== "string") return null;
-  const bytes = ctx.readVisual(id);
-  if (bytes == null) return null;
-  const visual = owningTurnVisuals(ctx, id);
-  return {
-    role: "user",
-    content: [
-      { type: "text", text: `[Image recalled: ${visualRef(id)}]` },
-      {
-        type: "image",
-        id,
-        mime: visual?.mime ?? "image/png",
-        width: visual?.width ?? 0,
-        height: visual?.height ?? 0,
-        resizedFrom: visual?.resizedFrom ?? null,
-        sourcePath: visual?.sourcePath ?? null,
-        bytes,
-      },
-    ],
-  };
-}
-
 function owningTurnVisuals(ctx: Projection, id: string): UserVisualIdentity | undefined {
   for (const c of ctx.view.order) {
     const found = owningTurn(c)?.visuals.find((v) => v.id === id);
@@ -653,7 +615,11 @@ function promptMessages(expectation: CompletionExpectation, ctx: Projection): Hi
       if (kept !== null) messages.push({ ...row, content: kept });
     }
   }
-  const text = userPromptOf(expectation, ctx.readBlob);
+  const promptUsers = expectation.promptMessages.filter((row) => row.role === "user");
+  const text =
+    promptUsers.length === 0
+      ? bodyText(expectation.promptTextBody, ctx.readBlob)
+      : promptUsers.map((row) => bodyText(row.body, ctx.readBlob)).join("\n\n");
   const turn = owningTurn(expectation);
   const visuals = turn != null && picturedPrompt(expectation, ctx.caches) ? turn.visuals : [];
   const attachments = turnPromptAttachments(expectation);
@@ -850,8 +816,32 @@ function* emitCompletionOnTape(completion: CompletionExpectation, ctx: Projectio
         imageVisible(ctx.images, completion, call.id),
       );
       if (row !== null) imageRows.push(row);
-      const recalled = recalledVisual(job, ctx);
-      if (recalled !== null) imageRows.push(recalled);
+      if (job.name === "context_recall" && ctx.readVisual != null) {
+        const json = job.outcomeSnap?.json;
+        const id = json != null && typeof json === "object" ? (json as { visualId?: unknown }).visualId : undefined;
+        if (typeof id === "string") {
+          const bytes = ctx.readVisual(id);
+          if (bytes != null) {
+            const visual = owningTurnVisuals(ctx, id);
+            imageRows.push({
+              role: "user",
+              content: [
+                { type: "text", text: `[Image recalled: ${visualRef(id)}]` },
+                {
+                  type: "image",
+                  id,
+                  mime: visual?.mime ?? "image/png",
+                  width: visual?.width ?? 0,
+                  height: visual?.height ?? 0,
+                  resizedFrom: visual?.resizedFrom ?? null,
+                  sourcePath: visual?.sourcePath ?? null,
+                  bytes,
+                },
+              ],
+            });
+          }
+        }
+      }
     }
   }
   if (omittedRecords.length > 0) {

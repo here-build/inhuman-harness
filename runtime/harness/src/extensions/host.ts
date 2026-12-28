@@ -145,23 +145,6 @@ export function foregroundChoices(packages: readonly PluginPackage[], errors: st
 export const ENVIRONMENT_UNSUPPORTED =
   "behavior environment modules run JS in the host and are not supported; keep the behavior in Scheme";
 
-/** Load the program once to learn every module it requires, then pin them. */
-async function loadBotProgram(choice: BotChoice): Promise<Registry> {
-  const behavior = choice.bot.behavior;
-  PluginSurfaceError.invariant(behavior != null, `${choice.bot.name} selects no behavior`);
-  PluginSurfaceError.invariant(behavior.environmentPath === "", `${ENVIRONMENT_UNSUPPORTED}`);
-  return await loadProgram({
-    agentId: `pin:${choice.plugin.name}/${choice.bot.name}`,
-    source: behavior.programSource,
-    filename: behavior.programPath,
-    revision: "",
-    root: choice.plugin.root,
-    read: (path) => readPluginText(path, choice.plugin.immutable),
-    kind: "behavior",
-    config: behavior.configuration,
-  });
-}
-
 export async function pinChoice(choice: BotChoice): Promise<PinnedBehavior> {
   const cache = activePluginArtifactCache();
   const behavior = choice.bot.behavior;
@@ -174,7 +157,17 @@ export async function pinChoice(choice: BotChoice): Promise<PinnedBehavior> {
     const cached = cache.immutablePinCache.get(cacheKey);
     if (cached !== undefined) return cached;
   }
-  const registry = await loadBotProgram(choice);
+  PluginSurfaceError.invariant(behavior.environmentPath === "", `${ENVIRONMENT_UNSUPPORTED}`);
+  const registry = await loadProgram({
+    agentId: `pin:${choice.plugin.name}/${choice.bot.name}`,
+    source: behavior.programSource,
+    filename: behavior.programPath,
+    revision: "",
+    root: choice.plugin.root,
+    read: (path) => readPluginText(path, choice.plugin.immutable),
+    kind: "behavior",
+    config: behavior.configuration,
+  });
   const pinned: PinnedBehavior = {
     ...pinSources(
       choice.plugin.name,

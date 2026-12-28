@@ -68,22 +68,6 @@ const EMPTY_INVENTORY: PluginInventory = {
   commands: [],
 };
 
-/** 0 (or a bad value) puts the whole eat in the prefix; clamp to the default floor. */
-function clampKeepTurns(value: number | undefined | null): number {
-  return Number.isInteger(value) && (value as number) >= 1 ? (value as number) : DEFAULT_COMPACT_KEEP_TURNS;
-}
-
-/** `grants.json`: stored grants of project, bot and global scope. A file that does not parse grants nothing. */
-function readGrantsJson(path: string): string {
-  try {
-    const raw: unknown = fs.readJsonSync(join(path, "grants.json"));
-    const rows = parseGrantRows(JSON.stringify(Array.isArray(raw) ? raw : ((raw as { rows?: unknown })?.rows ?? [])));
-    return rows.length === 0 ? "" : JSON.stringify(rows);
-  } catch {
-    return "";
-  }
-}
-
 /**
  * Pure kernel-root projection used both by filesystem reflection (local contour)
  * and DB/catalog reflection (server contour).
@@ -103,7 +87,10 @@ export function projectKernelConfigToRoot(into: KernelRoot, input: KernelProject
         hard: file.compactTriggers?.hard ?? DEFAULT_COMPACT_TRIGGERS.hard,
         soft: file.compactTriggers?.soft ?? DEFAULT_COMPACT_TRIGGERS.soft,
       });
-      into.compactKeepTurns = clampKeepTurns(file.compactKeepTurns);
+      into.compactKeepTurns =
+        Number.isInteger(file.compactKeepTurns) && (file.compactKeepTurns as number) >= 1
+          ? (file.compactKeepTurns as number)
+          : DEFAULT_COMPACT_KEEP_TURNS;
       into.contextRetentionJson =
         file.contextRetention === undefined ? "" : JSON.stringify(parseRetentionLayer(file.contextRetention));
       Object.assign(into, {
@@ -314,9 +301,17 @@ export function reflectKernel(
   } catch {
     kvBag = {};
   }
+  let grantsJson = "";
+  try {
+    const raw: unknown = fs.readJsonSync(join(path, "grants.json"));
+    const rows = parseGrantRows(JSON.stringify(Array.isArray(raw) ? raw : ((raw as { rows?: unknown })?.rows ?? [])));
+    grantsJson = rows.length === 0 ? "" : JSON.stringify(rows);
+  } catch {
+    grantsJson = "";
+  }
   return projectKernelConfigToRoot(into, {
     config: file,
-    grantsJson: readGrantsJson(path),
+    grantsJson,
     kvBag,
     compactBody,
     compactSource: source,

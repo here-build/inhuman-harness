@@ -80,23 +80,6 @@ function tailPublisher(
   };
 }
 
-/** The captured prior text lands inline or by reference; the other field is cleared, so at most one is set. */
-function stampPrior(job: FileMutateToolJob, text: string | null): void {
-  if (text === null) {
-    job.priorContent = null;
-    job.priorBlobJson = null;
-    return;
-  }
-  const stamp = externalizePrior(text);
-  if ("priorBlobJson" in stamp) {
-    job.priorContent = null;
-    job.priorBlobJson = stamp.priorBlobJson;
-  } else {
-    job.priorContent = stamp.priorContent;
-    job.priorBlobJson = null;
-  }
-}
-
 export function sealToolCall(job: SystemToolJob, outcome: ToolOutcomeSnap): void {
   rememberJobResult(job, outcomeText(outcome), RESULT_NOTE_CHARS);
   job.outcomeSnap ??= outcome;
@@ -211,7 +194,19 @@ export async function executeSystemTool(
               job instanceof FileMutateToolJob
                 ? (text) => {
                     if (!canApplyResults()) return;
-                    stampPrior(job, text);
+                    if (text === null) {
+                      job.priorContent = null;
+                      job.priorBlobJson = null;
+                    } else {
+                      const stamp = externalizePrior(text);
+                      if ("priorBlobJson" in stamp) {
+                        job.priorContent = null;
+                        job.priorBlobJson = stamp.priorBlobJson;
+                      } else {
+                        job.priorContent = stamp.priorContent;
+                        job.priorBlobJson = null;
+                      }
+                    }
                     if (typeof text === "string" && name === "edit_file") {
                       const old = typeof args.old_string === "string" ? args.old_string : "";
                       const line = lineStartOfSpan(text, old);

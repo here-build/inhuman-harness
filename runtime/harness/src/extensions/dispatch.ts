@@ -254,70 +254,6 @@ async function runHooks(
 
 type Link = (value: Val, marks: readonly string[]) => Promise<Val>;
 
-/**
- * One guard. It receives plain values; marks ride beside them on the host
- * side, so a later guard can add a mark but never strip one.
- */
-async function runGuard(
-  guard: GuardDecl,
-  point: GuardPoint,
-  value: Val,
-  marks: readonly string[],
-  next: Link,
-  ctx: Ctx,
-  after: NotifyBoundary,
-): Promise<Val> {
-  const token = new InvokeToken();
-  const own: Ctx = { ...ctx, retryable: true };
-  const leave = enterRegistration(
-    ctx.lineage,
-    registrationKey(ctx.registry, guard.declarationId),
-    guard.reentrantDepth,
-  );
-  const invokeFn = async (...jsArgs: unknown[]): Promise<unknown> => {
-    ctx.signal?.throwIfAborted();
-    PluginSurfaceError.invariant(token.state === "unused", "invoke is single-use");
-    own.retryable = false;
-    const args = jsArgs.map((item) => unwrap(fromArrival(item)));
-    const forwarded = pack(
-      point,
-      args.map((arg) => arg.value),
-    );
-    const added = args.flatMap((arg) => arg.marks);
-    const carried = [...new Set([...marks, ...added])];
-    const result = await token.call(() => next(forwarded, carried));
-    own.boundary = after;
-    return toArrivalPlain(result);
-  };
-  const invoke = new Proc(
-    "invoke",
-    () => {
-      PluginSurfaceError.invariant(false, "invoke is pending");
-    },
-    invokeFn,
-  );
-  try {
-    const returned = await applyLambda(guard.handler, [...spread(point, value), invoke], own);
-    if (token.state === "unused") {
-      PluginSurfaceError.invariant(returned instanceof Refusal, "synthesized success");
-      return returned;
-    }
-    return token.result;
-  } catch (error) {
-    if (error instanceof RetrySignal || error instanceof CoreFailure) {
-      throw error;
-    }
-    if (messageOf(error) === "invoke is single-use") throw error;
-    if (token.state === "done") {
-      throw new AfterEffect(token.result, messageOf(error));
-    }
-    throw error;
-  } finally {
-    token.close();
-    leave();
-  }
-}
-
 function chainOf(
   guards: readonly GuardDecl[],
   point: GuardPoint,
@@ -327,10 +263,59 @@ function chainOf(
 ): Link {
   const at =
     (index: number): Link =>
-    (value, marks) => {
+    async (value, marks) => {
       const guard = guards[index];
       if (guard == null) return innermost(value, marks);
-      return runGuard(guard, point, value, marks, at(index + 1), ctx, after);
+      const next = at(index + 1);
+      const token = new InvokeToken();
+      const own: Ctx = { ...ctx, retryable: true };
+      const leave = enterRegistration(
+        ctx.lineage,
+        registrationKey(ctx.registry, guard.declarationId),
+        guard.reentrantDepth,
+      );
+      const invokeFn = async (...jsArgs: unknown[]): Promise<unknown> => {
+        ctx.signal?.throwIfAborted();
+        PluginSurfaceError.invariant(token.state === "unused", "invoke is single-use");
+        own.retryable = false;
+        const args = jsArgs.map((item) => unwrap(fromArrival(item)));
+        const forwarded = pack(
+          point,
+          args.map((arg) => arg.value),
+        );
+        const added = args.flatMap((arg) => arg.marks);
+        const carried = [...new Set([...marks, ...added])];
+        const result = await token.call(() => next(forwarded, carried));
+        own.boundary = after;
+        return toArrivalPlain(result);
+      };
+      const invoke = new Proc(
+        "invoke",
+        () => {
+          PluginSurfaceError.invariant(false, "invoke is pending");
+        },
+        invokeFn,
+      );
+      try {
+        const returned = await applyLambda(guard.handler, [...spread(point, value), invoke], own);
+        if (token.state === "unused") {
+          PluginSurfaceError.invariant(returned instanceof Refusal, "synthesized success");
+          return returned;
+        }
+        return token.result;
+      } catch (error) {
+        if (error instanceof RetrySignal || error instanceof CoreFailure) {
+          throw error;
+        }
+        if (messageOf(error) === "invoke is single-use") throw error;
+        if (token.state === "done") {
+          throw new AfterEffect(token.result, messageOf(error));
+        }
+        throw error;
+      } finally {
+        token.close();
+        leave();
+      }
     };
   return at(0);
 }

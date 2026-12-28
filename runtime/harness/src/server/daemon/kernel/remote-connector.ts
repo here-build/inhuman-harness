@@ -75,11 +75,6 @@ function rawBytes(data: RawData): Buffer {
   return data instanceof ArrayBuffer ? Buffer.from(data) : data;
 }
 
-/** Node's WebSocket.close accepts only 1000 and 3000-4999. 4504 is what the relay shows browsers for a daemon-side drop. */
-function relayCloseCode(code: number): number {
-  return code === 1000 || (code >= 3000 && code <= 4999) ? code : 4504;
-}
-
 function shortReason(text: string): string {
   return Buffer.from(text).subarray(0, 120).toString("utf8").replaceAll("�", "");
 }
@@ -566,7 +561,10 @@ export class RemoteConnector {
       const refused = room.closed;
       finish();
       if (refused) return;
-      closeRelay(relayCloseCode(code), reason.toString("utf8") || "daemon closed");
+      closeRelay(
+        code === 1000 || (code >= 3000 && code <= 4999) ? code : 4504,
+        reason.toString("utf8") || "daemon closed",
+      );
     });
   }
 

@@ -426,10 +426,15 @@ export function tokensFromGrantBody(
   const idToken = asNonEmpty(rec?.id_token);
   const user = asRecord(rec?.user);
   const userId = asNonEmpty(user?.id);
+  const exp = asPositiveInt(rec?.expires_in) === undefined ? jwtPayload(apiKey)?.exp : undefined;
+  const expiresAt =
+    typeof exp === "number" && Number.isFinite(exp) && exp > 0
+      ? new Date(exp * 1000).toISOString()
+      : new Date(Date.now() + asExpiresIn(rec?.expires_in) * 1000).toISOString();
   return {
     apiKey,
     refreshToken,
-    expiresAt: expiresAtOf(rec?.expires_in, apiKey),
+    expiresAt,
     ...(idToken === undefined ? {} : { idToken }),
     ...mergeOidcIdentity(
       identityFromClaims(jwtPayload(idToken) ?? jwtPayload(apiKey)),
@@ -438,15 +443,6 @@ export function tokensFromGrantBody(
       userId === undefined ? {} : { accountId: userId },
     ),
   };
-}
-
-/** `expires_in` when sent, else the access token's JWT `exp`, else one hour. */
-function expiresAtOf(expiresIn: unknown, accessToken: string): string {
-  if (asPositiveInt(expiresIn) === undefined) {
-    const exp = jwtPayload(accessToken)?.exp;
-    if (typeof exp === "number" && Number.isFinite(exp) && exp > 0) return new Date(exp * 1000).toISOString();
-  }
-  return new Date(Date.now() + asExpiresIn(expiresIn) * 1000).toISOString();
 }
 
 /** A token endpoint refusal. `code` is the OAuth `error` field when the body had one. */

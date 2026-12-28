@@ -249,13 +249,6 @@ function startProgramRead(source: string): void {
   );
 }
 
-/** One symbol. The reader has already dropped comments. A string `"allow"` is not this. */
-function literalOf(forms: readonly SchemeValue[]): "allow" | "deny" | undefined {
-  const form = forms.length === 1 ? forms[0] : undefined;
-  if (!(form instanceof ASymbol)) return undefined;
-  return form.__name__ === "allow" || form.__name__ === "deny" ? form.__name__ : undefined;
-}
-
 /** The owner's `describe` and host-supplied context for a call (a project file's words are never included). */
 function ownerDescription(job: ToolCallJob): string | undefined {
   const ruleDesc =
@@ -285,7 +278,9 @@ function remainderPlan(scope: LicenseScope, job: ToolCallJob, attempt: number): 
   const read = programReads.get(source);
   if (read === undefined) return { kind: "unread", source, attempt };
   if (read.state === "forms") {
-    const decision = literalOf(read.forms);
+    const form = read.forms.length === 1 ? read.forms[0] : undefined;
+    const decision =
+      form instanceof ASymbol && (form.__name__ === "allow" || form.__name__ === "deny") ? form.__name__ : undefined;
     // A literal program is the ask judge's shortcut. It is never a soft-deny license: the host must
     // see the user's words, so only a literal deny applies here.
     if (decision !== undefined && (!soft || decision === "deny"))

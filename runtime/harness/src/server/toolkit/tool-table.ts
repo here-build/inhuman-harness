@@ -19,7 +19,6 @@ import {
   catalogOf,
   type CatalogEntry,
   type CatalogRecipe,
-  type WorkerToolHost,
 } from "#harness/tool-catalog/index.js";
 import { workerToolAllowed } from "#harness/tool-runtime/index.js";
 
@@ -159,7 +158,29 @@ export class KernelToolCatalog extends CatalogTable {
 
   constructor(source?: CatalogTable, permits?: (name: string) => boolean) {
     super(source, permits);
-    if (!(source instanceof KernelToolCatalog)) this.workerHost = workerToolHostFor(this);
+    if (!(source instanceof KernelToolCatalog)) {
+      this.workerHost = {
+        recipeGrantsWire: (catalog, spec, wire, projectPath) => {
+          if (spec.tools.includes(wire)) return true;
+          const entry = (catalog as CatalogTable).catalogEntry(wire);
+          if (entry?.source.kind !== "connection") return false;
+          const face = mcpFaceOf(this, entry.source.connectionKey);
+          if (face == null) return false;
+          return botMcpAllows(spec, face, entry.source.serverToolName, projectPath);
+        },
+        privateWireAllowed: (recipeName, wire, sessionRoot) => {
+          if (!(sessionRoot instanceof SessionRoot)) return false;
+          const host = privateMcpHostOf(this, sessionRoot.path);
+          if (host == null) return false;
+          return privateMcpCatalogEntries(
+            this.pluginInstall,
+            sessionRoot.path,
+            recipeName,
+            host.listedToolsByConnection,
+          ).some((row) => row.wireName === wire);
+        },
+      };
+    }
     this.TOOLS_SYSTEM_ADDENDUM = PRODUCT_TOOLS_ADDENDUM;
     if (source instanceof KernelToolCatalog) {
       this.pluginInstall = source.pluginInstall;
@@ -394,29 +415,6 @@ function sessionBlocksWire(root: object, catalog: KernelToolCatalog, wire: strin
   const entry = catalog.catalogEntry(wire);
   if (entry?.source.kind !== "connection") return false;
   return mcpToolListHas(root.toolBlocklist, entry.source.connectionKey, entry.source.serverToolName);
-}
-
-/** Bot-granted MCP and private plugin MCP: the host's half of the worker tool ceiling. */
-function workerToolHostFor(kernel: CatalogTable): WorkerToolHost {
-  return {
-    recipeGrantsWire: (catalog, spec, wire, projectPath) => {
-      if (spec.tools.includes(wire)) return true;
-      const entry = (catalog as CatalogTable).catalogEntry(wire);
-      if (entry?.source.kind !== "connection") return false;
-      const face = mcpFaceOf(kernel, entry.source.connectionKey);
-      if (face == null) return false;
-      return botMcpAllows(spec, face, entry.source.serverToolName, projectPath);
-    },
-    privateWireAllowed: (recipeName, wire, sessionRoot) => {
-      if (!(sessionRoot instanceof SessionRoot)) return false;
-      const host = privateMcpHostOf(kernel, sessionRoot.path);
-      if (host == null) return false;
-      const install = (kernel as KernelToolCatalog).pluginInstall;
-      return privateMcpCatalogEntries(install, sessionRoot.path, recipeName, host.listedToolsByConnection).some(
-        (row) => row.wireName === wire,
-      );
-    },
-  };
 }
 
 export { workerToolAllowed } from "#harness/tool-runtime/index.js";

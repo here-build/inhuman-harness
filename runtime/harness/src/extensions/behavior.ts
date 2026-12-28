@@ -442,7 +442,40 @@ function makeBehaviorCapability(
         async function (source: unknown) {
           const text = asString(fromArrival(source), "exam lambda");
           try {
-            return toArrivalScheme(this.runCtx, await applyExam(text, liveCtx(getCtx(), "exam/apply")));
+            const ctx = liveCtx(getCtx(), "exam/apply");
+            const parsed = await parse(text, "exam-lambda.scm");
+            const form = (Array.isArray(parsed) ? parsed[0] : parsed) as SchemeValue;
+            const params = lambdaParams(text, form);
+            const unbound = params.filter((name) => !ctx.registry.environment.has(name));
+            PluginSurfaceError.invariant(unbound.length === 0, `exam environment lacks ${unbound.join(", ")}`);
+            const prelude = params
+              .map((name) => `(define (${name} . args) (behavior/exam-call ${JSON.stringify(name)} args))`)
+              .join("\n");
+            const examCtx: Ctx = { ...ctx, mode: "run" };
+            const session = await RustExecSession.create({
+              capabilities: [makeBehaviorCapability(() => examCtx, null, null), examJsonCapability],
+              signal: ctx.signal,
+              onCrossing: ctx.onCrossing,
+            });
+            let result: Val;
+            try {
+              await session.exec(prelude);
+              const values = await session.exec(`(${text} ${params.join(" ")})`);
+              result = fromArrival(values.at(-1));
+            } catch (rawError) {
+              const portFailure = findExamPortFailure(rawError);
+              if (portFailure !== null) {
+                throw portFailure.portCause instanceof Error ? portFailure.portCause : new Error(portFailure.message);
+              }
+              const error = unwrapBehaviorError(rawError);
+              if (error instanceof PluginSurfaceError || error instanceof ExamProgramError) throw error;
+              if (error instanceof ArrivalError || error instanceof Error) throw new ExamProgramError("apply", error);
+              throw new ExamProgramError("apply", new Error(String(error)));
+            } finally {
+              examCtx.mode = "closed";
+              session.dispose();
+            }
+            return toArrivalScheme(this.runCtx, result);
           } catch (error) {
             throw new BehaviorErrorBox(error);
           }
@@ -937,44 +970,6 @@ const examJsonCapability = EnvCapability.define("harness/exam-json", {
     ),
   }),
 });
-
-/**
- * Parse a stored exam lambda and run it in an isolated `RustExecSession`.
- * Every parameter is supplied from `ctx.registry.environment`; nothing closes over capture.
- */
-async function applyExam(source: string, ctx: Ctx): Promise<Val> {
-  const parsed = await parse(source, "exam-lambda.scm");
-  const form = (Array.isArray(parsed) ? parsed[0] : parsed) as SchemeValue;
-  const params = lambdaParams(source, form);
-  const unbound = params.filter((name) => !ctx.registry.environment.has(name));
-  PluginSurfaceError.invariant(unbound.length === 0, `exam environment lacks ${unbound.join(", ")}`);
-  const prelude = params
-    .map((name) => `(define (${name} . args) (behavior/exam-call ${JSON.stringify(name)} args))`)
-    .join("\n");
-  const examCtx: Ctx = { ...ctx, mode: "run" };
-  const session = await RustExecSession.create({
-    capabilities: [makeBehaviorCapability(() => examCtx, null, null), examJsonCapability],
-    signal: ctx.signal,
-    onCrossing: ctx.onCrossing,
-  });
-  try {
-    await session.exec(prelude);
-    const values = await session.exec(`(${source} ${params.join(" ")})`);
-    return fromArrival(values.at(-1));
-  } catch (rawError) {
-    const portFailure = findExamPortFailure(rawError);
-    if (portFailure !== null) {
-      throw portFailure.portCause instanceof Error ? portFailure.portCause : new Error(portFailure.message);
-    }
-    const error = unwrapBehaviorError(rawError);
-    if (error instanceof PluginSurfaceError || error instanceof ExamProgramError) throw error;
-    if (error instanceof ArrivalError || error instanceof Error) throw new ExamProgramError("apply", error);
-    throw new ExamProgramError("apply", new Error(String(error)));
-  } finally {
-    examCtx.mode = "closed";
-    session.dispose();
-  }
-}
 
 function schemaOfTag(tag: unknown, what: string): SchemaV {
   if (isOptionalTag(tag)) {

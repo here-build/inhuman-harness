@@ -221,18 +221,8 @@ export async function explainCall(
           satisfiedBy:
             acks.state === "satisfied" ? (scope.visibleAcks().find((row) => row.id === acks.ackedBy[0]) ?? null) : null,
         };
-  return withAck(
-    finish(verdict, resolution, grant, grantable, undefined, options.unattended ?? false),
-    ack,
-    options.unattended ?? false,
-  );
-}
-
-/**
- * An unsatisfied flag stops a call that would run, and follows one that waits for a judge or a person.
- * `block` and denials are untouched: an acknowledgement never lifts anything.
- */
-function withAck(base: Explanation, ack: Explanation["ack"], unattended: boolean): Explanation {
+  const unattended = options.unattended ?? false;
+  const base = finish(verdict, resolution, grant, grantable, undefined, unattended);
   if (ack === null || ack.satisfiedBy !== null) return { ...base, ack };
   const what = ack.flags.map((flag) => flag.label).join("; ");
   if (base.outcome === "blocked" || base.outcome === "denied") return { ...base, ack };

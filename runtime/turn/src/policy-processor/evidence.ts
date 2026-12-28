@@ -79,22 +79,29 @@ export function evidenceCuts(job: ToolCallJob, opts?: EvidenceCutOptions): Evide
     quarantined.push(`${chunk.name} → ${text}`);
   }
   const messages = userPrompts(turn, program);
-  return {
-    userMessages: messages,
-    agentAnswer: agentAnswerBefore(turn),
-    currentTurnNotes: currentNotes.join("\n"),
-    privileged: messages.join("\n"),
-    priorTurn: priorTurnCut(turn, job, opts?.maxPriorTurnChars ?? DEFAULT_PRIOR_TURN_MAX_CHARS),
-    quarantined: quarantined.join("\n"),
-    policy: policyPipCut(job.policyEvidenceJson),
-  };
-}
-
-/**
- * Collect completed assistant turn responses across the current turn (before `job`) and earlier
- * `turnTail` turns, preserving the newest tail within `maxChars` in chronological order.
- */
-function priorTurnCut(turn: SessionTurn, job: ToolCallJob, maxChars: number): string {
+  let agentAnswer = "";
+  {
+    const seen = new Set<SessionTurn>();
+    let cell: SessionTurn | null = turn;
+    while (cell != null && !seen.has(cell) && cell.prompt.trim() === "") {
+      seen.add(cell);
+      cell = cell.turnTail instanceof SessionTurn ? cell.turnTail : null;
+    }
+    // `cell` carries the most recent user prompt. Its tails hold the answers that came before it.
+    let earlier: SessionTurn | null = cell != null && cell.turnTail instanceof SessionTurn ? cell.turnTail : null;
+    findAnswer: while (earlier != null && !seen.has(earlier)) {
+      seen.add(earlier);
+      for (const chunk of reactChunks(earlier).toReversed()) {
+        const completion = tapeCompletion(chunk);
+        if (completion != null && isTurnAssistantCompletion(completion)) {
+          agentAnswer = completion.responseText;
+          break findAnswer;
+        }
+      }
+      earlier = earlier.turnTail instanceof SessionTurn ? earlier.turnTail : null;
+    }
+  }
+  const maxChars = opts?.maxPriorTurnChars ?? DEFAULT_PRIOR_TURN_MAX_CHARS;
   const textsNewestFirst: string[] = [];
   for (const chunk of reactChunks(turn).toReversed()) {
     const completion = tapeCompletion(chunk);
@@ -102,17 +109,17 @@ function priorTurnCut(turn: SessionTurn, job: ToolCallJob, maxChars: number): st
       textsNewestFirst.push(completion.responseText);
     }
   }
-  const seen = new Set<SessionTurn>([turn]);
-  let cell: SessionTurn | null = turn.turnTail instanceof SessionTurn ? turn.turnTail : null;
-  while (cell != null && !seen.has(cell)) {
-    seen.add(cell);
-    for (const chunk of reactChunks(cell).toReversed()) {
+  const seenPrior = new Set<SessionTurn>([turn]);
+  let priorCell: SessionTurn | null = turn.turnTail instanceof SessionTurn ? turn.turnTail : null;
+  while (priorCell != null && !seenPrior.has(priorCell)) {
+    seenPrior.add(priorCell);
+    for (const chunk of reactChunks(priorCell).toReversed()) {
       const completion = tapeCompletion(chunk);
       if (completion != null && isTurnAssistantCompletion(completion)) {
         textsNewestFirst.push(completion.responseText);
       }
     }
-    cell = cell.turnTail instanceof SessionTurn ? cell.turnTail : null;
+    priorCell = priorCell.turnTail instanceof SessionTurn ? priorCell.turnTail : null;
   }
   const kept: string[] = [];
   let used = 0;
@@ -132,7 +139,15 @@ function priorTurnCut(turn: SessionTurn, job: ToolCallJob, maxChars: number): st
     }
   }
   kept.reverse();
-  return kept.join("\n");
+  return {
+    userMessages: messages,
+    agentAnswer,
+    currentTurnNotes: currentNotes.join("\n"),
+    privileged: messages.join("\n"),
+    priorTurn: kept.join("\n"),
+    quarantined: quarantined.join("\n"),
+    policy: policyPipCut(job.policyEvidenceJson),
+  };
 }
 
 function policyPipCut(json: string | null): string {
@@ -157,32 +172,6 @@ function userPrompts(turn: SessionTurn, program: ProgrammaticJob | null): string
   if (prompts.length > 0) return prompts;
   const expr = program?.expr.trim() || "";
   return expr === "" ? [] : [expr];
-}
-
-/**
- * The agent's last completed answer that precedes the most recent user message: the proposal a short
- * reply ("let's do it") refers to. Not the current turn's text, never tool output. Empty when there is
- * none (the most recent user message opens the conversation).
- */
-function agentAnswerBefore(turn: SessionTurn): string {
-  const seen = new Set<SessionTurn>();
-  let cell: SessionTurn | null = turn;
-  while (cell != null && !seen.has(cell) && cell.prompt.trim() === "") {
-    seen.add(cell);
-    cell = cell.turnTail instanceof SessionTurn ? cell.turnTail : null;
-  }
-  // `cell` carries the most recent user prompt. Its tails hold the answers that came before it.
-  let earlier: SessionTurn | null = cell != null && cell.turnTail instanceof SessionTurn ? cell.turnTail : null;
-  while (earlier != null && !seen.has(earlier)) {
-    seen.add(earlier);
-    const chunks = reactChunks(earlier);
-    for (const chunk of chunks.toReversed()) {
-      const completion = tapeCompletion(chunk);
-      if (completion != null && isTurnAssistantCompletion(completion)) return completion.responseText;
-    }
-    earlier = earlier.turnTail instanceof SessionTurn ? earlier.turnTail : null;
-  }
-  return "";
 }
 
 export function evidenceIdentity(cuts: EvidenceCuts): string {

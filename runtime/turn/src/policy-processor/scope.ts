@@ -118,25 +118,6 @@ function hostClass(toolName: string): ClassId {
   return classifyMcpToolName(toolName).verdict === "stem" ? "mcp-lookup" : "mcp-action";
 }
 
-/**
- * The tier a rule of the owner gives an MCP call. The class stays the name-based look-up or action, so
- * the resolution table and the grant rules read it as before; only the tier moves. `ask` is the default.
- */
-function ruleVerdict(rule: RuleStamp | undefined, mcpName: string): FloorVerdict | undefined {
-  const id = `host:mcp-rule:${rule?.tier}`;
-  switch (rule?.tier) {
-    case undefined:
-    case "ask":
-      return undefined;
-    case "allow":
-      return APPROVE;
-    case "soft-deny":
-      return cast("deny", hostClass(mcpName), id);
-    case "block":
-      return cast("block", hostClass(mcpName), id);
-  }
-}
-
 function mcpNameOf(job: ToolCallJob): string {
   return job instanceof MCPToolJob ? job.serverToolName : job.name;
 }
@@ -255,10 +236,10 @@ export async function floorVerdict(
   }
   if (verdict !== undefined) return verdict;
   if (clusterOf(name) !== "mcp") return cast("ask", "unmodelled", "host:no-question");
-  return (
-    ruleVerdict(rule, mcpName) ??
-    cast("ask", hostClass(mcpName), `host:mcp-name:${classifyMcpToolName(mcpName).verdict}`)
-  );
+  if (rule?.tier === "allow") return APPROVE;
+  if (rule?.tier === "soft-deny") return cast("deny", hostClass(mcpName), `host:mcp-rule:${rule.tier}`);
+  if (rule?.tier === "block") return cast("block", hostClass(mcpName), `host:mcp-rule:${rule.tier}`);
+  return cast("ask", hostClass(mcpName), `host:mcp-name:${classifyMcpToolName(mcpName).verdict}`);
 }
 
 class FloorHandle {

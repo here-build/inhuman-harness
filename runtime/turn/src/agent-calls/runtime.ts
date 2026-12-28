@@ -163,25 +163,23 @@ export type CloseTurnOptions = {
  *
  * Idempotent: a second close sweeps what is still open and leaves the rest.
  */
-function openBackgroundSubtree(turn: SessionTurn): Set<WorkContainer> {
-  const preserved = new Set<WorkContainer>();
-  for (const node of turn.openBackgroundWork) {
-    // walkWork(node) yields descendants only, not node itself.
-    preserved.add(node);
-    for (const item of walkWork(node)) {
-      preserved.add(item);
-    }
-  }
-  return preserved;
-}
-
 export function closeTurn(turn: SessionTurn, ending: TurnEnding, options: CloseTurnOptions = {}): void {
   runInAction(() => {
     const first = !turn.reducerExited;
     const cancelled = ending.kind === "cancel" || turn.cancelRequested;
     if (ending.kind === "broke" && turn.broke === "")
       turn.broke = ending.detail === "" ? "turn stopped" : ending.detail;
-    const preserved = ending.kind === "broke" && !cancelled ? openBackgroundSubtree(turn) : undefined;
+    let preserved: Set<WorkContainer> | undefined;
+    if (ending.kind === "broke" && !cancelled) {
+      preserved = new Set<WorkContainer>();
+      for (const node of turn.openBackgroundWork) {
+        // walkWork(node) yields descendants only, not node itself.
+        preserved.add(node);
+        for (const item of walkWork(node)) {
+          preserved.add(item);
+        }
+      }
+    }
     // A normal finish leaves what is open (background jobs, their attempts) to outlive the turn.
     // A broke ending closes foreground work while leaving open background subtrees running.
     for (const node of ending.kind === "finish" ? [] : walkWork(turn)) {

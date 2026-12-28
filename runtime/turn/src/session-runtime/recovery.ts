@@ -70,14 +70,6 @@ function stampUnknown(job: Job): void {
   if (!job.completed) job.markComplete();
 }
 
-/** A cancelled job the crash left open closes with a cancel receipt and no open attempt. */
-function settleCancelled(job: Job): void {
-  if (job instanceof ApprovableJob) cancelUnstarted(job);
-  else if (job instanceof ProgrammaticJob) job.outcomeSnap ??= { ok: false, text: "cancelled" };
-  failOpen(job, "cancel", "terminated by recovery; outcome unknown");
-  if (!job.completed) job.markComplete();
-}
-
 /** Classify one job by delegating to `@inhuman.tools/harness-core`. */
 function classifyJobRecovery(job: Job): JobRecoveryAction {
   const subject: JobRecoveryFacts["subject"] =
@@ -115,8 +107,14 @@ function applyJobRecovery(
       stampUnknown(job);
       return;
     case "cancel":
-      if (job instanceof SessionTurn) settleCancelledTurn(job, catalog, releaseCall, session);
-      else settleCancelled(job);
+      if (job instanceof SessionTurn) {
+        settleCancelledTurn(job, catalog, releaseCall, session);
+      } else {
+        if (job instanceof ApprovableJob) cancelUnstarted(job);
+        else if (job instanceof ProgrammaticJob) job.outcomeSnap ??= { ok: false, text: "cancelled" };
+        failOpen(job, "cancel", "terminated by recovery; outcome unknown");
+        if (!job.completed) job.markComplete();
+      }
       return;
     case "resume-inner":
       if (job instanceof SessionTurn) {

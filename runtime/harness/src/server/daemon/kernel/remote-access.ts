@@ -82,12 +82,6 @@ function devToken(env: Readonly<Record<string, string | undefined>>): string | u
   return token === undefined || token === "" ? undefined : token;
 }
 
-/** The email in a dev bearer (everything after `dev.<secret>.<sub>.`), or a placeholder. */
-function devEmail(token: string): string {
-  const email = token.split(".").slice(3).join(".");
-  return email === "" ? "dev@local" : email;
-}
-
 export class RemoteAccess {
   readonly #credentials: RemoteAccessOptions["credentials"];
   readonly #env: Readonly<Record<string, string | undefined>>;
@@ -124,7 +118,7 @@ export class RemoteAccess {
     const dev = devToken(this.#env);
     const tokens = this.#credentials.read(REMOTE_TOKENS_ID);
     const loggedIn = dev !== undefined || tokens.refreshToken !== undefined;
-    const email = dev === undefined ? tokens.email : devEmail(dev);
+    const email = dev === undefined ? tokens.email : dev.split(".").slice(3).join(".") || "dev@local";
     return {
       loggedIn,
       ...(loggedIn && email !== undefined ? { email } : {}),
