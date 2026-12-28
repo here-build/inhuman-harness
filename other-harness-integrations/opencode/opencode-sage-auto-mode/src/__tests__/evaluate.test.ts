@@ -3,65 +3,50 @@ import { describe, expect, it } from "vitest";
 
 import { evaluateCall, register } from "../index.js";
 
-describe("evaluateCall", () => {
-  it("a missing key denies an ask", async () => {
-    expect(await evaluateCall({ action: "shell", resources: ["git pull"] }, { env: {} })).toBe("deny");
-  });
-
-  it("a user program allows without the model", async () => {
-    expect(await evaluateCall({ action: "shell", resources: ["rm -rf /tmp/x"] }, { env: {}, program: '"allow"' })).toBe(
-      "allow",
-    );
-  });
-
-  it("does not read JEV_API_KEY or TYPESAFE_API_KEY", async () => {
-    expect(
-      await evaluateCall(
+describe("opencode-sage-auto-mode", () => {
+  it("evaluateCall enforces sage key isolation, floor blocks, and literal programs", async () => {
+    expect({
+      missingKey: await evaluateCall({ action: "shell", resources: ["git pull"] }, { env: {} }),
+      userProgram: await evaluateCall({ action: "shell", resources: ["rm -rf /tmp/x"] }, { env: {}, program: '"allow"' }),
+      otherKeysIgnored: await evaluateCall(
         { action: "shell", resources: ["git pull"] },
         { env: { JEV_API_KEY: "jev", TYPESAFE_API_KEY: "typesafe" } },
       ),
-    ).toBe("deny");
+      emptySageKey: await evaluateCall(
+        { action: "shell", resources: ["git pull"] },
+        { env: { JEV_API_KEY: "jev" }, sageApiKey: "" },
+      ),
+      floorBlock: await evaluateCall({ action: "edit", resources: [".env"] }, { env: { SAGE_API_KEY: "test-key" } }),
+    }).toEqual({
+      missingKey: "deny",
+      userProgram: "allow",
+      otherKeysIgnored: "deny",
+      emptySageKey: "deny",
+      floorBlock: "deny",
+    });
   });
 
-  it("an empty sageApiKey is missing and does not read another backend", async () => {
-    expect(
-      await evaluateCall({ action: "shell", resources: ["git pull"] }, { env: { JEV_API_KEY: "jev" }, sageApiKey: "" }),
-    ).toBe("deny");
-  });
-
-  it("edit of .env is a floor block", async () => {
-    expect(await evaluateCall({ action: "edit", resources: [".env"] }, { env: { SAGE_API_KEY: "test-key" } })).toBe(
-      "deny",
-    );
-  });
-});
-
-describe("register", () => {
-  it("reads the program from plugin options", async () => {
-    const event: PermissionEvaluation = { action: "shell", resources: ["rm -rf /tmp/x"], effect: "ask" };
-    const ctx: PermissionHost = {
-      options: { program: '"allow"', sageApiKey: "test-key" },
-      permission: {
-        hook: async (_name, callback) => {
-          await callback(event);
+  it("register reads plugin program options and denies on missing programPath", async () => {
+    const run = async (options: Record<string, unknown>, resource: string) => {
+      const event: PermissionEvaluation = { action: "shell", resources: [resource], effect: "ask" };
+      const ctx: PermissionHost = {
+        options,
+        permission: {
+          hook: async (_name, callback) => {
+            await callback(event);
+          },
         },
-      },
+      };
+      await register(ctx);
+      return event.effect;
     };
-    await register(ctx);
-    expect(event.effect).toBe("allow");
-  });
 
-  it("a missing program file denies and does not run the dist script", async () => {
-    const event: PermissionEvaluation = { action: "shell", resources: ["git pull"], effect: "ask" };
-    const ctx: PermissionHost = {
-      options: { programPath: "/no/such/policy-authorize.scm", sageApiKey: "test-key" },
-      permission: {
-        hook: async (_name, callback) => {
-          await callback(event);
-        },
-      },
-    };
-    await register(ctx);
-    expect(event.effect).toBe("deny");
+    expect({
+      literalProgram: await run({ program: '"allow"', sageApiKey: "test-key" }, "rm -rf /tmp/x"),
+      missingProgram: await run({ programPath: "/no/such/policy-authorize.scm", sageApiKey: "test-key" }, "git pull"),
+    }).toEqual({
+      literalProgram: "allow",
+      missingProgram: "deny",
+    });
   });
 });

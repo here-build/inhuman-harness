@@ -7,27 +7,18 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { register, secretFile } from "../index.js";
 
-describe("register", () => {
+describe("pi-sage-auto-mode", () => {
   const temps: string[] = [];
 
   afterEach(async () => {
     await Promise.all(temps.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
   });
 
-  function ctx(cwd: string, ui: PiCtx["ui"]): PiCtx {
-    return { hasUI: true, cwd, isProjectTrusted: () => true, ui };
+  function ctx(cwd: string, ui: PiCtx["ui"], hasUI = true): PiCtx {
+    return { hasUI, cwd, isProjectTrusted: () => true, ui };
   }
 
-  async function seated(options: { env?: NodeJS.ProcessEnv; program?: string } = {}): Promise<{
-    dir: string;
-    cwd: string;
-    tool: (event: ToolCall, ctx: PiCtx) => Promise<{ block: true; reason: string } | undefined>;
-    start: (event: unknown, ctx: PiCtx) => void;
-    command: (args: string, ctx: PiCtx) => Promise<void>;
-    notes: string[];
-    ui: PiCtx["ui"];
-    draft: { key: string | undefined };
-  }> {
+  async function seated(options: { env?: NodeJS.ProcessEnv; program?: string } = {}) {
     const dir = await mkdtemp(path.join(tmpdir(), "policy-pi-sage-"));
     temps.push(dir);
     const cwd = path.join(dir, "project");
@@ -71,92 +62,79 @@ describe("register", () => {
     return { dir, cwd, tool: handlers.tool, start: handlers.start, command: handlers.command, notes, ui, draft };
   }
 
-  it("stores a sage key at mode 0600 and then allows a judged command", async () => {
-    const seat = await seated();
-    const here = ctx(seat.cwd, seat.ui);
-    await seat.command("login", here);
-    const info = await stat(secretFile(path.join(seat.dir, "agent")));
-    expect(info.mode & 0o777).toBe(0o600);
-    await seat.command("program edit", here);
-    const allowed = await seat.tool({ toolName: "bash", input: { command: "rm -rf /tmp/x" } }, here);
-    expect(allowed).toBeUndefined();
-    await seat.command("status", here);
-    expect(seat.notes.at(-1)).toContain("sage key from file");
-  });
-
-  it("SAGE_API_KEY allows a literal program", async () => {
-    const seat = await seated({ env: { SAGE_API_KEY: "sage-env" }, program: '"allow"' });
-    const here = ctx(seat.cwd, seat.ui);
-    expect(await seat.tool({ toolName: "bash", input: { command: "rm -rf /tmp/x" } }, here)).toBeUndefined();
-  });
-
-  it("TYPESAFE_API_KEY and JEV_API_KEY do not unlock the gate", async () => {
-    const seat = await seated({
-      env: { TYPESAFE_API_KEY: "typesafe-env", JEV_API_KEY: "jev-env" },
-      program: '"allow"',
-    });
-    const here = ctx(seat.cwd, seat.ui);
-    expect(await seat.tool({ toolName: "bash", input: { command: "rm -rf /tmp/x" } }, here)).toEqual({
-      block: true,
-      reason: "not authorized",
-    });
-  });
-
-  it("warns at session start when no sage key is configured", async () => {
-    const seat = await seated();
-    seat.start(undefined, ctx(seat.cwd, seat.ui));
-    expect(seat.notes).toEqual(["policy-pi has no decision key; judged calls block"]);
-  });
-
-  it("does not warn when SAGE_API_KEY is set", async () => {
-    const seat = await seated({ env: { SAGE_API_KEY: "sage-env" } });
-    seat.start(undefined, ctx(seat.cwd, seat.ui));
-    expect(seat.notes).toEqual([]);
-  });
-
-  it("still warns when only the other backends have a key", async () => {
-    const seat = await seated({ env: { TYPESAFE_API_KEY: "typesafe-env", JEV_API_KEY: "jev-env" } });
-    seat.start(undefined, ctx(seat.cwd, seat.ui));
-    expect(seat.notes).toEqual(["policy-pi has no decision key; judged calls block"]);
-  });
-
-  it("logout removes the stored key and the next judged call blocks", async () => {
-    const seat = await seated({ program: '"allow"' });
-    const here = ctx(seat.cwd, seat.ui);
+  it("manages login (0600), program edit, logout, empty login, headless logout, and unknown command", async () => {
     const call = { toolName: "bash", input: { command: "rm -rf /tmp/x" } };
-    await seat.command("login", here);
-    const allowed = await seat.tool(call, here);
-    await seat.command("logout", here);
-    const blocked = await seat.tool(call, here);
-    await seat.command("status", here);
-    await expect(stat(secretFile(path.join(seat.dir, "agent")))).rejects.toMatchObject({ code: "ENOENT" });
-    expect({ allowed, blocked, notes: seat.notes }).toEqual({
-      allowed: undefined,
-      blocked: { block: true, reason: "not authorized" },
-      notes: ["sage key stored", "sage key removed", "no sage key; dist program; gate on"],
+
+    const s1 = await seated();
+    const h1 = ctx(s1.cwd, s1.ui);
+    await s1.command("login", h1);
+    const mode = (await stat(secretFile(path.join(s1.dir, "agent")))).mode & 0o777;
+    await s1.command("program edit", h1);
+    const allowedAfterEdit = await s1.tool(call, h1);
+    await s1.command("status", h1);
+    const statusAfterLogin = s1.notes.at(-1);
+
+    await s1.command("logout", h1);
+    const blockedAfterLogout = await s1.tool(call, h1);
+    await s1.command("status", h1);
+    await expect(stat(secretFile(path.join(s1.dir, "agent")))).rejects.toMatchObject({ code: "ENOENT" });
+
+    const s2 = await seated();
+    s2.draft.key = "  ";
+    await s2.command("login", ctx(s2.cwd, s2.ui));
+    await expect(stat(secretFile(path.join(s2.dir, "agent")))).rejects.toMatchObject({ code: "ENOENT" });
+
+    const s3 = await seated();
+    await s3.command("login", ctx(s3.cwd, s3.ui));
+    await s3.command("logout", ctx(s3.cwd, s3.ui, false));
+    await expect(stat(secretFile(path.join(s3.dir, "agent")))).rejects.toMatchObject({ code: "ENOENT" });
+
+    const s4 = await seated();
+    await s4.command("nope", ctx(s4.cwd, s4.ui));
+
+    expect({
+      mode,
+      allowedAfterEdit,
+      statusHasFile: statusAfterLogin?.includes("sage key from file"),
+      blockedAfterLogout,
+      statusAfterLogout: s1.notes.at(-1),
+      emptyLoginNotes: s2.notes,
+      headlessLogoutNotes: s3.notes,
+      usageNotes: s4.notes,
+    }).toEqual({
+      mode: 0o600,
+      allowedAfterEdit: undefined,
+      statusHasFile: true,
+      blockedAfterLogout: { block: true, reason: "not authorized" },
+      statusAfterLogout: "no sage key; user program; gate on",
+      emptyLoginNotes: ["no key stored"],
+      headlessLogoutNotes: ["sage key stored"],
+      usageNotes: ["usage: status | login | logout | program edit|clear"],
     });
   });
 
-  it("an empty login stores nothing", async () => {
-    const seat = await seated();
-    seat.draft.key = "  ";
-    await seat.command("login", ctx(seat.cwd, seat.ui));
-    await expect(stat(secretFile(path.join(seat.dir, "agent")))).rejects.toMatchObject({ code: "ENOENT" });
-    expect(seat.notes).toEqual(["no key stored"]);
-  });
+  it("enforces env key isolation and session_start warnings", async () => {
+    const call = { toolName: "bash", input: { command: "rm -rf /tmp/x" } };
+    const sSage = await seated({ env: { SAGE_API_KEY: "sage-env" }, program: '"allow"' });
+    const sOther = await seated({ env: { TYPESAFE_API_KEY: "typesafe-env", JEV_API_KEY: "jev-env" }, program: '"allow"' });
+    const sNone = await seated();
 
-  it("logout without a UI still removes the key and does not notify", async () => {
-    const seat = await seated();
-    const here = ctx(seat.cwd, seat.ui);
-    await seat.command("login", here);
-    await seat.command("logout", { hasUI: false, cwd: seat.cwd, isProjectTrusted: () => true, ui: seat.ui });
-    await expect(stat(secretFile(path.join(seat.dir, "agent")))).rejects.toMatchObject({ code: "ENOENT" });
-    expect(seat.notes).toEqual(["sage key stored"]);
-  });
+    sNone.start(undefined, ctx(sNone.cwd, sNone.ui));
+    sSage.start(undefined, ctx(sSage.cwd, sSage.ui));
+    sOther.start(undefined, ctx(sOther.cwd, sOther.ui));
 
-  it("an unknown command prints the sage usage", async () => {
-    const seat = await seated();
-    await seat.command("nope", ctx(seat.cwd, seat.ui));
-    expect(seat.notes).toEqual(["usage: status | login | logout | program edit|clear"]);
+    expect({
+      sageCall: await sSage.tool(call, ctx(sSage.cwd, sSage.ui)),
+      otherCall: await sOther.tool(call, ctx(sOther.cwd, sOther.ui)),
+      warnNone: sNone.notes,
+      warnSage: sSage.notes,
+      warnOther: sOther.notes,
+    }).toEqual({
+      sageCall: undefined,
+      otherCall: { block: true, reason: "not authorized" },
+      warnNone: ["policy-pi has no decision key; judged calls block"],
+      warnSage: [],
+      warnOther: ["policy-pi has no decision key; judged calls block"],
+    });
   });
 });

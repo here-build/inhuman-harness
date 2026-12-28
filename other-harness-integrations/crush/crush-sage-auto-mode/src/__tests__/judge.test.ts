@@ -14,36 +14,29 @@ describe("sageJudge", () => {
     await Promise.all(temps.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
   });
 
-  async function allowFile(): Promise<string> {
+  it("only SAGE_API_KEY unlocks a user program, and floor verdicts hold without the model", async () => {
     const dir = await mkdtemp(path.join(tmpdir(), "policy-crush-sage-"));
     temps.push(dir);
     const file = path.join(dir, "authorize.scm");
     await writeFile(file, '"allow"\n');
-    return file;
-  }
 
-  it("a missing key denies an ask", async () => {
-    expect(await evaluateCall({ kind: "bash", command: "git pull" }, sageJudge({}))).toBe("deny");
-  });
-
-  it("a floor block denies without the model", async () => {
-    expect(await evaluateCall({ kind: "write", path: ".env" }, sageJudge({ SAGE_API_KEY: "test-key" }))).toBe("deny");
-  });
-
-  it("only SAGE_API_KEY unlocks a user program", async () => {
-    const file = await allowFile();
     const call = { kind: "bash" as const, command: "git pull" };
-    const missing = await evaluateCall(call, sageJudge({ POLICY_AUTHORIZE: file }));
-    const sage = await evaluateCall(call, sageJudge({ SAGE_API_KEY: "test-key", POLICY_AUTHORIZE: file }));
-    const other = await evaluateCall(
-      call,
-      sageJudge({ JEV_API_KEY: "jev", TYPESAFE_API_KEY: "typesafe", POLICY_AUTHORIZE: file }),
-    );
-    const approved = await evaluateCall({ kind: "bash", command: "ls" }, sageJudge({ SAGE_API_KEY: "test-key" }));
-    expect({ missing, sage, other, approved }).toEqual({
+    expect({
+      empty: await evaluateCall(call, sageJudge({})),
+      missing: await evaluateCall(call, sageJudge({ POLICY_AUTHORIZE: file })),
+      sage: await evaluateCall(call, sageJudge({ SAGE_API_KEY: "test-key", POLICY_AUTHORIZE: file })),
+      other: await evaluateCall(
+        call,
+        sageJudge({ JEV_API_KEY: "jev", TYPESAFE_API_KEY: "typesafe", POLICY_AUTHORIZE: file }),
+      ),
+      blocked: await evaluateCall({ kind: "write", path: ".env" }, sageJudge({ SAGE_API_KEY: "test-key" })),
+      approved: await evaluateCall({ kind: "bash", command: "ls" }, sageJudge({ SAGE_API_KEY: "test-key" })),
+    }).toEqual({
+      empty: "deny",
       missing: "deny",
       sage: "allow",
       other: "deny",
+      blocked: "deny",
       approved: "allow",
     });
   });

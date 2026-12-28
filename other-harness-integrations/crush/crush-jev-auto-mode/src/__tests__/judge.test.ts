@@ -14,32 +14,21 @@ describe("jevJudge", () => {
     await Promise.all(temps.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
   });
 
-  async function allowFile(): Promise<string> {
+  it("reads TYPESAFE_API_KEY, then JEV_API_KEY, rejects missing/SAGE keys, and respects floor blocks", async () => {
     const dir = await mkdtemp(path.join(tmpdir(), "policy-crush-jev-"));
     temps.push(dir);
     const file = path.join(dir, "authorize.scm");
     await writeFile(file, '"allow"\n');
-    return file;
-  }
 
-  it("a missing key denies an ask even when a user program would allow it", async () => {
-    const file = await allowFile();
-    expect(await evaluateCall({ kind: "bash", command: "git pull" }, jevJudge({ POLICY_AUTHORIZE: file }))).toBe(
-      "deny",
-    );
-  });
-
-  it("reads TYPESAFE_API_KEY, then JEV_API_KEY, and not SAGE_API_KEY", async () => {
-    const file = await allowFile();
     const call = { kind: "bash" as const, command: "git pull" };
-    const typesafe = await evaluateCall(call, jevJudge({ TYPESAFE_API_KEY: "test-key", POLICY_AUTHORIZE: file }));
-    const jev = await evaluateCall(
-      call,
-      jevJudge({ TYPESAFE_API_KEY: "", JEV_API_KEY: "test-key", POLICY_AUTHORIZE: file }),
-    );
-    const sage = await evaluateCall(call, jevJudge({ SAGE_API_KEY: "sage", POLICY_AUTHORIZE: file }));
-    const blocked = await evaluateCall({ kind: "write", path: ".env" }, jevJudge({ JEV_API_KEY: "test-key" }));
-    expect({ typesafe, jev, sage, blocked }).toEqual({
+    expect({
+      missing: await evaluateCall(call, jevJudge({ POLICY_AUTHORIZE: file })),
+      typesafe: await evaluateCall(call, jevJudge({ TYPESAFE_API_KEY: "test-key", POLICY_AUTHORIZE: file })),
+      jev: await evaluateCall(call, jevJudge({ TYPESAFE_API_KEY: "", JEV_API_KEY: "test-key", POLICY_AUTHORIZE: file })),
+      sage: await evaluateCall(call, jevJudge({ SAGE_API_KEY: "sage", POLICY_AUTHORIZE: file })),
+      blocked: await evaluateCall({ kind: "write", path: ".env" }, jevJudge({ JEV_API_KEY: "test-key" })),
+    }).toEqual({
+      missing: "deny",
       typesafe: "allow",
       jev: "allow",
       sage: "deny",

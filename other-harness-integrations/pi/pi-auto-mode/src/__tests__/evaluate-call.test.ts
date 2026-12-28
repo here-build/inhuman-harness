@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   evaluateCall,
   register,
+  type Block,
+  type GateFiles,
   type Judge,
   type PiCtx,
   type PiModelRegistry,
@@ -384,6 +386,139 @@ describe("register", () => {
       const seat = await seated();
       const blocked = await seat.tool(call, modelCtx(seat, undefined));
       expect(blocked?.block).toBe(true);
+    });
+  });
+
+  describe("acknowledgement", () => {
+    const flags = (...match: Record<string, unknown>[]) =>
+      match.map((m) => ({ match: m })) as unknown as NonNullable<Parameters<typeof evaluateCall>[1]> extends infer O
+        ? O extends { acknowledgeFlags?: infer F }
+          ? F
+          : never
+        : never;
+
+    it("evaluateCall enforces acknowledgement on floor-approved, judge-allowed, and trusted mcp calls only", async () => {
+      const floorAck = vi.fn(async () => true);
+      const gitOpts = { acknowledgeFlags: flags({ command: ["git", "status"] }), acknowledge: floorAck };
+      const judgeAck = vi.fn(async () => true);
+      const pkgOpts = {
+        judge: (async () => "allow") as Judge,
+        acknowledgeFlags: flags({ class: "package-install" }),
+        acknowledge: judgeAck,
+      };
+      const neverAck = vi.fn(async () => true);
+      const denyOpts = {
+        judge: (async () => "deny") as Judge,
+        acknowledge: neverAck,
+        acknowledgeFlags: flags({ tool: "bash" }),
+      };
+
+      expect({
+        floorAccepted: await evaluateCall(bash("git status"), gitOpts),
+        floorAckCalls: floorAck.mock.calls.length,
+        floorDeclined: await evaluateCall(bash("git status"), { ...gitOpts, acknowledge: async () => false }),
+        noPromptPath: await evaluateCall(bash("git status"), { acknowledgeFlags: flags({ command: ["git"] }) }),
+        judgeFlagged: await evaluateCall(bash("npm install left-pad"), pkgOpts),
+        judgeUnflagged: await evaluateCall(bash("rm file"), pkgOpts),
+        judgeAckCalls: judgeAck.mock.calls.length,
+        floorBlock: await evaluateCall(bash("rm .env"), denyOpts),
+        judgeDeny: await evaluateCall(bash("rm file"), denyOpts),
+        neverAckCalls: neverAck.mock.calls.length,
+        mcpFlagged: await evaluateCall(
+          { toolName: "mcp__gmail__send_email", input: { to: "boss" } },
+          { trustedTools: ["mcp__gmail__send_email"], acknowledgeFlags: flags({ mcp: "gmail", tool: "send_email" }) },
+        ),
+      }).toEqual({
+        floorAccepted: undefined,
+        floorAckCalls: 1,
+        floorDeclined: { block: true, reason: "acknowledgement declined: command git status" },
+        noPromptPath: { block: true, reason: "needs acknowledgement: command git" },
+        judgeFlagged: undefined,
+        judgeUnflagged: undefined,
+        judgeAckCalls: 1,
+        floorBlock: { block: true, reason: "blocked by policy floor" },
+        judgeDeny: { block: true, reason: "not authorized" },
+        neverAckCalls: 0,
+        mcpFlagged: { block: true, reason: "needs acknowledgement: mcp gmail/send_email" },
+      });
+    });
+
+    it("register unions user/project flags, prompts via confirm or input, and blocks on invalid config", async () => {
+      function ackSeat(
+        user: object | undefined,
+        project: object | undefined,
+        ui: Partial<PiCtx["ui"]> & { hasUI?: boolean },
+      ) {
+        const store = new Map<string, string>();
+        if (user !== undefined) store.set("/agent/policy-pi.json", JSON.stringify(user));
+        if (project !== undefined) store.set("/proj/.pi/policy-pi.json", JSON.stringify(project));
+        const files: GateFiles = {
+          read: (file) => store.get(file),
+          write: (file, text) => void store.set(file, text),
+          remove: (file) => void store.delete(file),
+        };
+        let handler: ((event: unknown, ctx: PiCtx) => Promise<Block | undefined>) | undefined;
+        const pi = {
+          on(name: string, h: never) {
+            if (name === "tool_call") handler = h;
+          },
+          registerCommand() {},
+        } as unknown as PiHost;
+        register(pi, { agentDir: "/agent", cwd: "/proj", env: {}, files });
+        const ctx: PiCtx = {
+          hasUI: ui.hasUI ?? true,
+          cwd: "/proj",
+          isProjectTrusted: () => false,
+          ui: {
+            notify() {},
+            input: ui.input ?? (async () => undefined),
+            editor: async () => undefined,
+            ...(ui.confirm === undefined ? {} : { confirm: ui.confirm }),
+          },
+        };
+        return (event: unknown) => handler!(event, ctx);
+      }
+
+      const unionRun = ackSeat(
+        { acknowledge: [{ match: { command: ["git", "status"] } }] },
+        { acknowledge: [{ match: { command: ["ls"] } }] },
+        { hasUI: false },
+      );
+      const keptRun = ackSeat(
+        { acknowledge: [{ match: { command: ["git"] } }] },
+        { acknowledge: [] },
+        { hasUI: false },
+      );
+      const confirm = vi.fn(async () => true);
+      const input = vi.fn(async () => "yes");
+      const bashUser = { acknowledge: [{ match: { tool: "bash" }, why: "shell" }] };
+
+      expect({
+        unionGit: await unionRun(bash("git status")),
+        unionLs: await unionRun(bash("ls")),
+        unionPwd: await unionRun(bash("pwd")),
+        keptGit: await keptRun(bash("git status")),
+        confirmAllowed: await ackSeat(bashUser, undefined, { confirm })(bash("git status")),
+        confirmCalls: confirm.mock.calls.length,
+        inputAllowed: await ackSeat(bashUser, undefined, { input })(bash("git status")),
+        inputCalls: input.mock.calls.length,
+        inputDeclined: await ackSeat(bashUser, undefined, { input: async () => "no" })(bash("git status")),
+        invalidConfig: await ackSeat({ acknowledge: [{ match: { nope: 1 } }] }, undefined, {})(bash("git status")),
+      }).toEqual({
+        unionGit: expect.objectContaining({ reason: "needs acknowledgement: command git status" }),
+        unionLs: expect.objectContaining({ reason: "needs acknowledgement: command ls" }),
+        unionPwd: undefined,
+        keptGit: expect.objectContaining({ block: true }),
+        confirmAllowed: undefined,
+        confirmCalls: 1,
+        inputAllowed: undefined,
+        inputCalls: 1,
+        inputDeclined: expect.objectContaining({ reason: "acknowledgement declined: tool bash" }),
+        invalidConfig: expect.objectContaining({
+          block: true,
+          reason: expect.stringContaining("invalid acknowledge config"),
+        }),
+      });
     });
   });
 });

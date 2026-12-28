@@ -3,200 +3,224 @@ import { describe, expect, it } from "vitest";
 import { evaluateCall, register, type CallJudge, type PermissionEvaluation, type PermissionHost } from "../index.js";
 
 const closed = { env: {} };
+const flag = (match: object) => ({ match }) as never;
+const allow: CallJudge = async () => "allow";
 
-describe("evaluateCall: action names, paths, deadline", () => {
-  it("bash is gated like shell", async () => {
-    expect(await evaluateCall({ action: "bash", resources: ["sudo ls"] }, closed)).toBe("deny");
-  });
-
-  it.each(["src/../.git/hooks/pre-commit", ".GIT/hooks/pre-commit"])("edit %s is a floor block", async (target) => {
-    let calls = 0;
-    const judge: CallJudge = async () => {
-      calls += 1;
+describe("opencode auto-mode", () => {
+  it("evaluateCall enforces floor verdicts, action/path normalization, judge votes, deadlines, and programs", async () => {
+    let blockCalls = 0;
+    const countAllow: CallJudge = async () => {
+      blockCalls += 1;
       return "allow";
     };
-    expect(await evaluateCall({ action: "edit", resources: [target] }, { env: {}, judge })).toBe("deny");
-    expect(calls).toBe(0);
-  });
-
-  it("read of a secret is denied; read of an in-tree file is left to the host", async () => {
-    expect(await evaluateCall({ action: "read", resources: ["src/../.env"] }, closed)).toBe("deny");
-    expect(await evaluateCall({ action: "read", resources: ["src/a.ts"] }, { ...closed, cwd: "/work/proj" })).toBe(
-      "skip",
+    const editBlocked = await Promise.all(
+      [".env", "src/../.git/hooks/pre-commit", ".GIT/hooks/pre-commit"].map((target) =>
+        evaluateCall({ action: "edit", resources: [target] }, { env: {}, judge: countAllow }),
+      ),
     );
-  });
 
-  it("a judge that never answers is denied at the deadline", async () => {
-    const hung: CallJudge = () => new Promise(() => undefined);
-    expect(
-      await evaluateCall({ action: "bash", resources: ["rm -rf /tmp/x"] }, { env: {}, judge: hung, deadlineMs: 20 }),
-    ).toBe("deny");
-  });
-});
-
-describe("evaluateCall", () => {
-  it("sudo ls denies without the judge", async () => {
-    expect(await evaluateCall({ action: "shell", resources: ["sudo ls"] }, closed)).toBe("deny");
-  });
-
-  it("a judge throw denies", async () => {
-    let seen = "";
-    const judge: CallJudge = (document) => {
-      seen = document;
-      throw new Error("judge down");
-    };
-    expect(await evaluateCall({ action: "shell", resources: ["sudo ls"] }, { env: {}, judge })).toBe("deny");
-    expect(seen).toBe("sudo ls");
-  });
-
-  it("a null judge vote denies", async () => {
-    const decision = await evaluateCall(
-      { action: "shell", resources: ["rm -rf /tmp/x"] },
-      { env: {}, judge: async () => null },
-    );
-    expect(decision).toBe("deny");
-  });
-
-  it("an ask floor allows when the judge allows", async () => {
-    let seen = "";
-    const decision = await evaluateCall(
-      { action: "shell", resources: ["rm -rf /tmp/x"] },
-      {
-        env: {},
-        judge: async (document) => {
-          seen = document;
-          return "allow";
-        },
-      },
-    );
-    expect(seen).toBe("rm -rf /tmp/x");
-    expect(decision).toBe("allow");
-  });
-
-  it("edit of .env is a floor block and does not call the judge", async () => {
-    let calls = 0;
-    const decision = await evaluateCall(
-      { action: "edit", resources: [".env"] },
-      {
-        env: {},
-        judge: async () => {
-          calls += 1;
-          return "allow";
-        },
-      },
-    );
-    expect(calls).toBe(0);
-    expect(decision).toBe("deny");
-  });
-
-  it("git status is approved without the judge", async () => {
-    let calls = 0;
-    const decision = await evaluateCall(
+    let approveCalls = 0;
+    const approveStatus = await evaluateCall(
       { action: "shell", resources: ["git status"] },
       {
         env: {},
         judge: async () => {
-          calls += 1;
+          approveCalls += 1;
           return "deny";
         },
       },
     );
-    expect(calls).toBe(0);
-    expect(decision).toBe("allow");
-  });
 
-  it("a user program replaces the dist script", async () => {
-    const decision = await evaluateCall(
-      { action: "shell", resources: ["rm -rf /tmp/x"] },
-      { env: {}, program: '"allow"' },
+    let throwSeen = "";
+    const judgeThrow = await evaluateCall(
+      { action: "shell", resources: ["sudo ls"] },
+      {
+        env: {},
+        judge: (doc) => {
+          throwSeen = doc;
+          throw new Error("judge down");
+        },
+      },
     );
-    expect(decision).toBe("allow");
-  });
 
-  it("read goes through the read floor (a secret denies); other actions are not ours", async () => {
-    expect(await evaluateCall({ action: "read", resources: [".env"] }, closed)).toBe("deny");
-    expect(await evaluateCall({ action: "webfetch", resources: ["https://x"] }, closed)).toBe("skip");
-  });
+    let askSeen = "";
+    const askAllowed = await evaluateCall(
+      { action: "shell", resources: ["rm -rf /tmp/x"] },
+      {
+        env: {},
+        judge: async (doc) => {
+          askSeen = doc;
+          return "allow";
+        },
+      },
+    );
 
-  it("one blocked resource denies the call, and only an ask is voted", async () => {
-    const seen: string[] = [];
-    const judge: CallJudge = async (document) => {
-      seen.push(document);
-      return document === "git pull" ? "allow" : "deny";
+    const multiSeen: string[] = [];
+    const multiJudge: CallJudge = async (doc) => {
+      multiSeen.push(doc);
+      return doc === "git pull" ? "allow" : "deny";
     };
-    const blocked = await evaluateCall({ action: "edit", resources: ["src/a.ts", ".env"] }, { env: {}, judge });
-    const voted = await evaluateCall({ action: "shell", resources: ["git status", "git pull"] }, { env: {}, judge });
-    const stopped = await evaluateCall(
+    const multiBlocked = await evaluateCall({ action: "edit", resources: ["src/a.ts", ".env"] }, { env: {}, judge: multiJudge });
+    const multiVoted = await evaluateCall({ action: "shell", resources: ["git status", "git pull"] }, { env: {}, judge: multiJudge });
+    const multiStopped = await evaluateCall(
       { action: "shell", resources: ["git pull", "rm -rf /tmp/y"] },
       {
         env: {},
-        judge: async (document) => {
-          seen.push(document);
+        judge: async (doc) => {
+          multiSeen.push(doc);
           return "deny";
         },
       },
     );
-    const empty = await evaluateCall({ action: "shell", resources: [] }, closed);
-    expect({ blocked, voted, stopped, empty, seen }).toEqual({
-      blocked: "deny",
-      voted: "allow",
-      stopped: "deny",
-      empty: "skip",
-      seen: ["git pull", "git pull"],
+
+    expect({
+      bashGated: await evaluateCall({ action: "bash", resources: ["sudo ls"] }, closed),
+      shellDenied: await evaluateCall({ action: "shell", resources: ["sudo ls"] }, closed),
+      editBlocked,
+      blockCalls,
+      secretReadRel: await evaluateCall({ action: "read", resources: ["src/../.env"] }, closed),
+      secretReadDirect: await evaluateCall({ action: "read", resources: [".env"] }, closed),
+      treeRead: await evaluateCall({ action: "read", resources: ["src/a.ts"] }, { ...closed, cwd: "/work/proj" }),
+      otherAction: await evaluateCall({ action: "webfetch", resources: ["https://x"] }, closed),
+      deadline: await evaluateCall(
+        { action: "bash", resources: ["rm -rf /tmp/x"] },
+        { env: {}, judge: () => new Promise(() => undefined), deadlineMs: 20 },
+      ),
+      judgeThrow,
+      throwSeen,
+      nullVote: await evaluateCall({ action: "shell", resources: ["rm -rf /tmp/x"] }, { env: {}, judge: async () => null }),
+      askAllowed,
+      askSeen,
+      approveStatus,
+      approveCalls,
+      userProgram: await evaluateCall({ action: "shell", resources: ["rm -rf /tmp/x"] }, { env: {}, program: '"allow"' }),
+      missingProgram: await evaluateCall(
+        { action: "shell", resources: ["git pull"] },
+        { env: {}, programPath: "/no/such/policy-authorize.scm" },
+      ),
+      multiBlocked,
+      multiVoted,
+      multiStopped,
+      multiEmpty: await evaluateCall({ action: "shell", resources: [] }, closed),
+      multiSeen,
+    }).toEqual({
+      bashGated: "deny",
+      shellDenied: "deny",
+      editBlocked: ["deny", "deny", "deny"],
+      blockCalls: 0,
+      secretReadRel: "deny",
+      secretReadDirect: "deny",
+      treeRead: "skip",
+      otherAction: "skip",
+      deadline: "deny",
+      judgeThrow: "deny",
+      throwSeen: "sudo ls",
+      nullVote: "deny",
+      askAllowed: "allow",
+      askSeen: "rm -rf /tmp/x",
+      approveStatus: "allow",
+      approveCalls: 0,
+      userProgram: "allow",
+      missingProgram: "deny",
+      multiBlocked: "deny",
+      multiVoted: "allow",
+      multiStopped: "deny",
+      multiEmpty: "skip",
+      multiSeen: ["git pull", "git pull"],
     });
   });
 
-  it("a missing program file denies and does not run the dist script", async () => {
-    const decision = await evaluateCall(
-      { action: "shell", resources: ["git pull"] },
-      { env: {}, programPath: "/no/such/policy-authorize.scm" },
-    );
-    expect(decision).toBe("deny");
-  });
-});
-
-describe("register", () => {
-  async function run(event: PermissionEvaluation): Promise<PermissionEvaluation> {
-    const ctx: PermissionHost = {
-      permission: {
-        hook: async (name, callback) => {
-          expect(name).toBe("evaluate");
-          await callback(event);
+  it("register wires evaluate hook, preserves skip/empty effects, and reads plugin options", async () => {
+    const hookNames: string[] = [];
+    const run = async (event: PermissionEvaluation, options?: Record<string, unknown>) => {
+      const ctx: PermissionHost = {
+        ...(options === undefined ? {} : { options }),
+        permission: {
+          hook: async (name, callback) => {
+            hookNames.push(name);
+            await callback(event);
+          },
         },
-      },
+      };
+      await register(ctx, options === undefined ? closed : undefined);
+      return event.effect;
     };
-    await register(ctx, closed);
-    return event;
-  }
 
-  it("does not assign the host effect on skip", async () => {
-    const event = await run({ action: "read", resources: ["src/a.ts"], effect: "ask" });
-    expect(event.effect).toBe("ask");
+    expect({
+      skipRead: await run({ action: "read", resources: ["src/a.ts"], effect: "ask" }),
+      denySudo: await run({ action: "shell", resources: ["sudo ls"], effect: "ask" }),
+      optionProgram: await run({ action: "shell", resources: ["rm -rf /tmp/x"], effect: "ask" }, { program: '"allow"' }),
+      blockedMulti: await run({ action: "edit", resources: ["src/a.ts", ".env"], effect: "ask" }),
+      emptyMulti: await run({ action: "shell", resources: [], effect: "ask" }),
+      allEvaluate: hookNames.every((n) => n === "evaluate"),
+    }).toEqual({
+      skipRead: "ask",
+      denySudo: "deny",
+      optionProgram: "allow",
+      blockedMulti: "deny",
+      emptyMulti: "ask",
+      allEvaluate: true,
+    });
   });
 
-  it("assigns deny for sudo ls", async () => {
-    const event = await run({ action: "shell", resources: ["sudo ls"], effect: "ask" });
-    expect(event.effect).toBe("deny");
-  });
+  it("acknowledgement turns flagged floor/judge/mcp/read calls into ask while leaving deny/block intact", async () => {
+    const gitOpts = { env: {}, acknowledgeFlags: [flag({ command: ["git", "status"] })] };
+    const denyOpts = { env: {}, judge: async () => "deny" as const, acknowledgeFlags: [flag({ tool: "bash" })] };
 
-  it("reads the program from plugin options", async () => {
-    const event: PermissionEvaluation = { action: "shell", resources: ["rm -rf /tmp/x"], effect: "ask" };
-    const ctx: PermissionHost = {
-      options: { program: '"allow"' },
-      permission: {
-        hook: async (name, callback) => {
-          expect(name).toBe("evaluate");
-          await callback(event);
+    async function hosted(opts: object, effect: PermissionEvaluation["effect"]) {
+      let hook: ((event: PermissionEvaluation) => Promise<void>) | undefined;
+      const host: PermissionHost = {
+        options: opts,
+        permission: {
+          async hook(_name, callback) {
+            hook = callback as never;
+          },
         },
-      },
-    };
-    await register(ctx);
-    expect(event.effect).toBe("allow");
-  });
+      };
+      await register(host);
+      const event: PermissionEvaluation = { action: "bash", resources: ["git status"], effect };
+      await hook!(event);
+      return event.effect;
+    }
 
-  it("a blocked resource denies and an empty call leaves the host effect", async () => {
-    const blocked = await run({ action: "edit", resources: ["src/a.ts", ".env"], effect: "ask" });
-    const empty = await run({ action: "shell", resources: [], effect: "ask" });
-    expect({ blocked: blocked.effect, empty: empty.effect }).toEqual({ blocked: "deny", empty: "ask" });
+    const user = { acknowledge: [{ match: { command: ["git"] } }] };
+    expect({
+      flaggedFloor: await evaluateCall({ action: "bash", resources: ["git status"] }, gitOpts),
+      unflaggedFloor: await evaluateCall({ action: "bash", resources: ["pwd"] }, gitOpts),
+      flaggedJudge: await evaluateCall(
+        { action: "bash", resources: ["npm install left-pad"] },
+        { env: {}, judge: allow, acknowledgeFlags: [flag({ class: "package-install" })] },
+      ),
+      judgeDeny: await evaluateCall({ action: "bash", resources: ["rm file"] }, denyOpts),
+      floorBlock: await evaluateCall({ action: "bash", resources: ["rm .env"] }, denyOpts),
+      mcpFlag: await evaluateCall(
+        { action: "mcp__gmail__send", resources: ["x"] },
+        { env: {}, cwd: "/w", acknowledgeFlags: [flag({ mcp: "gmail" })] },
+      ),
+      readFlag: await evaluateCall(
+        { action: "read", resources: ["a.ts"] },
+        { env: {}, cwd: "/w", acknowledgeFlags: [flag({ tool: "read" })] },
+      ),
+      hostedUser: await hosted(user, "allow"),
+      hostedProject: await hosted({ projectAcknowledge: [{ match: { command: ["git"] } }] }, "allow"),
+      hostedUnion: await hosted({ ...user, projectAcknowledge: [] }, "allow"),
+      hostedNone: await hosted({}, "allow"),
+      hostedDenyKept: await hosted(user, "deny"),
+    }).toEqual({
+      flaggedFloor: "ask",
+      unflaggedFloor: "allow",
+      flaggedJudge: "ask",
+      judgeDeny: "deny",
+      floorBlock: "deny",
+      mcpFlag: "ask",
+      readFlag: "ask",
+      hostedUser: "ask",
+      hostedProject: "ask",
+      hostedUnion: "ask",
+      hostedNone: "allow",
+      hostedDenyKept: "deny",
+    });
+
+    await expect(hosted({ acknowledge: [{ match: { class: "nope" } }] }, "allow")).rejects.toThrow(/invalid acknowledge/);
   });
 });
