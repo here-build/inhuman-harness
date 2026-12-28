@@ -64,7 +64,14 @@ function reduceInto(
       continue;
     }
     const fact = event.file;
-    const key = fileKey(projectPath, fact.path);
+    const source = fact.path.startsWith("/") ? fact.path : `${projectPath}/${fact.path}`;
+    const keyParts: string[] = [];
+    for (const part of source.split("/")) {
+      if (part === "" || part === ".") continue;
+      if (part === "..") keyParts.pop();
+      else keyParts.push(part);
+    }
+    const key = `/${keyParts.join("/")}`;
     const state = files.get(key);
     if (fact.kind === "read") {
       // A read may reveal an external change. Only preceding full reads count.
@@ -166,16 +173,4 @@ function applyMutation(
   // incomplete facts disagree with native edit semantics.
   if (before.includes(operation.oldText, at + operation.oldText.length)) return null;
   return before.slice(0, at) + operation.newText + before.slice(at + operation.oldText.length);
-}
-
-/** Lexical identity only: no filesystem reads, case folding, or symlink guesses. */
-function fileKey(projectPath: string, path: string): string {
-  const source = path.startsWith("/") ? path : `${projectPath}/${path}`;
-  const parts: string[] = [];
-  for (const part of source.split("/")) {
-    if (part === "" || part === ".") continue;
-    if (part === "..") parts.pop();
-    else parts.push(part);
-  }
-  return `/${parts.join("/")}`;
 }

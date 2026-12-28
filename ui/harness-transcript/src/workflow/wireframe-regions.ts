@@ -139,30 +139,6 @@ function unboxScalar(value: unknown): unknown {
   return value;
 }
 
-/** Collect AST-derived test expressions keyed by `scopeId(muxForm)` for `if`/`when`/`unless`. */
-export function extractMuxConditions(forms: readonly SchemeValue[]): ReadonlyMap<string, string> {
-  const conditions = new Map<string, string>();
-  const walk = (value: unknown): void => {
-    if (!isPair(value)) return;
-    const elems = chain(value);
-    const head = elems[0];
-    if (head !== undefined && isSymbol(head)) {
-      const name = symName(head);
-      if ((name === "if" || name === "when" || name === "unless") && elems.length >= 2) {
-        try {
-          const span = scopeId(value);
-          conditions.set(span, writeForm(elems[1] as SchemeValue));
-        } catch {
-          // Leave unlabelled when an exotic macro form cannot be rendered back to source.
-        }
-      }
-    }
-    for (const elem of elems) walk(elem);
-  };
-  for (const form of forms) walk(form);
-  return conditions;
-}
-
 function collectLeafSpans(graph: WireframeGraph, out: Set<string> = new Set()): Set<string> {
   for (const node of graph.nodes) {
     if (node.kind === "source" || node.kind === "sink" || node.kind === "opaque") {
@@ -176,41 +152,6 @@ function collectLeafSpans(graph: WireframeGraph, out: Set<string> = new Set()): 
     }
   }
   return out;
-}
-
-/** Resolve the single upstream `fan` node feeding `nodeIdx`'s `source` wire, if any. */
-function upstreamFanOf(graph: WireframeGraph, nodeIdx: number): FanNode | undefined {
-  const wire = graph.wires.find((w) => w.consumer.node === nodeIdx && w.consumer.slot === "source");
-  if (wire === undefined) return undefined;
-  const visited = new Set<number>();
-  const resolve = (idx: number): FanNode | undefined => {
-    if (visited.has(idx)) return undefined;
-    visited.add(idx);
-    const target = graph.nodes[idx];
-    if (target === undefined) return undefined;
-    if (target.kind === "fan") return target;
-    if (target.kind === "field" || target.kind === "mux" || target.kind === "guard") {
-      for (const w of graph.wires) {
-        if (w.consumer.node !== idx || w.consumer.slot === "selector" || w.consumer.slot.startsWith("selector")) {
-          continue;
-        }
-        for (const ref of w.paramRefs) {
-          if (ref.kind === "node") {
-            const found = resolve(ref.node);
-            if (found !== undefined) return found;
-          }
-        }
-      }
-    }
-    return undefined;
-  };
-  for (const ref of wire.paramRefs) {
-    if (ref.kind === "node") {
-      const found = resolve(ref.node);
-      if (found !== undefined) return found;
-    }
-  }
-  return undefined;
 }
 
 /** Locate pure `filter` nodes whose predicate wire depends solely on their element formal. */
@@ -231,7 +172,45 @@ function discoverFilters(graph: WireframeGraph, out: FilterSpec[] = []): FilterS
         !hasNodes &&
         predWire.paramRefs.every((ref) => ref.kind === "slot" && ref.name === elementParam);
       if (pureElementPred) {
-        const upstreamFan = upstreamFanOf(graph, nodeIdx);
+        const sourceWire = graph.wires.find((w) => w.consumer.node === nodeIdx && w.consumer.slot === "source");
+        let upstreamFan: FanNode | undefined;
+        if (sourceWire !== undefined) {
+          const visited = new Set<number>();
+          const resolve = (idx: number): FanNode | undefined => {
+            if (visited.has(idx)) return undefined;
+            visited.add(idx);
+            const target = graph.nodes[idx];
+            if (target === undefined) return undefined;
+            if (target.kind === "fan") return target;
+            if (target.kind === "field" || target.kind === "mux" || target.kind === "guard") {
+              for (const w of graph.wires) {
+                if (
+                  w.consumer.node !== idx ||
+                  w.consumer.slot === "selector" ||
+                  w.consumer.slot.startsWith("selector")
+                ) {
+                  continue;
+                }
+                for (const ref of w.paramRefs) {
+                  if (ref.kind === "node") {
+                    const found = resolve(ref.node);
+                    if (found !== undefined) return found;
+                  }
+                }
+              }
+            }
+            return undefined;
+          };
+          for (const ref of sourceWire.paramRefs) {
+            if (ref.kind === "node") {
+              const found = resolve(ref.node);
+              if (found !== undefined) {
+                upstreamFan = found;
+                break;
+              }
+            }
+          }
+        }
         if (upstreamFan?.template !== undefined && upstreamFan.lengthPreserving) {
           out.push({
             span: node.span,
@@ -504,7 +483,25 @@ export async function buildWorkflowWireframe(
     ...(opts.mintOps === undefined ? {} : { mintOps: opts.mintOps }),
   });
   const wireframe = buildWireframe(parsed.forms, wfOpts);
-  const conditions = extractMuxConditions(parsed.forms);
+  const conditions = new Map<string, string>();
+  const walkConditions = (value: unknown): void => {
+    if (!isPair(value)) return;
+    const elems = chain(value);
+    const head = elems[0];
+    if (head !== undefined && isSymbol(head)) {
+      const name = symName(head);
+      if ((name === "if" || name === "when" || name === "unless") && elems.length >= 2) {
+        try {
+          const span = scopeId(value);
+          conditions.set(span, writeForm(elems[1] as SchemeValue));
+        } catch {
+          // Leave unlabelled when an exotic macro form cannot be rendered back to source.
+        }
+      }
+    }
+    for (const elem of elems) walkConditions(elem);
+  };
+  for (const form of parsed.forms) walkConditions(form);
   return { parsed, wireframe, conditions };
 }
 

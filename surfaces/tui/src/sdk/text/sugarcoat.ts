@@ -55,24 +55,6 @@ export type SchemePaintReceipt =
 /** Scheme boolean spellings. The highlighter colours the same atoms. */
 export const BOOLEAN_ATOMS: ReadonlySet<string> = new Set(["#t", "#f", "#true", "#false"]);
 
-/** Prefixes `toSExprString` emits. A cut marker is recognized anywhere so a
- *  leading display note does not hide it. */
-function serializerForm(text: string): boolean {
-  if (text.includes("\n#| … output hard-truncated at ") || text.includes("…(+")) return true;
-  const trimmed = text.trimStart();
-  return (
-    trimmed.startsWith(";;") ||
-    trimmed.startsWith("#|") ||
-    trimmed.startsWith("(") ||
-    trimmed.startsWith("[") ||
-    trimmed.startsWith("{") ||
-    trimmed.startsWith('"') ||
-    trimmed.startsWith("'") ||
-    trimmed.startsWith("#\\") ||
-    trimmed.startsWith(":")
-  );
-}
-
 export function formatSchemeResult(snap: ToolOutcomeSnap | null | undefined): string {
   const painted = schemePaintReceipt(snap);
   if (painted.kind === "none") return "";
@@ -153,7 +135,20 @@ function schemePart(value: unknown, hints: readonly FilePaintHint[] = []): Schem
     if (text === "") return undefined;
     // Eval already stored `toSExprString` as a string. Those forms highlight;
     // a display sentence and a file body do not start this way.
-    return serializerForm(text) ? { kind: "syntax", text } : { kind: "text", text };
+    const trimmed = text.trimStart();
+    const isSerializerForm =
+      text.includes("\n#| … output hard-truncated at ") ||
+      text.includes("…(+") ||
+      trimmed.startsWith(";;") ||
+      trimmed.startsWith("#|") ||
+      trimmed.startsWith("(") ||
+      trimmed.startsWith("[") ||
+      trimmed.startsWith("{") ||
+      trimmed.startsWith('"') ||
+      trimmed.startsWith("'") ||
+      trimmed.startsWith("#\\") ||
+      trimmed.startsWith(":");
+    return isSerializerForm ? { kind: "syntax", text } : { kind: "text", text };
   }
   try {
     const text = toSExprString(value);

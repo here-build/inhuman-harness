@@ -233,11 +233,6 @@ export async function evaluateCall(call: ToolCall, judgeOrOptions?: Judge | Gate
   const probe: Probe = {};
   const decided = await decide(call, options, probe);
   if (decided !== undefined) return decided;
-  return acknowledgeGate(call, options, probe);
-}
-
-/** The call would run. A matching flag makes it ask the host first. */
-async function acknowledgeGate(call: ToolCall, options: GateOptions, probe: Probe): Promise<Block | undefined> {
   const flags = options.acknowledgeFlags ?? [];
   if (flags.length === 0) return undefined;
   const { kind, document } = probe;
@@ -446,18 +441,6 @@ function readQuietly(seat: Seat, file: string): string | undefined {
   }
 }
 
-/** `ui.confirm` when the host has it, else a yes/no `ui.input`. No UI (print/RPC mode): none. */
-function hostAcknowledger(ctx: PiCtx): Acknowledger | undefined {
-  if (!ctx.hasUI) return undefined;
-  const ui = ctx.ui;
-  return async (request) => {
-    const body = request.why === undefined ? request.detail : `${request.detail}\n${request.why}`;
-    if (ui.confirm !== undefined) return ui.confirm(request.summary, body);
-    const answer = await ui.input(`${request.summary} ${body} (yes/no)`, "no");
-    return /^\s*(y|yes)\s*$/i.test(answer ?? "");
-  };
-}
-
 export function register(pi: PiHost, options?: RegisterOptions, hooks?: GateHooks): void {
   const seat: Seat = {
     agentDir: options?.agentDir ?? agentDirectory(options?.env ?? process.env, options?.home ?? homedir()),
@@ -500,7 +483,16 @@ export function register(pi: PiHost, options?: RegisterOptions, hooks?: GateHook
         readAcknowledge(readQuietly(seat, path.join(ctx.cwd, seat.configDirName, SETTINGS_FILE))),
         options?.acknowledgeFlags,
       );
-      const acknowledge = seat.acknowledge ?? hostAcknowledger(ctx);
+      const acknowledge: Acknowledger | undefined =
+        seat.acknowledge ??
+        (ctx.hasUI
+          ? async (request) => {
+              const body = request.why === undefined ? request.detail : `${request.detail}\n${request.why}`;
+              if (ctx.ui.confirm !== undefined) return ctx.ui.confirm(request.summary, body);
+              const answer = await ctx.ui.input(`${request.summary} ${body} (yes/no)`, "no");
+              return /^\s*(y|yes)\s*$/i.test(answer ?? "");
+            }
+          : undefined);
       return await evaluateCall(event, {
         cwd: ctx.cwd,
         ...(flags.length === 0 ? {} : { acknowledgeFlags: flags }),

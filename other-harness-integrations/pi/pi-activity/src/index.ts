@@ -142,22 +142,6 @@ function readQuietly(file: string): string | undefined {
 /** What an assistant message that issued tool calls looked like. */
 type Issued = { readonly spoken: boolean; readonly alone: boolean };
 
-/** Map each tool call id in an assistant message to how its message looked. */
-export function issuedCalls(message: PiMessage): Map<string, Issued> {
-  const out = new Map<string, Issued>();
-  if (message.role !== "assistant" || !Array.isArray(message.content)) return out;
-  const parts = message.content as Part[];
-  const calls = parts.filter((part) => part.type === "toolCall" && typeof part.id === "string");
-  const text = parts
-    .filter((part) => part.type === "text")
-    .map((part) => part.text ?? "")
-    .join("\n");
-  const spoken = spokenResponseText(text) !== "";
-  const alone = calls.every((call) => call.name === UPDATE_METADATA_TOOL_NAME);
-  for (const call of calls) out.set(call.id as string, { spoken, alone });
-  return out;
-}
-
 const ELLIPSIS = "…";
 
 export function summaryLine(args: Partial<UpdateMetadataInput> | undefined): string {
@@ -240,7 +224,17 @@ export function register(pi: PiHost, options: Options = {}): void {
   const issued = new Map<string, Issued>();
 
   pi.on("message_end", (event) => {
-    for (const [id, info] of issuedCalls(event.message)) issued.set(id, info);
+    const message = event.message;
+    if (message.role !== "assistant" || !Array.isArray(message.content)) return;
+    const parts = message.content as Part[];
+    const calls = parts.filter((part) => part.type === "toolCall" && typeof part.id === "string");
+    const text = parts
+      .filter((part) => part.type === "text")
+      .map((part) => part.text ?? "")
+      .join("\n");
+    const spoken = spokenResponseText(text) !== "";
+    const alone = calls.every((call) => call.name === UPDATE_METADATA_TOOL_NAME);
+    for (const call of calls) issued.set(call.id as string, { spoken, alone });
   });
 
   // Latest valid context_need of this session. Cleared once a compaction has run.

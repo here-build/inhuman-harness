@@ -197,7 +197,21 @@ function Tile({
   readonly onPick: () => void;
 }) {
   const size = SIZES[row.group];
-  const note = tileNote(row);
+  let note: string | null = null;
+  if (row.group === "subscription") {
+    note = `Uses your ${row.name} plan`;
+  } else if (row.group === "local") {
+    const baseUrl = row.start?.settings?.baseUrl;
+    try {
+      const url = new URL(String(baseUrl));
+      note = `localhost:${url.port}`;
+    } catch {
+      note = null;
+    }
+  } else {
+    const rest = row.description.toLowerCase().replace(row.name.toLowerCase(), "").trim();
+    note = rest === "" || rest === "api" ? null : row.description;
+  }
   return (
     <li className="tile-item">
       <Button
@@ -228,29 +242,4 @@ function Tile({
       </Button>
     </li>
   );
-}
-
-/**
- * The line under a name, only where it adds to the cluster label: a plan says
- * whose plan, a local server says where it answers. The cluster already says
- * how each one signs in.
- */
-function tileNote(row: ProviderRow): string | null {
-  if (row.group === "subscription") return `Uses your ${row.name} plan`;
-  if (row.group === "local") {
-    const baseUrl = row.start?.settings?.baseUrl;
-    try {
-      const url = new URL(String(baseUrl));
-      return `localhost:${url.port}`;
-    } catch {
-      return null;
-    }
-  }
-  return restatesName(row) ? null : row.description;
-}
-
-/** "OpenRouter API" under OpenRouter says nothing the name does not. */
-function restatesName(row: ProviderRow): boolean {
-  const rest = row.description.toLowerCase().replace(row.name.toLowerCase(), "").trim();
-  return rest === "" || rest === "api";
 }

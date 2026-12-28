@@ -1694,7 +1694,22 @@ export class Tea extends DisposableClass {
   #submitTurn(kind?: "queue"): boolean {
     const typed = this.draft.draft.trim();
     const honest = this.submission;
-    const joined = honest !== null && honest.parts.length > 0 ? promptFromParts(honest.parts) : null;
+    let joined: {
+      readonly text: string;
+      readonly visuals: readonly { readonly mime: string; readonly bytesBase64: string }[];
+    } | null = null;
+    if (honest !== null && honest.parts.length > 0) {
+      const partVisuals: { mime: string; bytesBase64: string }[] = [];
+      let text = "";
+      for (const part of honest.parts) {
+        const image = part.image;
+        if (image !== undefined) {
+          partVisuals.push({ mime: image.mime, bytesBase64: Buffer.from(image.bytes).toString("base64") });
+        }
+        if (typeof part.text === "string") text += part.text;
+      }
+      joined = { text, visuals: partVisuals };
+    }
     const prompt = joined === null ? typed : joined.text;
     const visuals = [...this.#restoredVisuals, ...(joined?.visuals ?? [])];
     if (prompt.trim() === "" && visuals.length === 0) return false;
@@ -2492,7 +2507,7 @@ export class Tea extends DisposableClass {
     if (connection != null) {
       const message = nonempty(connection.error);
       const failed = connection.readyState === "failed";
-      const authLine = failed && authStatusLine(message);
+      const authLine = failed && /(?:^|\D)40[13](?:\D|$)/.test(message);
       if (authLine) return { level: "error", message: "The key was refused. Reconnect." };
       if (failed && message !== "") return { level: "error", message };
       if (connection.live.auth === "needs-auth") {
@@ -3398,7 +3413,20 @@ export class Tea extends DisposableClass {
           isRecord(leaf.params.source) &&
           leaf.params.source.kind === "driver"
         ) {
-          spec = drivers[paramString(leaf.params.source.driver)];
+          const rawDriver = leaf.params.source.driver;
+          const driverRec =
+            typeof rawDriver === "object" && rawDriver !== null
+              ? (rawDriver as { __string__?: unknown; id?: unknown })
+              : null;
+          const driverKey =
+            typeof rawDriver === "string"
+              ? rawDriver
+              : typeof driverRec?.__string__ === "string"
+                ? driverRec.__string__
+                : typeof driverRec?.id === "string"
+                  ? driverRec.id
+                  : "";
+          spec = drivers[driverKey];
         }
         if (spec === undefined) continue;
         out.add(spec);
@@ -3685,15 +3713,6 @@ function urlFrom(node: UiNode): string | undefined {
   return undefined;
 }
 
-/** A scheme-built param is a bare string, a boxed `{ __string__ }`, or a spec with an `id`. */
-function paramString(value: unknown): string {
-  if (typeof value === "string") return value;
-  if (typeof value !== "object" || value === null) return "";
-  const rec = value as { __string__?: unknown; id?: unknown };
-  if (typeof rec.__string__ === "string") return rec.__string__;
-  return typeof rec.id === "string" ? rec.id : "";
-}
-
 function fillParams(params: Record<string, unknown>, remainder: string): Record<string, unknown> {
   if (remainder === "") return params;
   let next = params;
@@ -3732,23 +3751,6 @@ function hasInputHole(node: UiNode): boolean {
   );
 }
 
-/** Text parts join in order. Picture bytes are standard base64 beside the prompt. */
-function promptFromParts(parts: readonly SubmitPart[]): {
-  readonly text: string;
-  readonly visuals: readonly { readonly mime: string; readonly bytesBase64: string }[];
-} {
-  const visuals: { mime: string; bytesBase64: string }[] = [];
-  let text = "";
-  for (const part of parts) {
-    const image = part.image;
-    if (image !== undefined) {
-      visuals.push({ mime: image.mime, bytesBase64: Buffer.from(image.bytes).toString("base64") });
-    }
-    if (typeof part.text === "string") text += part.text;
-  }
-  return { text, visuals };
-}
-
 function jsonParams(params: Readonly<Record<string, unknown>>): Record<string, unknown> {
   try {
     return JSON.parse(
@@ -3770,11 +3772,6 @@ function jsonParams(params: Readonly<Record<string, unknown>>): Record<string, u
 
 function nonempty(value: string | null | undefined): string {
   return (value ?? "").trim();
-}
-
-/** 401 or 403 as a status, not a digit inside a longer number. Same test as connect.scm `auth-line?`. */
-function authStatusLine(line: string): boolean {
-  return /(?:^|\D)40[13](?:\D|$)/.test(line);
 }
 
 function askStack(

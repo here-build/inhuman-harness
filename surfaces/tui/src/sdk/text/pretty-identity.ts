@@ -25,26 +25,21 @@ function paintArgs(work: ToolCallJob, args: Readonly<Record<string, unknown>>): 
     next = { ...args, cwd: args.path };
   }
   if (name === "write_file") {
-    const existed = writeFileExisted(work);
+    let existed: boolean | undefined;
+    if (work.completed) {
+      const text = work.outcomeSnap?.ok === true ? work.outcomeSnap?.text : undefined;
+      if (typeof text === "string") {
+        if (text.startsWith("created ")) existed = false;
+        else if (text.startsWith("replaced ")) existed = true;
+      }
+    }
+    if (existed === undefined && work instanceof FileMutateToolJob) {
+      if (work.existed === true) existed = true;
+      else if (work.existed === false) existed = false;
+    }
     if (existed !== undefined) next = { ...next, existed };
   }
   return next;
-}
-
-/** Host-only. dist-tools.ts seals `created ` / `replaced `. Not a model argument. */
-function writeFileExisted(work: ToolCallJob): boolean | undefined {
-  if (work.completed) {
-    const text = work.outcomeSnap?.ok === true ? work.outcomeSnap?.text : undefined;
-    if (typeof text === "string") {
-      if (text.startsWith("created ")) return false;
-      if (text.startsWith("replaced ")) return true;
-    }
-  }
-  if (work instanceof FileMutateToolJob) {
-    if (work.existed === true) return true;
-    if (work.existed === false) return false;
-  }
-  return undefined;
 }
 
 function argsOf(work: ToolCallJob): Record<string, unknown> {

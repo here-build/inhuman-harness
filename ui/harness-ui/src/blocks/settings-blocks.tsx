@@ -503,21 +503,6 @@ export function mcpCopies(rows: readonly (readonly [string, McpFace])[], install
   return copies;
 }
 
-/** Empty while the field is empty or results are showing. */
-export function registryStatus(query: string, pending: boolean, hits: number): string {
-  if (query.trim() === "") return "";
-  if (pending) return "Searching…";
-  if (hits === 0) return "No servers match.";
-  return "";
-}
-
-/** Visible button label for adopting an MCP registry entry. */
-export function registryAddWord(install: string, copies: number): string {
-  if (install.trim() === "") return "No install";
-  if (copies === 0) return "Add";
-  return "Add another";
-}
-
 /** Accessible button label for adopting an MCP registry entry. */
 export function registryAddLabel(title: string, install: string, copies: number): string {
   if (install.trim() === "") return `No install published for ${title}`;
@@ -600,7 +585,8 @@ export function RegistrySearchBlock({
       clearTimeout(timer);
     };
   }, [query]);
-  const status = registryStatus(query, pending, hits.length);
+  const status =
+    query.trim() === "" ? "" : pending ? "Searching…" : hits.length === 0 ? "No servers match." : "";
   return (
     <div className="settings-registry">
       <label className="settings-registry-label">
@@ -647,7 +633,7 @@ export function RegistrySearchBlock({
                   disabled={disabled || hit.install.trim() === ""}
                   onClick={() => onAdopt(hit)}
                 >
-                  {registryAddWord(hit.install, copies.length)}
+                  {hit.install.trim() === "" ? "No install" : copies.length === 0 ? "Add" : "Add another"}
                 </Button>
               </div>
             );

@@ -161,10 +161,17 @@ function prettySentence(
   };
 }
 
-/** Args plus sealed outcome object. Sentences stay on the plugin face. */
-function pluginFaceBag(work: ToolCallJob): Record<string, unknown> {
-  const args = work.args ?? {};
-  const bag: Record<string, unknown> = { ...args };
+export function pluginFaceIdentity(
+  work: ToolCallJob | ProgrammaticJob,
+  kernel?: KernelRoot | null,
+): IdentityLine | null {
+  if (kernel == null) return null;
+  if (work instanceof ProgrammaticJob) return null;
+  const name = asText(work.name);
+  if (name === "") return null;
+  const spec = kernel.pluginTool(name);
+  if (spec == null || (spec.question == null && spec.effect == null)) return null;
+  const bag: Record<string, unknown> = { ...(work.args ?? {}) };
   const snap = work.outcomeSnap;
   const value = snap?.ok === true ? snap.value : undefined;
   if (value !== null && value !== undefined && typeof value === "object" && !Array.isArray(value)) {
@@ -179,20 +186,6 @@ function pluginFaceBag(work: ToolCallJob): Record<string, unknown> {
     const text = bag[key];
     if (typeof text === "string") bag[key] = flattenLine(text);
   }
-  return bag;
-}
-
-export function pluginFaceIdentity(
-  work: ToolCallJob | ProgrammaticJob,
-  kernel?: KernelRoot | null,
-): IdentityLine | null {
-  if (kernel == null) return null;
-  if (work instanceof ProgrammaticJob) return null;
-  const name = asText(work.name);
-  if (name === "") return null;
-  const spec = kernel.pluginTool(name);
-  if (spec == null || (spec.question == null && spec.effect == null)) return null;
-  const bag = pluginFaceBag(work);
   const sealed = work.completed || work.cancelled === true;
   const template = sealed && spec.effect != null ? spec.effect : (spec.question ?? spec.effect);
   if (template == null) return null;

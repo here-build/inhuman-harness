@@ -79,24 +79,6 @@ function stringArg(args: Readonly<Record<string, unknown>> | null, key: string):
   return typeof value === "string" ? value : "";
 }
 
-/** Whole-file `read_file` of the same path on this turn — already on the tape when host prior did not sync. */
-function priorFromTape(work: ToolCallJob, filePath: string, span: string): string | null {
-  if (filePath === "") return null;
-  const session = documentRoot(work);
-  if (!(session instanceof SessionRoot)) return null;
-  const turn = session.head;
-  if (!(turn instanceof SessionTurn)) return null;
-  for (const chunk of reactChunks(turn)) {
-    if (!(chunk instanceof ToolCallJob) || chunk.name !== "read_file" || chunk === work) continue;
-    const args = chunk.args;
-    if (stringArg(args, "path") !== filePath) continue;
-    if (args?.offset !== undefined || args?.limit !== undefined) continue;
-    const text = resultText(chunk);
-    if (text !== "" && (span === "" || containsSpan(text, span))) return text;
-  }
-  return null;
-}
-
 /**
  * The prior stamped on the job: inline, or the reference to its blob. Field reads, not
  * `instanceof` — duplicate class identity must not drop the file.
@@ -120,7 +102,21 @@ function priorOf(work: ToolCallJob, filePath: string, span: string, blobs?: Blob
     text = blobs?.peek(sha256) ?? null;
     if (text === null) blobs?.want(sha256);
   }
-  return text ?? priorFromTape(work, filePath, span);
+  if (text !== null) return text;
+  if (filePath === "") return null;
+  const session = documentRoot(work);
+  if (!(session instanceof SessionRoot)) return null;
+  const turn = session.head;
+  if (!(turn instanceof SessionTurn)) return null;
+  for (const chunk of reactChunks(turn)) {
+    if (!(chunk instanceof ToolCallJob) || chunk.name !== "read_file" || chunk === work) continue;
+    const args = chunk.args;
+    if (stringArg(args, "path") !== filePath) continue;
+    if (args?.offset !== undefined || args?.limit !== undefined) continue;
+    const readText = resultText(chunk);
+    if (readText !== "" && (span === "" || containsSpan(readText, span))) return readText;
+  }
+  return null;
 }
 
 function containsSpan(file: string, span: string): boolean {
@@ -233,21 +229,6 @@ function shellReceipt(work: ToolCallJob): string {
   return resultText(work);
 }
 
-/** `applyDenyReceipt` copies this into `outcomeJson.text`. The tape shows that copy once. */
-function denialExplanation(work: ToolCallJob): string | null {
-  const snap = outcomeSnapOf(work);
-  const vote = work.policyResult;
-  const denied =
-    snap?.code === "policy_denied" ||
-    ((vote === "block" || vote === "deny") && snap?.ok !== true && work.humanApprove !== true);
-  if (!denied) return null;
-  const policy = (work.policyMessage ?? "").trim();
-  const outcome = resultText(work);
-  const outcomeTrim = outcome.trim();
-  if (policy !== "" && (outcomeTrim === "" || outcomeTrim === policy)) return policy;
-  return outcomeTrim === "" ? "" : outcome;
-}
-
 function shellDenialLine(text: string): ReceiptFace {
   return { kind: "parts", parts: [{ kind: "text", text }] };
 }
@@ -284,8 +265,17 @@ function receiptFace(work: ToolCallJob | ProgrammaticJob, state: WorkCellState, 
   if (work instanceof ProgrammaticJob) {
     return schemePaintReceipt(outcomeSnapOf(work), fileHintsOf(work));
   }
-  const explanation = denialExplanation(work);
-  if (explanation !== null) {
+  const snap = outcomeSnapOf(work);
+  const vote = work.policyResult;
+  const denied =
+    snap?.code === "policy_denied" ||
+    ((vote === "block" || vote === "deny") && snap?.ok !== true && work.humanApprove !== true);
+  if (denied) {
+    const policy = (work.policyMessage ?? "").trim();
+    const outcome = resultText(work);
+    const outcomeTrim = outcome.trim();
+    const explanation =
+      policy !== "" && (outcomeTrim === "" || outcomeTrim === policy) ? policy : outcomeTrim === "" ? "" : outcome;
     if (explanation === "") return { kind: "none" };
     return work.name === "shell" ? shellDenialLine(explanation) : { kind: "text", text: explanation };
   }
@@ -324,22 +314,6 @@ function faceText(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
-/** The worker's reply, not the prompt we sent. Failures stay the gutter. */
-function agentResponseText(work: ToolCallJob | ProgrammaticJob): string {
-  if (!(work instanceof ToolCallJob)) return "";
-  const snap = outcomeSnapOf(work);
-  if (snap === null || snap.ok !== true) return "";
-  if ("value" in snap && snap.value != null) {
-    if (typeof snap.value === "string") return snap.value.trim();
-    try {
-      return JSON.stringify(snap.value, null, 2);
-    } catch {
-      return String(snap.value);
-    }
-  }
-  return typeof snap.text === "string" ? snap.text.trim() : "";
-}
-
 export function workCellFace(
   work: ToolCallJob | ProgrammaticJob,
   key: string,
@@ -358,6 +332,24 @@ export function workCellFace(
   const agent = line.agent === true;
   const pretty = line.pretty === true && !agent;
   const tape = typeof glance === "string" ? { status: glance } : glance;
+  let response = "";
+  if (agent && work instanceof ToolCallJob) {
+    const snap = outcomeSnapOf(work);
+    if (snap !== null && snap.ok === true) {
+      if ("value" in snap && snap.value != null) {
+        if (typeof snap.value === "string") response = snap.value.trim();
+        else {
+          try {
+            response = JSON.stringify(snap.value, null, 2);
+          } catch {
+            response = String(snap.value);
+          }
+        }
+      } else if (typeof snap.text === "string") {
+        response = snap.text.trim();
+      }
+    }
+  }
   return {
     key,
     // Live bag with an open inner paints sealed chrome, not a spinner.
@@ -379,7 +371,7 @@ export function workCellFace(
     agent,
     pretty,
     prettyBlock: agent ? agentExpandBlock(faceText(line.block), faceText(tape.model)) : faceText(line.block),
-    response: agent ? agentResponseText(work) : "",
+    response,
     indent,
     collapsed,
     receipt: receiptFace(work, jobState, blobs),

@@ -47,22 +47,20 @@ export function tapeTools(turn: SessionTurn): ToolCallJob[] {
 
 export function toolCellState(work: ToolCallJob): ToolCellState {
   if (work.needsHuman) return "ask";
-  if (judgeEvaluating(work)) return "judging";
+  if (
+    !work.completed &&
+    !work.cancelled &&
+    work.humanApprove === null &&
+    work.classifierResult === null &&
+    work.classifierAbstain === null &&
+    work.autoClassifierPending
+  ) {
+    return "judging";
+  }
   if (!work.completed && work.receiptJson == null) return "live";
   const snap = outcomeSnapOf(work);
   if (snap?.ok === false) return "fail";
   return "ok";
-}
-
-/**
- * Remainder classifier is mid-vote on a leaf the floor already routed to it.
- * Excludes the cover: `needsHuman` wins first, and a fail message means the
- * classifier is retrying in the background, not deciding this leaf now.
- */
-function judgeEvaluating(work: ToolCallJob): boolean {
-  if (work.completed || work.cancelled || work.humanApprove !== null) return false;
-  if (work.classifierResult !== null || work.classifierAbstain !== null) return false;
-  return work.autoClassifierPending;
 }
 
 /**

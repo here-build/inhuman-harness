@@ -55,24 +55,6 @@ const geometry = (p: PlacedRegion, top = 0, height = p.height) => ({
 
 const URGENCY: readonly AgentState[] = ["asking", "failed", "live"];
 
-/** The state in an iteration that needs the eye: asking over failed over live; settled passes say nothing. */
-function iterState(body: readonly Region[], cells: CellSource | undefined): AgentState | undefined {
-  let worst = URGENCY.length;
-  const walk = (regions: readonly Region[]): void => {
-    for (const r of regions) {
-      if (r.kind === "fanout") for (const pass of r.iterations) walk(pass);
-      else if (r.kind === "leaf") {
-        const state =
-          cells?.get(r.id)?.state ?? (r.state === "running" ? "live" : r.state === "rejected" ? "failed" : "ok");
-        const rank = URGENCY.indexOf(state);
-        if (rank !== -1) worst = Math.min(worst, rank);
-      }
-    }
-  };
-  walk(body);
-  return URGENCY[worst];
-}
-
 const FrameBox = observer(function FrameView({
   placed,
   depth,
@@ -125,15 +107,25 @@ const FrameBox = observer(function FrameView({
         ) : null}
         {collapsed || n < 2 ? null : n <= (merged ? MERGED_TAB_CAP : TAB_CAP) ? (
           <div role="group" aria-label={voice.transcript.workflowIterationsLabel} className="wf-tabs">
-            {region.iterations.map((body, i) => (
-              <Tab
-                key={i}
-                label={`#${i + 1}`}
-                selected={i === sel}
-                mark={iterState(body, cells)}
-                onClick={() => pick(i)}
-              />
-            ))}
+            {region.iterations.map((body, i) => {
+              let worst = URGENCY.length;
+              const walk = (regions: readonly Region[]): void => {
+                for (const r of regions) {
+                  if (r.kind === "fanout") for (const pass of r.iterations) walk(pass);
+                  else if (r.kind === "leaf") {
+                    const state =
+                      cells?.get(r.id)?.state ??
+                      (r.state === "running" ? "live" : r.state === "rejected" ? "failed" : "ok");
+                    const rank = URGENCY.indexOf(state);
+                    if (rank !== -1) worst = Math.min(worst, rank);
+                  }
+                }
+              };
+              walk(body);
+              return (
+                <Tab key={i} label={`#${i + 1}`} selected={i === sel} mark={URGENCY[worst]} onClick={() => pick(i)} />
+              );
+            })}
           </div>
         ) : (
           <div role="group" aria-label={voice.transcript.workflowIterationsLabel} className="wf-tabs">

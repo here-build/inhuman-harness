@@ -71,16 +71,6 @@ function summaryFor(name: string, line: string): { readonly kind: FailureKind; r
   return { kind: "connection", summary: line };
 }
 
-/** Chooses HTML input type for redirect URLs vs pasted tokens/passwords in OAuth browser steps. */
-export function openUrlFieldType(
-  paste: string,
-  input: "password" | "text" | null | undefined,
-): "url" | "password" | "text" {
-  if (paste !== "" && isRedirectAddress(paste)) return "url";
-  if (input === "password") return "password";
-  return "text";
-}
-
 function isRedirectAddress(paste: string): boolean {
   return /\b(?:address|url)\b/i.test(paste) && !/\b(?:key|token|secret|password)\b/i.test(paste);
 }
@@ -363,7 +353,13 @@ function FlowStepForm({
                   id={`${id}-paste`}
                   label={pasteLabel}
                   className="connect-input"
-                  type={openUrlFieldType(pasteLabel, step.input)}
+                  type={
+                    pasteLabel !== "" && isRedirectAddress(pasteLabel)
+                      ? "url"
+                      : step.input === "password"
+                        ? "password"
+                        : "text"
+                  }
                   autoComplete="off"
                   spellCheck={false}
                   value={text}

@@ -112,11 +112,6 @@ export const PREVIEWABLE_ATTACHMENT_KINDS = new Set([
   "zip",
 ]);
 
-/** Returns true when `kind` can be rendered in the isolated browser document viewer. */
-export function isAttachmentPreviewable(kind: string): boolean {
-  return PREVIEWABLE_ATTACHMENT_KINDS.has(kind);
-}
-
 export interface AttachmentPreviewAttachment {
   readonly id: string;
   readonly name: string;
@@ -310,19 +305,6 @@ export function clipboardImageFiles(data: DataTransfer | null): File[] {
   return files;
 }
 
-/**
- * `named` is the file input: the chip's source path is the file name, not a path.
- * A paste leaves `sourcePath` empty.
- */
-export async function readDraftPictures(files: readonly File[], named: boolean): Promise<DraftPicture[]> {
-  const pictures: DraftPicture[] = [];
-  for (const file of files) {
-    const picture = await readOne(file, named);
-    if (picture != null) pictures.push(picture);
-  }
-  return pictures;
-}
-
 export async function adoptPictureFiles(
   state: PictureDraftState,
   files: readonly File[],
@@ -331,7 +313,11 @@ export async function adoptPictureFiles(
 ): Promise<void> {
   const wanted = files.filter((file) => (named ? PICKED_MIMES.has(file.type) : file.type.startsWith("image/")));
   if (wanted.length === 0) return;
-  const added = await readDraftPictures(wanted, named);
+  const added: DraftPicture[] = [];
+  for (const file of wanted) {
+    const picture = await readOne(file, named);
+    if (picture != null) added.push(picture);
+  }
   if (added.length === 0) {
     state.status = "The picture could not be read.";
     refresh();
@@ -547,7 +533,8 @@ export function AttachmentPreviewModal({
 }: AttachmentPreviewDialogProps) {
   const voice = useVoice();
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
-  const canRenderInFrame = isAttachmentPreviewable(attachment.kind) && viewerUrl !== null && viewerUrl !== "";
+  const canRenderInFrame =
+    PREVIEWABLE_ATTACHMENT_KINDS.has(attachment.kind) && viewerUrl !== null && viewerUrl !== "";
   const [status, setStatus] = useState<"loading" | "ready" | "error">(canRenderInFrame ? "loading" : "ready");
   const [errorText, setErrorText] = useState<string | null>(null);
 

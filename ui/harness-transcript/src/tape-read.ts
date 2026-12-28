@@ -238,7 +238,25 @@ export function projectUserTurn(turn: SessionTurn, projectPath: string, blobs?: 
     const marks = roundCells.filter((cell) => cell.kind === "progress");
     const merged = mergeProgress(marks);
     if (merged != null) cells.push({ ...merged, id: `${roundId}:title` });
-    cells.push(...dedupeRevisits(roundCells.filter((cell) => cell.kind !== "progress")));
+    // Deduplicate paged or repeated recalls of the same earlier turn within a single round.
+    const revisitIndexByTurn = new Map<string, number>();
+    const deduped: TapeCell[] = [];
+    for (const cell of roundCells) {
+      if (cell.kind === "progress") continue;
+      if (cell.kind !== "revisit") {
+        deduped.push(cell);
+        continue;
+      }
+      const existingIndex = revisitIndexByTurn.get(cell.turnId);
+      if (existingIndex === undefined) {
+        revisitIndexByTurn.set(cell.turnId, deduped.length);
+        deduped.push(cell);
+      } else {
+        const prev = deduped[existingIndex] as RevisitCell;
+        deduped[existingIndex] = { ...prev, outcome: mergeRevisitOutcome(prev.outcome, cell.outcome) };
+      }
+    }
+    cells.push(...deduped);
     roundCells = [];
   };
   for (const chunk of [...turn.doneWork, ...turn.queue]) {
@@ -522,27 +540,6 @@ function mergeRevisitOutcome(a: ToolOutcome, b: ToolOutcome): ToolOutcome {
   return "ok";
 }
 
-/** Deduplicate paged or repeated recalls of the same earlier turn within a single round. */
-function dedupeRevisits(cells: readonly TapeCell[]): TapeCell[] {
-  const out: TapeCell[] = [];
-  const indexByTurn = new Map<string, number>();
-  for (const cell of cells) {
-    if (cell.kind !== "revisit") {
-      out.push(cell);
-      continue;
-    }
-    const existingIndex = indexByTurn.get(cell.turnId);
-    if (existingIndex === undefined) {
-      indexByTurn.set(cell.turnId, out.length);
-      out.push(cell);
-    } else {
-      const prev = out[existingIndex] as RevisitCell;
-      out[existingIndex] = { ...prev, outcome: mergeRevisitOutcome(prev.outcome, cell.outcome) };
-    }
-  }
-  return out;
-}
-
 /** One note per round. The latest title wins. */
 export function mergeProgress(
   marks: readonly Extract<TapeCell, { kind: "progress" }>[],
@@ -587,7 +584,11 @@ function foldReads(cells: readonly TapeCell[], projectPath: string): TapeCell[] 
     flush();
     if (cell.kind === "tool") {
       const nested = cell.nested == null ? cell : { ...cell, nested: foldReads(cell.nested, projectPath) };
-      folded.push(shownDiff(nested, projectPath));
+      folded.push(
+        nested.body.kind !== "diff"
+          ? nested
+          : { ...nested, body: { ...nested.body, path: displayPath(projectPath, nested.body.path) } },
+      );
     } else {
       folded.push(cell);
     }
@@ -620,35 +621,6 @@ function lookItem(cell: ToolCell, look: Look, projectPath: string): LookItem {
     ...(text === undefined ? {} : { text }),
     outcome: cell.outcome,
   };
-}
-
-/** The read family, as tool-behavior guards it: these calls only look. */
-function lookOf(job: ToolCallJob): Look | undefined {
-  const scope = job.argString("cwd") || job.argString("path");
-  const search = (verb: LookVerb, target: string): Look | undefined =>
-    target.trim() === "" ? undefined : { verb, target, dir: false, scope };
-  switch (job.name) {
-    case "read_file": {
-      const path = job.argString("path");
-      return path === "" ? undefined : { verb: "read", target: path, dir: false, scope: "" };
-    }
-    case "list_dir":
-      return { verb: "read", target: job.argString("path"), dir: true, scope: "" };
-    case "grep":
-      return search("search", job.argString("pattern"));
-    case "glob":
-      return search("find", job.argString("pattern"));
-    case "fff_search":
-      return search("find", job.argString("query"));
-    default:
-      return undefined;
-  }
-}
-
-/** Display only. The reducer's file key stays the raw path. */
-function shownDiff(cell: ToolCell, projectPath: string): ToolCell {
-  if (cell.body.kind !== "diff") return cell;
-  return { ...cell, body: { ...cell.body, path: displayPath(projectPath, cell.body.path) } };
 }
 
 function pushTool(
@@ -691,7 +663,29 @@ function pushTool(
   if (job.name === UPDATE_METADATA_TOOL_NAME || job.name === CONTEXT_NEED_TOOL_NAME) {
     return;
   }
-  const look = lookOf(job);
+  const lookScope = job.argString("cwd") || job.argString("path");
+  const searchLook = (verb: LookVerb, target: string): Look | undefined =>
+    target.trim() === "" ? undefined : { verb, target, dir: false, scope: lookScope };
+  let look: Look | undefined;
+  switch (job.name) {
+    case "read_file": {
+      const path = job.argString("path");
+      look = path === "" ? undefined : { verb: "read", target: path, dir: false, scope: "" };
+      break;
+    }
+    case "list_dir":
+      look = { verb: "read", target: job.argString("path"), dir: true, scope: "" };
+      break;
+    case "grep":
+      look = searchLook("search", job.argString("pattern"));
+      break;
+    case "glob":
+      look = searchLook("find", job.argString("pattern"));
+      break;
+    case "fff_search":
+      look = searchLook("find", job.argString("query"));
+      break;
+  }
   const receipt = toolReceiptWithKind(job, tools, projectPath, blobs);
   const mcpFields =
     job instanceof MCPToolJob

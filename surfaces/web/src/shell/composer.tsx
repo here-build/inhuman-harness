@@ -462,10 +462,21 @@ const SessionComposer = observer(function SessionComposerView({
   const act = ask instanceof ToolCallJob ? toAct(ask, projectPath) : null;
   const risk = act == null ? { destructive: false, phrase: "" } : askRisk(act);
   const heading = act == null ? "Pending action" : askHeading(act, toolLabel);
-  const summary = ask instanceof ToolCallJob ? summaryBeside(ask, projectPath) : null;
+  let summary: string | null = null;
+  if (ask instanceof ToolCallJob && !receiptShowsAct(toolReceipt(ask, [], projectPath), ask.args)) {
+    const trimmed = toolSummary(ask).trim();
+    summary = trimmed === "" ? null : trimmed;
+  }
   const kind = ask == null ? "ask" : promptKind(ask);
   const copy = ackCopy(kind, ask?.policyResult === "deny");
-  const choices = ask == null || kind === "ask" ? [] : storeChoices(ask.ackOptions, { bot: botSession(dial) });
+  const sessionIdForRoster = dial.session?.root.sessionId;
+  const isBotSession =
+    sessionIdForRoster != null &&
+    sessionIdForRoster !== "" &&
+    [dial.kernelView.botsRoster, dial.projectView?.botsRoster].some(
+      (roster) => roster != null && Object.values(roster).includes(sessionIdForRoster),
+    );
+  const choices = ask == null || kind === "ask" ? [] : storeChoices(ask.ackOptions, { bot: isBotSession });
   // Offered on a plain ask that the floor classed; an acknowledgement is a flag, not a class mode.
   const alwaysAutoClasses = ask instanceof ToolCallJob && kind === "ask" ? ask.policyClasses : [];
   const submitting = ask != null && submittingLeafId === ask.uuid;
@@ -670,13 +681,6 @@ function toAct(ask: ToolCallJob, projectPath: string): AskAct {
   };
 }
 
-/** The mono line stays only when the receipt has no body that already shows the command or path. */
-function summaryBeside(ask: ToolCallJob, projectPath: string): string | null {
-  if (receiptShowsAct(toolReceipt(ask, [], projectPath), ask.args)) return null;
-  const summary = toolSummary(ask).trim();
-  return summary === "" ? null : summary;
-}
-
 function receiptShowsAct(body: ToolBody, args: ToolCallJob["args"]): boolean {
   if (body.kind !== "empty") return true;
   // An empty tool body still prints its arguments, so that pre is the receipt.
@@ -687,12 +691,4 @@ function receiptShowsAct(body: ToolBody, args: ToolCallJob["args"]): boolean {
 /** Missing keys and the navigation fixture's bare root both read as empty. */
 function sessionKv(root: { readonly kvs?: Readonly<Record<string, string>> } | null | undefined, key: string): string {
   return root?.kvs?.[key] ?? "";
-}
-
-/** A bot's own session may remember at bot scope: its name is in a roster that points at this session. */
-function botSession(dial: ReturnType<typeof useDial>): boolean {
-  const id = dial.session?.root.sessionId;
-  if (id == null || id === "") return false;
-  const rosters = [dial.kernelView.botsRoster, dial.projectView?.botsRoster];
-  return rosters.some((roster) => roster != null && Object.values(roster).includes(id));
 }

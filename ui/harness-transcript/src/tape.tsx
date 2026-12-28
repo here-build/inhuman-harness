@@ -2459,21 +2459,6 @@ function TimelineLayout<T extends TimelineItem>({
 const EMPTY_DECKED_AGENTS: ReadonlySet<string> = new Set();
 const DeckedAgentsContext = createContext<ReadonlySet<string>>(EMPTY_DECKED_AGENTS);
 
-/** Consecutive settled agents become one list under the call that sent them; everything else keeps its own slot. */
-function bodyRuns(cells: readonly TapeBodyCell[]): (TapeBodyCell | AgentCell[])[] {
-  const runs: (TapeBodyCell | AgentCell[])[] = [];
-  for (const cell of cells) {
-    const last = runs.at(-1);
-    if (cell.kind === "agent") {
-      if (Array.isArray(last)) last.push(cell);
-      else runs.push([cell]);
-    } else {
-      runs.push(cell);
-    }
-  }
-  return runs;
-}
-
 function BeatSection({
   beat,
   row,
@@ -2509,6 +2494,16 @@ function BeatSection({
       />
     </CellFence>
   );
+  const runs: (TapeBodyCell | AgentCell[])[] = [];
+  for (const cell of cells) {
+    const last = runs.at(-1);
+    if (cell.kind === "agent") {
+      if (Array.isArray(last)) last.push(cell);
+      else runs.push([cell]);
+    } else {
+      runs.push(cell);
+    }
+  }
   return (
     <section
       aria-labelledby={beat.mark == null || beat.mark.title === "" ? undefined : `${beat.id}-title`}
@@ -2517,7 +2512,7 @@ function BeatSection({
       style={{ "--beat-row": row } as CSSProperties}
     >
       <div className="beat-body">
-        {bodyRuns(cells).map((run) =>
+        {runs.map((run) =>
           Array.isArray(run) ? (
             <CellFence key={run[0].id} fallbackText={voice.transcript.cellErrorNotice}>
               <AgentList cells={run} />

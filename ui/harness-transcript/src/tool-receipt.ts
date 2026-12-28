@@ -225,7 +225,10 @@ function readBody(job: ToolCallJob): ToolBody {
 
 function shellBody(job: ToolCallJob, projectPath: string): ToolBody {
   const command = job.argString("command");
-  const directory = shellDirectory(projectPath, job.argString("cwd"));
+  const writtenCwd = job.argString("cwd").trim();
+  const shownCwd =
+    writtenCwd === "" || writtenCwd === "." || writtenCwd === "./" ? "" : workspacePath(projectPath, writtenCwd);
+  const directory = shownCwd === "" || shownCwd === "." || shownCwd === "./" ? undefined : shownCwd;
   const denied = denialText(job);
   const output = denied ?? shellOutput(job);
   const exitCode = denied === null ? shellExit(job) : undefined;
@@ -236,15 +239,6 @@ function shellBody(job: ToolCallJob, projectPath: string): ToolBody {
     output,
     ...(exitCode === undefined ? {} : { exitCode }),
   };
-}
-
-/** `.` and the project directory are the call's cwd, so the terminal has no path line. */
-function shellDirectory(projectPath: string, cwd: string): string | undefined {
-  const written = cwd.trim();
-  if (written === "" || written === "." || written === "./") return undefined;
-  const shown = workspacePath(projectPath, written);
-  if (shown === "" || shown === "." || shown === "./") return undefined;
-  return shown;
 }
 
 function shellExit(job: ToolCallJob): number | undefined {
