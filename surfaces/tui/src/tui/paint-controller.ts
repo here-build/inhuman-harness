@@ -4,7 +4,7 @@
  */
 import { DefaultedMap } from "@here.build/collections";
 import type { UiSlotRow } from "@inhuman.tools/harness-contract";
-import { trace } from "@inhuman.tools/harness-diagnostics";
+import { trace } from "@inhuman.tools/harness-commons/diagnostics";
 import {
   type BlobPeek,
   CallJob,
@@ -35,7 +35,7 @@ import {
   askPaintHead,
   createAskTapeCut,
   type EmptyWaitChrome,
-} from "@inhuman.tools/harness-sdk/text";
+} from "../sdk/text/index.js";
 import { comparer, computed, reaction, type IComputedValue, type IReactionDisposer } from "mobx";
 import { destroy, isAlive, isStateTreeNode } from "mobx-state-tree";
 

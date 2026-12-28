@@ -15,7 +15,7 @@ import {
   findEvalTurnByRequestId,
   isEvalRequestCancelled,
 } from "@inhuman.tools/harness-model";
-import { isRpcContractError } from "@inhuman.tools/rpc-core";
+import { isRpcContractError } from "@inhuman.tools/rpc";
 import { mkdtemp, writeJson } from "fs-extra";
 import { when } from "mobx";
 import { describe, expect, it, onTestFinished } from "vitest";

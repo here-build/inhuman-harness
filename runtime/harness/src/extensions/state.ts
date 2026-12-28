@@ -1,6 +1,6 @@
 import { uiNodeSchema, type SlotId, type UiNode } from "@inhuman.tools/harness-contract/schema";
 import { validateUiSlot } from "@inhuman.tools/harness-core";
-import { fail } from "@inhuman.tools/harness-diagnostics";
+import { fail } from "@inhuman.tools/harness-commons/diagnostics";
 
 import {
   applyLambda,

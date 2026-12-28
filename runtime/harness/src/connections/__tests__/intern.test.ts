@@ -1,6 +1,6 @@
-import { ConnectionSpec, DriverSpec } from "@inhuman.tools/expectations";
-import { acquireConnection, dropConnection } from "@inhuman.tools/expectations/executor";
-import { PROVIDER_SDK_CONTRACT, registerProviders } from "@inhuman.tools/harness-provider-sdk";
+import { ConnectionSpec, DriverSpec } from "@inhuman.tools/harness-model/expectations";
+import { acquireConnection, dropConnection } from "@inhuman.tools/harness-model/expectations/executor";
+import { PROVIDER_SDK_CONTRACT, registerProviders } from "@inhuman.tools/turn/provider-sdk";
 import { describe, expect, it } from "vitest";
 
 import {

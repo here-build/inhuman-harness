@@ -74,6 +74,8 @@ function makeSessionRow(
     createdAtMs: 0,
     lastActiveAtMs: 0,
     archivedAtMs: null,
+    pendingApprovalCount: 0,
+    isActive: false,
     ...overrides,
   };
 }

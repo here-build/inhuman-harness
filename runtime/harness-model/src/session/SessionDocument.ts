@@ -1,4 +1,4 @@
-import type { SessionAwareness } from "@inhuman.tools/expectations";
+import type { SessionAwareness } from "../expectations/index.js";
 import {
   DocumentContainer,
   serializeDocument,

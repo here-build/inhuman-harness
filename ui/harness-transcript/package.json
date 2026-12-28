@@ -174,7 +174,7 @@
     "@inhuman.tools/harness-ui": "workspace:^",
     "@inhuman.tools/model": "workspace:^",
     "@inhuman.tools/pretty-mcp": "workspace:^",
-    "@inhuman.tools/rpc-core": "workspace:^",
+    "@inhuman.tools/rpc": "workspace:^",
     "@pierre/diffs": "^1.7.3",
     "@tabler/icons-react": "^3.59.0",
     "elkjs": "^0.12.2",
@@ -187,7 +187,6 @@
   },
   "devDependencies": {
     "@-internal-/eslint-configs": "workspace:*",
-    "@inhuman.tools/expectations": "workspace:^",
     "@inhuman.tools/harness-commons": "workspace:^",
     "@storybook/react-vite": "^11.0.7",
     "@types/react": "^19.3.4",

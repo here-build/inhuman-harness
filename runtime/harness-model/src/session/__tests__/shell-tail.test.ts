@@ -2,7 +2,7 @@
  * Two live shells share one awareness lane. A lane per job uuid exhausts
  * the 64-cap and crashes the daemon on the 65th announce.
  */
-import { SHELL_TAILS_LANE } from "@inhuman.tools/expectations";
+import { SHELL_TAILS_LANE } from "../../expectations/index.js";
 import { prompt } from "@inhuman.tools/harness-commons";
 import { reaction } from "mobx";
 import { expect, it, onTestFinished } from "vitest";

@@ -2,7 +2,7 @@
  * Worker return. Completes when kernel has written the Call. Mints only
  * if this session has an open `agentCallbacks` row for the requestId.
  */
-import { type JobEffectOwner, type UnknownOutcomeRecovery } from "@inhuman.tools/expectations";
+import { type JobEffectOwner, type UnknownOutcomeRecovery } from "../../expectations/index.js";
 import { model } from "@inhuman.tools/model";
 import { computed } from "mobx";
 

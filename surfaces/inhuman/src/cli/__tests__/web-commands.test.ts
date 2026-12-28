@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
 
 import { ensureWebToken, webTokenPath } from "@inhuman.tools/harness";
-import { createUnixRpc, type KernelRpc } from "@inhuman.tools/harness-sdk";
+import { createUnixRpc, type KernelRpc } from "@inhuman.tools/harness-tui/sdk";
 import { afterEach, expect, it } from "vitest";
 
 import { ShellContext, type Streams } from "../context.js";

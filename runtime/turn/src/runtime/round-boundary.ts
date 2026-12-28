@@ -1,5 +1,5 @@
 /** Detect positive continuation requests from settled facts; never infer completion from silence. */
-import { THOUGHT_WITHOUT_ANSWER_STREAK_MAX } from "@inhuman.tools/continuation";
+import { THOUGHT_WITHOUT_ANSWER_STREAK_MAX } from "@inhuman.tools/tool-call-normalize/continuation";
 import { asSystemPrompt, prompt } from "@inhuman.tools/harness-commons";
 import {
   callbackRequiredNote,

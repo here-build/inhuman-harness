@@ -1,4 +1,4 @@
-import * as expectations from "@inhuman.tools/expectations";
+import * as expectations from "../expectations/index.js";
 
 import { registerModelExports } from "../register-models.js";
 import * as shared from "../shared/index.js";

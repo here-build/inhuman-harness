@@ -1,4 +1,4 @@
-import { ConnectionSpec, DriverSpec } from "@inhuman.tools/expectations";
+import { ConnectionSpec, DriverSpec } from "@inhuman.tools/harness-model/expectations";
 import { describe, expect, it } from "vitest";
 
 import { KernelToolCatalog } from "#harness/tool-catalog/index.js";

@@ -25,7 +25,7 @@ import {
   type PermissionMode,
 } from "@inhuman.tools/harness-model";
 import { CLASSES, classesOf, join, cast, type ClassId, type FloorVerdict } from "@inhuman.tools/policy/floor";
-import { tirithClass, tirithDisposition, tirithFailure } from "@inhuman.tools/policy-tirith";
+import { tirithClass, tirithDisposition, tirithFailure } from "@inhuman.tools/policy/tirith";
 
 import { applyToolCallEnrichment, floorVerdict, withRealRoots, type LicenseScope } from "./scope.js";
 import { workspaceEnvOf } from "../tool-runtime/workspace-env.js";

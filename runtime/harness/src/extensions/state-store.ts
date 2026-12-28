@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { fail } from "@inhuman.tools/harness-diagnostics";
+import { fail } from "@inhuman.tools/harness-commons/diagnostics";
 import type { SessionRoot } from "@inhuman.tools/harness-model";
 import type { HarnessKvStore } from "@inhuman.tools/scope-plane";
 import { runInAction } from "mobx";

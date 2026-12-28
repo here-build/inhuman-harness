@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { flowStepSchema, type FlowAnswer, type FlowResult, type FlowStep } from "@inhuman.tools/rpc-core/flow";
+import { flowStepSchema, type FlowAnswer, type FlowResult, type FlowStep } from "@inhuman.tools/rpc/flow";
 
 import { Button, buttonVariants } from "../primitives/button.js";
 import { Disclosure, DisclosurePanel, FieldButton, Link, TextField, type TextFieldProps } from "../primitives/index.js";

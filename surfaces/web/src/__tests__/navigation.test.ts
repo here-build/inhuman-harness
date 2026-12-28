@@ -118,6 +118,8 @@ class NavigationDial {
             createdAtMs: 1,
             lastActiveAtMs: Number.NaN,
             archivedAtMs: null,
+            pendingApprovalCount: 0,
+            isActive: false,
           },
           {
             sessionId: "beta",
@@ -136,6 +138,8 @@ class NavigationDial {
             createdAtMs: 2,
             lastActiveAtMs: Number.NaN,
             archivedAtMs: null,
+            pendingApprovalCount: 0,
+            isActive: false,
           },
         ],
         botsRoster: {},
@@ -371,6 +375,8 @@ describe("live application navigation", () => {
         createdAtMs: idx,
         lastActiveAtMs: Number.NaN,
         archivedAtMs: null,
+        pendingApprovalCount: 0,
+        isActive: false,
       }));
       dial.projectMap.set(otherPath, {
         path: otherPath,

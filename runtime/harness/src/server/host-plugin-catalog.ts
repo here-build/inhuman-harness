@@ -1,4 +1,7 @@
-import type { InhumanPlugin } from "@inhuman.tools/plugin-sdk";
+import { existsSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+
+import { InhumanPlugin } from "@inhuman.tools/plugin-sdk";
 
 import {
   PluginArtifactCache,
@@ -7,6 +10,7 @@ import {
   warmPluginDirectory,
   type PluginPackage,
 } from "#harness/extensions/index.js";
+import { jailedInside } from "#harness/extensions/jail.js";
 
 import { KERNEL_SEED_PACKAGES, resolveSeedPackageRoot } from "./daemon/kernel/kernel-package.js";
 import { botRevisions } from "./daemon/session/plugin-bots.js";
@@ -27,14 +31,15 @@ export type HostRuntimePluginCatalogOptions = {
  * extensions shared across all tenant kernels in the `"server"` contour.
  *
  * Calling `await catalog.warm()` once at server startup preloads all bundled plugin
- * manifests, commands, states, ABI sources, and pinned bot behavior graphs into
- * immutable memory caches so subsequent per-tenant kernel boots read zero plugin
- * files from disk.
+ * manifests, commands, states, ABI sources, JS `InhumanPlugin` modules, and pinned bot
+ * behavior graphs into immutable memory caches so subsequent per-tenant kernel boots
+ * read zero plugin files from disk and perform zero dynamic imports.
  */
 export class HostRuntimePluginCatalog {
   readonly cache = new PluginArtifactCache();
   readonly bundledPlugins: readonly BundledPluginSpec[];
-  readonly runtimePlugins: Readonly<Record<string, InhumanPlugin>>;
+  readonly #explicitRuntimePlugins: Readonly<Record<string, InhumanPlugin>>;
+  #runtimePlugins: Readonly<Record<string, InhumanPlugin>>;
   #warmed = false;
   #knownNames: Set<string> | null = null;
 
@@ -52,7 +57,12 @@ export class HostRuntimePluginCatalog {
       byNpm.set(pkg.npmName, { npmName: pkg.npmName, rootPath: pkg.rootPath });
     }
     this.bundledPlugins = [...byNpm.values()];
-    this.runtimePlugins = { ...(options.runtimePlugins ?? {}) };
+    this.#explicitRuntimePlugins = { ...(options.runtimePlugins ?? {}) };
+    this.#runtimePlugins = { ...this.#explicitRuntimePlugins };
+  }
+
+  get runtimePlugins(): Readonly<Record<string, InhumanPlugin>> {
+    return this.#runtimePlugins;
   }
 
   get warmed(): boolean {
@@ -69,6 +79,27 @@ export class HostRuntimePluginCatalog {
         }
       }
       const inventory = readBundledPluginInventory(this.bundledPlugins, new Set(), { immutable: true });
+      const mergedRuntime: Record<string, InhumanPlugin> = { ...this.#explicitRuntimePlugins };
+      for (const plugin of inventory.plugins) {
+        if (mergedRuntime[plugin.pluginName] !== undefined) continue;
+        for (const spec of plugin.modules) {
+          const resolved = jailedInside(plugin.rootPath, spec);
+          // Bundled plugin module path is jail-verified inside operator-configured package root.
+          // eslint-disable-next-line security/detect-non-literal-fs-filename
+          if (resolved === null || !existsSync(resolved)) continue;
+          try {
+            const imported = (await import(pathToFileURL(resolved).href)) as { default?: unknown };
+            const candidate = imported.default ?? imported;
+            if (candidate instanceof InhumanPlugin) {
+              mergedRuntime[plugin.pluginName] = candidate;
+              break;
+            }
+          } catch {
+            /* malformed optional bundled JS module is skipped; manifest diagnostics remain intact */
+          }
+        }
+      }
+      this.#runtimePlugins = mergedRuntime;
       const packages: PluginPackage[] = inventory.plugins.map((plugin) => ({
         name: plugin.pluginName,
         root: plugin.rootPath,
@@ -77,7 +108,7 @@ export class HostRuntimePluginCatalog {
       }));
       await botRevisions(packages);
       const names = new Set<string>(inventory.plugins.map((plugin) => plugin.pluginName));
-      for (const name of Object.keys(this.runtimePlugins)) {
+      for (const name of Object.keys(this.#runtimePlugins)) {
         names.add(name);
       }
       this.#knownNames = names;

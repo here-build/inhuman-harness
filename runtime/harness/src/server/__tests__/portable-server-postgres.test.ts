@@ -1,8 +1,8 @@
 import { randomBytes, randomUUID } from "node:crypto";
 
-import { createHarnessClient, isRpcContractError } from "@inhuman.tools/harness-client";
+import { createHarnessClient, isRpcContractError } from "@inhuman.tools/harness-peer/client";
 import { CommitDiffShapeSource } from "@inhuman.tools/scope-plane";
-import { pgPoolDriver, PostgresKvStore, PostgresSecretsBackend } from "@inhuman.tools/scope-plane-postgres";
+import { pgPoolDriver, PostgresKvStore, PostgresSecretsBackend } from "@inhuman.tools/scope-plane/postgres";
 import { Pool } from "pg";
 import sharp from "sharp";
 import { afterAll, describe, expect, it, onTestFinished } from "vitest";

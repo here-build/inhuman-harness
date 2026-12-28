@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 
 import { evalProgramOf, findEvalTurnByRequestId } from "@inhuman.tools/harness-model";
-import { Client } from "@inhuman.tools/harness-sdk";
+import { Client } from "@inhuman.tools/harness-tui/sdk";
 import { when } from "mobx";
 import { describe, expect, it, onTestFinished } from "vitest";
 

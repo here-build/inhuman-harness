@@ -4,7 +4,7 @@ import {
   type HarnessClient,
   type HarnessClientOptions,
   type PlaneClient,
-} from "@inhuman.tools/harness-client";
+} from "@inhuman.tools/harness-peer/client";
 import { DisposableClass } from "@inhuman.tools/harness-commons";
 import type {
   SessionSummaryRow,
@@ -30,7 +30,7 @@ import {
 } from "@inhuman.tools/harness-peer";
 import type { AttachmentAssetPort, VisualAssetPort } from "@inhuman.tools/harness-ui";
 import type { ReactiveAwareness } from "@inhuman.tools/model";
-import { localContract, type LocalContract } from "@inhuman.tools/rpc-local";
+import { localContract, type LocalContract } from "@inhuman.tools/rpc/local";
 import {
   createReadonlyPlane,
   KernelProjectionView,

@@ -1,5 +1,5 @@
 /** Declarative schema for `update_metadata`; values are projected from `responseCalls` / `ProgrammaticJob.declaredFacts`. */
-import { UPDATE_METADATA_TOOL_NAME } from "@inhuman.tools/activity";
+import { UPDATE_METADATA_TOOL_NAME } from "@inhuman.tools/tool-call-normalize/activity";
 import { METADATA_SAME_ROUND_NOTE } from "@inhuman.tools/harness-model";
 import { InhumanTool } from "@inhuman.tools/plugin-sdk";
 import { z } from "zod";

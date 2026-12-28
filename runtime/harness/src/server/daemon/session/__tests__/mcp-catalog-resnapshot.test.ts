@@ -6,7 +6,7 @@
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { dropConnection } from "@inhuman.tools/expectations/executor";
+import { dropConnection } from "@inhuman.tools/harness-model/expectations/executor";
 import {
   DEFAULT_COMPACT_STRATEGY,
   DEFAULT_COMPACT_TRIGGERS,
@@ -15,7 +15,7 @@ import {
   type McpToolExpectation,
   type McpToolResult,
 } from "@inhuman.tools/harness-model";
-import { parseProviderRegistration, PROVIDER_SDK_CONTRACT } from "@inhuman.tools/harness-provider-sdk";
+import { parseProviderRegistration, PROVIDER_SDK_CONTRACT } from "@inhuman.tools/turn/provider-sdk";
 import { mkdtemp, writeJson } from "fs-extra";
 import { runInAction, when } from "mobx";
 import { describe, expect, it, onTestFinished } from "vitest";

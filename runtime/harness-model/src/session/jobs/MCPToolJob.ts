@@ -5,7 +5,7 @@
  * `expectation`; new BODY does not mint when it is already set. Retries
  * replace (do not append).
  */
-import { type JobEffectOwner, type UnknownOutcomeRecovery, WorkContainer } from "@inhuman.tools/expectations";
+import { type JobEffectOwner, type UnknownOutcomeRecovery, WorkContainer } from "../../expectations/index.js";
 import { model, state } from "@inhuman.tools/model";
 import { computed } from "mobx";
 

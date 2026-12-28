@@ -5,7 +5,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 
 import { occupiedSessionIds } from "@inhuman.tools/harness-model";
-import { Client } from "@inhuman.tools/harness-sdk";
+import { Client } from "@inhuman.tools/harness-tui/sdk";
 import { Command, Option } from "clipanion";
 import { isEnum } from "typanion";
 
@@ -21,7 +21,6 @@ import {
 /** Tab-complete must not wait sdk defaults or hang the shell. */
 const COMPLETE_SYNC_MS = 400;
 const COMPLETE_AWARENESS_MS = 200;
-const COMPLETE_SESSION_LIMIT = 100;
 
 export class CompletionCommand extends Command<ShellContext> {
   static paths = [["completion"]];
@@ -89,12 +88,7 @@ export class CompleteCommand extends KernelCommand {
         awarenessWaitMs: COMPLETE_AWARENESS_MS,
         projectionOnlyScope: true,
       });
-      const sessionRows = await readLaneSnapshot(
-        handle,
-        "recent_sessions",
-        { limit: COMPLETE_SESSION_LIMIT },
-        COMPLETE_SYNC_MS,
-      );
+      const sessionRows = await readLaneSnapshot(handle, "recent_sessions", {}, COMPLETE_SYNC_MS);
       const rows = resumeCompletionsFromRows({
         rows: sessionRows,
         occupied: occupiedSessionIds(handle.doc.awareness),

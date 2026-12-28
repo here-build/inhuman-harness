@@ -8,8 +8,8 @@ import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
 
 import { HarnessDaemon, listenCompat, sequenceReply } from "@inhuman.tools/harness/testkit";
-import { Client } from "@inhuman.tools/harness-sdk";
-import { applyResolvedAgent, type Streams } from "@inhuman.tools/harness-sdk/launch";
+import { Client } from "@inhuman.tools/harness-tui/sdk";
+import { applyResolvedAgent, type Streams } from "@inhuman.tools/harness-tui/sdk/launch";
 import { when } from "mobx";
 import { expect, it, onTestFinished } from "vitest";
 

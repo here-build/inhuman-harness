@@ -1,4 +1,4 @@
-import { ErrorWithInvariant } from "@inhuman.tools/error-with-invariant";
+import { ErrorWithInvariant } from "@inhuman.tools/harness-commons";
 
 /** OpenAI-compatible tool call; arguments ALWAYS a JSON string. */
 export type ToolCall = {

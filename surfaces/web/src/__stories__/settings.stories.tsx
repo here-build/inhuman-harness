@@ -1,4 +1,4 @@
-import { ConnectionSpec, DriverSpec } from "@inhuman.tools/expectations";
+import { ConnectionSpec, DriverSpec } from "@inhuman.tools/harness-model/expectations";
 import { prompt } from "@inhuman.tools/harness-commons";
 import { BotSpec, InstalledPlugin } from "@inhuman.tools/harness-model";
 import type { Meta, StoryObj } from "@storybook/react-vite";

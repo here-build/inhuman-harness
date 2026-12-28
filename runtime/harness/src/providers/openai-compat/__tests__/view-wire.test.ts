@@ -27,7 +27,7 @@ import {
   CompactJob,
   userVisualsJson,
 } from "@inhuman.tools/harness-model";
-import { runWithVisualReader } from "@inhuman.tools/harness-provider-sdk";
+import { runWithVisualReader } from "@inhuman.tools/turn/provider-sdk";
 import sharp from "sharp";
 import { describe, expect, it, onTestFinished } from "vitest";
 

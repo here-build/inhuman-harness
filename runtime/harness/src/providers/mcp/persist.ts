@@ -7,7 +7,7 @@
  * license without the read floor. Blocklist is hide + deny, not a
  * silent ask→deny.
  */
-import type { ConnectionSpec } from "@inhuman.tools/expectations";
+import type { ConnectionSpec } from "@inhuman.tools/harness-model/expectations";
 import {
   mcpReadFloorAllows,
   mcpToolListHas,

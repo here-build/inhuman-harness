@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
-import type { TurnVisualInput } from "@inhuman.tools/rpc-core/schemas";
+import type { TurnVisualInput } from "@inhuman.tools/rpc/schemas";
 import { IconDownload, IconFile, IconX } from "@tabler/icons-react";
 
 import { Button } from "../primitives/button.js";

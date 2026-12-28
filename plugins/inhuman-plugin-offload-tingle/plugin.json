@@ -16,18 +16,7 @@
       "states": {
         "project": "./behavior/project.scm",
         "global": "./behavior/project.scm"
-      },
-      "mcp": [
-        {
-          "name": "memory",
-          "command": "node",
-          "args": [
-            "./dist/memory-mcp.js"
-          ],
-          "visibility": "private",
-          "scope": "workspace"
-        }
-      ]
+      }
     }
   }
 }

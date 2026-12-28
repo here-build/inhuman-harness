@@ -25,7 +25,7 @@ Fixed constraints:
 
 ### 2.1 Logical Relational + FTS + Vector Schema
 
-Four logical tables shared across SQLite (`~/.harness/memory/<prefix>/<workspace-id>/memory.db` via `@inhuman.tools/scope-plane-sqlite`) and PostgreSQL (`<schema>.harness_memory_*` via `@inhuman.tools/scope-plane-postgres`, partitioned by `tenant_id, kernel_id, workspace_id`):
+Four logical tables shared across SQLite (`~/.harness/memory/<prefix>/<workspace-id>/memory.db` via `@inhuman.tools/scope-plane-sqlite`) and PostgreSQL (`<schema>.harness_memory_*` via `@inhuman.tools/scope-plane/postgres`, partitioned by `tenant_id, kernel_id, workspace_id`):
 
 1. **`memory_episodes` (Immutable Raw Ground Truth — CoALA Episodic Tier)**
    - `(tenant_id, kernel_id, workspace_id, id PRIMARY KEY)`

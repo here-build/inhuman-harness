@@ -108,26 +108,26 @@ describe("CommitDiffShapeSource incremental list-lane updates", () => {
     ]);
   });
 
-  it("maintains recent_sessions top-K window incrementally and falls back only on eviction backfill", async () => {
+  it("maintains unbounded project-scoped recent_sessions incrementally with zero evaluateLane rescans", async () => {
     await store.setMany("sessions", [
-      makeSession("s1", { lastActiveAtMs: 100 }),
-      makeSession("s2", { lastActiveAtMs: 200 }),
-      makeSession("s3", { lastActiveAtMs: 300 }),
-      makeSession("s4", { lastActiveAtMs: 400 }),
+      makeSession("s1", { projectId: "p1", lastActiveAtMs: 100 }),
+      makeSession("s2", { projectId: "p1", lastActiveAtMs: 200 }),
+      makeSession("s-other", { projectId: "p2", lastActiveAtMs: 300 }),
     ]);
 
     const evalSpy = vi.spyOn(hub, "evaluateLane");
     const deltas: ShapeDeltaFrame[] = [];
-    hub.subscribe({ kind: "shape/subscribe", subscriptionId: "sub-recent", lane: "recent_sessions", params: { limit: 3 } }, (d) =>
-      deltas.push(d),
+    hub.subscribe(
+      { kind: "shape/subscribe", subscriptionId: "sub-recent", lane: "recent_sessions", params: { projectId: "p1" } },
+      (d) => deltas.push(d),
     );
 
     await vi.waitFor(() => expect(deltas).toHaveLength(1));
-    expect(deltas[0]?.upserts.map((r) => r.sessionId)).toEqual(["s4", "s3", "s2"]);
+    expect(deltas[0]?.upserts.map((r) => r.sessionId)).toEqual(["s2", "s1"]);
     evalSpy.mockClear();
 
-    // 1. Update in-window row with increasing timestamp -> 0 evaluateLane calls.
-    await store.set("sessions", makeSession("s2", { title: "Updated s2", lastActiveAtMs: 500 }));
+    // 1. Update matching session -> 0 evaluateLane calls.
+    await store.set("sessions", makeSession("s2", { projectId: "p1", title: "Updated s2", lastActiveAtMs: 500 }));
     expect(evalSpy).toHaveBeenCalledTimes(0);
     expect(deltas.at(-1)).toMatchObject({
       upserts: [expect.objectContaining({ sessionId: "s2", title: "Updated s2" })],
@@ -135,33 +135,29 @@ describe("CommitDiffShapeSource incremental list-lane updates", () => {
       reset: false,
     });
 
-    // 2. Insert older out-of-window row -> ignored, 0 evaluateLane calls, no delta emitted.
-    const countBeforeOld = deltas.length;
-    await store.set("sessions", makeSession("s0", { lastActiveAtMs: 50 }));
+    // 2. Insert session in another project -> ignored, 0 evaluateLane calls.
+    const countBeforeOther = deltas.length;
+    await store.set("sessions", makeSession("s-p2-new", { projectId: "p2", lastActiveAtMs: 600 }));
     expect(evalSpy).toHaveBeenCalledTimes(0);
-    expect(deltas).toHaveLength(countBeforeOld);
+    expect(deltas).toHaveLength(countBeforeOther);
 
-    // 3. Insert newer row beating min in-window (s3 @ 300) -> evicts s3 in memory, 0 evaluateLane calls.
-    await store.set("sessions", makeSession("s5", { lastActiveAtMs: 600 }));
+    // 3. Insert matching session -> emitted incrementally, 0 evaluateLane calls.
+    await store.set("sessions", makeSession("s3", { projectId: "p1", lastActiveAtMs: 700 }));
     expect(evalSpy).toHaveBeenCalledTimes(0);
     expect(deltas.at(-1)).toMatchObject({
-      upserts: [expect.objectContaining({ sessionId: "s5" })],
-      deletes: ["s3"],
+      upserts: [expect.objectContaining({ sessionId: "s3" })],
+      deletes: [],
       reset: false,
     });
 
-    // 4. Delete in-window row from full window -> falls back to evaluateLane() to backfill s3.
-    await store.delete("sessions", "s5");
-    await vi.waitFor(() => expect(deltas.at(-1)?.deletes).toEqual(["s5"]));
-    expect(evalSpy).toHaveBeenCalledTimes(1);
-    expect(deltas.at(-1)?.upserts.map((r) => r.sessionId)).toEqual(["s3"]);
+    // 4. Archive & delete matching sessions -> evicted incrementally, 0 evaluateLane calls.
+    await store.set("sessions", makeSession("s2", { projectId: "p1", lastActiveAtMs: 500, archivedAtMs: 999 }));
+    expect(evalSpy).toHaveBeenCalledTimes(0);
+    expect(deltas.at(-1)?.deletes).toEqual(["s2"]);
 
-    // 5. Archive in-window row from full window -> falls back to evaluateLane() to backfill s1.
-    evalSpy.mockClear();
-    await store.set("sessions", makeSession("s4", { lastActiveAtMs: 400, archivedAtMs: 999 }));
-    await vi.waitFor(() => expect(deltas.at(-1)?.deletes).toEqual(["s4"]));
-    expect(evalSpy).toHaveBeenCalledTimes(1);
-    expect(deltas.at(-1)?.upserts.map((r) => r.sessionId)).toEqual(["s1"]);
+    await store.delete("sessions", "s3");
+    expect(evalSpy).toHaveBeenCalledTimes(0);
+    expect(deltas.at(-1)?.deletes).toEqual(["s3"]);
   });
 
   it("filters archivedAtMs === null in active_sessions and updates running sessions incrementally", async () => {

@@ -1,7 +1,7 @@
 import { createInterface } from "node:readline";
 
-import { openExternalUrl } from "@inhuman.tools/harness-sdk";
-import type { FlowAnswer, FlowResult, FlowStep } from "@inhuman.tools/rpc-core";
+import { openExternalUrl } from "@inhuman.tools/harness-tui/sdk";
+import type { FlowAnswer, FlowResult, FlowStep } from "@inhuman.tools/rpc";
 
 import type { Streams } from "./context.js";
 

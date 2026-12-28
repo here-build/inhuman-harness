@@ -10,7 +10,7 @@ import { createServer, type Server as HttpServer } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { walkWork } from "@inhuman.tools/expectations";
+import { walkWork } from "@inhuman.tools/harness-model/expectations";
 import {
   BotCallJob,
   CompletionExpectation,
@@ -22,8 +22,6 @@ import {
 import { runInAction, when } from "mobx";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { connectMemoryMcp, parseToolJson } from "./test-helpers.js";
-import { privateConnectionKey } from "../../../../runtime/harness/src/runtime/private-plugin-mcp.js";
 import { KernelDaemon } from "../../../../runtime/harness/src/server/daemon/kernel/KernelDaemon.js";
 import { ProjectDaemon } from "../../../../runtime/harness/src/server/daemon/project/ProjectDaemon.js";
 import {
@@ -32,6 +30,7 @@ import {
   scriptedConnectionId,
 } from "../../../../runtime/harness/src/server/testkit/scripted-model.js";
 import createOffloadTinglePluginModule, { workspaceId } from "../plugin.js";
+import { connectMemoryMcp, parseToolJson } from "./test-helpers.js";
 
 const TIMEOUT = 15_000;
 const tempDirs: string[] = [];
@@ -230,9 +229,8 @@ describe("universal memory end-to-end flows", { timeout: 90_000 }, () => {
       const project = kernel.project("virtual://tenant-alpha/proj-srv");
       await project.ready;
 
-      // Confirm server contour has NO mcp-stdio driver, yet private memory tools are exposed to writer & scout!
+      // Confirm server contour has NO mcp-stdio driver, yet storage/memory/* capability is exposed to writer & scout!
       expect(kernel.doc.root.drivers["mcp-stdio"]).toBeUndefined();
-      const prvKey = privateConnectionKey(project.path, "offload-tingle", "memory");
 
       const s1 = await project.session("srv-s1");
       const s2 = await project.session("srv-s2");
@@ -302,7 +300,7 @@ describe("universal memory end-to-end flows", { timeout: 90_000 }, () => {
             "srv_writer_commit",
             "scheme_repl",
             JSON.stringify({
-              expr: `(mcp/call '${prvKey} 'commit :requestId ${JSON.stringify(prepared.requestId)} :inputDigest ${JSON.stringify(prepared.source.digest)} :candidate ${candidateExpr})`,
+              expr: `(storage/memory/commit :requestId ${JSON.stringify(prepared.requestId)} :inputDigest ${JSON.stringify(prepared.source.digest)} :candidate ${candidateExpr})`,
               description: "commit epistemic decision note",
             }),
           ),
@@ -376,7 +374,7 @@ describe("universal memory end-to-end flows", { timeout: 90_000 }, () => {
             "srv_scout_find",
             "scheme_repl",
             JSON.stringify({
-              expr: `(let ((pack (mcp/call '${prvKey} 'find :query "wind-breaker-cache" :limit 5))) (json/encode (dict :kind "hit" :pack pack)))`,
+              expr: `(let ((pack (storage/memory/find :query "wind-breaker-cache" :limit 5))) (json/stringify (dict :kind "hit" :pack pack)))`,
               description: "hybrid vector+FTS search",
             }),
           ),
@@ -391,8 +389,8 @@ describe("universal memory end-to-end flows", { timeout: 90_000 }, () => {
       );
 
       // Extract the JSON result returned by scheme_repl and settle via agent__respond
-      const store = await kernel.universalMemoryStoreFor(project.path);
-      const verifyPack = await store.find({
+      const store = await kernel.pluginStorageFor({ workspaceKey: project.path });
+      const verifyPack = await store.findMemory({
         query: "wind-breaker-cache",
         queryVector: [0.95, 0.05, 0, 0],
         modelId: "ai-sage/Giga-Embeddings-instruct-3B-0826",

@@ -20,6 +20,21 @@
       "types": "./dist/replay.d.ts",
       "import": "./dist/replay.js",
       "default": "./dist/replay.js"
+    },
+    "./watch": {
+      "types": "./dist/watch/index.d.ts",
+      "import": "./dist/watch/index.js",
+      "default": "./dist/watch/index.js"
+    },
+    "./meta-reactivity": {
+      "types": "./dist/meta-reactivity/index.d.ts",
+      "import": "./dist/meta-reactivity/index.js",
+      "default": "./dist/meta-reactivity/index.js"
+    },
+    "./capability-kit": {
+      "types": "./dist/capability-kit.d.ts",
+      "import": "./dist/capability-kit.js",
+      "default": "./dist/capability-kit.js"
     }
   },
   "files": [
@@ -47,22 +62,22 @@
     "@here.build/arrival-modules": "^0.15.1",
     "@here.build/arrival-serializer": "^0.15.1",
     "@inhuman.tools/env-capability-module-prompt": "workspace:^",
-    "@inhuman.tools/error-with-invariant": "workspace:^",
+    "@inhuman.tools/harness-commons": "workspace:^",
     "@inhuman.tools/harness-model": "workspace:^",
-    "@inhuman.tools/expectations": "workspace:^",
     "@inhuman.tools/scheme-program": "workspace:^",
-    "@inhuman.tools/scheme-watch": "workspace:^",
     "@inhuman.tools/substrate": "workspace:^",
     "@inhuman.tools/tool-call-normalize": "workspace:^",
     "@inhuman.tools/turn": "workspace:^",
     "dedent": "^1.7.2",
     "mobx": "^6.16.0",
+    "tiny-invariant": "^1.3.3",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@-internal-/eslint-configs": "workspace:*",
     "@here.build/arrival-provenance": "^0.15.1",
     "@inhuman.tools/harness-commons": "workspace:^",
+    "@inhuman.tools/plugin-machine-runtime": "workspace:^",
     "@types/node": "^24.19.5",
     "eslint": "^10.17.0",
     "typescript": "7.1.2",

@@ -4,7 +4,7 @@ import {
   METADATA_SAME_ROUND_TEXT,
   SESSION_DESCRIPTION_MAX_CHARS,
   SESSION_TITLE_MAX_CHARS,
-} from "@inhuman.tools/activity";
+} from "@inhuman.tools/tool-call-normalize/activity";
 import { describe, expect, it } from "vitest";
 
 import {

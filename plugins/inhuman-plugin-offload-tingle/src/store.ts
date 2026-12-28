@@ -1,8 +1,8 @@
 /**
  * Workspace memory store backed by `PostgresUniversalStore` over embedded PGlite
- * (`@inhuman.tools/scope-plane-postgres/pglite`) or any caller-supplied `PgExecutorPort`.
+ * (`@inhuman.tools/scope-plane/pglite`) or any caller-supplied `PgExecutorPort`.
  */
-import { openPgliteDriver } from "@inhuman.tools/scope-plane-postgres/pglite";
+import { openPgliteDriver } from "@inhuman.tools/scope-plane/pglite";
 import { z } from "zod";
 
 import {
@@ -171,11 +171,11 @@ export class MemoryStore {
     }
     const pack: CitedPack = { snapshotRevision: searchPack.snapshotRevision, items, tokenCount };
     return (
-      validatePack(
-        pack,
-        new Set(items.flatMap((item) => item.citations.map((ref) => refKey(ref)))),
-        tokenCeiling,
-      ) ?? { snapshotRevision: searchPack.snapshotRevision, items: [], tokenCount: 0 }
+      validatePack(pack, new Set(items.flatMap((item) => item.citations.map((ref) => refKey(ref)))), tokenCeiling) ?? {
+        snapshotRevision: searchPack.snapshotRevision,
+        items: [],
+        tokenCount: 0,
+      }
     );
   }
 
@@ -290,7 +290,8 @@ export class MemoryStore {
     const allowed = candidate.episode == null ? new Set<string>() : retainedRefKeys(candidate.episode.slices);
     const promotableFacts = candidate.episode == null ? [] : filterPromotableFacts(candidate.facts, allowed);
     const effectiveCore =
-      candidate.core != null && (candidate.episode == null || citationsSupported(candidate.core.next.citations, allowed))
+      candidate.core != null &&
+      (candidate.episode == null || citationsSupported(candidate.core.next.citations, allowed))
         ? candidate.core
         : null;
 

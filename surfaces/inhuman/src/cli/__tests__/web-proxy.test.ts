@@ -6,8 +6,8 @@ import { HarnessDaemon } from "@inhuman.tools/harness/testkit";
 import { KERNEL_DOC_GUID, KernelDocument } from "@inhuman.tools/harness-model";
 import "@inhuman.tools/harness-model/register";
 import { createDoc, detachLocalPresence, RoomConnection, waitForSync } from "@inhuman.tools/harness-peer";
-import { authorizedUnixWebSocket, Client } from "@inhuman.tools/harness-sdk";
-import { daemonSocketPath } from "@inhuman.tools/harness-sdk/paths";
+import { authorizedUnixWebSocket, Client } from "@inhuman.tools/harness-tui/sdk";
+import { daemonSocketPath } from "@inhuman.tools/harness-commons/paths";
 import { listenWebApp } from "@inhuman.tools/harness-web-app/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 

@@ -3,7 +3,7 @@
  * harness-connections; this package does not import that registry.
  */
 
-import type { FlowPromptFn } from "@inhuman.tools/rpc-core/server";
+import type { FlowPromptFn } from "@inhuman.tools/rpc/server";
 
 export type AdoptCallback = FlowPromptFn;
 

@@ -3,11 +3,11 @@ import { readFileSync } from "node:fs";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 
-import { clampChars, SESSION_TITLE_MAX_CHARS } from "@inhuman.tools/activity";
+import { clampChars, SESSION_TITLE_MAX_CHARS } from "@inhuman.tools/tool-call-normalize/activity";
 import { asUserPrompt, asSystemPrompt } from "@inhuman.tools/harness-commons";
 import type { ShapeSubscribeFrame, SlotId, UiNode, UiSlotRowInsert } from "@inhuman.tools/harness-contract/schema";
 import type { ParkReason } from "@inhuman.tools/harness-core";
-import { fail, step, trace } from "@inhuman.tools/harness-diagnostics";
+import { fail, step, trace } from "@inhuman.tools/harness-commons/diagnostics";
 import {
   SCHEME_REPL_TOOL_NAME,
   AskAgentSpec,
@@ -51,11 +51,11 @@ import {
 } from "@inhuman.tools/harness-model/shared";
 import { schemeReplDescription, liveModelsOf, type CompletionFace } from "@inhuman.tools/harness-scheme";
 import type { ActionFn } from "@inhuman.tools/plugin-sdk";
-import { discoverProjectSkills, expandSkillPrompt, qualifySkills } from "@inhuman.tools/project-skills";
-import type { ControlContract } from "@inhuman.tools/rpc-control";
-import type { InferContractRouterInputs, InferContractRouterOutputs } from "@inhuman.tools/rpc-core";
-import type { PermissionMode } from "@inhuman.tools/rpc-core/schemas";
-import type { RuntimeContract } from "@inhuman.tools/rpc-runtime";
+import { discoverProjectSkills, expandSkillPrompt, qualifySkills } from "@inhuman.tools/project-instructions/skills";
+import type { ControlContract } from "@inhuman.tools/rpc/control";
+import type { InferContractRouterInputs, InferContractRouterOutputs } from "@inhuman.tools/rpc";
+import type { PermissionMode } from "@inhuman.tools/rpc/schemas";
+import type { RuntimeContract } from "@inhuman.tools/rpc/runtime";
 import { DoorSession } from "@inhuman.tools/substrate/doors";
 import { namedWorkerIds, settleCancelledTurn } from "@inhuman.tools/turn/agent-calls";
 import { turnRetentionJson } from "@inhuman.tools/turn/context";
@@ -68,33 +68,18 @@ import { pluginStateSnapshotFromHead, restoreSessionPluginState, Refusal, toJS }
 import { explainCall } from "#harness/policy-processor/explain.js";
 import { scopes } from "#harness/policy-processor/scope.js";
 import { isMcpDriver } from "#harness/providers/mcp/index.js";
+import { suppressCacheDumpForSession } from "#harness/providers/openai-compat/cache-dump.js";
 import {
   bindCompletionFace,
   bindSessionMediaReaders,
   OpenAiCompatActor,
 } from "#harness/providers/openai-compat/index.js";
 import { asyncIntent, DisposableBag } from "#harness/runtime/hba/index.js";
-import {
-  isPrivatePluginConnection,
-  parsePrivateConnectionKey,
-  privateMcpConnectionKeysForBot,
-} from "#harness/runtime/index.js";
+import { isPrivatePluginConnection, privateMcpConnectionKeysForBot } from "#harness/runtime/index.js";
 import { type SessionCommandHost } from "#harness/session/index.js";
 import { behaviorEntriesOf, bindSessionCatalog, type KernelToolCatalog } from "#harness/tool-catalog/index.js";
 import { bindWorkspaceEnv, resolveEvalPermissionMode, unattendedFailureText } from "#harness/tool-runtime/index.js";
 
-import { completeCallExceptionally } from "./agent-runtime.js";
-import { formatBlobAttachmentId, validateAndClassifyAttachment } from "./attachment-host.js";
-import { SessionCoreFsm } from "./session-core-fsm.js";
-import { SessionOrchestrator } from "./SessionOrchestrator.js";
-import {
-  decodeVisualBytes,
-  extractVisualSha256,
-  fitVisual,
-  formatBlobVisualId,
-  modelSeesImages,
-  type FittedVisual,
-} from "./visual-store.js";
 import { applyAckAnswer, applyAskAnswer, promptTtlOf } from "../../ask-answer.js";
 import { blobKeyOf } from "../../blobs/bucket.js";
 import { blobMimeOf } from "../../blobs/media.js";
@@ -109,6 +94,18 @@ import { applyPendingBotNotice } from "../bots/index.js";
 import type { KernelDaemon } from "../kernel/KernelDaemon.js";
 import { skillsHome } from "../kernel/settings-files.js";
 import type { ProjectDaemon } from "../project/ProjectDaemon.js";
+import { completeCallExceptionally } from "./agent-runtime.js";
+import { formatBlobAttachmentId, validateAndClassifyAttachment } from "./attachment-host.js";
+import { SessionCoreFsm } from "./session-core-fsm.js";
+import { SessionOrchestrator } from "./SessionOrchestrator.js";
+import {
+  decodeVisualBytes,
+  extractVisualSha256,
+  fitVisual,
+  formatBlobVisualId,
+  modelSeesImages,
+  type FittedVisual,
+} from "./visual-store.js";
 
 type RuntimeInputs = InferContractRouterInputs<RuntimeContract>;
 type RuntimeOutputs = InferContractRouterOutputs<RuntimeContract>;
@@ -487,7 +484,7 @@ export class SessionDaemon extends PlaneHost {
       runInAction(() => {
         this.root.stageAttachment(candidate.data);
       });
-      await this.kernel.flushSession(this.doc);
+      await Promise.all([this.kernel.flushSession(this.doc), this.kernel.blobs.flush()]);
       return candidate.data;
     });
   }
@@ -1213,6 +1210,9 @@ export class SessionDaemon extends PlaneHost {
     ownershipSignal.addEventListener("abort", onOwnershipAbort, { once: true });
     this.#dropBag.add(() => ownershipSignal.removeEventListener("abort", onOwnershipAbort));
     this.orchestrator = new SessionOrchestrator(this);
+    if (project.kernel.contour === "server") {
+      suppressCacheDumpForSession(this.doc.root);
+    }
     bindSessionCatalog(this.doc.root, project.effectiveCatalog);
     bindWorkspaceEnv(this.doc.root, project.workspaceEnv);
     bindSessionProjections(this.doc.root, project.kernel.projections);
@@ -1455,13 +1455,25 @@ export class SessionDaemon extends PlaneHost {
     });
   }
 
-  /** Standing instructions plus project and user instruction files when available. */
+  /** Standing constitution + product system prompt + bot instructions + workspace instruction files. */
   #constitution() {
-    const base = this.root.agent.spec.instructions || HARNESS_CONSTITUTION;
+    const parts: string[] = [HARNESS_CONSTITUTION];
+    const productPrompt = this.kernel.resolveSystemPrompt({
+      connectionId: this.root.kvs.connection,
+      model: this.root.kvs.model,
+    });
+    if (productPrompt !== "") {
+      parts.push(productPrompt);
+    }
+    const agentInstructions = this.root.agent.spec.instructions.trim();
+    if (agentInstructions !== "" && agentInstructions !== HARNESS_CONSTITUTION.trim()) {
+      parts.push(agentInstructions);
+    }
     const sources = this.project.workspaceEnv?.loadInstructions?.() ?? [];
-    if (sources.length === 0) return asSystemPrompt(base);
-    const blocks = sources.map((source) => `Instructions from ${source.path}:\n${source.text}`);
-    return asSystemPrompt(`${base}\n\n${blocks.join("\n\n")}`);
+    for (const source of sources) {
+      parts.push(`Instructions from ${source.path}:\n${source.text}`);
+    }
+    return asSystemPrompt(parts.join("\n\n"));
   }
 
   /** R1: kernel config layered with session kv; kv may only shorten retention. */
@@ -1851,13 +1863,7 @@ export class SessionDaemon extends PlaneHost {
       );
       for (const id of privateIds) {
         const spec = this.kernel.doc.root.connections[id];
-        if (spec == null) {
-          const parsed = parsePrivateConnectionKey(id);
-          if (parsed?.pluginName === "offload-tingle" && parsed.serverName === "memory") {
-            ids.add(id);
-          }
-          continue;
-        }
+        if (spec == null) continue;
         if (!isMcpDriver(spec.driver.abilityClaim)) continue;
         if (spec.configuration.enabled === false) continue;
         ids.add(id);

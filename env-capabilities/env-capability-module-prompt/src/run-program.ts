@@ -4,8 +4,8 @@
  */
 import { EnvCapability } from "@here.build/arrival";
 import { arrivalLoaderCapability } from "@here.build/arrival-modules";
-import { dotpromptCapability, ParsedPrompt } from "@inhuman.tools/env-capability-dotprompt";
-import { invariant } from "@inhuman.tools/error-with-invariant";
+import { dotpromptCapability, ParsedPrompt } from "./dotprompt-cap/index.js";
+import { invariant } from "@inhuman.tools/harness-commons";
 import {
   AgentCallJob,
   claimCrossing,

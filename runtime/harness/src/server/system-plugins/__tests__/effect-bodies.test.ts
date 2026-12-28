@@ -1,4 +1,4 @@
-import { invariant } from "@inhuman.tools/error-with-invariant";
+import { invariant } from "@inhuman.tools/harness-commons";
 import {
   CompletionExpectation,
   JOB_STOP_TOOL_NAME,

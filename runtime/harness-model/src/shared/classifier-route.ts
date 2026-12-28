@@ -1,4 +1,4 @@
-import type { ConnectionSpec } from "@inhuman.tools/expectations";
+import type { ConnectionSpec } from "../expectations/index.js";
 
 export type ClassifierRouteOpts = {
   /** Kernel last-choice. Session mint is a snapshot; this overlay is live. */

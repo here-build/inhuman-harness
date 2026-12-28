@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 
-import { ConnectionMiss } from "@inhuman.tools/expectations/driver";
+import { ConnectionMiss } from "@inhuman.tools/harness-model/expectations/driver";
 import { describe, expect, it, onTestFinished } from "vitest";
 
 import { AuxiliaryApiDriverConnection, LocalMlDriverConnection } from "../index.js";

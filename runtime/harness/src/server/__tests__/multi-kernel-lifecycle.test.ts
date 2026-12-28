@@ -2,9 +2,9 @@ import { existsSync } from "node:fs";
 
 import { KERNEL_SCOPE_ID, type ShapeDeltaFrame } from "@inhuman.tools/harness-contract";
 import { grantLabel, type GrantRow } from "@inhuman.tools/harness-model";
-import { readBlob, readVisual } from "@inhuman.tools/harness-provider-sdk";
+import { readBlob, readVisual } from "@inhuman.tools/turn/provider-sdk";
 import { CommitDiffShapeSource, MemoryKvStore, UpdateLaneHub } from "@inhuman.tools/scope-plane";
-import { createSharedPgliteKvStore } from "@inhuman.tools/scope-plane-postgres/pglite";
+import { createSharedPgliteKvStore } from "@inhuman.tools/scope-plane/pglite";
 import { runInAction } from "mobx";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 

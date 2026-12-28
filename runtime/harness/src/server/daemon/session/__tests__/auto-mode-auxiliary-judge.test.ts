@@ -5,11 +5,11 @@ import { join } from "node:path";
 
 import { prompt } from "@inhuman.tools/harness-commons";
 import { McpToolExpectation, MCPToolJob, SessionSystemPrompt, SessionTurn } from "@inhuman.tools/harness-model";
-import { connectionSupports, type CapabilityConnection } from "@inhuman.tools/harness-provider-sdk";
+import { connectionSupports, type CapabilityConnection } from "@inhuman.tools/turn/provider-sdk";
 import { runInAction, when } from "mobx";
 import { expect, it, onTestFinished } from "vitest";
 
-import { createSharedPgliteKvStore } from "@inhuman.tools/scope-plane-postgres/pglite";
+import { createSharedPgliteKvStore } from "@inhuman.tools/scope-plane/pglite";
 import { KernelDaemon } from "../../kernel/KernelDaemon.js";
 import { createKernelTestClients } from "../../../__tests__/rpc-test-helper.js";
 import { listenCompat } from "../../../../providers/openai-compat/__tests__/compat-server.js";

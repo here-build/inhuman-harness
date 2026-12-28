@@ -17,6 +17,16 @@
       "import": "./dist/index.js",
       "default": "./dist/index.js"
     },
+    "./activity": {
+      "types": "./dist/activity/index.d.ts",
+      "import": "./dist/activity/index.js",
+      "default": "./dist/activity/index.js"
+    },
+    "./continuation": {
+      "types": "./dist/continuation/index.d.ts",
+      "import": "./dist/continuation/index.js",
+      "default": "./dist/continuation/index.js"
+    },
     "./package.json": "./package.json"
   },
   "main": "./dist/index.js",
@@ -36,7 +46,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@inhuman.tools/error-with-invariant": "workspace:^",
+    "@inhuman.tools/harness-commons": "workspace:^",
     "entities": "^9.0.0",
     "jsonrepair": "3.15.0"
   },

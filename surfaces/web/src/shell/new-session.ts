@@ -1,4 +1,4 @@
-import type { HarnessClient } from "@inhuman.tools/harness-client";
+import type { HarnessClient } from "@inhuman.tools/harness-peer/client";
 import { reasoningEffortOf, type ReasoningEffort } from "@inhuman.tools/harness-model";
 import { turnVisualPayload } from "@inhuman.tools/harness-ui";
 

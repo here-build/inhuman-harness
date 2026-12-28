@@ -2,7 +2,7 @@
  * Job factories and waiters for remainder-PDP orchestrator tests.
  * toolCallId is always unique so two identical commands can share a turn.
  */
-import type { Job } from "@inhuman.tools/expectations";
+import type { Job } from "@inhuman.tools/harness-model/expectations";
 import { CompletionExpectation, CompletionJob, SystemToolJob } from "@inhuman.tools/harness-model";
 import { when } from "mobx";
 

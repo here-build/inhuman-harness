@@ -2,8 +2,8 @@
  * Test orchestrator: real Job claim, license as the guard.
  * Programs are stamped on the session root before enqueue.
  */
-import type { DriverConnectionClass } from "@inhuman.tools/expectations/driver";
-import { Orchestrator } from "@inhuman.tools/expectations/executor";
+import type { DriverConnectionClass } from "@inhuman.tools/harness-model/expectations/driver";
+import { Orchestrator } from "@inhuman.tools/harness-model/expectations/executor";
 import { prompt } from "@inhuman.tools/harness-commons";
 import {
   KernelDocument,

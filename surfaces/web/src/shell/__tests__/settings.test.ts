@@ -2,9 +2,9 @@
 
 import { act, createElement as h } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { DriverSpec } from "@inhuman.tools/expectations";
+import { DriverSpec } from "@inhuman.tools/harness-model/expectations";
 import { InstalledPlugin } from "@inhuman.tools/harness-model";
-import type { FlowStep } from "@inhuman.tools/rpc-core/flow";
+import type { FlowStep } from "@inhuman.tools/rpc/flow";
 import { runInAction } from "mobx";
 import { userEvent, within } from "storybook/test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

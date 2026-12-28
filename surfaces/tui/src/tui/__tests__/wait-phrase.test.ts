@@ -1,4 +1,4 @@
-import type { EmptyWaitChrome } from "@inhuman.tools/harness-sdk/text";
+import type { EmptyWaitChrome } from "../../sdk/text/index.js";
 import { describe, expect, it } from "vitest";
 
 import { SPINNER_PHASE } from "../spinner-phase.js";

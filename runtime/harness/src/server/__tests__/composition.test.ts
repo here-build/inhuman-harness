@@ -3,7 +3,7 @@ import {
   parseProviderRegistration,
   PROVIDER_SDK_CONTRACT,
   registerProviders,
-} from "@inhuman.tools/harness-provider-sdk";
+} from "@inhuman.tools/turn/provider-sdk";
 import { describe, expect, it } from "vitest";
 
 import { chatgptProvider } from "#harness/providers/chatgpt/index.js";

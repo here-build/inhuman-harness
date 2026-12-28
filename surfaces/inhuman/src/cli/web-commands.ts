@@ -2,7 +2,7 @@ import { homedir } from "node:os";
 import { parse, resolve } from "node:path";
 
 import { daemonRunning } from "@inhuman.tools/harness";
-import { Client, openExternalUrl } from "@inhuman.tools/harness-sdk";
+import { Client, openExternalUrl } from "@inhuman.tools/harness-tui/sdk";
 import { Command, Option } from "clipanion";
 
 import { KernelCommand, type ShellContext } from "./context.js";

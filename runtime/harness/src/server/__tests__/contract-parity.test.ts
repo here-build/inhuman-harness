@@ -14,9 +14,9 @@ import {
   type ContractEntry,
 } from "@inhuman.tools/harness-contract";
 import { REASONING_EFFORTS } from "@inhuman.tools/plugin-sdk";
-import { REASONING_EFFORTS as SCHEMA_EFFORTS } from "@inhuman.tools/rpc-core/schemas";
-import type { RpcRequestContext } from "@inhuman.tools/rpc-core/server";
-import { localContract } from "@inhuman.tools/rpc-local";
+import { REASONING_EFFORTS as SCHEMA_EFFORTS } from "@inhuman.tools/rpc/schemas";
+import type { RpcRequestContext } from "@inhuman.tools/rpc/server";
+import { localContract } from "@inhuman.tools/rpc/local";
 import { describe, expect, it, onTestFinished } from "vitest";
 
 import { createTestExtraRpcPlanes } from "./rpc-test-helper.js";

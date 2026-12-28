@@ -1,4 +1,4 @@
-import type { HarnessClient } from "@inhuman.tools/harness-client";
+import type { HarnessClient } from "@inhuman.tools/harness-peer/client";
 import {
   ConnectStepBlock,
   type ConnectFlowPort,

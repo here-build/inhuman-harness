@@ -14,7 +14,7 @@
  */
 import { EnvCapability } from "@here.build/arrival";
 import { applyCallback, getCapabilityResources } from "@here.build/arrival/host-internals";
-import { ErrorWithInvariant } from "@inhuman.tools/error-with-invariant";
+import { ErrorWithInvariant } from "@inhuman.tools/harness-commons";
 import { z } from "zod";
 
 type Cluster = "bash" | "read" | "write" | "mcp";

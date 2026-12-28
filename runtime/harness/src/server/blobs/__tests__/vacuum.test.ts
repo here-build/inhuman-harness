@@ -26,7 +26,7 @@ import {
   storedBlobJson,
 } from "@inhuman.tools/harness-model";
 import { insertSessionBlobInBatch } from "@inhuman.tools/scope-plane";
-import { createSharedPgliteKvStore } from "@inhuman.tools/scope-plane-postgres/pglite";
+import { createSharedPgliteKvStore } from "@inhuman.tools/scope-plane/pglite";
 import { describe, expect, it } from "vitest";
 
 import { projectModelHistory } from "#harness/context/index.js";

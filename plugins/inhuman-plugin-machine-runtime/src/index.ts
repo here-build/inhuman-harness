@@ -1,4 +1,3 @@
-import { machineRuntimeSchemeCapability } from "@inhuman.tools/harness-scheme";
 import { InhumanPlugin, InhumanTool } from "@inhuman.tools/plugin-sdk";
 import { z } from "zod";
 
@@ -6,7 +5,10 @@ import { MACHINE_RUNTIME_BOTS } from "./bots.js";
 import { DIST_TOOLS } from "./dist-tools.js";
 import { createMachineWorkspaceEnv } from "./env.js";
 import { FileFinderPool, runWithFileFinderPool } from "./finder.js";
+import { machineRuntimeSchemeCapability } from "./scheme-capability.js";
 import { cleanupSessionShellSpills, shellTool } from "./shell-tool.js";
+
+export { machineRuntimeSchemeCapability } from "./scheme-capability.js";
 
 export { MACHINE_RUNTIME_BOTS } from "./bots.js";
 export { MAX_FILE_READ_BYTES, MAX_FILE_WRITE_BYTES } from "./bounds.js";

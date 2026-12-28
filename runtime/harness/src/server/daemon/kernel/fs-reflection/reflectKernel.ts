@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 import { isAbsolute, join, resolve } from "node:path";
 
-import { ConnectionSpec, DriverSpec } from "@inhuman.tools/expectations";
-import { dropConnection } from "@inhuman.tools/expectations/executor";
-import { fail } from "@inhuman.tools/harness-diagnostics";
+import { ConnectionSpec, DriverSpec } from "@inhuman.tools/harness-model/expectations";
+import { dropConnection } from "@inhuman.tools/harness-model/expectations/executor";
+import { fail } from "@inhuman.tools/harness-commons/diagnostics";
 import {
   CommandSpec,
   DEFAULT_APPROVAL_ASK_THROTTLE_MS,

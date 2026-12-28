@@ -4,8 +4,8 @@ import { join } from "node:path";
 import { Writable } from "node:stream";
 import { pathToFileURL } from "node:url";
 
-import { ConnectionSpec, DriverSpec } from "@inhuman.tools/expectations";
-import { dumpSkipped, mute } from "@inhuman.tools/harness-diagnostics";
+import { ConnectionSpec, DriverSpec } from "@inhuman.tools/harness-model/expectations";
+import { dumpSkipped, mute } from "@inhuman.tools/harness-commons/diagnostics";
 import { mkdtemp, writeFile } from "fs-extra";
 import { describe, expect, it } from "vitest";
 
@@ -13,7 +13,7 @@ import { KernelDaemon } from "../daemon/kernel/KernelDaemon.js";
 import { ProjectDaemon } from "../daemon/project/ProjectDaemon.js";
 
 const require = createRequire(import.meta.url);
-const DRIVER_HREF = pathToFileURL(require.resolve("@inhuman.tools/expectations/driver")).href;
+const DRIVER_HREF = pathToFileURL(require.resolve("@inhuman.tools/harness-model/expectations/driver")).href;
 
 async function waitFor(pred: () => boolean, timeoutMs = 8_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;

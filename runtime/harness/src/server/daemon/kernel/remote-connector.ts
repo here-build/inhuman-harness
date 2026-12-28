@@ -9,7 +9,7 @@ import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 
 import { ChunkedWebSocket } from "@inhuman.tools/chunked-websocket/client";
-import { fail, step } from "@inhuman.tools/harness-diagnostics";
+import { fail, step } from "@inhuman.tools/harness-commons/diagnostics";
 import WebSocket, { type RawData } from "ws";
 import { z } from "zod";
 

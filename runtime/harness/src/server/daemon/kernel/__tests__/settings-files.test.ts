@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { isRpcContractError } from "@inhuman.tools/rpc-core";
+import { isRpcContractError } from "@inhuman.tools/rpc";
 import { describe, expect, it, onTestFinished } from "vitest";
 
 import { createKernelTestClients } from "../../../__tests__/rpc-test-helper.js";

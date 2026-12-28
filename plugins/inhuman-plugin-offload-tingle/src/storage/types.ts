@@ -315,7 +315,7 @@ export interface UniversalMemoryStore {
 
 /**
  * Structural PostgreSQL query executor port (zero runtime `pg` dependency;
- * structurally compatible with `@inhuman.tools/scope-plane-postgres` `PgDriverPort`).
+ * structurally compatible with `@inhuman.tools/scope-plane/postgres` `PgDriverPort`).
  */
 export interface PgQueryResultLike<TRow extends Record<string, unknown> = Record<string, unknown>> {
   readonly rows: readonly TRow[];

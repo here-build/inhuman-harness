@@ -1,6 +1,6 @@
 /**
  * Verifies `PostgresUniversalStore` against real embedded PostgreSQL (PGlite)
- * via `@inhuman.tools/scope-plane-postgres/pglite` — covering:
+ * via `@inhuman.tools/scope-plane/pglite` — covering:
  * - `'simple'` GIN `tsvector` exact & subword lexical search + `ts_rank_cd`
  * - `WITH RECURSIVE` 1-hop link & `CROSS JOIN LATERAL jsonb_array_elements` anchor expansion
  * - `FOR UPDATE` CAS `expectedRevision` + atomic rollback + `COLLATE "C"`
@@ -8,7 +8,11 @@
  * - Real `pgvector` extension (`@electric-sql/pglite-pgvector`, `<=>` cosine distance)
  */
 import { vector } from "@electric-sql/pglite-pgvector";
-import { createIsolatedPgliteSchema, openPgliteDriver, type PgliteDriver } from "@inhuman.tools/scope-plane-postgres/pglite";
+import {
+  createIsolatedPgliteSchema,
+  openPgliteDriver,
+  type PgliteDriver,
+} from "@inhuman.tools/scope-plane/pglite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import type { SourceRef, SourceSlice } from "../schemas/memory.js";
@@ -39,11 +43,7 @@ function makeEpisodeSlice(id: string, text: string): { slice: SourceSlice; ref: 
   };
 }
 
-function runPgliteUniversalSuite(
-  label: string,
-  getDriver: () => PgliteDriver,
-  enablePgVector: boolean,
-): void {
+function runPgliteUniversalSuite(label: string, getDriver: () => PgliteDriver, enablePgVector: boolean): void {
   describe(`PostgresUniversalStore on real PGlite [${label}]`, () => {
     it("passes TOC ordering, citation checks, CAS rollback, supersede/forget, GIN tsvector, WITH RECURSIVE, vector RRF, and tenant isolation", async () => {
       const driver = getDriver();

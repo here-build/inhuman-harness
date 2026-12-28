@@ -1,5 +1,5 @@
-import { invariant } from "@inhuman.tools/error-with-invariant";
-import type { FlowPromptFn } from "@inhuman.tools/rpc-core/server";
+import { invariant } from "@inhuman.tools/harness-commons";
+import type { FlowPromptFn } from "@inhuman.tools/rpc/server";
 
 import {
   authorizeInBrowser,

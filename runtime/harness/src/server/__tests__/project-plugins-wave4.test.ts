@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { prompt } from "@inhuman.tools/harness-commons";
 import { SessionSystemPrompt, SessionTurn, SystemToolJob } from "@inhuman.tools/harness-model";
 import { defineTool, InhumanPlugin, type WorkspaceEnvPort } from "@inhuman.tools/plugin-sdk";
-import { createSharedPgliteKvStore } from "@inhuman.tools/scope-plane-postgres/pglite";
+import { createSharedPgliteKvStore } from "@inhuman.tools/scope-plane/pglite";
 import { explainCall } from "@inhuman.tools/turn/explain";
 import { runInAction } from "mobx";
 import { describe, expect, it, onTestFinished } from "vitest";

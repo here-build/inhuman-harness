@@ -6,7 +6,7 @@
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { publishRevalidationDemand, publishRevalidationDemandFocus } from "@inhuman.tools/expectations";
+import { publishRevalidationDemand, publishRevalidationDemandFocus } from "@inhuman.tools/harness-model/expectations";
 import { ReactiveAwareness } from "@inhuman.tools/model";
 import { mkdtemp } from "fs-extra";
 import { when } from "mobx";

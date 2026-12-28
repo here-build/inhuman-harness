@@ -17,7 +17,8 @@ import { DoorSession } from "@inhuman.tools/substrate/doors";
 import { KernelToolCatalog, type CatalogEntry } from "@inhuman.tools/turn/catalog";
 import { describe, expect, it, onTestFinished } from "vitest";
 
-import { interpretSchemeRepl, machineRuntimeSchemeCapability, type SchemeReplHost } from "../index.js";
+import { machineRuntimeSchemeCapability } from "@inhuman.tools/plugin-machine-runtime";
+import { interpretSchemeRepl, type SchemeReplHost } from "../index.js";
 import { replayScheme } from "../replay.js";
 
 const EXPR = `(map (lambda (p)

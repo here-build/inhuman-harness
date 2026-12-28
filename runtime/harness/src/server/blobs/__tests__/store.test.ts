@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { parseStoredBlob } from "@inhuman.tools/harness-model";
-import { readBlob, runWithBlobReader } from "@inhuman.tools/harness-provider-sdk";
+import { readBlob, runWithBlobReader } from "@inhuman.tools/turn/provider-sdk";
 import { externalizePrior, runWithBlobWriter } from "@inhuman.tools/turn/tool-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 

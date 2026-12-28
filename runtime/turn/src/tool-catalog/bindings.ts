@@ -1,4 +1,4 @@
-import { invariant } from "@inhuman.tools/error-with-invariant";
+import { invariant } from "@inhuman.tools/harness-commons";
 import { action, observable } from "mobx";
 
 import type { KernelToolCatalog } from "./catalog.js";

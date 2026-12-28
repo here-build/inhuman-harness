@@ -1,8 +1,8 @@
 import { parentPort, workerData } from "node:worker_threads";
 
-import { fail, installProcessLog, note, step } from "@inhuman.tools/harness-diagnostics";
-import { Client } from "@inhuman.tools/harness-sdk";
-import { applyResolvedAgent, stampTermContinue } from "@inhuman.tools/harness-sdk/launch";
+import { fail, installProcessLog, note, step } from "@inhuman.tools/harness-commons/diagnostics";
+import { Client } from "../sdk/index.js";
+import { applyResolvedAgent, stampTermContinue } from "../sdk/launch/index.js";
 import { when } from "mobx";
 
 import { tuiBootGeometry, tuiWorkerReplay, type HostToWorker } from "./channel.js";

@@ -3,9 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { daemonRunning, stop } from "@inhuman.tools/harness";
-import { Client } from "@inhuman.tools/harness-sdk";
-import { isRpcContractError } from "@inhuman.tools/rpc-core";
-import { localContract } from "@inhuman.tools/rpc-local";
+import { Client } from "@inhuman.tools/harness-tui/sdk";
+import { isRpcContractError } from "@inhuman.tools/rpc";
+import { localContract } from "@inhuman.tools/rpc/local";
 import { describe, expect, it, onTestFinished } from "vitest";
 
 import { ensureClient } from "../ensure-client.js";

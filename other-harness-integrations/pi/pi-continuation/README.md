@@ -1,4 +1,4 @@
-# `@inhuman.tools/continuation-pi`
+# `@inhuman.tools/tool-call-normalize/continuation-pi`
 
 Pi extension for an agent that says it will do something, then stops. "I'll write the tests now." and the run ends with text and no tool call.
 

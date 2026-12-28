@@ -7,13 +7,13 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { DriverSpec } from "@inhuman.tools/expectations";
+import { DriverSpec } from "@inhuman.tools/harness-model/expectations";
 import type {
   ConnectionSecretsView,
   DriverConnectionClass,
   ExpectationDriver,
-} from "@inhuman.tools/expectations/driver";
-import { applyDriverDefinition } from "@inhuman.tools/harness-provider-sdk";
+} from "@inhuman.tools/harness-model/expectations/driver";
+import { applyDriverDefinition } from "@inhuman.tools/turn/provider-sdk";
 
 import { adoptDriver, type AdoptCallback, type DriverAdoptArgs, type DriverAdoptBags } from "./adopt.js";
 import { type CredentialsStore, secretsView } from "./credentials.js";

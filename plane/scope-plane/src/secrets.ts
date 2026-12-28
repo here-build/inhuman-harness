@@ -9,13 +9,6 @@ export type EncryptedSecretRecord = {
   readonly updatedAtMs: number;
 };
 
-export interface SecretsStoreBackend extends Disposable {
-  getRecord(tenantId: string, kernelId: string, connectionId: string): EncryptedSecretRecord | undefined;
-  putRecord(record: EncryptedSecretRecord): void;
-  deleteRecord(tenantId: string, kernelId: string, connectionId: string): void;
-  listConnectionIds(tenantId: string, kernelId: string): string[];
-}
-
 export interface AsyncSecretsStoreBackend extends AsyncDisposable {
   getRecord(tenantId: string, kernelId: string, connectionId: string): Promise<EncryptedSecretRecord | undefined>;
   listRecords?(tenantId: string, kernelId: string): Promise<readonly EncryptedSecretRecord[]>;

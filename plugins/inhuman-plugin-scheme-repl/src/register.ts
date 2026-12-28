@@ -12,7 +12,7 @@ import { ProgrammaticJob, SCHEME_REPL_TOOL_NAME, SCHEME_WATCH_TOOL_NAME } from "
 import { callArgsSchema, callResultSchema, watchArgsSchema } from "@inhuman.tools/harness-model/schemas";
 import { InhumanTool, type ToolContext } from "@inhuman.tools/plugin-sdk";
 import { type ProgramHost, runProgram } from "@inhuman.tools/scheme-program";
-import { runWatch } from "@inhuman.tools/scheme-watch";
+import { runWatch } from "@inhuman.tools/harness-scheme/watch";
 import { z } from "zod";
 
 /** Snap schema, plus void: the package seals the job and returns nothing. */

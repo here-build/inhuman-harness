@@ -7,7 +7,7 @@ import {
   CONTEXT_NEED_TOOL_NAME,
   UPDATE_METADATA_TOOL_NAME,
   type ContextNeed,
-} from "@inhuman.tools/activity";
+} from "@inhuman.tools/tool-call-normalize/activity";
 import {
   projectRoundFacts,
   type ContextNeed as CoreContextNeed,

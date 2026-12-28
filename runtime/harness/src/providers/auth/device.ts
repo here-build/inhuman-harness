@@ -2,7 +2,7 @@
  * RFC 8628 device-code grant via `oauth4webapi`. Vendor URLs and client ids
  * stay with the provider; this package only runs the wire dance.
  */
-import { invariant } from "@inhuman.tools/error-with-invariant";
+import { invariant } from "@inhuman.tools/harness-commons";
 import * as oauth from "oauth4webapi";
 
 import { asNonEmpty, asNonNegativeInt, asRecord, parseJsonUnknown } from "./json.js";

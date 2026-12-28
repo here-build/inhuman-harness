@@ -3,9 +3,9 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { parseKernelProjection } from "@inhuman.tools/harness-contract";
-import type { KernelHandle, KernelRpc } from "@inhuman.tools/harness-sdk";
-import { isRpcContractError } from "@inhuman.tools/rpc-core";
-import { localContract } from "@inhuman.tools/rpc-local";
+import type { KernelHandle, KernelRpc } from "@inhuman.tools/harness-tui/sdk";
+import { isRpcContractError } from "@inhuman.tools/rpc";
+import { localContract } from "@inhuman.tools/rpc/local";
 import { Command, Option } from "clipanion";
 
 import { KernelCommand, type ShellContext } from "./context.js";

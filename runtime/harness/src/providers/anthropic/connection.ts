@@ -7,7 +7,7 @@
  * - Actor: streams `/v1/messages` SSE deltas (text, extended thinking, signature,
  *   tool_use input_json_delta, usage) directly onto `CompletionExpectation`.
  */
-import { invariant } from "@inhuman.tools/error-with-invariant";
+import { invariant } from "@inhuman.tools/harness-commons";
 import {
   ConnectionMiss,
   ConnectionNotReady,
@@ -15,8 +15,8 @@ import {
   ExpectationActor,
   ExpectationDriver,
   ExpectationInvariant,
-} from "@inhuman.tools/expectations/driver";
-import { step, trace } from "@inhuman.tools/harness-diagnostics";
+} from "@inhuman.tools/harness-model/expectations/driver";
+import { step, trace } from "@inhuman.tools/harness-commons/diagnostics";
 import {
   assertResponseMatchesSchema,
   CompletionExpectation,
@@ -31,8 +31,8 @@ import {
   readAttachment,
   readBlob,
   readVisual,
-} from "@inhuman.tools/harness-provider-sdk";
-import type { FlowPromptFn } from "@inhuman.tools/rpc-core/server";
+} from "@inhuman.tools/turn/provider-sdk";
+import type { FlowPromptFn } from "@inhuman.tools/rpc/server";
 import { action, computed, observable, runInAction, when } from "mobx";
 import { z } from "zod";
 

@@ -24,6 +24,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@here.build/arrival": "^0.15.1",
     "@inhuman.tools/harness-scheme": "workspace:^",
     "@inhuman.tools/plugin-sdk": "workspace:^",
     "zod": "^4.6.7"

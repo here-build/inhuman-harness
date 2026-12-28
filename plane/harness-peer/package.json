@@ -20,6 +20,16 @@
       "types": "./dist/awareness.d.ts",
       "import": "./dist/awareness.js",
       "default": "./dist/awareness.js"
+    },
+    "./client": {
+      "types": "./dist/client/index.d.ts",
+      "import": "./dist/client/index.js",
+      "default": "./dist/client/index.js"
+    },
+    "./client/node": {
+      "types": "./dist/client/node.d.ts",
+      "import": "./dist/client/node.js",
+      "default": "./dist/client/node.js"
     }
   },
   "files": [
@@ -43,18 +53,30 @@
     "test": "tsc -p tsconfig.json --noEmit && vitest run"
   },
   "dependencies": {
+    "@inhuman.tools/chunked-websocket": "workspace:^",
     "@inhuman.tools/harness-contract": "workspace:^",
     "@inhuman.tools/harness-model": "workspace:^",
     "@inhuman.tools/model": "workspace:^",
-    "@inhuman.tools/expectations": "workspace:^"
+    "@inhuman.tools/rpc": "workspace:^",
+    "@orpc/client": "^1.17.4"
+  },
+  "peerDependencies": {
+    "ws": "^8.22.0"
+  },
+  "peerDependenciesMeta": {
+    "ws": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@-internal-/eslint-configs": "workspace:*",
     "@types/node": "^24.19.5",
+    "@types/ws": "^8.18.2",
     "eslint": "^10.17.0",
     "mobx": "6.16.1",
     "typescript": "7.1.2",
-    "vitest": "^5.1.2"
+    "vitest": "^5.1.2",
+    "ws": "^8.23.3"
   },
   "license": "MIT",
   "repository": {

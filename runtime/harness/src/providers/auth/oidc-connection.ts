@@ -2,9 +2,9 @@
  * Shared OIDC completion connection lifecycle: MobX freshness/expiry computeds,
  * standing refresh watch, PKCE browser adopt, userinfo hydration, and live identity.
  */
-import { invariant } from "@inhuman.tools/error-with-invariant";
-import { step } from "@inhuman.tools/harness-diagnostics";
-import type { FlowPromptFn } from "@inhuman.tools/rpc-core/server";
+import { invariant } from "@inhuman.tools/harness-commons";
+import { step } from "@inhuman.tools/harness-commons/diagnostics";
+import type { FlowPromptFn } from "@inhuman.tools/rpc/server";
 import { action, computed, type IReactionDisposer, observable } from "mobx";
 
 import { OpenAiCompatDriverConnection, openaiCompatLiveState } from "#harness/providers/openai-compat/index.js";

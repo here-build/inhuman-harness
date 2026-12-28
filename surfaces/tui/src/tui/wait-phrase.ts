@@ -9,7 +9,7 @@
  * A reader runs only while its arm is still open. Reading every fact up
  * front would subscribe the paint stamp to edits the pin does not show.
  */
-import type { EmptyWaitChrome } from "@inhuman.tools/harness-sdk/text";
+import type { EmptyWaitChrome } from "../sdk/text/index.js";
 
 import type { OmniboxLayer } from "./omnibox-seat.js";
 import type { WaitPinChrome } from "./paint-controller.js";

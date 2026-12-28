@@ -1,5 +1,5 @@
-import type { ControlRpcPort } from "@inhuman.tools/rpc-control/server";
-import type { FlowStore } from "@inhuman.tools/rpc-core/server";
+import type { ControlRpcPort } from "@inhuman.tools/rpc/control/server";
+import type { FlowStore } from "@inhuman.tools/rpc/server";
 
 import { rpcInvariant } from "./errors.js";
 import type { KernelDaemon } from "../daemon/kernel/KernelDaemon.js";
@@ -52,17 +52,21 @@ export function createControlRpcPort(kernel: KernelDaemon, flowStore: FlowStore)
     },
     connections: {
       create: (input, ctx) =>
-        flowStore.start(ctx, { plane: "control", allowRemote: true }, (prompt, signal) =>
-          kernel.createConnection(input, prompt, signal),
+        flowStore.start(
+          ctx,
+          { plane: ctx.principal.role === "client" ? "runtime" : "control", allowRemote: true },
+          (prompt, signal) => kernel.createConnection(input, prompt, signal, ctx.principal.role),
         ),
-      patch: (input) => kernel.patchConnection(input),
-      delete: (input) => kernel.deleteConnection(input.connectionId),
+      patch: (input, ctx) => kernel.patchConnection(input, ctx.principal.role),
+      delete: (input, ctx) => kernel.deleteConnection(input.connectionId, ctx.principal.role),
       startAuth: (input, ctx) =>
-        flowStore.start(ctx, { plane: "control", allowRemote: true }, (prompt, signal) =>
-          kernel.startConnectionAuth(input.connectionId, prompt, signal),
+        flowStore.start(
+          ctx,
+          { plane: ctx.principal.role === "client" ? "runtime" : "control", allowRemote: true },
+          (prompt, signal) => kernel.startConnectionAuth(input.connectionId, prompt, signal, ctx.principal.role),
         ),
-      logout: (input) => kernel.logoutConnection(input.connectionId),
-      refreshModels: (input) => kernel.refreshConnectionModels(input.connectionId),
+      logout: (input, ctx) => kernel.logoutConnection(input.connectionId, ctx.principal.role),
+      refreshModels: (input, ctx) => kernel.refreshConnectionModels(input.connectionId, ctx.principal.role),
       refreshAllModels: () => kernel.refreshAllConnectionModels(),
     },
     grants: {

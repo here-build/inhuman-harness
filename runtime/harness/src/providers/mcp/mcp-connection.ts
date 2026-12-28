@@ -6,8 +6,8 @@
 import { basename, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { ConnectionMiss, type ExpectationActor, ExpectationDriver } from "@inhuman.tools/expectations/driver";
-import { fail } from "@inhuman.tools/harness-diagnostics";
+import { ConnectionMiss, type ExpectationActor, ExpectationDriver } from "@inhuman.tools/harness-model/expectations/driver";
+import { fail } from "@inhuman.tools/harness-commons/diagnostics";
 import type { McpToolExpectation, McpToolResult } from "@inhuman.tools/harness-model";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";

@@ -2,7 +2,7 @@
  * Admit stamps regenerateable from catalog class. Denied reads do not dump.
  */
 
-import { invariant } from "@inhuman.tools/error-with-invariant";
+import { invariant } from "@inhuman.tools/harness-commons";
 import { prompt } from "@inhuman.tools/harness-commons";
 import {
   AgentCallJob,

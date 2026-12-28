@@ -17,7 +17,7 @@ import {
   ToolCallJob,
   type CompletionExpectation,
 } from "@inhuman.tools/harness-model";
-import { parseTirithEvidence, tirithPolicyCut } from "@inhuman.tools/policy-tirith";
+import { parseTirithEvidence, tirithPolicyCut } from "@inhuman.tools/policy/tirith";
 
 export const DEFAULT_PRIOR_TURN_MAX_CHARS = 16_000;
 

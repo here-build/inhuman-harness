@@ -3,7 +3,7 @@
  * program / turn handlers do not seal. On-wire MCP and live eval bags hold
  * the wrap until they settle; undispatched MCP is aborted without a receipt.
  */
-import { Job, walkWork } from "@inhuman.tools/expectations";
+import { Job, walkWork } from "@inhuman.tools/harness-model/expectations";
 import {
   evalProgramOf,
   MCPToolJob,

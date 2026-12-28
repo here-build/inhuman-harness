@@ -1,4 +1,4 @@
-import { WorkContainer } from "@inhuman.tools/expectations";
+import { WorkContainer } from "../../expectations/index.js";
 import { model } from "@inhuman.tools/model";
 
 @model("harness:session:turn-prompt")

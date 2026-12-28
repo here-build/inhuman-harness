@@ -12,8 +12,8 @@ import {
   type Loader,
 } from "@here.build/arrival-modules";
 import { compileTemplate, runCompiledTemplate } from "@here.build/arrival-modules/handlebars";
-import { isPlainRecord, type ParsedPrompt, reasoningEffortSchema } from "@inhuman.tools/env-capability-dotprompt";
-import { invariant } from "@inhuman.tools/error-with-invariant";
+import { isPlainRecord, type ParsedPrompt, reasoningEffortSchema } from "./dotprompt-cap/index.js";
+import { invariant } from "@inhuman.tools/harness-commons";
 import { type PromptMessageRole } from "@inhuman.tools/harness-model/session";
 import { z } from "zod";
 

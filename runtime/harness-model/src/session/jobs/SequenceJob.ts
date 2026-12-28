@@ -2,7 +2,7 @@
  * Sequence bag. Approval cursor over coverable Approvable leaves.
  * Not collectors. Not `.work`.
  */
-import { Job } from "@inhuman.tools/expectations";
+import { Job } from "../../expectations/index.js";
 import { model } from "@inhuman.tools/model";
 import { computed } from "mobx";
 

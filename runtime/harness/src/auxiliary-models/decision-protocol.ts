@@ -1,1 +1,1 @@
-export * from "@inhuman.tools/decision-protocol";
+export * from "@inhuman.tools/harness-commons/decision-protocol";

@@ -7,7 +7,7 @@
  * callback, and notify are COMM FIRST — they skip the floor. Child tools
  * still license.
  */
-import { type JobResolution } from "@inhuman.tools/expectations";
+import { type JobResolution } from "../../expectations/index.js";
 import { model, state } from "@inhuman.tools/model";
 import { computed } from "mobx";
 import type { ReadonlyDeep } from "type-fest";

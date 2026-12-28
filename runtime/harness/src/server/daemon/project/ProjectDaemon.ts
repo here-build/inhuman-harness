@@ -6,7 +6,7 @@ import type { EnvCapability } from "@here.build/arrival";
 import { disposableGuard } from "@inhuman.tools/harness-commons";
 import { projectScopeId } from "@inhuman.tools/harness-contract";
 import type { ProjectKind, ShapeSubscribeFrame } from "@inhuman.tools/harness-contract/schema";
-import { fail, step } from "@inhuman.tools/harness-diagnostics";
+import { fail, step } from "@inhuman.tools/harness-commons/diagnostics";
 import {
   BotSpec,
   layerErrors,

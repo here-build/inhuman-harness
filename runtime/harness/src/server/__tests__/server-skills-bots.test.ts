@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { SessionTurn } from "@inhuman.tools/harness-model";
-import { createSharedPgliteKvStore } from "@inhuman.tools/scope-plane-postgres/pglite";
+import { createSharedPgliteKvStore } from "@inhuman.tools/scope-plane/pglite";
 import { when } from "mobx";
 import { describe, expect, it, onTestFinished } from "vitest";
 

@@ -1,4 +1,4 @@
-import { ConnectionSpec, DriverSpec } from "@inhuman.tools/expectations";
+import { ConnectionSpec, DriverSpec } from "@inhuman.tools/harness-model/expectations";
 import { SCHEME_REPL_TOOL_NAME } from "@inhuman.tools/harness-model";
 import {
   schemeReplDescription,

@@ -235,23 +235,6 @@ function matchesActiveSessionBase(
   return true;
 }
 
-function findMinLastActiveRow(
-  rows: ReadonlyMap<string, Record<string, unknown>>,
-  excludePk?: string,
-): { readonly pk: string; readonly lastActiveAtMs: number } | undefined {
-  let minPk: string | undefined;
-  let minMs = Infinity;
-  for (const [pk, row] of rows) {
-    if (pk === excludePk) continue;
-    const ms = Number(row.lastActiveAtMs ?? 0);
-    if (minPk === undefined || ms < minMs) {
-      minPk = pk;
-      minMs = ms;
-    }
-  }
-  return minPk === undefined ? undefined : { pk: minPk, lastActiveAtMs: minMs };
-}
-
 function extractDirectNodeDelta(
   space: SpaceDiff<"scope_nodes" | "session_nodes">,
   scopeField: "scopeId" | "sessionId",
@@ -419,6 +402,8 @@ export class CommitDiffShapeSource extends DisposableClass implements ShapeSourc
           where: {
             kernelId: targetKernelId,
             sessionId: frame.params.sessionId,
+            ...(frame.params.tag !== undefined ? { tag: frame.params.tag } : {}),
+            ...(frame.params.isRoot !== undefined ? { isRoot: frame.params.isRoot } : {}),
           },
         });
         return [...rows];
@@ -427,32 +412,16 @@ export class CommitDiffShapeSource extends DisposableClass implements ShapeSourc
       case "active_sessions": {
         const projectId = frame.params.projectId;
         const workspacePath = frame.params.workspacePath;
-        const baseWhere = {
-          kernelId: targetKernelId,
-          archivedAtMs: null,
-          ...(projectId ? { projectId } : {}),
-          ...(workspacePath ? { workspacePath } : {}),
-        };
-        const [runningRows, approvalRows] = await Promise.all([
-          this.#store.scan("sessions", {
-            where: { ...baseWhere, running: true },
-            orderBy: [{ column: "lastActiveAtMs", direction: "desc" }],
-          }),
-          this.#store.scan("pending_approvals", {
-            where: { kernelId: targetKernelId },
-          }),
-        ]);
-        const runningIds = new Set(runningRows.map((row) => row.sessionId));
-        const extraIds = [...new Set(approvalRows.map((row) => row.sessionId).filter((id) => !runningIds.has(id)))];
-        if (extraIds.length === 0) {
-          return [...runningRows];
-        }
-        const approvalSessionRows = await this.#store.scan("sessions", {
-          where: { ...baseWhere, sessionId: { in: extraIds } },
+        const rows = await this.#store.scan("sessions", {
+          where: {
+            kernelId: targetKernelId,
+            isActive: true,
+            ...(projectId ? { projectId } : {}),
+            ...(workspacePath ? { workspacePath } : {}),
+          },
+          orderBy: [{ column: "lastActiveAtMs", direction: "desc" }],
         });
-        const combined = [...runningRows, ...approvalSessionRows];
-        combined.sort((a, b) => compareOrder(a, b, [{ column: "lastActiveAtMs", direction: "desc" }]));
-        return combined;
+        return [...rows];
       }
 
       case "recent_sessions": {
@@ -468,7 +437,7 @@ export class CommitDiffShapeSource extends DisposableClass implements ShapeSourc
             ...(beforeMs !== undefined ? { lastActiveAtMs: { lt: beforeMs } } : {}),
           },
           orderBy: [{ column: "lastActiveAtMs", direction: "desc" }],
-          limit: frame.params.limit,
+          ...(frame.params.limit !== undefined ? { limit: frame.params.limit } : {}),
         });
         return [...rows];
       }
@@ -743,93 +712,11 @@ export class CommitDiffShapeSource extends DisposableClass implements ShapeSourc
       case "recent_sessions": {
         const space = spaceByTable.get("sessions");
         if (space === undefined) return true;
-
-        const limit = frame.params.limit;
-        const wasFull = sub.lastRows.size >= limit;
+        if (frame.params.limit !== undefined) return false;
 
         const delResult = resolveSpaceDeletes(space, pkField, targetKernelId, sub.lastRows);
         if (!delResult.ok) return false;
-        if (delResult.deletedPks.length > 0 && wasFull) return false;
 
-        // Fast path: single upsert, no deletes (hot path for session heartbeats / updates).
-        if (delResult.deletedPks.length === 0 && space.upserts.length === 1) {
-          const rec = space.upserts[0] as Record<string, unknown>;
-          const pk = String(rec[pkField]);
-          const prev = sub.lastRows.get(pk);
-          const matches = matchesRecentSession(frame, targetKernelId, rec);
-
-          if (prev === undefined && !matches) return true;
-
-          if (prev !== undefined && !matches) {
-            if (wasFull) return false;
-            sub.lastRows.delete(pk);
-            sub.sink({
-              kind: "shape/delta",
-              subscriptionId: sub.subscriptionId,
-              offset,
-              upserts: [],
-              deletes: [pk],
-              reset: false,
-            });
-            return true;
-          }
-
-          if (prev !== undefined && matches) {
-            const newMs = Number(rec.lastActiveAtMs ?? 0);
-            const prevMs = Number(prev.lastActiveAtMs ?? 0);
-            if (wasFull && newMs < prevMs) {
-              const minOther = findMinLastActiveRow(sub.lastRows, pk);
-              if (minOther === undefined || newMs <= minOther.lastActiveAtMs) {
-                return false;
-              }
-            }
-            if (rowsEqual(prev, rec)) return true;
-            sub.lastRows.set(pk, rec);
-            sub.sink({
-              kind: "shape/delta",
-              subscriptionId: sub.subscriptionId,
-              offset,
-              upserts: [rec],
-              deletes: [],
-              reset: false,
-            });
-            return true;
-          }
-
-          // prev === undefined && matches
-          if (!wasFull) {
-            sub.lastRows.set(pk, rec);
-            sub.sink({
-              kind: "shape/delta",
-              subscriptionId: sub.subscriptionId,
-              offset,
-              upserts: [rec],
-              deletes: [],
-              reset: false,
-            });
-            return true;
-          }
-
-          const minRow = findMinLastActiveRow(sub.lastRows);
-          if (minRow === undefined) return false;
-          const newMs = Number(rec.lastActiveAtMs ?? 0);
-          if (newMs < minRow.lastActiveAtMs) return true;
-          if (newMs === minRow.lastActiveAtMs) return false;
-
-          sub.lastRows.delete(minRow.pk);
-          sub.lastRows.set(pk, rec);
-          sub.sink({
-            kind: "shape/delta",
-            subscriptionId: sub.subscriptionId,
-            offset,
-            upserts: [rec],
-            deletes: [minRow.pk],
-            reset: false,
-          });
-          return true;
-        }
-
-        // General multi-row path.
         const nextRows = new Map(sub.lastRows);
         for (const pk of delResult.deletedPks) {
           nextRows.delete(pk);
@@ -838,40 +725,11 @@ export class CommitDiffShapeSource extends DisposableClass implements ShapeSourc
         for (const row of space.upserts) {
           const rec = row as Record<string, unknown>;
           const pk = String(rec[pkField]);
-          const prev = nextRows.get(pk);
-          const matches = matchesRecentSession(frame, targetKernelId, rec);
-
-          if (prev === undefined && !matches) continue;
-          if (prev !== undefined && !matches) {
-            if (wasFull) return false;
+          if (matchesRecentSession(frame, targetKernelId, rec)) {
+            nextRows.set(pk, rec);
+          } else {
             nextRows.delete(pk);
-            continue;
           }
-          if (prev !== undefined && matches) {
-            const newMs = Number(rec.lastActiveAtMs ?? 0);
-            const prevMs = Number(prev.lastActiveAtMs ?? 0);
-            if (wasFull && newMs < prevMs) {
-              const minOther = findMinLastActiveRow(nextRows, pk);
-              if (minOther === undefined || newMs <= minOther.lastActiveAtMs) {
-                return false;
-              }
-            }
-            nextRows.set(pk, rec);
-            continue;
-          }
-
-          // prev === undefined && matches
-          if (nextRows.size < limit) {
-            nextRows.set(pk, rec);
-            continue;
-          }
-          const minRow = findMinLastActiveRow(nextRows);
-          if (minRow === undefined) return false;
-          const newMs = Number(rec.lastActiveAtMs ?? 0);
-          if (newMs < minRow.lastActiveAtMs) continue;
-          if (newMs === minRow.lastActiveAtMs) return false;
-          nextRows.delete(minRow.pk);
-          nextRows.set(pk, rec);
         }
 
         this.#commitIncrementalRowMapDiff(sub, offset, nextRows);
@@ -895,16 +753,11 @@ export class CommitDiffShapeSource extends DisposableClass implements ShapeSourc
           const rec = row as Record<string, unknown>;
           const pk = String(rec[pkField]);
           const matchesBase = matchesActiveSessionBase(frame, targetKernelId, rec);
-          if (!matchesBase) {
+          if (!matchesBase || rec.isActive !== true) {
             nextRows.delete(pk);
             continue;
           }
-          if (rec.running === true) {
-            nextRows.set(pk, rec);
-            continue;
-          }
-          // Non-running session matching baseWhere might still qualify via pending_approvals.
-          return false;
+          nextRows.set(pk, rec);
         }
 
         this.#commitIncrementalRowMapDiff(sub, offset, nextRows);
@@ -1006,7 +859,16 @@ export class CommitDiffShapeSource extends DisposableClass implements ShapeSourc
       }
     }
 
-    const upserts = direct?.upserts ?? [];
+    const rawUpserts = direct?.upserts ?? [];
+    let upserts = rawUpserts;
+    if (sub.frame.lane === "session_nodes") {
+      const { tag, isRoot } = sub.frame.params;
+      if (tag !== undefined || isRoot !== undefined) {
+        upserts = rawUpserts.filter(
+          (row) => (tag === undefined || row.tag === tag) && (isRoot === undefined || row.isRoot === isRoot),
+        );
+      }
+    }
     const deletes =
       extraDeletes !== undefined ? [...(direct?.deletes ?? []), ...extraDeletes] : (direct?.deletes ?? []);
     if (upserts.length === 0 && deletes.length === 0) return;

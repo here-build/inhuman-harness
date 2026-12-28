@@ -15,7 +15,7 @@ import {
   S3BlobBucket,
   type SecretsKeyRing,
 } from "@inhuman.tools/harness/server";
-import { pgPoolDriver, PostgresKvStore, PostgresSecretsBackend } from "@inhuman.tools/scope-plane-postgres";
+import { pgPoolDriver, PostgresKvStore, PostgresSecretsBackend } from "@inhuman.tools/scope-plane/postgres";
 import { Pool } from "pg";
 
 import { type HarnessConfig, loadHarnessConfig } from "./config.js";

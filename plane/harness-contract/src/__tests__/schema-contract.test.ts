@@ -148,7 +148,7 @@ describe("schema and wire contract", () => {
 
   it("keeps drizzle-kit Postgres migrations in sync with Drizzle tables/views", async () => {
     const pgSnapshot = JSON.parse(
-      readFileSync(join(packageRoot, "drizzle/pg/meta/0006_snapshot.json"), "utf8"),
+      readFileSync(join(packageRoot, "drizzle/pg/meta/0008_snapshot.json"), "utf8"),
     ) as Parameters<typeof generateMigration>[0];
     const pendingPg = await generateMigration(
       pgSnapshot,
@@ -158,6 +158,7 @@ describe("schema and wire contract", () => {
     const pgMig4 = readFileSync(join(packageRoot, "drizzle/pg/0004_ui_slots.sql"), "utf8");
     const pgMig5 = readFileSync(join(packageRoot, "drizzle/pg/0005_kernel_state_projection.sql"), "utf8");
     const pgMig6 = readFileSync(join(packageRoot, "drizzle/pg/0006_tenant_isolation_and_ui_slots_fk.sql"), "utf8");
+    const pgMig8 = readFileSync(join(packageRoot, "drizzle/pg/0008_sessions_electric_projection.sql"), "utf8");
 
     expect({
       pendingPg,
@@ -177,12 +178,18 @@ describe("schema and wire contract", () => {
         pgMig6.includes('PRIMARY KEY ("kernel_id", "project_id")') &&
         pgMig6.includes('PRIMARY KEY ("kernel_id", "session_id")') &&
         pgMig6.includes('ADD CONSTRAINT "ui_slots_kernel_id_session_id_sessions_fk"'),
+      pgMig8CoversElectricSessionProjection:
+        pgMig8.includes('ADD COLUMN IF NOT EXISTS "pending_approval_count" integer DEFAULT 0 NOT NULL;') &&
+        pgMig8.includes('ADD COLUMN IF NOT EXISTS "is_active" boolean DEFAULT false NOT NULL;') &&
+        pgMig8.includes('CREATE TRIGGER "trg_sessions_sync_is_active"') &&
+        pgMig8.includes('CREATE TRIGGER "trg_pending_approvals_sync_session_count"'),
     }).toEqual({
       pendingPg: [],
       pgMig3CoversReplicaAndViews: true,
       pgMig4CoversUiSlots: true,
       pgMig5CoversProjectionJson: true,
       pgMig6CoversTenantIsolationAndUiSlotsFk: true,
+      pgMig8CoversElectricSessionProjection: true,
     });
   });
 
@@ -371,7 +378,7 @@ describe("schema and wire contract", () => {
         scopeNodesLaneParamsSchema.safeParse({}).success,
         sessionNodesLaneParamsSchema.safeParse({ sessionId: "  " }).success,
         recentSessionsLaneParamsSchema.safeParse({ limit: 0 }).success,
-        recentSessionsLaneParamsSchema.safeParse({}).success,
+        recentSessionsLaneParamsSchema.safeParse({ limit: -5 }).success,
         childSessionsLaneParamsSchema.safeParse({}).success,
         uiSlotsLaneParamsSchema.safeParse({}).success,
         uiSlotsLaneParamsSchema.safeParse({ sessionId: "  " }).success,

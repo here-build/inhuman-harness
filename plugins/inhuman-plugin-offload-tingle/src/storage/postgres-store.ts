@@ -1,7 +1,7 @@
 /**
  * Multi-tenant PostgreSQL implementation of `UniversalMemoryStore` with zero
  * runtime `pg` dependency (accepts structural `PgExecutorPort` compatible with
- * `@inhuman.tools/scope-plane-postgres` `PgDriverPort`).
+ * `@inhuman.tools/scope-plane/postgres` `PgDriverPort`).
  *
  * Uses `(tenant_id, kernel_id, workspace_id)` composite keys across all 5 tables,
  * `'simple'` GIN `tsvector` exact + subword lexical legs, `WITH RECURSIVE` 1-hop
@@ -13,6 +13,7 @@ import { randomUUID } from "node:crypto";
 import type { z } from "zod";
 
 import { citationsSupported, retainedRefKeys } from "../extraction.js";
+import type { EpisodeRow, MemoryCommitRow } from "../schemas/memory.js";
 import { bufferToFloat32, cosineSimilarity, float32ToBuffer, reciprocalRankFusion } from "./rrf.js";
 import {
   buildNoteIdentifiersRaw,
@@ -62,7 +63,6 @@ import {
   type UniversalMemoryStore,
   type UpsertEmbeddingEntry,
 } from "./types.js";
-import type { EpisodeRow, MemoryCommitRow } from "../schemas/memory.js";
 
 const PG_IDENTIFIER_RE = /^[A-Z_]\w*$/i;
 
@@ -120,7 +120,7 @@ function formatPgVectorLiteral(vector: readonly number[]): string {
     if (!Number.isFinite(n)) {
       throw new TypeError("Embedding vector contains non-finite value.");
     }
-    return Number(n).toString();
+    return String(Number(n));
   });
   return `[${parts.join(",")}]`;
 }

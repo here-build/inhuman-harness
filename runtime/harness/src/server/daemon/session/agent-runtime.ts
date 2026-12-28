@@ -5,9 +5,9 @@
  */
 import { createHash } from "node:crypto";
 
-import type { Job } from "@inhuman.tools/expectations";
+import type { Job } from "@inhuman.tools/harness-model/expectations";
 import { asSystemPrompt, asUserPrompt } from "@inhuman.tools/harness-commons";
-import { fail } from "@inhuman.tools/harness-diagnostics";
+import { fail } from "@inhuman.tools/harness-commons/diagnostics";
 import {
   AGENT_ASK,
   AGENT_SEND,

@@ -2,7 +2,7 @@
  * Local detection: the probe, the demand-gated interval, and the class wiring
  * (observer wakes it, kernel awareness gates the interval).
  */
-import { publishRevalidationDemand } from "@inhuman.tools/expectations";
+import { publishRevalidationDemand } from "@inhuman.tools/harness-model/expectations";
 import { ReactiveAwareness } from "@inhuman.tools/model";
 import { observable, reaction, runInAction } from "mobx";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

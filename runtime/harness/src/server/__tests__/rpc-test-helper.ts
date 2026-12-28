@@ -1,19 +1,19 @@
 import { randomUUID } from "node:crypto";
 
-import { controlContract } from "@inhuman.tools/rpc-control";
-import { flowContract, isRpcContractError as rawIsRpcContractError, type RpcContour } from "@inhuman.tools/rpc-core";
-import { createRpcClient } from "@inhuman.tools/rpc-core/client";
-import type { FlowAnswer, FlowResult, FlowStep } from "@inhuman.tools/rpc-core/flow";
-import type { PrincipalRole, RpcRequestContext } from "@inhuman.tools/rpc-core/server";
-import { localContract } from "@inhuman.tools/rpc-local";
+import { controlContract } from "@inhuman.tools/rpc/control";
+import { flowContract, isRpcContractError as rawIsRpcContractError, type RpcContour } from "@inhuman.tools/rpc";
+import { createRpcClient } from "@inhuman.tools/rpc/client";
+import type { FlowAnswer, FlowResult, FlowStep } from "@inhuman.tools/rpc/flow";
+import type { PrincipalRole, RpcRequestContext } from "@inhuman.tools/rpc/server";
+import { localContract } from "@inhuman.tools/rpc/local";
 import {
   captureInstallStreams,
   createLocalRouter,
   installLocalPlugin,
   NativeDirectoryPicker,
   removeLocalPluginFiles,
-} from "@inhuman.tools/rpc-local/server";
-import { runtimeContract } from "@inhuman.tools/rpc-runtime";
+} from "@inhuman.tools/rpc/local/server";
+import { runtimeContract } from "@inhuman.tools/rpc/runtime";
 
 import { adjustKernelRemovedSeed, resolveSeedPackageRoot, seedRange } from "../daemon/kernel/kernel-package.js";
 import type { KernelDaemon } from "../daemon/kernel/KernelDaemon.js";
@@ -27,8 +27,8 @@ export interface TestLocalPlanesOptions {
 }
 
 /**
- * Test-only `ExtraRpcPlanesFactory` wiring `@inhuman.tools/rpc-local` (`local` plane)
- * using `@inhuman.tools/rpc-local/server` helpers (devDependency only).
+ * Test-only `ExtraRpcPlanesFactory` wiring `@inhuman.tools/rpc/local` (`local` plane)
+ * using `@inhuman.tools/rpc/local/server` helpers (devDependency only).
  */
 export function createTestExtraRpcPlanes(options: TestLocalPlanesOptions = {}): ExtraRpcPlanesFactory {
   const picker = new NativeDirectoryPicker();

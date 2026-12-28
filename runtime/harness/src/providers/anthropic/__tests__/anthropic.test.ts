@@ -15,7 +15,7 @@ import {
   userAttachmentsJson,
   userVisualsJson,
 } from "@inhuman.tools/harness-model";
-import { flattenDrivers } from "@inhuman.tools/harness-provider-sdk";
+import { flattenDrivers } from "@inhuman.tools/turn/provider-sdk";
 import { describe, expect, it } from "vitest";
 
 import { dedicatedCompatDriver, PRODUCT_PROVIDERS, SERVER_PROVIDERS } from "#harness/server/composition.js";

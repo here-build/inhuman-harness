@@ -9,16 +9,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { walkWork } from "@inhuman.tools/expectations";
+import { walkWork } from "@inhuman.tools/harness-model/expectations";
 import {
   SystemToolJob,
   evalProgramOf,
   findEvalTurnByRequestId,
   isEvalRequestCancelled,
 } from "@inhuman.tools/harness-model";
-import { Client } from "@inhuman.tools/harness-sdk";
-import { daemonSocketPath } from "@inhuman.tools/harness-sdk/paths";
-import { isRpcContractError } from "@inhuman.tools/rpc-core";
+import { Client } from "@inhuman.tools/harness-tui/sdk";
+import { daemonSocketPath } from "@inhuman.tools/harness-commons/paths";
+import { isRpcContractError } from "@inhuman.tools/rpc";
 import { ORPCError } from "@orpc/server";
 import { when } from "mobx";
 import { describe, expect, it, onTestFinished } from "vitest";

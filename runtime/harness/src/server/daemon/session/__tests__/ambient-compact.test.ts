@@ -5,7 +5,7 @@
  */
 import { prompt } from "@inhuman.tools/harness-commons";
 import { CompletionExpectation, CompletionJob, SessionSystemPrompt, SessionTurn } from "@inhuman.tools/harness-model";
-import type { CompleteResult } from "@inhuman.tools/harness-provider-sdk";
+import type { CompleteResult } from "@inhuman.tools/turn/provider-sdk";
 import { expect, test } from "vitest";
 
 import { keepFloors, sliceCompactEat, historyBehind, Transcript } from "#harness/context/index.js";

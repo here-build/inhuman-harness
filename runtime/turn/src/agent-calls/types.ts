@@ -2,7 +2,7 @@
  * Catalog and replica surfaces this package observes.
  * Creation/activation of sessions stays in runtime composition.
  */
-import type { Job } from "@inhuman.tools/expectations";
+import type { Job } from "@inhuman.tools/harness-model/expectations";
 import type { SessionRoot } from "@inhuman.tools/harness-model/session";
 
 import type { CatalogEntry } from "../tool-catalog/index.js";

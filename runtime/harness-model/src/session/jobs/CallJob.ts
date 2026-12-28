@@ -1,5 +1,5 @@
 /** A correlated request/reply operation. Subclasses own execution and worker lifetime. */
-import { type JobKind } from "@inhuman.tools/expectations";
+import { type JobKind } from "../../expectations/index.js";
 import { model, state } from "@inhuman.tools/model";
 import { computed } from "mobx";
 import type { ReadonlyDeep } from "type-fest";

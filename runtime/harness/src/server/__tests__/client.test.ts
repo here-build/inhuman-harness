@@ -4,12 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chdir } from "node:process";
 
-import { isRpcContractError } from "@inhuman.tools/harness-client";
+import { isRpcContractError } from "@inhuman.tools/harness-peer/client";
 import type { ConnectionRow, SessionRow } from "@inhuman.tools/harness-contract/schema";
 import { KERNEL_DOC_GUID, SessionDocument } from "@inhuman.tools/harness-model";
 import { destroyRoomConnection, RoomConnection, waitForSync } from "@inhuman.tools/harness-peer";
-import { authorizedUnixWebSocket, Client, createUnixRpc, RestoreNotFound } from "@inhuman.tools/harness-sdk";
-import { daemonSocketPath, readDaemonTokenForSocket } from "@inhuman.tools/harness-sdk/paths";
+import { authorizedUnixWebSocket, Client, createUnixRpc, RestoreNotFound } from "@inhuman.tools/harness-tui/sdk";
+import { daemonSocketPath, readDaemonTokenForSocket } from "@inhuman.tools/harness-commons/paths";
 import { LiveShape } from "@inhuman.tools/scope-plane";
 import { readJson } from "fs-extra";
 import { when } from "mobx";

@@ -50,6 +50,8 @@ export type ScopeNodesLaneParams = z.infer<typeof scopeNodesLaneParams>;
 export const sessionNodesLaneParams = z.object({
   kernelId: optKernel,
   sessionId: z.string().trim().min(1, "sessionId is required"),
+  tag: z.string().trim().min(1).optional(),
+  isRoot: z.boolean().optional(),
 });
 export const sessionNodesLaneParamsSchema = sessionNodesLaneParams;
 export type SessionNodesLaneParams = z.infer<typeof sessionNodesLaneParams>;
@@ -66,7 +68,7 @@ export const recentSessionsLaneParams = z.object({
   kernelId: optKernel,
   projectId: z.string().trim().min(1).optional(),
   workspacePath: z.string().trim().min(1).optional(),
-  limit: z.number().int().positive(),
+  limit: z.number().int().positive().optional(),
   beforeMs: z.number().int().nonnegative().optional(),
 });
 export const recentSessionsLaneParamsSchema = recentSessionsLaneParams;
@@ -198,7 +200,7 @@ export const recentSessionsSubscribeFrameSchema = z.object({
   kind: z.literal("shape/subscribe"),
   subscriptionId: subId,
   lane: z.literal("recent_sessions"),
-  params: recentSessionsLaneParams,
+  params: recentSessionsLaneParams.default({}),
   offset: optOffset,
 });
 export type RecentSessionsSubscribeFrame = z.infer<typeof recentSessionsSubscribeFrameSchema>;

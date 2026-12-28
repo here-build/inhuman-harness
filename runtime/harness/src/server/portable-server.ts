@@ -12,6 +12,7 @@ import { WebSocketServer } from "ws";
 import { runWithEgressPolicy, type EgressPolicy } from "#harness/providers/ssrf.js";
 
 import { KernelDaemon } from "./daemon/kernel/KernelDaemon.js";
+import { handleElectricShapeProxyRequest, type PortableElectricProxyOptions } from "./electric-shape-proxy.js";
 import { type KernelLease, MultiKernelRegistry } from "./multi-kernel-registry.js";
 import { handleUhpRequest } from "./rpc/uhp-routes.js";
 import type { PlaneHost } from "./transport/plane-host.js";
@@ -27,6 +28,10 @@ export interface PortablePrincipal {
   readonly kernelId: string;
   readonly role: "operator" | "client";
   readonly subjectId?: string;
+  /** Optional per-request headers to forward to allowlisted upstream hosts (e.g. capability tokens). */
+  readonly upstreamHeaders?: Readonly<Record<string, string>>;
+  /** Hostnames or wildcard patterns permitted to receive `upstreamHeaders` (falls back to server `egressAllowlist`). */
+  readonly upstreamHeaderHosts?: readonly string[];
 }
 
 export type PortableRequestContext = {
@@ -44,6 +49,8 @@ export interface PortableHarnessServerOptions {
   readonly allowedOrigins?: readonly string[];
   /** Optional host hook run after authentication and kernel acquisition before route dispatch. */
   readonly prepareRequest?: (context: PortableRequestContext) => Promise<void> | void;
+  /** Optional internal ElectricSQL `/v1/shape` proxy configuration with automatic tenant and role isolation. */
+  readonly electric?: PortableElectricProxyOptions;
   /** Operator-only allowed internal hostnames, wildcards, or CIDRs for server egress (#06). */
   readonly egressAllowlist?: readonly string[];
 }
@@ -221,9 +228,19 @@ export function createPortableHarnessServer(options: PortableHarnessServerOption
       return c.json({ error: auth.status === 401 ? "unauthorized" : "forbidden kernel tenant" }, auth.status);
     }
 
+    if (options.electric !== undefined && (c.req.path === "/electric/v1/shape" || c.req.path === "/v1/shape")) {
+      return await handleElectricShapeProxyRequest(c.req.raw, auth.principal, options.electric);
+    }
+
     const lease = await registry.acquire(auth.principal.kernelId);
     let leaseTransferred = false;
     try {
+      if (auth.principal.upstreamHeaders !== undefined && Object.keys(auth.principal.upstreamHeaders).length > 0) {
+        lease.kernel.setUpstreamHeaders({
+          headers: auth.principal.upstreamHeaders,
+          allowHosts: auth.principal.upstreamHeaderHosts ?? options.egressAllowlist,
+        });
+      }
       let dispatchRequest = c.req.raw;
       if (options.prepareRequest !== undefined) {
         const originalUrl = req.url ?? "/";
@@ -366,6 +383,12 @@ export function createPortableHarnessServer(options: PortableHarnessServerOption
       const lease = await registry.acquire(auth.principal.kernelId);
       let transferred = false;
       try {
+        if (auth.principal.upstreamHeaders !== undefined && Object.keys(auth.principal.upstreamHeaders).length > 0) {
+          lease.kernel.setUpstreamHeaders({
+            headers: auth.principal.upstreamHeaders,
+            allowHosts: auth.principal.upstreamHeaderHosts ?? options.egressAllowlist,
+          });
+        }
         if (options.prepareRequest !== undefined) {
           await options.prepareRequest({
             kind: "upgrade",
@@ -533,6 +556,38 @@ export {
 } from "#harness/policy-processor/scope.js";
 export { type CompletionPurpose, isPolicyJudgePurpose } from "@inhuman.tools/harness-model";
 
+export { createHttpEndpointAuthenticator, type HttpEndpointAuthenticatorOptions } from "./http-endpoint-auth.js";
+export {
+  applyUserConfigToKernel,
+  DEFAULT_CONFIG_NOTIFY_CHANNEL,
+  DEFAULT_USER_CONFIG_STALE_MS,
+  declarativeBotSchema,
+  managedConnectionSchema,
+  parseConfigInvalidationPayload,
+  providerPolicySchema,
+  startPostgresConfigInvalidator,
+  userConfigDefaultsSchema,
+  userConfigPayloadSchema,
+  UserConfigPuller,
+  type ConfigInvalidationTarget,
+  type DeclarativeBotConfig,
+  type PgNotifyClientLike,
+  type UserConfigPayload,
+  type UserConfigPullerOptions,
+} from "./user-config-pull.js";
+export type { KernelProviderPolicy, KernelSystemPromptConfig } from "./daemon/kernel/KernelDaemon.js";
+export {
+  UsageWebhookReporter,
+  type HarnessUsageEvent,
+  type UsageWebhookReporterOptions,
+} from "./usage-webhook.js";
+export {
+  currentUpstreamHeaders,
+  resolveUpstreamHeadersForUrl,
+  runWithUpstreamHeaders,
+  type UpstreamHeaderPolicy,
+} from "#harness/providers/upstream-headers.js";
+export { handleElectricShapeProxyRequest, type PortableElectricProxyOptions } from "./electric-shape-proxy.js";
 export {
   HostRuntimePluginCatalog,
   type BundledPluginSpec,
@@ -555,7 +610,6 @@ export {
   SecretsAuthError,
   MemorySecretsBackend,
   type SecretsKeyRing,
-  type SecretsStoreBackend,
 } from "./secrets-encrypted.js";
 
 export {
@@ -589,20 +643,29 @@ export {
 export * from "../auxiliary-models/index.js";
 export {
   createGitFreshnessProbe,
-  InMemoryUniversalStore,
+  createHarnessPluginStorageCapability,
+  HARNESS_PLUGIN_STORAGE_CAPABILITY_NAME,
+  harnessPluginStorageCapability,
+  InMemoryHarnessPluginStorage,
   memoryDataDir,
-  PostgresUniversalStore,
   resolveMemoryDataDir,
   workspaceId as memoryWorkspaceId,
+  type HarnessPluginStoragePort,
   type MemoryNoteRow,
   type MemorySearchCard,
   type MemoryStoreStatus,
   type MemoryTocEntry,
-  type PgExecutorPort,
-  type UniversalMemoryStore,
-} from "@inhuman.tools/plugin-offload-tingle";
+} from "@inhuman.tools/env-capability-harness-plugin-storage";
 
-export { openPgliteDriver } from "@inhuman.tools/scope-plane-postgres/pglite";
+export {
+  bootstrapHarnessPostgres,
+  type BootstrapHarnessPostgresOptions,
+  PostgresBlobBucket,
+  type PostgresBlobBucketOptions,
+  PostgresHarnessPluginStorage,
+  type PostgresHarnessPluginStorageOptions,
+} from "@inhuman.tools/scope-plane/postgres";
+export { openPgliteDriver } from "@inhuman.tools/scope-plane/pglite";
 
 export {
   type HarnessKvStore,

@@ -6,8 +6,8 @@ import {
   SessionDocument,
   STATUSLINE_NOTE_SEP,
 } from "@inhuman.tools/harness-model";
-import { Client, type HarnessRpc, type PlaneClient } from "@inhuman.tools/harness-sdk";
-import { localContract, type LocalContract } from "@inhuman.tools/rpc-local";
+import { Client, type HarnessRpc, type PlaneClient } from "../../sdk/index.js";
+import { localContract, type LocalContract } from "@inhuman.tools/rpc/local";
 import { autorun, runInAction } from "mobx";
 import { describe, expect, it, vi } from "vitest";
 

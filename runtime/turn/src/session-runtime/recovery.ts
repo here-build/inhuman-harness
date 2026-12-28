@@ -1,5 +1,5 @@
 /** Session job recovery is shared by local and embedded hosts. */
-import { Job, WorkExpectation } from "@inhuman.tools/expectations";
+import { Job, WorkExpectation } from "@inhuman.tools/harness-model/expectations";
 import {
   classifyJobRecovery as coreClassifyJobRecovery,
   type JobRecoveryAction,

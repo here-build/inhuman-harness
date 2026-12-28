@@ -1,4 +1,4 @@
-import { invariant } from "@inhuman.tools/error-with-invariant";
+import { invariant } from "@inhuman.tools/harness-commons";
 import type { UserAttachmentIdentity } from "@inhuman.tools/harness-model";
 import { defineTool, InhumanPlugin, type ToolContext } from "@inhuman.tools/plugin-sdk";
 import { z } from "zod";

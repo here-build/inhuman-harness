@@ -4,8 +4,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 
-import type { FlowStep } from "@inhuman.tools/rpc-core/flow";
-import type { FlowPromptFn } from "@inhuman.tools/rpc-core/server";
+import type { FlowStep } from "@inhuman.tools/rpc/flow";
+import type { FlowPromptFn } from "@inhuman.tools/rpc/server";
 import { expect, it } from "vitest";
 
 import { followAuthorize } from "../../auth/__tests__/browser.js";

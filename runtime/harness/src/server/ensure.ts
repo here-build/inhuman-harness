@@ -20,14 +20,14 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { invariant } from "@inhuman.tools/error-with-invariant";
-import { step } from "@inhuman.tools/harness-diagnostics";
+import { invariant } from "@inhuman.tools/harness-commons";
+import { step } from "@inhuman.tools/harness-commons/diagnostics";
 import {
   daemonLogPath,
   daemonPidPath,
   daemonSocketPath,
   readDaemonTokenForSocket,
-} from "@inhuman.tools/harness-sdk/paths";
+} from "@inhuman.tools/harness-commons/paths";
 
 import { errnoCode } from "./util/errno.js";
 

@@ -1,6 +1,6 @@
 import { exec } from "@here.build/arrival";
 import { arrivalLoaderCapability, loaderFromResolver } from "@here.build/arrival-modules";
-import { dotpromptCapability, ParsedPrompt } from "@inhuman.tools/env-capability-dotprompt";
+import { dotpromptCapability, ParsedPrompt } from "../dotprompt-cap/index.js";
 import { ProgrammaticJob } from "@inhuman.tools/harness-model";
 import dedent from "dedent";
 import { describe, expect, it } from "vitest";

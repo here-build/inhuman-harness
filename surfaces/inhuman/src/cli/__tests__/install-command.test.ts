@@ -1,7 +1,7 @@
 import { Readable, Writable } from "node:stream";
 
 import type { KernelStateRow } from "@inhuman.tools/harness-contract";
-import { createUnixRpc, type KernelHandle, type KernelRpc } from "@inhuman.tools/harness-sdk";
+import { createUnixRpc, type KernelHandle, type KernelRpc } from "@inhuman.tools/harness-tui/sdk";
 import { describe, expect, it, vi } from "vitest";
 
 import { ShellContext } from "../context.js";

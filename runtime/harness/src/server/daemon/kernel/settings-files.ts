@@ -8,7 +8,7 @@ import { isAbsolute, join, sep } from "node:path";
 
 import { asSystemPrompt } from "@inhuman.tools/harness-commons";
 import type { ReasoningEffort } from "@inhuman.tools/plugin-sdk";
-import { discoverProjectSkills, splitFrontmatter, type DiscoveredSkill } from "@inhuman.tools/project-skills";
+import { discoverProjectSkills, splitFrontmatter, type DiscoveredSkill } from "@inhuman.tools/project-instructions/skills";
 import { stringify } from "yaml";
 
 import { botDefinitionSchema, type BotMcpGrant } from "#harness/extensions/schemas/index.js";

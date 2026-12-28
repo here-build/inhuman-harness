@@ -2,7 +2,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve as resolvePath } from "node:path";
 
-import { ExpectationDriver } from "@inhuman.tools/expectations/driver";
+import { ExpectationDriver } from "@inhuman.tools/harness-model/expectations/driver";
 import { KernelDocument, type KernelRoot } from "@inhuman.tools/harness-model";
 import { observable, when } from "mobx";
 import { afterEach, describe, expect, it } from "vitest";

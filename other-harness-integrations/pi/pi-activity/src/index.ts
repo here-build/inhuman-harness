@@ -16,7 +16,7 @@ import {
   UPDATE_METADATA_INPUT_SCHEMA,
   UPDATE_METADATA_TOOL_NAME,
   type UpdateMetadataInput,
-} from "@inhuman.tools/activity";
+} from "@inhuman.tools/tool-call-normalize/activity";
 
 /** The footer slot. pi sorts statuses by key. */
 export const STATUS_KEY = "activity";

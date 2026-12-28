@@ -50,6 +50,21 @@
       "types": "./dist/shared/index.d.ts",
       "import": "./dist/shared/index.js",
       "default": "./dist/shared/index.js"
+    },
+    "./expectations": {
+      "types": "./dist/expectations/index.d.ts",
+      "import": "./dist/expectations/index.js",
+      "default": "./dist/expectations/index.js"
+    },
+    "./expectations/executor": {
+      "types": "./dist/expectations/executor/index.d.ts",
+      "import": "./dist/expectations/executor/index.js",
+      "default": "./dist/expectations/executor/index.js"
+    },
+    "./expectations/driver": {
+      "types": "./dist/expectations/driver/index.d.ts",
+      "import": "./dist/expectations/driver/index.js",
+      "default": "./dist/expectations/driver/index.js"
     }
   },
   "files": [
@@ -70,13 +85,12 @@
   },
   "dependencies": {
     "@here.build/arrival": "^0.15.1",
-    "@inhuman.tools/activity": "workspace:^",
-    "@inhuman.tools/continuation": "workspace:^",
+    "@here.build/collections": "^0.10.0",
     "@inhuman.tools/harness-commons": "workspace:^",
     "@inhuman.tools/harness-core": "workspace:^",
     "@inhuman.tools/model": "workspace:^",
-    "@inhuman.tools/expectations": "workspace:^",
     "@inhuman.tools/statusline": "workspace:^",
+    "@inhuman.tools/tool-call-normalize": "workspace:^",
     "mobx": "^6.16.0",
     "type-fest": "^6.0.3",
     "zod": "^4.6.7"

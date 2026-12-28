@@ -7,7 +7,7 @@
  * (expectation runtime mirrors instance state extras onto live at ensure). Catalog is
  * projection, not an execute door.
  */
-import type { ConnectionSpec } from "@inhuman.tools/expectations";
+import type { ConnectionSpec } from "@inhuman.tools/harness-model/expectations";
 import { DisposableClass } from "@inhuman.tools/harness-commons";
 import { SCHEME_RESERVED_TOOL_NAMES } from "@inhuman.tools/harness-scheme";
 import { autorun, computed, type IReactionDisposer } from "mobx";

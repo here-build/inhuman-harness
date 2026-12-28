@@ -8,7 +8,7 @@ import { join } from "node:path";
 
 import { prompt } from "@inhuman.tools/harness-commons";
 import { SessionSystemPrompt, SessionTurn, SystemToolJob } from "@inhuman.tools/harness-model";
-import { Client } from "@inhuman.tools/harness-sdk";
+import { Client } from "@inhuman.tools/harness-tui/sdk";
 import { when } from "mobx";
 import { describe, expect, it } from "vitest";
 

@@ -189,6 +189,8 @@ function sessionSummary(sessionId: string, workspacePath = "/workspace") {
     createdAtMs: 10,
     lastActiveAtMs: 20,
     archivedAtMs: null,
+    pendingApprovalCount: 0,
+    isActive: false,
   };
 }
 

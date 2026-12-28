@@ -16,7 +16,7 @@ import {
 } from "@inhuman.tools/harness-model";
 import { parseJsonRecord } from "@inhuman.tools/harness-model/json-record";
 import { agentCallBagSchema } from "@inhuman.tools/harness-model/schemas";
-import { AGENT_BRIEF_GUIDANCE, AGENT_STATUS_GUIDANCE } from "@inhuman.tools/harness-scheme";
+import { AGENT_BRIEF_GUIDANCE, AGENT_STATUS_GUIDANCE } from "@inhuman.tools/harness-commons";
 import type { CatalogEntry, CatalogRecipe, ToolRepresentation } from "@inhuman.tools/turn/catalog";
 import dedent from "dedent";
 

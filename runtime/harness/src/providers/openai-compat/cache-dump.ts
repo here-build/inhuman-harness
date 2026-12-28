@@ -18,6 +18,16 @@ import { asRecord, readField } from "./json-read.js";
 
 export type CacheDumpKind = "unexpected-hit" | "unexpected-miss" | "aligned-hit" | "aligned-miss" | "unreported";
 
+const suppressedSessionRoots = new WeakSet<object>();
+
+export function suppressCacheDumpForSession(sessionRoot: object): void {
+  suppressedSessionRoots.add(sessionRoot);
+}
+
+export function isCacheDumpSuppressed(sessionRoot: object | null | undefined): boolean {
+  return sessionRoot != null && suppressedSessionRoots.has(sessionRoot);
+}
+
 const REDACT_HEADER = /^(authorization|cookie|set-cookie|x-api-key)$/i;
 
 export function cacheDumpKind(expected: boolean, cacheHit: boolean | null): CacheDumpKind {

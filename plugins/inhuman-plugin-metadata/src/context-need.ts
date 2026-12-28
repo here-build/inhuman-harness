@@ -1,5 +1,5 @@
 /** Declarative schema for `context_need`; values are projected from `responseCalls` / `ProgrammaticJob.declaredFacts`. */
-import { CONTEXT_NEED_DESCRIPTION, CONTEXT_NEED_TOOL_NAME } from "@inhuman.tools/activity";
+import { CONTEXT_NEED_DESCRIPTION, CONTEXT_NEED_TOOL_NAME } from "@inhuman.tools/tool-call-normalize/activity";
 import { InhumanTool } from "@inhuman.tools/plugin-sdk";
 import { z } from "zod";
 

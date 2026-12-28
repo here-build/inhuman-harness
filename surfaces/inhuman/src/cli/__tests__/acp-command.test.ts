@@ -1,8 +1,8 @@
 import { PassThrough, Readable, Writable } from "node:stream";
 
 import type { PendingApprovalRow, ShapeDeltaFrame, UiSlotRow } from "@inhuman.tools/harness-contract/schema";
-import type { HarnessProtocolEvent, HarnessRuntimePort } from "@inhuman.tools/harness-protocols";
-import type { KernelHandle } from "@inhuman.tools/harness-sdk";
+import type { HarnessProtocolEvent, HarnessRuntimePort } from "@inhuman.tools/harness/protocols";
+import type { KernelHandle } from "@inhuman.tools/harness-tui/sdk";
 import { describe, expect, it, vi } from "vitest";
 
 import { run } from "../../bin.js";

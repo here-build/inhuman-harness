@@ -1,7 +1,7 @@
 import { realpathSync } from "node:fs";
 
 import { AsyncDisposableClass, disposableGuard } from "@inhuman.tools/harness-commons";
-import { fail } from "@inhuman.tools/harness-diagnostics";
+import { fail } from "@inhuman.tools/harness-commons/diagnostics";
 import type { InhumanPlugin } from "@inhuman.tools/plugin-sdk";
 import { observable } from "mobx";
 

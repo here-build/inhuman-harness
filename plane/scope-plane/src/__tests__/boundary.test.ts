@@ -6,22 +6,10 @@ import { describe, expect, it } from "vitest";
 
 const repo = fileURLToPath(new URL("../../../..", import.meta.url));
 
-const MODEL_PACKAGES = ["runtime/model", "runtime/harness-model", "runtime/expectations"] as const;
-const SCOPE_PACKAGES = [
-  "plane/scope-plane",
-  "plane/scope-plane-electric",
-  "plane/scope-plane-postgres",
-] as const;
-
+const MODEL_PACKAGES = ["runtime/model", "runtime/harness-model"] as const;
 const STORAGE = ["tinybase", "@electric-sql/client", "better-sqlite3", "drizzle-orm", "pg"] as const;
-const SCOPE_NAMES = [
-  "@inhuman.tools/scope-plane",
-  "@inhuman.tools/scope-plane-tinybase",
-  "@inhuman.tools/scope-plane-electric",
-  "@inhuman.tools/scope-plane-sqlite",
-  "@inhuman.tools/scope-plane-postgres",
-] as const;
-const MODEL_NAMES = ["@inhuman.tools/harness-model", "@inhuman.tools/expectations"] as const;
+const SCOPE_NAMES = ["@inhuman.tools/scope-plane"] as const;
+const MODEL_NAMES = ["@inhuman.tools/harness-model"] as const;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -47,7 +35,8 @@ async function packageManifest(dir: string): Promise<Record<string, unknown>> {
   return parsed;
 }
 
-async function tsFiles(dir: string): Promise<string[]> {
+async function tsFiles(dir: string, options?: { readonly recursive?: boolean }): Promise<string[]> {
+  const recursive = options?.recursive ?? true;
   const found: string[] = [];
   let entries;
   try {
@@ -58,16 +47,22 @@ async function tsFiles(dir: string): Promise<string[]> {
   for (const entry of entries) {
     if (entry.name === "node_modules" || entry.name === "dist") continue;
     const path = join(dir, entry.name);
-    if (entry.isDirectory()) found.push(...(await tsFiles(path)));
-    else if (entry.name.endsWith(".ts") || entry.name.endsWith(".tsx")) found.push(path);
+    if (entry.isDirectory()) {
+      if (recursive) found.push(...(await tsFiles(path, options)));
+    } else if (entry.name.endsWith(".ts") || entry.name.endsWith(".tsx")) {
+      found.push(path);
+    }
   }
   return found;
 }
 
-async function importsUnder(dir: string): Promise<Array<{ file: string; specifier: string }>> {
+async function importsUnder(
+  dir: string,
+  options?: { readonly recursive?: boolean },
+): Promise<Array<{ file: string; specifier: string }>> {
   const found: Array<{ file: string; specifier: string }> = [];
   const pattern = /from\s+["']([^"']+)["']|import\s*\(\s*["']([^"']+)["']\s*\)|import\s+["']([^"']+)["']/g;
-  for (const file of await tsFiles(join(repo, dir))) {
+  for (const file of await tsFiles(join(repo, dir), options)) {
     const text = await readFile(file, "utf8");
     for (const match of text.matchAll(pattern)) {
       const specifier = match[1] || match[2] || match[3];
@@ -78,7 +73,7 @@ async function importsUnder(dir: string): Promise<Array<{ file: string; specifie
 }
 
 describe("scope tree boundary", () => {
-  it("keeps model packages and the scope packages on opposite sides of the port", async () => {
+  it("keeps model packages, browser-safe scope-plane core, and storage adapters cleanly separated", async () => {
     const violations: string[] = [];
 
     for (const dir of MODEL_PACKAGES) {
@@ -97,133 +92,90 @@ describe("scope tree boundary", () => {
       }
     }
 
-    for (const dir of SCOPE_PACKAGES) {
-      const pkg = await packageManifest(dir);
-      const deps = {
-        ...depBlock(pkg, "dependencies"),
-        ...depBlock(pkg, "devDependencies"),
-        ...depBlock(pkg, "peerDependencies"),
-      };
-      for (const name of MODEL_NAMES) {
-        if (namesOf(name, Object.keys(deps)) != null) violations.push(`${dir} depends on ${name}`);
-      }
-      for (const hit of await importsUnder(`${dir}/src`)) {
-        const banned = namesOf(hit.specifier, MODEL_NAMES);
-        if (banned != null) violations.push(`${hit.file} imports ${hit.specifier}`);
-      }
-    }
-
-    const electric = depBlock(await packageManifest("plane/scope-plane-electric"), "dependencies");
-    for (const name of Object.keys(electric)) {
-      if (
-        name !== "@inhuman.tools/harness-commons" &&
-        name !== "@inhuman.tools/harness-contract" &&
-        name !== "@inhuman.tools/scope-plane" &&
-        name !== "@electric-sql/client"
-      ) {
-        violations.push(`scope-plane-electric depends on ${name}`);
-      }
-    }
-    const corePkg = await packageManifest("plane/scope-plane");
-    const coreAllDeps = {
-      ...depBlock(corePkg, "dependencies"),
-      ...depBlock(corePkg, "devDependencies"),
-      ...depBlock(corePkg, "peerDependencies"),
+    const scopePkg = await packageManifest("plane/scope-plane");
+    const scopeAllDeps = {
+      ...depBlock(scopePkg, "dependencies"),
+      ...depBlock(scopePkg, "devDependencies"),
+      ...depBlock(scopePkg, "peerDependencies"),
     };
-    for (const banned of ["better-sqlite3", "drizzle-orm", "pg", "@electric-sql/client", "tinybase"]) {
-      if (namesOf(banned, Object.keys(coreAllDeps)) != null) {
-        violations.push(`plane/scope-plane depends on ${banned}`);
-      }
+    for (const name of MODEL_NAMES) {
+      if (namesOf(name, Object.keys(scopeAllDeps)) != null) violations.push(`plane/scope-plane depends on ${name}`);
     }
     for (const hit of await importsUnder("plane/scope-plane/src")) {
+      const banned = namesOf(hit.specifier, MODEL_NAMES);
+      if (banned != null) violations.push(`${hit.file} imports ${hit.specifier}`);
+    }
+
+    // Core browser-safe files directly under plane/scope-plane/src/*.ts must never import DB or Electric drivers.
+    for (const hit of await importsUnder("plane/scope-plane/src", { recursive: false })) {
       const banned = namesOf(hit.specifier, [
         "better-sqlite3",
         "drizzle-orm",
         "pg",
         "node:sqlite",
         "@electric-sql/client",
+        "@electric-sql/pglite",
         "tinybase",
+        "./postgres",
+        "./electric",
       ]);
       if (banned != null) violations.push(`${hit.file} imports ${hit.specifier}`);
     }
 
-    const postgresPkg = await packageManifest("plane/scope-plane-postgres");
-    for (const name of Object.keys(depBlock(postgresPkg, "dependencies"))) {
-      if (
-        name !== "@inhuman.tools/harness-commons" &&
-        name !== "@inhuman.tools/harness-contract" &&
-        name !== "@inhuman.tools/scope-plane" &&
-        name !== "drizzle-orm"
-      ) {
-        violations.push(`scope-plane-postgres runtime depends on ${name}`);
-      }
-    }
-    for (const hit of await importsUnder("plane/scope-plane-postgres/src")) {
+    // Postgres adapter must not pull Electric or SQLite/TinyBase.
+    for (const hit of await importsUnder("plane/scope-plane/src/postgres")) {
       const banned = namesOf(hit.specifier, ["better-sqlite3", "node:sqlite", "@electric-sql/client", "tinybase"]);
       if (banned != null) violations.push(`${hit.file} imports ${hit.specifier}`);
     }
 
-    for (const hit of await importsUnder("plane/scope-plane-electric/src")) {
+    // Electric adapter must not pull Drizzle, SQLite, or TinyBase.
+    for (const hit of await importsUnder("plane/scope-plane/src/electric")) {
       if (namesOf(hit.specifier, ["tinybase", "better-sqlite3", "drizzle-orm"]) != null) {
         violations.push(`${hit.file} imports ${hit.specifier}`);
       }
     }
 
     const harness = await packageManifest("runtime/harness");
-    for (const banned of [
-      "better-sqlite3",
-      "drizzle-orm",
-      "pg",
-      "@inhuman.tools/scope-plane-sqlite",
-      "@inhuman.tools/scope-plane-electric",
-      "tinybase",
-    ]) {
+    for (const banned of ["better-sqlite3", "drizzle-orm", "pg", "@electric-sql/client", "tinybase"]) {
       expect(harness.dependencies).not.toHaveProperty(banned);
     }
-    const harnessDeps = {
-      ...depBlock(harness, "dependencies"),
-      ...depBlock(harness, "devDependencies"),
-      ...depBlock(harness, "peerDependencies"),
-    };
-    for (const name of [
-      "better-sqlite3",
-      "@inhuman.tools/scope-plane-sqlite",
-      "@inhuman.tools/scope-plane-electric",
-      "@electric-sql/client",
-      "tinybase",
-    ]) {
-      if (namesOf(name, Object.keys(harnessDeps)) != null) violations.push(`harness depends on ${name}`);
-    }
-    for (const dir of ["plane/harness-sdk/src", "surfaces/tui/src/tui"]) {
+
+    for (const dir of ["surfaces/tui/src/sdk", "surfaces/tui/src/tui", "surfaces/web/src"]) {
       for (const hit of await importsUnder(dir)) {
         const banned = namesOf(hit.specifier, [
-          "@inhuman.tools/scope-plane-tinybase",
-          "@inhuman.tools/scope-plane-electric",
-          "@inhuman.tools/scope-plane-sqlite",
+          "@inhuman.tools/scope-plane/postgres",
+          "@inhuman.tools/scope-plane/pglite",
+          "@inhuman.tools/scope-plane/electric",
           "tinybase",
           "@electric-sql/client",
+          "drizzle-orm",
+          "pg",
         ]);
         if (banned != null) violations.push(`${hit.file} imports ${hit.specifier}`);
       }
     }
+
     for (const hit of await importsUnder("runtime/harness/src")) {
-      const banned = namesOf(hit.specifier, [
-        "@inhuman.tools/scope-plane-electric",
-        "@inhuman.tools/scope-plane-sqlite",
-        "@electric-sql/client",
-        "tinybase",
-        "better-sqlite3",
-      ]);
-      if (banned != null) violations.push(`${hit.file} imports ${hit.specifier}`);
       if (!hit.file.includes("/__tests__/")) {
-        const runtimeBanned = namesOf(hit.specifier, ["drizzle-orm", "pg"]);
+        const runtimeBanned = namesOf(hit.specifier, [
+          "@inhuman.tools/scope-plane/electric",
+          "@inhuman.tools/rpc/local",
+          "@electric-sql/client",
+          "drizzle-orm",
+          "pg",
+          "tinybase",
+          "better-sqlite3",
+        ]);
         if (runtimeBanned != null) violations.push(`${hit.file} imports ${hit.specifier}`);
       }
     }
 
-    const rootIndex = await readFile(join(repo, "plane/scope-plane/src/index.ts"), "utf8");
-    if (/export\s+(?!type\b)[^;]*from\s+["']\.\/(sqlite-database|lane-server)\.js["']/.test(rootIndex)) {
-      violations.push("plane/scope-plane/src/index.ts re-exports runtime SQLite modules into browser entry point");
+    for (const dir of ["surfaces/tui/src/sdk", "plane/harness-peer/src"]) {
+      for (const hit of await importsUnder(dir)) {
+        if (namesOf(hit.specifier, ["@inhuman.tools/rpc/local"]) != null) {
+          violations.push(`${hit.file} imports ${hit.specifier}`);
+        }
+      }
     }
 
     expect(violations).toEqual([]);

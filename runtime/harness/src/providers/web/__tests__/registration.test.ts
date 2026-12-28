@@ -1,4 +1,4 @@
-import { connectionSupports } from "@inhuman.tools/harness-provider-sdk";
+import { connectionSupports } from "@inhuman.tools/turn/provider-sdk";
 import { describe, expect, it } from "vitest";
 
 import { KeylessWebSearchConnection } from "../registrations/index.js";

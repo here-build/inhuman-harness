@@ -2,7 +2,7 @@ import {
   parseProviderRegistration,
   PROVIDER_SDK_CONTRACT,
   type RegisteredProvider,
-} from "@inhuman.tools/harness-provider-sdk";
+} from "@inhuman.tools/turn/provider-sdk";
 
 import { ExaWebSearchConnection } from "./exa.js";
 import { FirecrawlWebSearchConnection } from "./firecrawl.js";

@@ -16,8 +16,8 @@ import {
   type JobKind,
   type JobResolution,
   type UnknownOutcomeRecovery,
-} from "@inhuman.tools/expectations";
-import { clampChars, SESSION_DESCRIPTION_MAX_CHARS, SESSION_TITLE_MAX_CHARS } from "@inhuman.tools/activity";
+} from "../../expectations/index.js";
+import { clampChars, SESSION_DESCRIPTION_MAX_CHARS, SESSION_TITLE_MAX_CHARS } from "@inhuman.tools/tool-call-normalize/activity";
 import { model, state } from "@inhuman.tools/model";
 import { computed } from "mobx";
 import type { ReadonlyDeep } from "type-fest";

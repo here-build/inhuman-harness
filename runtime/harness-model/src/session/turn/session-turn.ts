@@ -8,7 +8,7 @@ import {
   type UnknownOutcomeRecovery,
   walkWork,
   type WorkContainer,
-} from "@inhuman.tools/expectations";
+} from "../../expectations/index.js";
 import { prompt, type UserPrompt } from "@inhuman.tools/harness-commons";
 import { model as modelDecorator, state } from "@inhuman.tools/model";
 import { comparer, computed } from "mobx";

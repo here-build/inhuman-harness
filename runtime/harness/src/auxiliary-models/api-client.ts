@@ -9,7 +9,7 @@ import type {
   DecisionQuestion,
   EmbedPurpose,
   EmbedResult,
-} from "@inhuman.tools/harness-provider-sdk";
+} from "@inhuman.tools/turn/provider-sdk";
 
 import { formatTextForEmbedding } from "./catalog.js";
 import {

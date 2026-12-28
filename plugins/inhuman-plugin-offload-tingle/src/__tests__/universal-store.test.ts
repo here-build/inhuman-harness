@@ -18,7 +18,7 @@ import {
   getSharedPgliteDriver,
   openPgliteDriver,
   type PgliteDriver,
-} from "@inhuman.tools/scope-plane-postgres/pglite";
+} from "@inhuman.tools/scope-plane/pglite";
 import { afterAll, describe, expect, it } from "vitest";
 
 import type { SourceRef, SourceSlice } from "../schemas/memory.js";

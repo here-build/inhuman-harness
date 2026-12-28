@@ -1,4 +1,4 @@
-# `@inhuman.tools/activity-pi`
+# `@inhuman.tools/tool-call-normalize/activity-pi`
 
 Pi extension that gives the model `update_metadata` (and `context_need`, below): it reports what is going on in the session, a title and a short description of the current state. It is not a per-action description like bash's `description`.
 
@@ -16,7 +16,7 @@ Install with `pi install` from this package.
 
 ## `context_need`
 
-The same package registers `context_need`, the one-way signal with which the model says what the next stretch of work needs from context: `min_remaining_tokens`, `preserve {user_turns, rounds}`, `focus`, `current_phase_settled`. The name, wording and schema come from `@inhuman.tools/activity`, the same text the harness shows its models. The latest valid need is kept per session and dropped once a compaction has run.
+The same package registers `context_need`, the one-way signal with which the model says what the next stretch of work needs from context: `min_remaining_tokens`, `preserve {user_turns, rounds}`, `focus`, `current_phase_settled`. The name, wording and schema come from `@inhuman.tools/tool-call-normalize/activity`, the same text the harness shows its models. The latest valid need is kept per session and dropped once a compaction has run.
 
 Run control is the same as for `update_metadata`, minus the nudge: with spoken text the run ends after the batch; without it nothing is owed and pi simply continues. The transcript row is one dim line, for example `context: keep 3 rounds · focus the auth refactor`.
 

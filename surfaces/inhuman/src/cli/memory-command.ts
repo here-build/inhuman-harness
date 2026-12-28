@@ -17,7 +17,7 @@ import {
 import { connect } from "node:net";
 import { dirname, join, resolve } from "node:path";
 
-import { daemonSocketPath } from "@inhuman.tools/harness-sdk/paths";
+import { daemonSocketPath } from "@inhuman.tools/harness-commons/paths";
 import { Command, Option } from "clipanion";
 
 import { KernelCommand } from "./context.js";

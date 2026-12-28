@@ -3,13 +3,13 @@
  * and session replica intern bind here. Observers start on activate.
  * Callers supply the completion roster. MCP catalog projection is the one concrete provider this package imports.
  */
-import type { ConnectionSpec, DriverSpec } from "@inhuman.tools/expectations";
+import type { ConnectionSpec, DriverSpec } from "@inhuman.tools/harness-model/expectations";
 import type {
   ConnectionSecretsView,
   DriverConnectionClass,
   ExpectationDriver,
-} from "@inhuman.tools/expectations/driver";
-import { acquireConnection } from "@inhuman.tools/expectations/executor";
+} from "@inhuman.tools/harness-model/expectations/driver";
+import { acquireConnection } from "@inhuman.tools/harness-model/expectations/executor";
 import { DisposableClass } from "@inhuman.tools/harness-commons";
 import type { SessionRoot } from "@inhuman.tools/harness-model";
 import { action } from "mobx";

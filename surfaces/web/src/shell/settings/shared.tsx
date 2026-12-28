@@ -13,7 +13,7 @@ import {
 } from "@inhuman.tools/harness-ui";
 import { Checkbox } from "@inhuman.tools/harness-ui/primitives/checkbox";
 import { TextField } from "@inhuman.tools/harness-ui/primitives/text-field";
-import type { FlowStep } from "@inhuman.tools/rpc-core/flow";
+import type { FlowStep } from "@inhuman.tools/rpc/flow";
 import { observer } from "mobx-react-lite";
 
 import { useDial } from "../../client/context.js";

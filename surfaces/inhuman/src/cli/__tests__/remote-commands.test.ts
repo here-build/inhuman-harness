@@ -5,8 +5,8 @@
 import { Readable, Writable } from "node:stream";
 
 import type { KernelStateRow } from "@inhuman.tools/harness-contract";
-import { createUnixRpc, type KernelHandle, type KernelRpc } from "@inhuman.tools/harness-sdk";
-import type { FlowAnswer, FlowResult } from "@inhuman.tools/rpc-core";
+import { createUnixRpc, type KernelHandle, type KernelRpc } from "@inhuman.tools/harness-tui/sdk";
+import type { FlowAnswer, FlowResult } from "@inhuman.tools/rpc";
 import { expect, it } from "vitest";
 
 import { ShellContext, type Streams } from "../context.js";

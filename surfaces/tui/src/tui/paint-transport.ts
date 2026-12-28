@@ -7,7 +7,7 @@
  * not recopy the whole prefix. The reader expands each splice to an MST
  * replace against the replica's current value.
  */
-import { trace } from "@inhuman.tools/harness-diagnostics";
+import { trace } from "@inhuman.tools/harness-commons/diagnostics";
 import { runInAction } from "mobx";
 import { applyPatch, destroy, getSnapshot, type IJsonPatch, onPatch, protect } from "mobx-state-tree";
 

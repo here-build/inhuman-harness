@@ -7,7 +7,7 @@
  * completed+orchestrated rejected even if approved. keepAlive true stretches
  * the same loop. Two open rows: first respond is not final.
  */
-import { Job, walkWork, type WorkContainer, WorkExpectation } from "@inhuman.tools/expectations";
+import { Job, walkWork, type WorkContainer, WorkExpectation } from "@inhuman.tools/harness-model/expectations";
 import {
   AgentCallJob,
   CallJob,

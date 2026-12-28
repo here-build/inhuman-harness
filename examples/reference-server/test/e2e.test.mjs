@@ -7,9 +7,9 @@ import { dirname, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { createHarnessClient, isRpcContractError } from "@inhuman.tools/harness-client";
+import { createHarnessClient, isRpcContractError } from "@inhuman.tools/harness-peer/client";
 import { S3BlobBucket } from "@inhuman.tools/harness/server";
-import { ElectricShapeSource } from "@inhuman.tools/scope-plane-electric";
+import { ElectricShapeSource } from "@inhuman.tools/scope-plane/electric";
 import { Pool } from "pg";
 import sharp from "sharp";
 import { WebSocket } from "ws";

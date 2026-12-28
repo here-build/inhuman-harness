@@ -30,8 +30,8 @@ import {
   loadSessionNodesFromKv,
   loadSessionRuntimeMetaFromKv,
 } from "@inhuman.tools/scope-plane";
-import { PostgresKvStore } from "@inhuman.tools/scope-plane-postgres";
-import { openPgliteDriver } from "@inhuman.tools/scope-plane-postgres/pglite";
+import { PostgresKvStore } from "@inhuman.tools/scope-plane/postgres";
+import { openPgliteDriver } from "@inhuman.tools/scope-plane/pglite";
 import { joinReleased, type CallsCatalog } from "@inhuman.tools/turn/agent-calls";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 

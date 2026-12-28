@@ -1,4 +1,4 @@
-import { invariant } from "@inhuman.tools/error-with-invariant";
+import { invariant } from "@inhuman.tools/harness-commons";
 import { prompt, type ToolContinuation } from "@inhuman.tools/harness-commons";
 import {
   admitSteer,

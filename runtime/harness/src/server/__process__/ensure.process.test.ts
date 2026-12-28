@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { daemonSocketPath } from "@inhuman.tools/harness-sdk/paths";
+import { daemonSocketPath } from "@inhuman.tools/harness-commons/paths";
 import { describe, expect, it } from "vitest";
 
 import { ensure, stop } from "../../../dist/server/ensure.js";

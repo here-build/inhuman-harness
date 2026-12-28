@@ -13,7 +13,7 @@ import type {
   UiSlotRow,
   UpdateLaneParamsMap,
 } from "@inhuman.tools/harness-contract";
-import type { KernelHandle } from "@inhuman.tools/harness-sdk";
+import type { KernelHandle } from "@inhuman.tools/harness-tui/sdk";
 
 export type CliLaneRowMap = {
   kernel_meta: KernelStateRow;

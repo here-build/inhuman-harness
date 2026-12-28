@@ -13,12 +13,12 @@ import {
   workCellFace,
   type ReceiptFace,
   type WorkCellFace,
-} from "@inhuman.tools/harness-sdk/text";
+} from "../sdk/text/index.js";
 
 import { asKernelRootForText, type TuiKernelView } from "./lanes.js";
 import type { WorkReceiptKind } from "./paint-types.js";
 
-// The face layer lives in `work-text.ts` of `@inhuman.tools/harness-sdk/text` (no quickdraw).
+// The face layer lives in `work-text.ts` of `../sdk/text/index.js` (no quickdraw).
 // One door for paint importers and tests.
 export {
   receiptPlainText,
@@ -27,7 +27,7 @@ export {
   type ReceiptFace,
   type WorkCellFace,
   type WorkCellState,
-} from "@inhuman.tools/harness-sdk/text";
+} from "../sdk/text/index.js";
 
 export const SIGIL_TOOL = "·";
 export const SIGIL_SHELL = "$";

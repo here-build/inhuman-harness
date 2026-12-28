@@ -20,7 +20,6 @@ export {
   type EncryptedSecretRecord,
   type EncryptedSecretsVaultOptions,
   type SecretsKeyRing,
-  type SecretsStoreBackend,
 } from "./secrets-encrypted.js";
 
 export type ConnectionSecrets = Record<string, string>;

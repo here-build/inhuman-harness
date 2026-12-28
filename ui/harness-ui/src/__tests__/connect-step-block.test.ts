@@ -2,7 +2,7 @@
 
 import { act, createElement, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import type { FlowAnswer, FlowResult, FlowStep } from "@inhuman.tools/rpc-core/flow";
+import type { FlowAnswer, FlowResult, FlowStep } from "@inhuman.tools/rpc/flow";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {

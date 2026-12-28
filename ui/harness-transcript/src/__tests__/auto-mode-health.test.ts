@@ -1,4 +1,4 @@
-import { ConnectionSpec, DriverSpec } from "@inhuman.tools/expectations";
+import { ConnectionSpec, DriverSpec } from "@inhuman.tools/harness-model/expectations";
 import { KernelRoot, SessionRoot } from "@inhuman.tools/harness-model";
 import { expect, it } from "vitest";
 

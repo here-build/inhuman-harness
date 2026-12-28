@@ -1,4 +1,4 @@
-import { invariant } from "@inhuman.tools/error-with-invariant";
+import { invariant } from "@inhuman.tools/harness-commons";
 
 import type { Dialect } from "../types.js";
 import { hermesDialect } from "./hermes.js";

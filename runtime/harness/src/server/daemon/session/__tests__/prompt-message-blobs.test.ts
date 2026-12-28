@@ -16,7 +16,7 @@ import {
   SessionSystemPrompt,
   SessionTurn,
 } from "@inhuman.tools/harness-model";
-import { runWithBlobReader, type CompleteRequest, type CompleteResult } from "@inhuman.tools/harness-provider-sdk";
+import { runWithBlobReader, type CompleteRequest, type CompleteResult } from "@inhuman.tools/turn/provider-sdk";
 import { runWithBlobWriter } from "@inhuman.tools/turn/tool-runtime";
 import { describe, expect, it } from "vitest";
 

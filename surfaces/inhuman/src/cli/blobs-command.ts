@@ -3,8 +3,8 @@
  * or read an immutable blob over HTTP `/assets/sessions/:sessionId/blobs/:sha256`.
  */
 import { SHA256_HEX } from "@inhuman.tools/harness-model";
-import { type KernelRpc, RestoreNotFound } from "@inhuman.tools/harness-sdk";
-import { isRpcContractError } from "@inhuman.tools/rpc-core";
+import { type KernelRpc, RestoreNotFound } from "@inhuman.tools/harness-tui/sdk";
+import { isRpcContractError } from "@inhuman.tools/rpc";
 import { Command, Option } from "clipanion";
 
 import { KernelCommand, type ShellContext } from "./context.js";

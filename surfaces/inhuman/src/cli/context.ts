@@ -1,10 +1,10 @@
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
-import { type CliAgentFlags, type ShellStreams, type Streams } from "@inhuman.tools/harness-sdk/launch";
+import { type CliAgentFlags, type ShellStreams, type Streams } from "@inhuman.tools/harness-tui/sdk/launch";
 import { Command, Option, type BaseContext } from "clipanion";
 
-export type { Streams } from "@inhuman.tools/harness-sdk/launch";
+export type { Streams } from "@inhuman.tools/harness-tui/sdk/launch";
 
 export class ShellContext implements BaseContext, ShellStreams {
   readonly stdin: NodeJS.ReadStream;

@@ -9,7 +9,7 @@
  * with the answer. Not an elicit protocol.
  */
 
-import type { FlowPromptFn } from "@inhuman.tools/rpc-core/server";
+import type { FlowPromptFn } from "@inhuman.tools/rpc/server";
 
 export type AdoptCallback = FlowPromptFn;
 

@@ -3,7 +3,7 @@
  * BODY is the Job executor after an allow-side guard.
  * {@link FileMutateToolJob} is the write_file / edit_file slice.
  */
-import { type JobEffectOwner, type JobKind, type UnknownOutcomeRecovery } from "@inhuman.tools/expectations";
+import { type JobEffectOwner, type JobKind, type UnknownOutcomeRecovery } from "../../expectations/index.js";
 import { model, state } from "@inhuman.tools/model";
 
 import { AgentCallNotification, rememberJobResult, RESULT_NOTE_CHARS } from "./AgentCallNotification.js";

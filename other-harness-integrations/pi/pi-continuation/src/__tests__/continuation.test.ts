@@ -2,7 +2,7 @@ import {
   LENGTH_CONTINUE_NOTE,
   RE_ACT_LOOP_INTENT_DETECTED_TRIGGER_NOTE,
   THOUGHT_CONTINUE_NOTE,
-} from "@inhuman.tools/continuation";
+} from "@inhuman.tools/tool-call-normalize/continuation";
 import { describe, expect, it } from "vitest";
 
 import {

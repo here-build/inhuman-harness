@@ -3,7 +3,7 @@ import { mkdtemp, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { ConnectionSpec } from "@inhuman.tools/expectations";
+import { ConnectionSpec } from "@inhuman.tools/harness-model/expectations";
 import { prompt } from "@inhuman.tools/harness-commons";
 import {
   AgentCallJob,

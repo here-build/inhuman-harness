@@ -31,13 +31,13 @@ The [root README](../README.md) covers installation and first use.
 | Package | Source | Use it for |
 | --- | --- | --- |
 | `@inhuman.tools/plugin-sdk` | [Plugin SDK](../runtime/harness-plugin-sdk) | Plugin tools, actions, `WorkspaceEnvPort`/`activateProject`, and optional environment capabilities |
-| `@inhuman.tools/harness-provider-sdk` | [Provider SDK](../runtime/harness-provider-sdk) | Model-provider registration and capability contracts |
-| `@inhuman.tools/harness-sdk` | [Node SDK](../plane/harness-sdk) | Connect to the daemon over a Unix socket (`projectionOnlyScope: true` by default) and use launch helpers |
-| `@inhuman.tools/harness-client` | [Typed client](../plane/harness-client) | Use the daemon contract with a supplied transport |
+| `@inhuman.tools/turn/provider-sdk` | [Provider SDK](../runtime/harness-provider-sdk) | Model-provider registration and capability contracts |
+| `@inhuman.tools/harness-tui/sdk` | [Node SDK](../plane/harness-sdk) | Connect to the daemon over a Unix socket (`projectionOnlyScope: true` by default) and use launch helpers |
+| `@inhuman.tools/harness-peer/client` | [Typed client](../plane/harness-client) | Use the daemon contract with a supplied transport |
 | `@inhuman.tools/harness-peer` | [Sync peer](../plane/harness-peer) | Browser-safe session sync, awareness, and `LiveShape` transport |
 | `@inhuman.tools/harness-contract` | [RPC contract](../plane/harness-contract) | Wire schemas, PostgreSQL/PGlite Drizzle migrations, and generated [OpenAPI 3.1 specification](../plane/harness-contract/spec/README.md) |
-| `@inhuman.tools/harness-protocols` | [Protocols](../plane/harness-protocols) | Stateless ACP (JSON-RPC 2.0) and UHP v1 protocol adapters |
-| `@inhuman.tools/rpc-core`, `rpc-runtime`, `rpc-control`, `rpc-local` | [rpc-core](../plane/rpc-core) | Modular oRPC v2 error taxonomy, Zod schemas, flow engine, and plane contracts (`runtime.*`, `control.*`, `local.*`) |
+| `@inhuman.tools/harness/protocols` | [Protocols](../plane/harness-protocols) | Stateless ACP (JSON-RPC 2.0) and UHP v1 protocol adapters |
+| `@inhuman.tools/rpc`, `rpc-runtime`, `rpc-control`, `rpc-local` | [rpc-core](../plane/rpc-core) | Modular oRPC v2 error taxonomy, Zod schemas, flow engine, and plane contracts (`runtime.*`, `control.*`, `local.*`) |
 | `@inhuman.tools/arrival-manifold` | [MCP manifold](../extras/arrival-manifold) | Present multiple MCP servers through a Scheme REPL tool; released separately |
 | `@inhuman.tools/tool-call-normalize` | [Normalizer](../runtime/tool-call-normalize) | Normalize streamed and batch model tool-call dialects |
 
@@ -81,7 +81,7 @@ when their documented interface fits your use case.
 | [runtime/project-instructions](../runtime/project-instructions), [runtime/project-skills](../runtime/project-skills) | Discover instruction files and skill drawers |
 | [env-capabilities/](../env-capabilities) | Dotprompt, meta-reactivity, module-prompt, and decision capabilities (Jev/Sage/structured adapters are private) |
 | [plane/chunked-websocket](../plane/chunked-websocket) | WebSocket chunk transport |
-| [plane/scope-plane](../plane/scope-plane), [plane/scope-plane-postgres](../plane/scope-plane-postgres), [plane/scope-plane-electric](../plane/scope-plane-electric) | Canonical `HarnessKvStore`, readonly MobX plane views, PostgreSQL / embedded PGlite (`@inhuman.tools/scope-plane-postgres/pglite`), and ElectricSQL storage/shape adapters |
+| [plane/scope-plane](../plane/scope-plane) | Canonical `HarnessKvStore`, readonly MobX plane views, plus optional subpath adapters for PostgreSQL (`./postgres`), embedded PGlite (`./pglite`), and ElectricSQL (`./electric`) |
 | [internal/](../internal) | Private ESLint and TypeScript configuration packages |
 
 For source setup and checks, see [CONTRIBUTING.md](../CONTRIBUTING.md). For the

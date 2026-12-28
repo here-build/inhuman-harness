@@ -1,4 +1,4 @@
-import { CONTEXT_NEED_TOOL_NAME, UPDATE_METADATA_TOOL_NAME, METADATA_SAME_ROUND_TEXT } from "@inhuman.tools/activity";
+import { CONTEXT_NEED_TOOL_NAME, UPDATE_METADATA_TOOL_NAME, METADATA_SAME_ROUND_TEXT } from "@inhuman.tools/tool-call-normalize/activity";
 import { type ToolContinuation } from "@inhuman.tools/harness-commons";
 import { z } from "zod";
 

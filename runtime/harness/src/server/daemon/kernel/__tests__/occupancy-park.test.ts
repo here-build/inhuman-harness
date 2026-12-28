@@ -20,7 +20,7 @@ import {
   TurnPromptChunk,
 } from "@inhuman.tools/harness-model";
 import { sessionMintKvs } from "@inhuman.tools/harness-model/shared";
-import { Client } from "@inhuman.tools/harness-sdk";
+import { Client } from "@inhuman.tools/harness-tui/sdk";
 import { when } from "mobx";
 import { describe, expect, it, onTestFinished } from "vitest";
 

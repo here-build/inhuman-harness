@@ -10,7 +10,7 @@ import {
   RE_ACT_LOOP_INTENT_DETECTED_TRIGGER_NOTE,
   RE_ACT_LOOP_INTENT_DETECTED_TRIGGER_TIMEOUT_MS,
   verdictOf,
-} from "@inhuman.tools/continuation";
+} from "@inhuman.tools/tool-call-normalize/continuation";
 
 export const SETTINGS_FILE = "continuation-pi.json";
 

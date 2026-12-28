@@ -8,7 +8,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { ConnectionSpec } from "@inhuman.tools/expectations";
+import { ConnectionSpec } from "@inhuman.tools/harness-model/expectations";
 import { mkdtemp, readJsonSync, writeJson } from "fs-extra";
 import { describe, expect, it, onTestFinished } from "vitest";
 

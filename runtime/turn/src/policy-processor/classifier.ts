@@ -40,7 +40,7 @@ import {
 } from "@inhuman.tools/harness-model";
 import { classifierRoute } from "@inhuman.tools/harness-model/shared";
 import { classifierResources, policyEnvCapability } from "@inhuman.tools/policy/floor";
-import { parseTirithEvidence, tirithCoverage } from "@inhuman.tools/policy-tirith";
+import { parseTirithEvidence, tirithCoverage } from "@inhuman.tools/policy/tirith";
 import { action, comparer, type IReactionDisposer, observable, reaction, runInAction } from "mobx";
 
 import type { BypassSections } from "./bypass.js";

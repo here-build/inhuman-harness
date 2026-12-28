@@ -1,5 +1,5 @@
 import type { CompactJob, CompletionJob, ProgrammaticJob, ToolCallJob } from "@inhuman.tools/harness-model/session";
-import type { CompleteRequest, CompleteResult } from "@inhuman.tools/harness-provider-sdk";
+import type { CompleteRequest, CompleteResult } from "../provider-sdk/index.js";
 
 import type { WorkExecutionContext } from "./round-pipeline.js";
 import { runCompactJob, type CompactHost } from "../session/compact-actor.js";

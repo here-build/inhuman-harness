@@ -15,7 +15,7 @@ import {
   SessionSystemPrompt,
   SessionTurn,
 } from "@inhuman.tools/harness-model";
-import { parseProviderRegistration, PROVIDER_SDK_CONTRACT } from "@inhuman.tools/harness-provider-sdk";
+import { parseProviderRegistration, PROVIDER_SDK_CONTRACT } from "@inhuman.tools/turn/provider-sdk";
 import { SessionRuntime } from "@inhuman.tools/turn/runtime";
 import { mkdir, mkdtemp, writeJson } from "fs-extra";
 import { when } from "mobx";

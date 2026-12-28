@@ -18,7 +18,7 @@ import type {
   DecideChoiceResult,
   DecideYesnoRequest,
   DecideYesnoResult,
-} from "@inhuman.tools/harness-provider-sdk";
+} from "../provider-sdk/index.js";
 import {
   type AckCall,
   type AckState,
@@ -69,7 +69,7 @@ import {
   tirithMessage,
   type ShellChecker,
   type TirithReport,
-} from "@inhuman.tools/policy-tirith";
+} from "@inhuman.tools/policy/tirith";
 import { action, comparer, computed, type IReactionDisposer, observable, reaction, runInAction } from "mobx";
 
 import type { RunLedger } from "./bypass.js";

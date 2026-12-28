@@ -1,4 +1,4 @@
-import { CONTEXT_NEED_TOOL_NAME } from "@inhuman.tools/activity";
+import { CONTEXT_NEED_TOOL_NAME } from "@inhuman.tools/tool-call-normalize/activity";
 
 import { AgentCallJob } from "./jobs/AgentCallJob.js";
 import { ContextNeedToolJob } from "./jobs/ContextNeedToolJob.js";

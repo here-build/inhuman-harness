@@ -1,4 +1,4 @@
-import { WorkContainer } from "@inhuman.tools/expectations";
+import { WorkContainer } from "../../expectations/index.js";
 import { model, state } from "@inhuman.tools/model";
 import { computed } from "mobx";
 import { z } from "zod";

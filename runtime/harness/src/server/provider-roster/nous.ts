@@ -1,4 +1,4 @@
-import { parseProviderRegistration, PROVIDER_SDK_CONTRACT } from "@inhuman.tools/harness-provider-sdk";
+import { parseProviderRegistration, PROVIDER_SDK_CONTRACT } from "@inhuman.tools/turn/provider-sdk";
 
 import { NOUS_GATEWAY_DRIVER_NAME } from "#harness/providers/nous/index.js";
 

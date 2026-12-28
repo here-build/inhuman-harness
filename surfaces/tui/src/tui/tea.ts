@@ -4,10 +4,10 @@
  *
  * Omnibox winner lives in omnibox-seat.ts, CHANGE ONLY.
  */
-import type { RevalidationDemandSubject } from "@inhuman.tools/expectations";
+import type { RevalidationDemandSubject } from "@inhuman.tools/harness-model/expectations";
 import { DisposableClass } from "@inhuman.tools/harness-commons";
 import { projectScopeId } from "@inhuman.tools/harness-contract";
-import { fail, step, trace } from "@inhuman.tools/harness-diagnostics";
+import { fail, step, trace } from "@inhuman.tools/harness-commons/diagnostics";
 import {
   type BlobPeek,
   CLASS_IDS,
@@ -60,7 +60,7 @@ import {
   projectAgentDrawer,
   projectRecentSessions,
   openExternalUrl,
-} from "@inhuman.tools/harness-sdk";
+} from "../sdk/index.js";
 import {
   agentAskStackedBody,
   agentCoverPrompt,
@@ -72,10 +72,10 @@ import {
   emptyWaitChrome,
   formatMcpArgs,
   mcpConfirmViewport,
-} from "@inhuman.tools/harness-sdk/text";
+} from "../sdk/text/index.js";
 import { CLASSES } from "@inhuman.tools/policy/floor";
-import type { FlowAnswer, FlowResult, FlowStep } from "@inhuman.tools/rpc-core";
-import { localContract } from "@inhuman.tools/rpc-local";
+import type { FlowAnswer, FlowResult, FlowStep } from "@inhuman.tools/rpc";
+import { localContract } from "@inhuman.tools/rpc/local";
 import { action, comparer, computed, type IReactionDisposer, observable, reaction, runInAction, when } from "mobx";
 
 import {

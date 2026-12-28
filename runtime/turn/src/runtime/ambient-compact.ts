@@ -17,7 +17,7 @@ import {
   PromptMessage,
   type SessionTurn,
 } from "@inhuman.tools/harness-model/session";
-import type { CompleteRequest, CompleteResult } from "@inhuman.tools/harness-provider-sdk";
+import type { CompleteRequest, CompleteResult } from "../provider-sdk/index.js";
 
 import type { PromptMessageFactory, RuntimeDiagnostics } from "./ports.js";
 import { promptMessageOf } from "./prompt-message-of.js";

@@ -21,7 +21,7 @@
  *
  * Browser-safe: pure TypeScript with no Node imports.
  */
-import type { Job } from "@inhuman.tools/expectations";
+import type { Job } from "../expectations/index.js";
 import {
   createLaneScheduler,
   isReadOnlyShellCommand,

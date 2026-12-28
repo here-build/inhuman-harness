@@ -1,7 +1,7 @@
 /**
  * Native Anthropic Messages API driver registration.
  */
-import { parseProviderRegistration, PROVIDER_SDK_CONTRACT } from "@inhuman.tools/harness-provider-sdk";
+import { parseProviderRegistration, PROVIDER_SDK_CONTRACT } from "@inhuman.tools/turn/provider-sdk";
 
 import { AnthropicDriverConnection } from "./connection.js";
 

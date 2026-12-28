@@ -15,12 +15,12 @@ import {
   installLocalPlugin,
   removeLocalPluginFiles,
   type SeedPackageInfo,
-} from "@inhuman.tools/rpc-local/server";
+} from "@inhuman.tools/rpc/local/server";
 
 type LocalErrorCode = "BAD_REQUEST" | "FORBIDDEN" | "NOT_FOUND";
 type OrpcErrorCtor = new (code: LocalErrorCode, options: { readonly message: string }) => Error;
 
-const rpcCoreRequire = createRequire(import.meta.resolve("@inhuman.tools/rpc-core/package.json"));
+const rpcCoreRequire = createRequire(import.meta.resolve("@inhuman.tools/rpc/package.json"));
 const harnessRequire = createRequire(import.meta.resolve("@inhuman.tools/harness/package.json"));
 const { ORPCError } = rpcCoreRequire("@orpc/server") as { readonly ORPCError: OrpcErrorCtor };
 
@@ -83,7 +83,7 @@ export function clientRuntimePlugins(mode: LocalRuntimeMode = resolveLocalRuntim
   return plugins;
 }
 
-/** Mount `@inhuman.tools/rpc-local` (`local` plane) for the local CLI/TUI/web daemon composition root. */
+/** Mount `@inhuman.tools/rpc/local` (`local` plane) for the local CLI/TUI/web daemon composition root. */
 export function clientExtraRpcPlanes(): ExtraRpcPlanesFactory {
   return ({ kernel, flowStore, requestShutdown }) => {
     const picker = new NativeDirectoryPicker();

@@ -19,10 +19,10 @@ import {
   SessionTurn,
   STATUSLINE_NOTE_SEP,
 } from "@inhuman.tools/harness-model";
-import { Client, type HarnessRpc, type PlaneClient } from "@inhuman.tools/harness-sdk";
-import type { ShapeTransport } from "@inhuman.tools/harness-sdk/readonly";
+import { Client, type HarnessRpc, type PlaneClient } from "../../../../dist/sdk/index.js";
+import type { ShapeTransport } from "../../../../dist/sdk/readonly-client.js";
 import { prompt } from "@inhuman.tools/harness-commons";
-import { localContract, type LocalContract } from "@inhuman.tools/rpc-local";
+import { localContract, type LocalContract } from "@inhuman.tools/rpc/local";
 import { runInAction } from "mobx";
 
 import { startRustPresent, type RustPresent } from "../../../../dist/tui/rust-present.js";

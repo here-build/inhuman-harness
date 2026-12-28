@@ -1,7 +1,7 @@
-import { controlContract } from "@inhuman.tools/rpc-control";
-import { flowContract, isRpcContractError, listProcedures } from "@inhuman.tools/rpc-core";
-import { localContract } from "@inhuman.tools/rpc-local";
-import { runtimeContract } from "@inhuman.tools/rpc-runtime";
+import { controlContract } from "@inhuman.tools/rpc/control";
+import { flowContract, isRpcContractError, listProcedures } from "@inhuman.tools/rpc";
+import { localContract } from "@inhuman.tools/rpc/local";
+import { runtimeContract } from "@inhuman.tools/rpc/runtime";
 import { ORPCError } from "@orpc/contract";
 import { describe, expect, it } from "vitest";
 

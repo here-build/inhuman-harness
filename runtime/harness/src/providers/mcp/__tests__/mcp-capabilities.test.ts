@@ -1,6 +1,6 @@
 import { pathToFileURL } from "node:url";
 
-import { ConnectionMiss } from "@inhuman.tools/expectations/driver";
+import { ConnectionMiss } from "@inhuman.tools/harness-model/expectations/driver";
 import type { McpToolExpectation } from "@inhuman.tools/harness-model";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";

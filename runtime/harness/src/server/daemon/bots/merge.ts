@@ -6,9 +6,9 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 
 import { asSystemPrompt } from "@inhuman.tools/harness-commons";
-import { fail } from "@inhuman.tools/harness-diagnostics";
+import { fail } from "@inhuman.tools/harness-commons/diagnostics";
 import { BotSpec, type RecipeScope, type ReasoningEffort } from "@inhuman.tools/harness-model";
-import { splitFrontmatter } from "@inhuman.tools/project-skills";
+import { splitFrontmatter } from "@inhuman.tools/project-instructions/skills";
 import equal from "fast-deep-equal";
 import { z } from "zod";
 

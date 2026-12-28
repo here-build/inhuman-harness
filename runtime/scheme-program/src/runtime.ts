@@ -1,5 +1,5 @@
 import { EnvCapability } from "@here.build/arrival";
-import { invariant } from "@inhuman.tools/error-with-invariant";
+import { invariant } from "@inhuman.tools/harness-commons";
 import type { ProgrammaticJob } from "@inhuman.tools/harness-model";
 import { DISPLAY_INTERNAL, displaySymbol } from "@inhuman.tools/substrate/display";
 

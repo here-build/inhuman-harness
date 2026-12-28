@@ -6,11 +6,11 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
 
-import { walkWork } from "@inhuman.tools/expectations";
+import { walkWork } from "@inhuman.tools/harness-model/expectations";
 import { HarnessDaemon } from "@inhuman.tools/harness/testkit";
 import { ApprovableJob, evalProgramOf } from "@inhuman.tools/harness-model";
-import { Client } from "@inhuman.tools/harness-sdk";
-import { readTermContinue, termSessionKey, type Streams } from "@inhuman.tools/harness-sdk/launch";
+import { Client } from "@inhuman.tools/harness-tui/sdk";
+import { readTermContinue, termSessionKey, type Streams } from "@inhuman.tools/harness-tui/sdk/launch";
 import { describe, expect, it, onTestFinished } from "vitest";
 
 import { openWorld } from "./world.js";

@@ -18,8 +18,8 @@ function importDist(relPath) {
 }
 
 export const modelPkg = await importDist("runtime/model/dist/index.js");
-export const postgresPkg = await importDist("plane/scope-plane-postgres/dist/index.js");
-export const pglitePkg = await importDist("plane/scope-plane-postgres/dist/pglite-driver.js");
+export const postgresPkg = await importDist("plane/scope-plane/dist/postgres/index.js");
+export const pglitePkg = await importDist("plane/scope-plane/dist/postgres/pglite-driver.js");
 export const documentKvPkg = await importDist("plane/scope-plane/dist/document-kv.js");
 export const shapeSourcePkg = await importDist("plane/scope-plane/dist/shape-source.js");
 export const liveShapePkg = await importDist("plane/scope-plane/dist/live-shape.js");

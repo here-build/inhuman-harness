@@ -75,7 +75,7 @@
   "dependencies": {
     "@floating-ui/react-dom": "^2.1.9",
     "@inhuman.tools/harness-core": "workspace:^",
-    "@inhuman.tools/rpc-core": "workspace:^",
+    "@inhuman.tools/rpc": "workspace:^",
     "@tabler/icons-react": "^3.59.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",

@@ -7,7 +7,7 @@
  * bucket, visual store, and idle-eviction lifecycle.
  */
 import { AsyncDisposableClass, disposableGuard } from "@inhuman.tools/harness-commons";
-import { fail } from "@inhuman.tools/harness-diagnostics";
+import { fail } from "@inhuman.tools/harness-commons/diagnostics";
 import type { InhumanPlugin } from "@inhuman.tools/plugin-sdk";
 import { CommitDiffShapeSource, type HarnessKvStore, type ShapeSource } from "@inhuman.tools/scope-plane";
 
@@ -19,15 +19,14 @@ import type { BlobBucketSync } from "./blobs/bucket.js";
 import {
   type KernelClientPolicy,
   KernelDaemon,
+  type KernelProviderPolicy,
   type ManagedAuthorizationOptions,
 } from "./daemon/kernel/KernelDaemon.js";
-import type {
-  AttachmentEnricher,
-  SessionAttachmentHostPort,
-} from "./daemon/session/attachment-host.js";
+import type { AttachmentEnricher, SessionAttachmentHostPort } from "./daemon/session/attachment-host.js";
 import type { ImageProcessorPort } from "./daemon/session/image-processor.js";
 import type { VisualStorePort } from "./daemon/session/visual-store.js";
 import type { SecretsVaultPort } from "./secrets.js";
+import type { HarnessUsageEvent } from "./usage-webhook.js";
 
 export type KernelStoreBinding = {
   readonly db: HarnessKvStore;
@@ -42,21 +41,21 @@ export type MultiKernelRegistryOptions = {
   readonly laneHub?: ShapeSource;
   readonly ownsLaneHub?: boolean;
   /** Optional per-kernel store resolver (for database-per-tenant or schema-per-tenant isolation). */
-  readonly resolveStore?: (kernelId: string) => Promise<KernelStoreBinding> | KernelStoreBinding;
+  readonly resolveStore?: (kernelId: string, tenantId: string) => Promise<KernelStoreBinding> | KernelStoreBinding;
   /** Idle TTL after the last lease is released. Values `<= 0` disable timer eviction. */
   readonly idleEvictMs?: number;
   /** Maximum number of resident kernels before evicting LRU idle kernels on acquire. Values `<= 0` are unbounded. */
   readonly maxKernels?: number;
-  readonly createSecretsVault?: (kernelId: string) => SecretsVaultPort;
-  readonly createBlobBucket?: (kernelId: string) => BlobBucketSync;
-  readonly createVisualStore?: (kernelId: string) => VisualStorePort;
+  readonly createSecretsVault?: (kernelId: string, tenantId: string) => SecretsVaultPort;
+  readonly createBlobBucket?: (kernelId: string, tenantId: string) => BlobBucketSync;
+  readonly createVisualStore?: (kernelId: string, tenantId: string) => VisualStorePort;
   readonly imageProcessor?: ImageProcessorPort;
   readonly attachmentHost?: SessionAttachmentHostPort;
-  readonly createAttachmentHost?: (kernelId: string) => SessionAttachmentHostPort;
+  readonly createAttachmentHost?: (kernelId: string, tenantId: string) => SessionAttachmentHostPort;
   readonly enrichAttachment?: AttachmentEnricher;
   readonly maxAttachmentBytes?: number;
   readonly inlineTextAttachmentMaxBytes?: number;
-  readonly createRegistry?: (kernelId: string) => DriverRegistry;
+  readonly createRegistry?: (kernelId: string, tenantId: string) => DriverRegistry;
   readonly bundledPlugins?: ReadonlyArray<{ readonly npmName: string; readonly rootPath: string }>;
   readonly runtimePlugins?: Readonly<Record<string, InhumanPlugin>>;
   readonly pluginCache?: PluginArtifactCache;
@@ -64,7 +63,11 @@ export type MultiKernelRegistryOptions = {
   readonly nativeMcpToolConnections?: readonly string[];
   readonly managedAuthorization?: ManagedAuthorizationOptions;
   readonly clientPolicy?: KernelClientPolicy;
+  readonly providerPolicy?: KernelProviderPolicy;
+  readonly defaultSystemPrompt?: string;
+  readonly systemPromptByProvider?: Readonly<Record<string, string>>;
   readonly describeToolCall?: DescribeToolCallHook;
+  readonly onUsage?: (event: HarnessUsageEvent) => void;
   /** Operator-only allowed internal hostnames, wildcards, or CIDRs on `"server"` contour (#06). */
   readonly egressAllowlist?: readonly string[];
 };
@@ -167,8 +170,15 @@ export class MultiKernelRegistry extends AsyncDisposableClass {
     return this.#boundTenants.has(kernelId);
   }
 
+  tenantOf(kernelId: string): string | undefined {
+    return this.#boundTenants.get(kernelId);
+  }
+
   @disposableGuard
-  async acquire(kernelId: string): Promise<KernelLease> {
+  async acquire(kernelId: string, options?: { readonly tenantId?: string }): Promise<KernelLease> {
+    if (options?.tenantId !== undefined && options.tenantId !== "" && !this.bindTenant(kernelId, options.tenantId)) {
+      throw new Error(`MultiKernelRegistry: kernel "${kernelId}" is already bound to another tenant`);
+    }
     let entry: RegistryEntry;
     while (true) {
       const evicting = this.#evicting.get(kernelId);
@@ -236,8 +246,12 @@ export class MultiKernelRegistry extends AsyncDisposableClass {
   }
 
   @disposableGuard
-  async withKernel<T>(kernelId: string, fn: (kernel: KernelDaemon) => Promise<T> | T): Promise<T> {
-    const lease = await this.acquire(kernelId);
+  async withKernel<T>(
+    kernelId: string,
+    fn: (kernel: KernelDaemon) => Promise<T> | T,
+    options?: { readonly tenantId?: string },
+  ): Promise<T> {
+    const lease = await this.acquire(kernelId, options);
     try {
       return await fn(lease.kernel);
     } finally {
@@ -327,9 +341,10 @@ export class MultiKernelRegistry extends AsyncDisposableClass {
       throw new Error("MultiKernelRegistry: disposed");
     }
 
+    const tenantId = this.#boundTenants.get(kernelId) ?? "local";
     let store: ResolvedStore;
     if (this.#options.resolveStore !== undefined) {
-      const binding = await this.#options.resolveStore(kernelId);
+      const binding = await this.#options.resolveStore(kernelId, tenantId);
       store = {
         db: binding.db,
         laneHub: binding.laneHub ?? new CommitDiffShapeSource(binding.db),
@@ -350,13 +365,14 @@ export class MultiKernelRegistry extends AsyncDisposableClass {
       throw new Error("MultiKernelRegistry: disposed");
     }
 
-    const secrets = this.#options.createSecretsVault?.(kernelId);
-    const blobBucket = this.#options.createBlobBucket?.(kernelId);
-    const visuals = this.#options.createVisualStore?.(kernelId);
-    const attachmentHost = this.#options.createAttachmentHost?.(kernelId) ?? this.#options.attachmentHost;
-    const registry = this.#options.createRegistry?.(kernelId);
+    const secrets = this.#options.createSecretsVault?.(kernelId, tenantId);
+    const blobBucket = this.#options.createBlobBucket?.(kernelId, tenantId);
+    const visuals = this.#options.createVisualStore?.(kernelId, tenantId);
+    const attachmentHost = this.#options.createAttachmentHost?.(kernelId, tenantId) ?? this.#options.attachmentHost;
+    const registry = this.#options.createRegistry?.(kernelId, tenantId);
     const kernel = new KernelDaemon({
       contour: "server",
+      tenantId,
       kernelId,
       db: store.db,
       ownsDb: false,
@@ -367,7 +383,9 @@ export class MultiKernelRegistry extends AsyncDisposableClass {
       ...(visuals !== undefined ? { visuals, ownsVisuals: true } : {}),
       ...(attachmentHost !== undefined ? { attachmentHost } : {}),
       ...(this.#options.enrichAttachment !== undefined ? { enrichAttachment: this.#options.enrichAttachment } : {}),
-      ...(this.#options.maxAttachmentBytes !== undefined ? { maxAttachmentBytes: this.#options.maxAttachmentBytes } : {}),
+      ...(this.#options.maxAttachmentBytes !== undefined
+        ? { maxAttachmentBytes: this.#options.maxAttachmentBytes }
+        : {}),
       ...(this.#options.inlineTextAttachmentMaxBytes !== undefined
         ? { inlineTextAttachmentMaxBytes: this.#options.inlineTextAttachmentMaxBytes }
         : {}),
@@ -386,7 +404,15 @@ export class MultiKernelRegistry extends AsyncDisposableClass {
         ? { managedAuthorization: this.#options.managedAuthorization }
         : {}),
       ...(this.#options.clientPolicy !== undefined ? { clientPolicy: this.#options.clientPolicy } : {}),
+      ...(this.#options.providerPolicy !== undefined ? { providerPolicy: this.#options.providerPolicy } : {}),
+      ...(this.#options.defaultSystemPrompt !== undefined
+        ? { defaultSystemPrompt: this.#options.defaultSystemPrompt }
+        : {}),
+      ...(this.#options.systemPromptByProvider !== undefined
+        ? { systemPromptByProvider: this.#options.systemPromptByProvider }
+        : {}),
       ...(this.#options.describeToolCall !== undefined ? { describeToolCall: this.#options.describeToolCall } : {}),
+      ...(this.#options.onUsage !== undefined ? { onUsage: this.#options.onUsage } : {}),
       ...(this.#options.egressAllowlist !== undefined ? { egressAllowlist: this.#options.egressAllowlist } : {}),
     });
     const now = Date.now();
@@ -456,6 +482,7 @@ export class MultiKernelRegistry extends AsyncDisposableClass {
           ) {
             this.#scheduleIdleEviction(entry);
           }
+          return evicted;
         })
         .catch((error: unknown) => fail(`multi-kernel evict ${entry.kernelId}`, error));
     }, this.#idleEvictMs);

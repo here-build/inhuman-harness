@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { liveModelsOf } from "@inhuman.tools/harness-scheme";
-import { isRpcContractError } from "@inhuman.tools/rpc-core";
+import { isRpcContractError } from "@inhuman.tools/rpc";
 import { mkdtemp } from "fs-extra";
 import { when } from "mobx";
 import { expect, onTestFinished, test } from "vitest";

@@ -1,5 +1,5 @@
 /** A request to an independently managed bot. Acceptance does not settle the request. */
-import { type JobEffectOwner, type JobKind, type UnknownOutcomeRecovery } from "@inhuman.tools/expectations";
+import { type JobEffectOwner, type JobKind, type UnknownOutcomeRecovery } from "../../expectations/index.js";
 import { model, state } from "@inhuman.tools/model";
 import { computed } from "mobx";
 import type { ReadonlyDeep } from "type-fest";

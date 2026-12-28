@@ -18,7 +18,7 @@ import {
   SessionTurn,
   storedBlobJson,
 } from "@inhuman.tools/harness-model";
-import { runWithBlobReader } from "@inhuman.tools/harness-provider-sdk";
+import { runWithBlobReader } from "@inhuman.tools/turn/provider-sdk";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 
 import { viewWire } from "../actor.js";

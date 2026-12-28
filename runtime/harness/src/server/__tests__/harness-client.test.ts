@@ -1,5 +1,5 @@
 /**
- * The typed `@inhuman.tools/harness-client` against a real `HarnessDaemon` on a real unix socket:
+ * The typed `@inhuman.tools/harness-peer/client` against a real `HarnessDaemon` on a real unix socket:
  * `createUnixHarnessClient`, `createHarnessClient`, `ORPCError`, `isRpcContractError`,
  * `flow.submit` (`driveFlow`), pure plane WS (`connectUnixWebSocket`), and `/assets/*`.
  */
@@ -7,12 +7,12 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { createHarnessClient, isRpcContractError, ORPCError, webSocketTransport } from "@inhuman.tools/harness-client";
-import { connectUnixWebSocket, createUnixHarnessClient } from "@inhuman.tools/harness-client/node";
-import { daemonSocketPath } from "@inhuman.tools/harness-sdk/paths";
-import type { FlowAnswer, FlowResult, FlowStep } from "@inhuman.tools/rpc-core/flow";
-import { createUnixSocketFetch } from "@inhuman.tools/rpc-core/node";
-import { localContract } from "@inhuman.tools/rpc-local";
+import { createHarnessClient, isRpcContractError, ORPCError, webSocketTransport } from "@inhuman.tools/harness-peer/client";
+import { connectUnixWebSocket, createUnixHarnessClient } from "@inhuman.tools/harness-peer/client/node";
+import { daemonSocketPath } from "@inhuman.tools/harness-commons/paths";
+import type { FlowAnswer, FlowResult, FlowStep } from "@inhuman.tools/rpc/flow";
+import { createUnixSocketFetch } from "@inhuman.tools/rpc/node";
+import { localContract } from "@inhuman.tools/rpc/local";
 import { describe, expect, it } from "vitest";
 
 import { createTestExtraRpcPlanes } from "./rpc-test-helper.js";

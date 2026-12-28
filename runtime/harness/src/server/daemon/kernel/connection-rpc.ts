@@ -3,7 +3,7 @@
  * List is generic expectation rows; optional `abilityClaim` filters DriverSpec.abilityClaim.
  * Secrets never appear in list/get.
  */
-import type { ConnectionSpec } from "@inhuman.tools/expectations";
+import type { ConnectionSpec } from "@inhuman.tools/harness-model/expectations";
 import type { ConnectionStatus } from "@inhuman.tools/harness-contract";
 
 import {

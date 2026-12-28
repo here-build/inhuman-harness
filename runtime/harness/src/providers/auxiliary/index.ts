@@ -8,8 +8,8 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-import { ConnectionMiss, ExpectationDriver, type ExpectationActor } from "@inhuman.tools/expectations/driver";
-import { fail } from "@inhuman.tools/harness-diagnostics";
+import { ConnectionMiss, ExpectationDriver, type ExpectationActor } from "@inhuman.tools/harness-model/expectations/driver";
+import { fail } from "@inhuman.tools/harness-commons/diagnostics";
 import {
   decideChoiceQuestion,
   decideYesnoQuestion,
@@ -27,7 +27,7 @@ import {
   type DecisionCapabilities,
   type DecisionResult,
   type EmbedResult,
-} from "@inhuman.tools/harness-provider-sdk";
+} from "@inhuman.tools/turn/provider-sdk";
 import { observable, runInAction } from "mobx";
 import { z } from "zod";
 

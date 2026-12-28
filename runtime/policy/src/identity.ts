@@ -8,7 +8,7 @@
 import { accessSync, constants, statSync } from "node:fs";
 import { delimiter, join } from "node:path";
 
-import { resolveKnown, type Which } from "@inhuman.tools/policy-bash-disassembler";
+import { resolveKnown, type Which } from "./bash-disassembler/index.js";
 
 let cachedPathEnv: string | undefined;
 let cachedWhich = new Map<string, string | undefined>();
@@ -45,4 +45,4 @@ export function identityName(raw: string, known: ReadonlySet<string>, which: Whi
   return resolveKnown(raw, known, which) ?? raw;
 }
 
-export { type Which } from "@inhuman.tools/policy-bash-disassembler";
+export { type Which } from "./bash-disassembler/index.js";

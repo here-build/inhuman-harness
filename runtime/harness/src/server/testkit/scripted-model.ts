@@ -6,8 +6,8 @@ import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { ConnectionSpec, DriverSpec } from "@inhuman.tools/expectations";
-import { ExpectationDriver, type ExpectationActor } from "@inhuman.tools/expectations/driver";
+import { ConnectionSpec, DriverSpec } from "@inhuman.tools/harness-model/expectations";
+import { ExpectationDriver, type ExpectationActor } from "@inhuman.tools/harness-model/expectations/driver";
 import { asUserPrompt } from "@inhuman.tools/harness-commons";
 import {
   CompletionExpectation,
@@ -36,7 +36,7 @@ import {
   type ConnectionDecideYesnoRequest,
   type DecideChoiceResult,
   type DecideYesnoResult,
-} from "@inhuman.tools/harness-provider-sdk";
+} from "@inhuman.tools/turn/provider-sdk";
 import { normalizeMessage } from "@inhuman.tools/tool-call-normalize";
 import { reaction, runInAction } from "mobx";
 

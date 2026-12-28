@@ -11,8 +11,8 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createKernelTestClients } from "../../../__tests__/rpc-test-helper.js";
 import { KernelDaemon } from "../KernelDaemon.js";
 
-vi.mock("@inhuman.tools/expectations/executor", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@inhuman.tools/expectations/executor")>()),
+vi.mock("@inhuman.tools/harness-model/expectations/executor", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@inhuman.tools/harness-model/expectations/executor")>()),
   dropConnection: () => Promise.reject(new Error("drop failed")),
 }));
 

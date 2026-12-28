@@ -45,7 +45,8 @@ export interface ReadonlyHarnessPlane extends Disposable {
 export function createReadonlyPlane(transport: ShapeTransport, options?: ReadonlyPlaneOptions): ReadonlyHarnessPlane {
   const kernelParams = options?.kernelId !== undefined ? { kernelId: options.kernelId } : {};
   const shapeOptions = options?.graceMs !== undefined ? { graceMs: options.graceMs } : {};
-  const recentSessionsLimit = options?.recentSessionsLimit ?? 100;
+  const recentSessionsParams =
+    options?.recentSessionsLimit !== undefined ? { ...kernelParams, limit: options.recentSessionsLimit } : kernelParams;
 
   const kernelMetaShape = new LiveShape<string, KernelStateRow>(
     "kernel_meta",
@@ -94,7 +95,7 @@ export function createReadonlyPlane(transport: ShapeTransport, options?: Readonl
   );
   const recentSessionsShape = new LiveShape<string, SessionSummaryRow, SessionSummaryRow, RecentSessionIndexName>(
     "recent_sessions",
-    { ...kernelParams, limit: recentSessionsLimit },
+    recentSessionsParams,
     "sessionId",
     undefined,
     transport,

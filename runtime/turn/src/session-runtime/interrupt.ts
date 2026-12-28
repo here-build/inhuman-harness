@@ -1,4 +1,4 @@
-import { WorkExpectation, walkWork } from "@inhuman.tools/expectations";
+import { WorkExpectation, walkWork } from "@inhuman.tools/harness-model/expectations";
 import {
   CallJob,
   CompactJob,

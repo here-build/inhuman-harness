@@ -38,7 +38,7 @@
     "@here.build/arrival": "^0.15.1",
     "@here.build/arrival-modules": "^0.15.1",
     "@here.build/arrival-serializer": "^0.15.1",
-    "@inhuman.tools/error-with-invariant": "workspace:^",
+    "@inhuman.tools/harness-commons": "workspace:^",
     "@inhuman.tools/harness-model": "workspace:^",
     "@inhuman.tools/substrate": "workspace:^",
     "mobx": "^6.16.0"

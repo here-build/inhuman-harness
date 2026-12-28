@@ -4,7 +4,7 @@
  * Product composition wires this row. Importing this module does not load
  * grok/chatgpt/nous/openrouter packages.
  */
-import { parseProviderRegistration, PROVIDER_SDK_CONTRACT } from "@inhuman.tools/harness-provider-sdk";
+import { parseProviderRegistration, PROVIDER_SDK_CONTRACT } from "@inhuman.tools/turn/provider-sdk";
 
 import { OpenAiCompatDriverConnection } from "./connection.js";
 

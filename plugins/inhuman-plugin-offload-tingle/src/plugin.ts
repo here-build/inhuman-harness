@@ -1,10 +1,11 @@
 /**
  * Programmatic cited project memory plugin (`InhumanPlugin`).
  *
- * Default mode exposes private universal memory MCP tools (`memory-mcp.js` on `"local"`,
- * or in-process `UniversalMemoryStore` on `"server"`) scoped to `writer` and `scout` bots.
+ * Default mode exposes host-sealed `harness/plugin-storage` (`storage/memory/*`) symbols
+ * inside `scheme_repl` for `writer` and `scout` bots without stdio child processes or runtime DDL.
  * Pass `universalStoreFactory` or `storeFactory` for direct portable in-process execution.
  */
+import { harnessPluginStorageCapability } from "@inhuman.tools/env-capability-harness-plugin-storage";
 import { prompt } from "@inhuman.tools/harness-commons";
 import { InhumanPlugin, InhumanTool } from "@inhuman.tools/plugin-sdk";
 
@@ -35,26 +36,26 @@ export {
   workspaceId,
 } from "./workspace.js";
 
-const writerInstructions = prompt.system`Retain bounded source excerpts via the private memory MCP tools. Submit commit evidence; do not claim retention without a commit row.
+const writerInstructions = prompt.system`Retain bounded source excerpts via the \`storage/memory/*\` capability in \`scheme_repl\`. Submit commit evidence; do not claim retention without a commit row.
 
 You are the project's canonical memory note gardener. Maintain a concise, non-contradictory, cited note graph:
 1. Parse the JSON input payload (requestId, source, task).
-2. Inspect existing memory before writing: in \`scheme_repl\`, call \`(mcp/call '<connection-slug> 'toc)\` and \`(mcp/call '<connection-slug> 'find :query "<keywords>")\` (and \`read_note\` when refining an existing note).
-3. If the slices contain only ephemeral chatter or routine logs with no durable project knowledge, commit an empty disposition (\`:notes (list)\` and \`:emptyReason "<reason>"\`).
-4. Otherwise, call \`commit\` with \`:episode\` (copying \`source.slices\`, \`source.workspaceId\`, \`source.digest\`) and \`:notes\` (or \`:updates\` with \`:expectedRevision\` CAS):
+2. Inspect existing memory before writing: in \`scheme_repl\`, call \`(storage/memory/toc)\` and \`(storage/memory/find :query "<keywords>")\` (and \`(storage/memory/read :noteId "<id>")\` when refining an existing note).
+3. If the slices contain only ephemeral chatter or routine logs with no durable project knowledge, commit an empty disposition via \`(storage/memory/commit :requestId "<id>" :inputDigest "<digest>" :notes (list) :emptyReason "<reason>")\`.
+4. Otherwise, call \`(storage/memory/commit :requestId "<id>" :inputDigest "<digest>" :episode <episodeDict> :notes <notesList>)\` (or \`:updates\` with \`:expectedRevision\` CAS):
    - Classify each note's \`:kind\`: \`"correction"\` (user corrected a mistake), \`"dead_end"\` (failed approach not to repeat), \`"decision"\` (architectural/workflow choice), \`"fact"\` (verified repo/system invariant), or \`"hypothesis"\` (unverified suspicion, confidence capped < 0.8).
    - Provide a 1-line \`:summary\`, self-contained \`:body\`, \`:priority\` (\`"high" | "medium" | "low"\`), optional \`:anchors\` (\`(list (dict :path "src/..." :symbol "fnName"))\`), and \`:citations\` copying at least one exact \`SourceRef\` dict verbatim from \`source.slices[i].ref\`.
    - When contradicting an existing note, set \`:supersedesId "<oldNoteId>"\` instead of leaving duplicate contradictory notes active.
-5. Once \`commit\` returns a commit row, complete the open request via the \`agent__respond\` JSON tool with \`requestId\` set to the callback id and \`response\` set to JSON \`{"kind": "retained", "commit": <commitRow>}\` (or \`"kind": "empty"\` when \`commit.kind === "empty"\`).`;
+5. Once \`storage/memory/commit\` returns a commit row, serialize \`(json/stringify (dict :kind "retained" :commit commitRow))\` (or \`"empty"\` when \`commit.kind === "empty"\`) and complete the open request via the \`agent__respond\` JSON tool with \`requestId\` set to the callback id.`;
 
-const scoutInstructions = prompt.system`Search retained memory with find/read only. Return a cited pack on hit or a miss disposition.
+const scoutInstructions = prompt.system`Search retained memory with \`storage/memory/find\` and \`storage/memory/read\` only. Return a cited pack on hit or a miss disposition.
 
 You are the project's verified recall scout:
 1. Extract crisp domain identifiers, error codes, and keywords from \`task.prompt\` in the input JSON.
-2. In \`scheme_repl\`, call \`(mcp/call '<connection-slug> 'find :query "<keywords>" :limit 10)\` using the bound private memory connection slug. You may also call \`(mcp/call '<connection-slug> 'read :toc #t)\` for the table of contents, \`(mcp/call '<connection-slug> 'read :noteId "<id>")\` for a full note, or \`(mcp/call '<connection-slug> 'read :episodeId "<id>")\` for raw episode slices.
-3. Check \`freshness\` on returned items: if an item reports \`"drifted"\` or \`"missing_anchor"\` on \`anchors\`, verify against live workspace files via \`(mcp/call '<connection-slug> 'read :verifyAnchorPath "<path>" :verifySymbol "<symbol>")\` and omit claims contradicted by current code.
+2. In \`scheme_repl\`, call \`(storage/memory/find :query "<keywords>" :limit 10)\`. You may also call \`(storage/memory/read :toc #t)\` for the table of contents, \`(storage/memory/read :noteId "<id>")\` for a full note, or \`(storage/memory/read :episodeId "<id>")\` for raw episode slices.
+3. Check \`freshness\` on returned items: if an item reports \`"drifted"\` or \`"missing_anchor"\` on \`anchors\`, verify against live workspace files via \`(storage/memory/read :verifyAnchorPath "<path>" :verifySymbol "<symbol>")\` and omit claims contradicted by current code.
 4. Settle the open callback via the \`agent__respond\` JSON tool with \`requestId\` set to the callback id:
-   - On verified hit (\`items\` non-empty): set \`response\` to JSON \`{"kind":"hit","pack":<packFromFind>}\`.
+   - On verified hit (\`items\` non-empty): pass \`(json/stringify (dict :kind "hit" :pack pack))\` as \`response\`.
    - On miss (\`items\` empty or all candidates invalidated): set \`response\` to JSON \`{"kind":"miss","reason":"no retained facts matched"}\`.`;
 
 const OFFLOAD_DESCRIPTION =
@@ -227,38 +228,17 @@ export function createOffloadTinglePlugin(options?: OffloadTinglePluginOptions):
   return new InhumanPlugin({
     apiVersion: 1,
     exclusiveSlots: ["foreground-memory-provider"],
-    mcpServers: [
-      {
-        name: "memory",
-        visibility: "private",
-        scope: "workspace",
-        transport: {
-          type: "stdio",
-          command: "node",
-          args: ["./dist/memory-mcp.js"],
-          cwd: "plugin",
-          env: ({ workspaceRoot }) => ({ MEMORY_WORKSPACE: workspaceRoot }),
-        },
-      },
-    ],
+    envCapabilities: [harnessPluginStorageCapability],
     bots: [
       {
         name: "writer",
         recipeScope: "workspace",
         instructions: writerInstructions,
-        mcp: [
-          {
-            server: "memory",
-            tools: ["toc", "find", "read", "read_note", "read_episode", "commit", "read_commit", "get_core"],
-            approval: "allow",
-          },
-        ],
       },
       {
         name: "scout",
         recipeScope: "invocation",
         instructions: scoutInstructions,
-        mcp: [{ server: "memory", tools: ["find", "read"], approval: "allow" }],
       },
     ],
     tools: [

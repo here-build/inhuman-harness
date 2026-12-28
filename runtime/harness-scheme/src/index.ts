@@ -16,7 +16,7 @@ export * from "./limits.js";
 
 export * from "./file-path.js";
 
-export * from "./agent-communication.js";
+export { AGENT_BRIEF_GUIDANCE, AGENT_STATUS_GUIDANCE } from "@inhuman.tools/harness-commons";
 
 export * from "./effect-lanes.js";
 

@@ -1,4 +1,4 @@
-import { ErrorWithInvariant } from "@inhuman.tools/error-with-invariant";
+import { ErrorWithInvariant } from "@inhuman.tools/harness-commons";
 
 import { AUTHORIZE_PROGRAM_SOURCE } from "./generated/authorize-program.js";
 

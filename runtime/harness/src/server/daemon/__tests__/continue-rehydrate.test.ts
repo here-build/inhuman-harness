@@ -10,11 +10,11 @@ import { join } from "node:path";
 
 import { SessionDocument, SessionSystemPrompt, SessionTurn } from "@inhuman.tools/harness-model";
 import { destroyRoomConnection, RoomConnection, waitForSync } from "@inhuman.tools/harness-peer";
-import { authorizedUnixWebSocket, Client } from "@inhuman.tools/harness-sdk";
-import { daemonSocketPath } from "@inhuman.tools/harness-sdk/paths";
+import { authorizedUnixWebSocket, Client } from "@inhuman.tools/harness-tui/sdk";
+import { daemonSocketPath } from "@inhuman.tools/harness-commons/paths";
 import { commitSessionNodesInBatch, loadSessionNodesFromKv } from "@inhuman.tools/scope-plane";
-import { PostgresKvStore } from "@inhuman.tools/scope-plane-postgres";
-import { openPgliteDriver } from "@inhuman.tools/scope-plane-postgres/pglite";
+import { PostgresKvStore } from "@inhuman.tools/scope-plane/postgres";
+import { openPgliteDriver } from "@inhuman.tools/scope-plane/pglite";
 import { runInAction, when } from "mobx";
 import { describe, expect, it } from "vitest";
 

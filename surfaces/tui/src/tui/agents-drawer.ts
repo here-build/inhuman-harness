@@ -2,8 +2,8 @@
  * Agents drawer replica projection. Compact meter is a 0/1 composer-adjacent row.
  * Drawer body is the overlay list — not a nested tape.
  */
-import { flattenAgentDrawer, projectAgentDrawer, projectAgentMeter, type Client } from "@inhuman.tools/harness-sdk";
-import { titleAgentSpec } from "@inhuman.tools/harness-sdk/text";
+import { flattenAgentDrawer, projectAgentDrawer, projectAgentMeter, type Client } from "../sdk/index.js";
+import { titleAgentSpec } from "../sdk/text/index.js";
 
 export type AgentsReplicaRow = {
   readonly key: string;

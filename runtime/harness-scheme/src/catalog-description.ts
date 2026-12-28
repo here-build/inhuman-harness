@@ -18,7 +18,7 @@ import type { BoundTool } from "@inhuman.tools/substrate/bound-tool";
 import { type CatalogRecipe, type KernelToolCatalog } from "@inhuman.tools/turn/catalog";
 import dedent from "dedent";
 
-import { AGENT_BRIEF_GUIDANCE, AGENT_STATUS_GUIDANCE } from "./agent-communication.js";
+import { AGENT_BRIEF_GUIDANCE, AGENT_STATUS_GUIDANCE } from "@inhuman.tools/harness-commons";
 import { boundToolsOf } from "./bound-tools.js";
 import type { SchemeReplFaces } from "./connection-models.js";
 

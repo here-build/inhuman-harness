@@ -7,7 +7,7 @@
  * ContextNeed before the job (else the keep-turns dial). `reason` and the
  * dial reading are facts, because occupancy and config move.
  */
-import { Job, type JobEffectOwner, type JobResolution, type UnknownOutcomeRecovery } from "@inhuman.tools/expectations";
+import { Job, type JobEffectOwner, type JobResolution, type UnknownOutcomeRecovery } from "../../expectations/index.js";
 import { model, state } from "@inhuman.tools/model";
 import { computed } from "mobx";
 

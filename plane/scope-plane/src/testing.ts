@@ -214,6 +214,8 @@ export function runHarnessKvComplianceSuite(
             createdAtMs: 300,
             lastActiveAtMs: 400,
             archivedAtMs: null,
+            pendingApprovalCount: 0,
+            isActive: false,
           },
           "sessions",
         );

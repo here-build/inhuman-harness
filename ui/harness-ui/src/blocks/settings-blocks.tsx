@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react";
-import type { McpRegistryHit } from "@inhuman.tools/rpc-core/schemas";
+import type { McpRegistryHit } from "@inhuman.tools/rpc/schemas";
 
 import { connectError } from "./connect-step-block.js";
 import type { AccountSource } from "./providers.js";

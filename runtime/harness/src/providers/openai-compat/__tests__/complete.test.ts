@@ -1,4 +1,4 @@
-import { ConnectionMiss } from "@inhuman.tools/expectations/driver";
+import { ConnectionMiss } from "@inhuman.tools/harness-model/expectations/driver";
 import { prompt } from "@inhuman.tools/harness-commons";
 import {
   CompletionExpectation,

@@ -8,21 +8,21 @@ import type {
   UiSlotRow,
 } from "@inhuman.tools/harness-contract";
 import { type GrantRow, grantSubjectSchema, type KernelRoot, type ProjectRoot } from "@inhuman.tools/harness-model";
-import type { Client } from "@inhuman.tools/harness-sdk";
+import type { Client } from "../sdk/index.js";
 import {
   KernelProjectionView,
   LiveShape,
   type ProjectProjectionView,
   type ReadonlyTableProjection,
   type ShapeTransport,
-} from "@inhuman.tools/harness-sdk/readonly";
+} from "../sdk/readonly-client.js";
 import { reaction } from "mobx";
 
 export type TuiKernelView = KernelProjectionView | KernelRoot;
 export type TuiProjectView = ProjectProjectionView | ProjectRoot;
 
 /**
- * `@inhuman.tools/harness-sdk/text` types its optional `kernel` parameter as
+ * `../sdk/text/index.js` types its optional `kernel` parameter as
  * `KernelRoot`, though at runtime it only reads `kernel.pluginTool(wireName)`,
  * which `KernelProjectionView` exposes identically.
  */
@@ -191,7 +191,7 @@ export function openTuiLanes(client: Client): TuiLanes {
   });
   const recentSessionsShape = new LiveShape<string, SessionRow, SessionRow, "projectId" | "workspacePath">(
     "recent_sessions",
-    { limit: 50 },
+    {},
     "sessionId",
     undefined,
     hasKernel ? transport : NOOP_TRANSPORT,

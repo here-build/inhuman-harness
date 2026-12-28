@@ -1,7 +1,7 @@
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { walkWork } from "@inhuman.tools/expectations";
+import { walkWork } from "@inhuman.tools/harness-model/expectations";
 import { prompt } from "@inhuman.tools/harness-commons";
 import {
   CompletionExpectation,

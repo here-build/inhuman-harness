@@ -13,8 +13,8 @@ import {
   writeDoorRecord,
 } from "@inhuman.tools/harness";
 import type { ProjectRow } from "@inhuman.tools/harness-contract";
-import { Client } from "@inhuman.tools/harness-sdk";
-import { daemonSocketPath } from "@inhuman.tools/harness-sdk/paths";
+import { Client } from "@inhuman.tools/harness-tui/sdk";
+import { daemonSocketPath } from "@inhuman.tools/harness-commons/paths";
 import { Option } from "clipanion";
 
 import { KernelCommand } from "./context.js";

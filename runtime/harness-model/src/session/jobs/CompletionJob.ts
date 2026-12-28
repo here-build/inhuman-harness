@@ -8,7 +8,7 @@ import {
   type JobResolution,
   type UnknownOutcomeRecovery,
   type WorkContainer,
-} from "@inhuman.tools/expectations";
+} from "../../expectations/index.js";
 import { model, state } from "@inhuman.tools/model";
 import { computed } from "mobx";
 

@@ -1,4 +1,4 @@
-import { controlContract } from "@inhuman.tools/rpc-control";
+import { controlContract } from "@inhuman.tools/rpc/control";
 import {
   flowAnswerSchema,
   flowCancelInput,
@@ -8,9 +8,9 @@ import {
   flowSubmitInput,
   isRpcContractError,
   listProcedures,
-} from "@inhuman.tools/rpc-core";
-import { localContract } from "@inhuman.tools/rpc-local";
-import { runtimeContract } from "@inhuman.tools/rpc-runtime";
+} from "@inhuman.tools/rpc";
+import { localContract } from "@inhuman.tools/rpc/local";
+import { runtimeContract } from "@inhuman.tools/rpc/runtime";
 import { ORPCError } from "@orpc/client";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";

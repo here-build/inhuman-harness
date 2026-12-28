@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { prompt } from "@inhuman.tools/harness-commons";
-import * as step from "@inhuman.tools/harness-diagnostics";
+import * as step from "@inhuman.tools/harness-commons/diagnostics";
 import { describe, expect, it, vi } from "vitest";
 
 import { parseBotMcp } from "#harness/runtime/index.js";

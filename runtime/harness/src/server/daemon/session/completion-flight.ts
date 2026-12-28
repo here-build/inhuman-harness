@@ -4,7 +4,7 @@
  * drive until the caller's flight settles.
  */
 import type { CompletionExpectation } from "@inhuman.tools/harness-model";
-import type { CompleteRequest, CompleteResult } from "@inhuman.tools/harness-provider-sdk";
+import type { CompleteRequest, CompleteResult } from "@inhuman.tools/turn/provider-sdk";
 
 export class CompletionFlights {
   /** One provider drive per round. A second `complete` joins this promise. */

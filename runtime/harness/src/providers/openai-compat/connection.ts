@@ -21,14 +21,14 @@
  *   `when ((ready && fresh) || needsAuth || failed)` then stamp (stamp wins
  *   `init.headers`) then fetch once.
  */
-import { invariant } from "@inhuman.tools/error-with-invariant";
+import { invariant } from "@inhuman.tools/harness-commons";
 import {
   ConnectionMiss,
   type DriverOffer,
   type ExpectationActor,
   ExpectationDriver,
-} from "@inhuman.tools/expectations/driver";
-import { step, trace } from "@inhuman.tools/harness-diagnostics";
+} from "@inhuman.tools/harness-model/expectations/driver";
+import { step, trace } from "@inhuman.tools/harness-commons/diagnostics";
 import { asUserPrompt } from "@inhuman.tools/harness-commons";
 import {
   CompletionExpectation,
@@ -59,7 +59,7 @@ import {
   type DecideYesnoResult,
   type DecisionCapabilities,
   type DecisionResult,
-} from "@inhuman.tools/harness-provider-sdk";
+} from "@inhuman.tools/turn/provider-sdk";
 import { action, autorun, computed, type IReactionDisposer, observable, runInAction, when } from "mobx";
 
 import {
@@ -97,6 +97,7 @@ import {
 import { CUSTOM_OFFER, isLoopbackBaseUrl, nameFromBaseUrl, REMOTE_OFFERS } from "./presence.js";
 import { harnessFetch } from "../http-agent.js";
 import { currentEgressPolicy, publicHttpUrl, runWithEgressPolicy, type EgressPolicy } from "../ssrf.js";
+import { resolveUpstreamHeadersForUrl } from "../upstream-headers.js";
 import { reasoningFlavorFromBaseUrl, type ReasoningFlavor } from "./reasoning-flavor.js";
 import {
   openaiCompatConfigurationSchema,
@@ -1003,12 +1004,14 @@ export class OpenAiCompatDriverConnection extends ExpectationDriver<
       : new OpenAiCompatChatActor(expectation, this);
   }
 
-  /** Pure stamp: current secret + `authHeaders()`. Tests and dumps only. */
+  /** Pure stamp: current secret + `authHeaders()` + scoped upstream headers. Tests and dumps only. */
   requestHeaders(): Record<string, string> {
     const apiKey = this.secretField("apiKey");
+    const upstream = resolveUpstreamHeadersForUrl(this.#baseUrl || this.settings.baseUrl);
     return {
       "content-type": "application/json",
       ...this.#headers,
+      ...upstream,
       ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
       ...this.authHeaders(),
     };

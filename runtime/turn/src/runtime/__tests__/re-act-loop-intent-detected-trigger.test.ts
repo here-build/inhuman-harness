@@ -1,7 +1,7 @@
 import {
   INTENT_TRIGGER_QUESTIONS,
   RE_ACT_LOOP_INTENT_DETECTED_TRIGGER_RESPONSE_SCHEMA_JSON,
-} from "@inhuman.tools/continuation";
+} from "@inhuman.tools/tool-call-normalize/continuation";
 import { SessionDocument, SessionTurn } from "@inhuman.tools/harness-model/session";
 import { expect, onTestFinished, test } from "vitest";
 

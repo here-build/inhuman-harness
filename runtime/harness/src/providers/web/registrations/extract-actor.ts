@@ -1,5 +1,5 @@
 /** Leftover honor path — see `drivers/mcp/actor.ts`. */
-import { DemandIncomplete, ExpectationActor, type ExpectationDriver } from "@inhuman.tools/expectations/driver";
+import { DemandIncomplete, ExpectationActor, type ExpectationDriver } from "@inhuman.tools/harness-model/expectations/driver";
 import type { WebExtractExpectation } from "@inhuman.tools/harness-model";
 
 import type { WebSearchDriverConnection } from "./connection.js";

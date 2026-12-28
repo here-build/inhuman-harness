@@ -1,4 +1,4 @@
-import { ErrorWithInvariant } from "@inhuman.tools/error-with-invariant";
+import { ErrorWithInvariant } from "@inhuman.tools/harness-commons";
 
 export type ZipFormatErrorCode =
   | "INVALID_ZIP"

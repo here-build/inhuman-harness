@@ -3,7 +3,7 @@
  * Presence is awareness (drops on disconnect / 30s timeout), not KernelRoot.
  * Origin (tui / web / mobile) is a later field on the same object — not a second lane.
  */
-import type { KernelAwareness as ExpectationKernelAwareness } from "@inhuman.tools/expectations";
+import type { KernelAwareness as ExpectationKernelAwareness } from "../expectations/index.js";
 import { FieldAwareness, type ReactiveAwareness } from "@inhuman.tools/model";
 
 import type { AgentNature } from "../recipe-scope.js";

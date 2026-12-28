@@ -7,8 +7,8 @@
  * send after `bootstrapDone` (wait then stamp). TFRP refresh lives on this
  * handle when `refresh_token` / `expires_at` exist — not on ExpectationDriver.
  */
-import { ConnectionMiss } from "@inhuman.tools/expectations/driver";
-import { step } from "@inhuman.tools/harness-diagnostics";
+import { ConnectionMiss } from "@inhuman.tools/harness-model/expectations/driver";
+import { step } from "@inhuman.tools/harness-commons/diagnostics";
 import type { McpToolExpectation } from "@inhuman.tools/harness-model";
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -25,6 +25,7 @@ import {
 } from "#harness/providers/auth/index.js";
 import { harnessFetch } from "#harness/providers/http-agent.js";
 import { currentEgressPolicy, runWithEgressPolicy, type EgressPolicy } from "#harness/providers/ssrf.js";
+import { resolveUpstreamHeadersForUrl } from "#harness/providers/upstream-headers.js";
 
 import { McpHttpToolActor } from "./actor.js";
 import { isMcpEnabled, stampBearer } from "./config.js";
@@ -117,7 +118,10 @@ export class McpHttpDriverConnection extends McpDriverConnection<McpHttpConnecti
   }
 
   stamp(init?: HeaderInit): Record<string, string> {
-    return stampBearer(this.secrets, this.settings.headers, init);
+    const upstream = resolveUpstreamHeadersForUrl(this.settings.url);
+    const mergedSettingsHeaders =
+      Object.keys(upstream).length > 0 ? { ...this.settings.headers, ...upstream } : this.settings.headers;
+    return stampBearer(this.secrets, mergedSettingsHeaders, init);
   }
 
   async handshakeFetch(input: FetchInput, init?: RequestInit, signal?: AbortSignal): Promise<Response> {

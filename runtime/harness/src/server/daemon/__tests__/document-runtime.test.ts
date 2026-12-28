@@ -21,7 +21,7 @@ import {
   loadSessionNodesFromKv,
   loadSessionRuntimeMetaFromKv,
 } from "@inhuman.tools/scope-plane";
-import { createSharedPgliteKvStore } from "@inhuman.tools/scope-plane-postgres/pglite";
+import { createSharedPgliteKvStore } from "@inhuman.tools/scope-plane/pglite";
 import { SessionRuntime } from "@inhuman.tools/turn/session-runtime";
 import { runInAction } from "mobx";
 import { describe, expect, it, onTestFinished, vi } from "vitest";

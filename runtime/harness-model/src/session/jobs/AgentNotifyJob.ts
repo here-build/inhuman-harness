@@ -2,7 +2,7 @@
  * Worker yield. Same mint ownership as {@link AgentCallbackJob}; appends
  * on the Call and does not complete it.
  */
-import { type JobEffectOwner, type UnknownOutcomeRecovery } from "@inhuman.tools/expectations";
+import { type JobEffectOwner, type UnknownOutcomeRecovery } from "../../expectations/index.js";
 import { model } from "@inhuman.tools/model";
 import { computed } from "mobx";
 

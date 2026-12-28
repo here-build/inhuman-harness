@@ -1,6 +1,6 @@
 # Post-Publish Cluster (Node 11): `../kley` Migration Plan
 
-**DAG Position**: Post-Publish (Executed in `/Users/jabher/WebstormProjects/kley` **after** Nodes 1–8 are verified and the updated `@inhuman.tools/model`, `@inhuman.tools/plexus-expectations`, `@inhuman.tools/harness-model`, `@inhuman.tools/turn`, `@inhuman.tools/harness-contract`, and `@inhuman.tools/harness-client` packages are published)
+**DAG Position**: Post-Publish (Executed in `/Users/jabher/WebstormProjects/kley` **after** Nodes 1–8 are verified and the updated `@inhuman.tools/model`, `@inhuman.tools/plexus-expectations`, `@inhuman.tools/harness-model`, `@inhuman.tools/turn`, `@inhuman.tools/harness-contract`, and `@inhuman.tools/harness-peer/client` packages are published)
 
 ---
 

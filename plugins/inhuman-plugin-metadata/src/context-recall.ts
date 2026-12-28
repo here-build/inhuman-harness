@@ -1,5 +1,5 @@
 /** Read a sealed result back from the session graph, paged. */
-import { invariant } from "@inhuman.tools/error-with-invariant";
+import { invariant } from "@inhuman.tools/harness-commons";
 import { documentRoot, SessionRoot, ToolCallJob } from "@inhuman.tools/harness-model";
 import { InhumanTool } from "@inhuman.tools/plugin-sdk";
 import { recallContextAsync } from "@inhuman.tools/turn/tool-runtime";

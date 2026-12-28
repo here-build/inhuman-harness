@@ -53,7 +53,7 @@ import { type Loader, arrivalLoaderCapability } from "@here.build/arrival-module
 import { arrivalYamlCapability } from "@here.build/arrival-modules/yaml";
 import { toSExprString } from "@here.build/arrival-serializer";
 import { promptProgramCapability, type PromptComplete } from "@inhuman.tools/env-capability-module-prompt";
-import { invariant } from "@inhuman.tools/error-with-invariant";
+import { invariant } from "@inhuman.tools/harness-commons";
 import {
   AGENT_ASK,
   AGENT_MESSAGE,
@@ -82,8 +82,6 @@ import {
   type SessionRoot,
   takeCrossing,
   ToolCallJob,
-  WEB_EXTRACT_TOOL_NAME,
-  WEB_SEARCH_TOOL_NAME,
   type WorkflowLeafMeta,
 } from "@inhuman.tools/harness-model";
 import {
@@ -104,14 +102,11 @@ import { z } from "zod";
 
 import { boundToolsOf } from "./bound-tools.js";
 import { effectLaneOf, laneTaintedError, type TaintedLane } from "./effect-lanes.js";
-import { filePathExtension, stampFilePath } from "./file-path.js";
 import {
-  decodedKeywordsOf,
   isDecodedKeyword,
   isKeyword,
   type KeywordShape,
   keywordsOf,
-  keywordTokenCodec,
   splitKeywords,
 } from "./keywords.js";
 import { DEFAULT_SCHEME_REPL_LIMITS } from "./limits.js";
@@ -183,7 +178,7 @@ function isReplRig(value: unknown): value is ReplRig {
   return typeof (value as ReplRig).replayAt === "number";
 }
 
-const replConfiguration = {
+export const replConfiguration = {
   writable: z.boolean().optional(),
   job: z.custom<ProgrammaticJob>((value) => value === undefined || value instanceof ProgrammaticJob).optional(),
   host: z.custom<SchemeReplHost>((value) => value === undefined || isSchemeReplHost(value)).optional(),
@@ -239,7 +234,7 @@ function toJsValue(value: unknown): unknown {
   return isSchemeValue(value) ? toJS(value as SchemeValue) : value;
 }
 
-function argsOf(record: Record<string, unknown>): Record<string, unknown> {
+export function argsOf(record: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(record)) {
     if (value === undefined) continue;
@@ -251,7 +246,7 @@ function argsOf(record: Record<string, unknown>): Record<string, unknown> {
 /** Open MCP keys cannot use a record `inputRest` — Arrival drops unknown kwargs.
  *  Native contour also does not fold `:k v` (no membrane decode). Both peel
  *  `sz.dynamic` rest / leftover args as a trailing dict or even `:k v` pairs. */
-function restKwargs(rest: readonly unknown[], verb: string): Record<string, unknown> {
+export function restKwargs(rest: readonly unknown[], verb: string): Record<string, unknown> {
   if (rest.length === 0) return {};
   if (rest.length === 1) {
     const js = toJsValue(rest[0]);
@@ -284,7 +279,7 @@ const SEARCH_OPTS_SCHEMA = z
   })
   .strict();
 
-function parseSearchOpts(verb: string, rest: readonly unknown[]): z.output<typeof SEARCH_OPTS_SCHEMA> {
+export function parseSearchOpts(verb: string, rest: readonly unknown[]): z.output<typeof SEARCH_OPTS_SCHEMA> {
   const raw = restKwargs(rest, verb);
   const parsed = SEARCH_OPTS_SCHEMA.safeParse(raw);
   if (parsed.success) return parsed.data;
@@ -292,7 +287,7 @@ function parseSearchOpts(verb: string, rest: readonly unknown[]): z.output<typeo
   throw new Error(`${verb}: ${detail}`);
 }
 
-function stringOf(value: unknown): string {
+export function stringOf(value: unknown): string {
   if (typeof value === "string") return value;
   if (value instanceof AString) return value.valueOf();
   return String(toJsValue(value));
@@ -394,7 +389,7 @@ function agentLogRef(target: string): string {
   return `agent:${target}`;
 }
 
-function shellCwd(rest: readonly unknown[]): string {
+export function shellCwd(rest: readonly unknown[]): string {
   if (rest.length === 1 && isPlainRecord(rest[0]) && !isKeyword(rest[0]) && !isDecodedKeyword(rest[0])) {
     const cwd = rest[0].cwd;
     return cwd === undefined ? "." : stringOf(cwd);
@@ -415,7 +410,7 @@ function compiledAskSchema(value: unknown): Record<string, unknown> | undefined 
   return tagToJsonSchema(["object", ...Object.entries(js).map(([name, type]) => [name, type])]);
 }
 
-function fsPath(path: string): readonly (readonly string[])[] {
+export function fsPath(path: string): readonly (readonly string[])[] {
   return [["fs", path]];
 }
 
@@ -917,7 +912,7 @@ function spawnCall(
 }
 
 /** `verb` is what the program wrote when that is not the wire name (`mcp/call`). */
-function call(ctx: CallCtx, name: string, args: Record<string, unknown>, verb = name): Promise<unknown> {
+export function call(ctx: CallCtx, name: string, args: Record<string, unknown>, verb = name): Promise<unknown> {
   const { job, host, rig, tools } = replBag(ctx);
   const cross = crossing(ctx, { kind: "tool", verb, name, args, ...(job.background ? { background: true } : {}) });
   return callTool(job, host, rig, tools, name, args, cross, ctx);
@@ -1302,172 +1297,6 @@ export const schemeReplCapability = EnvCapability.define("harness/scheme-repl", 
       ),
     };
   },
-});
-
-export const machineRuntimeSchemeCapability = EnvCapability.define("harness/machine-runtime", {
-  configuration: replConfiguration,
-  extensions: [filePathExtension],
-  symbols: (symbol, sz) => ({
-    read_file: symbol.native`read_file: read a UTF-8 text file under the project root`(
-      {
-        input: [sz.string],
-        inputRest: { offset: sz.integer.optional(), limit: sz.integer.optional(), lineNumbers: sz.boolean.optional() },
-        output: [sz.string],
-        requiresConfig: ["host"],
-      },
-      async function (path, ...rest: unknown[]) {
-        invariant(path !== undefined, "read_file: path is required");
-        const pathText = stringOf(path);
-        const raw = await call(this, "read_file", argsOf({ path: pathText, ...restKwargs(rest, "read_file") }));
-        return stampFilePath(new AString(typeof raw === "string" ? raw : String(raw ?? "")), pathText);
-      },
-    ),
-
-    list_dir: symbol.rosetta`list_dir: list a directory under the project root`(
-      {
-        input: [sz.string],
-        inputRest: sz.dynamic,
-        output: [sz.list(sz.string)],
-        requiresConfig: ["host"],
-      },
-      function (path, ...rest: unknown[]) {
-        const { depth } = keywordsOf("list_dir", rest, { depth: sz.integer.optional() });
-        return call(this, "list_dir", argsOf({ path, depth })) as Promise<string[]>;
-      },
-    ),
-
-    grep: symbol.rosetta`grep: search file contents under the project root`(
-      {
-        input: [sz.string],
-        inputRest: sz.dynamic,
-        output: [sz.list(sz.string)],
-        requiresConfig: ["host"],
-      },
-      function (pattern, ...rest: unknown[]) {
-        const kwargs = keywordsOf("grep", rest, {
-          path: sz.string.optional(),
-          glob: sz.string.optional(),
-          mode: sz.string.optional(),
-          limit: sz.integer.optional(),
-          before: sz.integer.optional(),
-          after: sz.integer.optional(),
-        });
-        return call(this, "grep", argsOf({ pattern, ...kwargs })) as Promise<string[]>;
-      },
-    ),
-
-    glob: symbol.rosetta`glob: find paths under the project root matching a glob`(
-      {
-        input: [sz.string],
-        inputRest: sz.dynamic,
-        output: [sz.list(sz.string)],
-        requiresConfig: ["host"],
-      },
-      function (pattern, ...rest: unknown[]) {
-        const opts = parseSearchOpts("glob", rest);
-        return call(this, "glob", argsOf({ pattern, ...opts })) as Promise<string[]>;
-      },
-    ),
-
-    fff_search: symbol.rosetta`fff_search: find files under the project root by name or intent`(
-      {
-        input: [sz.string],
-        inputRest: sz.dynamic,
-        output: [sz.list(sz.string)],
-        requiresConfig: ["host"],
-      },
-      function (query, ...rest: unknown[]) {
-        const opts = parseSearchOpts("fff_search", rest);
-        return call(this, "fff_search", argsOf({ query, ...opts })) as Promise<string[]>;
-      },
-    ),
-
-    write_file: symbol.rosetta`write_file: create a file, or replace one with overwriteExisting`(
-      {
-        input: [sz.string, sz.string],
-        inputRest: sz.union([keywordTokenCodec, sz.boolean, sz.dict({ overwriteExisting: sz.boolean.optional() })]),
-        output: [sz.string],
-        queries: (path: string) => fsPath(path),
-        effects: (path: string) => fsPath(path),
-        requiresConfig: ["host", "writable"],
-      },
-      function (path, content, ...rest: unknown[]) {
-        const { overwriteExisting } = decodedKeywordsOf("write_file", rest, {
-          overwriteExisting: z.boolean().optional(),
-        });
-        return call(this, "write_file", argsOf({ path, content, overwriteExisting })) as Promise<string>;
-      },
-    ),
-
-    edit_file: symbol.rosetta`edit_file: replace an exact stretch of text in a file`(
-      {
-        input: [sz.string, sz.string, sz.string],
-        inputRest: sz.union([keywordTokenCodec, sz.boolean, sz.dict({ replace_all: sz.boolean.optional() })]),
-        output: [sz.string],
-        queries: (path: string) => fsPath(path),
-        effects: (path: string) => fsPath(path),
-        requiresConfig: ["host", "writable"],
-      },
-      function (path, old_string, new_string, ...rest: unknown[]) {
-        const { replace_all } = decodedKeywordsOf("edit_file", rest, { replace_all: z.boolean().optional() });
-        return call(this, "edit_file", argsOf({ path, old_string, new_string, replace_all })) as Promise<string>;
-      },
-    ),
-
-    shell: symbol.rosetta`shell: run a command in the project workspace`(
-      {
-        input: [sz.string],
-        inputRest: sz.union([
-          keywordTokenCodec,
-          sz.string,
-          sz.integer,
-          sz.dict({ cwd: sz.string.optional(), timeoutMs: sz.integer.optional() }),
-        ]),
-        output: [sz.box],
-        queries: (_command: string, ...rest: unknown[]) => [["shell", shellCwd(rest)]],
-        effects: (_command: string, ...rest: unknown[]) => [["shell", shellCwd(rest)]],
-        requiresConfig: ["host"],
-      },
-      function (command, ...rest: unknown[]) {
-        const kwargs = decodedKeywordsOf("shell", rest, {
-          cwd: z.string().optional(),
-          timeoutMs: z.number().int().optional(),
-        });
-        return call(this, "shell", argsOf({ command, ...kwargs })) as Promise<object>;
-      },
-    ),
-  }),
-});
-
-export const webToolsSchemeCapability = EnvCapability.define("harness/web-tools", {
-  configuration: replConfiguration,
-  symbols: (symbol, sz) => ({
-    [WEB_SEARCH_TOOL_NAME]: symbol.rosetta`web_search: search the public web`(
-      {
-        input: [sz.string],
-        inputRest: sz.dynamic,
-        output: [sz.dynamic],
-        requiresConfig: ["host"],
-      },
-      function (query, ...rest: unknown[]) {
-        const { numResults } = keywordsOf(WEB_SEARCH_TOOL_NAME, rest, { numResults: sz.integer.optional() });
-        return call(this, WEB_SEARCH_TOOL_NAME, argsOf({ query, numResults }));
-      },
-    ),
-
-    [WEB_EXTRACT_TOOL_NAME]: symbol.rosetta`web_extract: fetch a public URL as markdown`(
-      {
-        input: [sz.string],
-        inputRest: sz.dynamic,
-        output: [sz.dynamic],
-        requiresConfig: ["host"],
-      },
-      function (url, ...rest: unknown[]) {
-        const { charLimit } = keywordsOf(WEB_EXTRACT_TOOL_NAME, rest, { charLimit: sz.integer.optional() });
-        return call(this, WEB_EXTRACT_TOOL_NAME, argsOf({ url, charLimit }));
-      },
-    ),
-  }),
 });
 
 const CORE_RESERVED_SCHEME_NAMES = [

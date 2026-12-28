@@ -432,7 +432,7 @@ describe("@inhuman.tools/harness-core wasm parity", () => {
     }
   });
 
-  it("collapses internal whitespace in update_metadata titles matching @inhuman.tools/activity", () => {
+  it("collapses internal whitespace in update_metadata titles matching @inhuman.tools/tool-call-normalize/activity", () => {
     const facts = projectRoundFacts({
       finishReason: "stop",
       responseCalls: [

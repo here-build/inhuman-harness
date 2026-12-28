@@ -5,7 +5,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { daemonPidPath, daemonSocketPath } from "@inhuman.tools/harness-sdk/paths";
+import { daemonPidPath, daemonSocketPath } from "@inhuman.tools/harness-commons/paths";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { createTestExtraRpcPlanes } from "./rpc-test-helper.js";

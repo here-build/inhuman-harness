@@ -3,8 +3,8 @@
  * HTTP remainder that 401s with Protected Resource Metadata parks the same
  * PKCE `harness/open-url` as connect/login. Otherwise an optional token.
  */
-import { invariant } from "@inhuman.tools/error-with-invariant";
-import type { FlowPromptFn } from "@inhuman.tools/rpc-core/server";
+import { invariant } from "@inhuman.tools/harness-commons";
+import type { FlowPromptFn } from "@inhuman.tools/rpc/server";
 
 import { currentEgressPolicy, publicHttpUrl } from "#harness/providers/ssrf.js";
 

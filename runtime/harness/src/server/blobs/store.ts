@@ -4,7 +4,7 @@
  * `/assets/sessions/:sessionId/blobs/:sha256` reads through {@link BlobStore.readSync}.
  */
 import { AsyncDisposableClass } from "@inhuman.tools/harness-commons";
-import { fail } from "@inhuman.tools/harness-diagnostics";
+import { fail } from "@inhuman.tools/harness-commons/diagnostics";
 import { SHA256_HEX } from "@inhuman.tools/harness-model";
 import { type BlobWriter } from "@inhuman.tools/turn/tool-runtime";
 

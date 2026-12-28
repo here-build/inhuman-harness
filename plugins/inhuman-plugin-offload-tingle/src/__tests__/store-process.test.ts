@@ -10,8 +10,8 @@ import { fileURLToPath } from "node:url";
 import { normalizeDefinitions, resolveReferences } from "@inhuman.tools/plugin-sdk";
 import { describe, expect, it } from "vitest";
 
-import { connectMemoryMcp, parseToolJson } from "./test-helpers.js";
 import { workspaceId } from "../workspace.js";
+import { connectMemoryMcp, parseToolJson } from "./test-helpers.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../../..", import.meta.url));
 const STORE_PATH = fileURLToPath(new URL("../../dist/store.js", import.meta.url));
@@ -43,11 +43,10 @@ describe("store process boundary", () => {
 
       const mod = await import(new URL("../../dist/plugin.js", import.meta.url).href);
       const definition = resolveReferences(normalizeDefinitions(mod.default, "offload-tingle"), "offload-tingle");
-      const scout = definition.bots.find((bot) => bot.name === "scout");
-      const writer = definition.bots.find((bot) => bot.name === "writer");
-      expect(scout?.mcp?.[0]?.tools).toEqual(["find", "read"]);
-      expect(writer?.mcp?.[0]?.tools).toContain("commit");
-      expect(scout?.mcp?.[0]?.tools).not.toContain("commit");
+      const tingle = definition.tools.find((tool) => tool.name === "tingle");
+      expect(definition.mcpServers).toEqual([]);
+      expect(definition.envCapabilities.map((cap) => cap.name)).toEqual(["harness/plugin-storage"]);
+      expect(tingle?.type === "bot-call" ? tingle.class : undefined).toBe("read");
 
       const client = await connectMemoryMcp(workspace);
       try {

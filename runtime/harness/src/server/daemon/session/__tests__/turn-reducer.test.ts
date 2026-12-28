@@ -22,8 +22,8 @@ import {
   TurnPromptChunk,
   TurnNotificationChunk,
 } from "@inhuman.tools/harness-model";
-import { Client } from "@inhuman.tools/harness-sdk";
-import { isRpcContractError } from "@inhuman.tools/rpc-core";
+import { Client } from "@inhuman.tools/harness-tui/sdk";
+import { isRpcContractError } from "@inhuman.tools/rpc";
 import { mkdtemp } from "fs-extra";
 import { when } from "mobx";
 import { expect, onTestFinished, test } from "vitest";

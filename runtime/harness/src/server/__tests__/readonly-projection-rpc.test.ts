@@ -4,15 +4,15 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { UiSlotRow } from "@inhuman.tools/harness-contract/schema";
-import { Client, type HarnessRpc } from "@inhuman.tools/harness-sdk";
+import { Client, type HarnessRpc } from "@inhuman.tools/harness-tui/sdk";
 import {
   createLocalShapeTransport,
   createReadonlyHarnessClient,
   KernelProjectionView,
   reconcileProjection,
   type ShapeTransport,
-} from "@inhuman.tools/harness-sdk/readonly";
-import { createSharedPgliteKvStore } from "@inhuman.tools/scope-plane-postgres/pglite";
+} from "@inhuman.tools/harness-tui/sdk/readonly";
+import { createSharedPgliteKvStore } from "@inhuman.tools/scope-plane/pglite";
 import { autorun, computed, when } from "mobx";
 import { describe, expect, it, onTestFinished } from "vitest";
 

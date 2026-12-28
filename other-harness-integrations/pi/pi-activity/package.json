@@ -1,5 +1,5 @@
 {
-  "name": "@inhuman.tools/activity-pi",
+  "name": "@inhuman.tools/tool-call-normalize/activity-pi",
   "version": "0.0.1",
   "private": true,
   "description": "Pi extension: update_metadata reports the session's state (title, description) with no extra round.",
@@ -37,7 +37,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@inhuman.tools/activity": "workspace:^"
+    "@inhuman.tools/tool-call-normalize": "workspace:^"
   },
   "devDependencies": {
     "@-internal-/eslint-configs": "workspace:*",

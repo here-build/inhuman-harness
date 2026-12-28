@@ -1,4 +1,4 @@
-import { ExpectationDriver, type ExpectationActor } from "@inhuman.tools/expectations/driver";
+import { ExpectationDriver, type ExpectationActor } from "@inhuman.tools/harness-model/expectations/driver";
 
 /** Test-only ExpectationDriver subclass. Not a vendor completion class. */
 export class TestDriverConnection extends ExpectationDriver {

@@ -3,7 +3,7 @@
  * Vendor OpenAI wrapping stays in the actor. Live-catalog scheme_repl
  * description overlay is also the actor — frozen ToolSpec text is left as-is.
  */
-import { invariant } from "@inhuman.tools/error-with-invariant";
+import { invariant } from "@inhuman.tools/harness-commons";
 import {
   AGENT_RESPOND,
   ApprovableJob,

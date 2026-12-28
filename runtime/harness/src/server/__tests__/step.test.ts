@@ -1,4 +1,4 @@
-import { debugEnabled } from "@inhuman.tools/harness-diagnostics";
+import { debugEnabled } from "@inhuman.tools/harness-commons/diagnostics";
 import { afterEach, describe, expect, it } from "vitest";
 
 const priorDebug = process.env.DEBUG;

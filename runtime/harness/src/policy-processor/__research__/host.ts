@@ -6,9 +6,9 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 
-import { ConnectionSpec, DriverSpec } from "@inhuman.tools/expectations";
-import type { DriverConnectionClass } from "@inhuman.tools/expectations/driver";
-import { Orchestrator } from "@inhuman.tools/expectations/executor";
+import { ConnectionSpec, DriverSpec } from "@inhuman.tools/harness-model/expectations";
+import type { DriverConnectionClass } from "@inhuman.tools/harness-model/expectations/driver";
+import { Orchestrator } from "@inhuman.tools/harness-model/expectations/executor";
 import { asUserPrompt } from "@inhuman.tools/harness-commons";
 import {
   CompletionExpectation,

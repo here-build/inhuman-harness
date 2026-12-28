@@ -1,4 +1,4 @@
-import { webToolsSchemeCapability } from "@inhuman.tools/harness-scheme";
+import { webToolsSchemeCapability } from "../index.js";
 import { normalizeDefinitions, resolveReferences } from "@inhuman.tools/plugin-sdk";
 import { describe, expect, it } from "vitest";
 

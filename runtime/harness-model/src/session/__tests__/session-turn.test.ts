@@ -2,7 +2,7 @@
  * Turn admission identity survives reconstruction; context follows the
  * owning turn, not session head.
  */
-import { type WorkContainer } from "@inhuman.tools/expectations";
+import { type WorkContainer } from "../../expectations/index.js";
 import { prompt } from "@inhuman.tools/harness-commons";
 import { describe, expect, it } from "vitest";
 

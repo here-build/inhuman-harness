@@ -8,8 +8,8 @@
  * `CompletionJob` with structured-output schema and awaits its completion.
  */
 import { EnvCapability, toJS, type SchemeValue } from "@here.build/arrival";
-import { invariant } from "@inhuman.tools/error-with-invariant";
-import { Job } from "@inhuman.tools/expectations";
+import { invariant } from "@inhuman.tools/harness-commons";
+import { Job } from "@inhuman.tools/harness-model/expectations";
 import {
   CompletionExpectation,
   CompletionJob,
@@ -28,7 +28,7 @@ import {
   type DecideChoiceResult,
   type DecideYesnoRequest,
   type DecideYesnoResult,
-} from "@inhuman.tools/harness-provider-sdk";
+} from "../provider-sdk/index.js";
 import { runInAction } from "mobx";
 import { z } from "zod";
 

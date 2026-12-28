@@ -4,8 +4,8 @@ import { connect as netConnect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { daemonSocketPath, daemonTokenPath } from "@inhuman.tools/harness-sdk/paths";
-import { createSharedPgliteKvStore } from "@inhuman.tools/scope-plane-postgres/pglite";
+import { daemonSocketPath, daemonTokenPath } from "@inhuman.tools/harness-commons/paths";
+import { createSharedPgliteKvStore } from "@inhuman.tools/scope-plane/pglite";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { WebSocket } from "ws";
 

@@ -17,14 +17,14 @@
  */
 import { randomUUID } from "node:crypto";
 
-import { invariant } from "@inhuman.tools/error-with-invariant";
+import { invariant } from "@inhuman.tools/harness-commons";
 import {
   ConnectionMiss,
   ConnectionNotReady,
   ExpectationActor,
   ExpectationInvariant,
-} from "@inhuman.tools/expectations/driver";
-import { fail, step, trace } from "@inhuman.tools/harness-diagnostics";
+} from "@inhuman.tools/harness-model/expectations/driver";
+import { fail, step, trace } from "@inhuman.tools/harness-commons/diagnostics";
 import {
   assertResponseMatchesSchema,
   cacheStatusLog,
@@ -37,7 +37,7 @@ import {
   SessionTurn,
   type ToolTextPart,
 } from "@inhuman.tools/harness-model";
-import { readAttachment, readBlob, readVisual } from "@inhuman.tools/harness-provider-sdk";
+import { readAttachment, readBlob, readVisual } from "@inhuman.tools/turn/provider-sdk";
 import {
   createStreamSession,
   mergeReasoning,
@@ -60,7 +60,13 @@ import {
 import { emitsCacheControl, withCacheBreakpoints } from "./anthropic-cache.js";
 import { ARG_ALIASES, type OpenAiTool } from "./arg-aliases.js";
 import { usesExplicitPromptCache } from "./cache-affinity.js";
-import { cacheDumpKind, preferCacheResponse, redactCacheHeaders, writeCacheDump } from "./cache-dump.js";
+import {
+  cacheDumpKind,
+  isCacheDumpSuppressed,
+  preferCacheResponse,
+  redactCacheHeaders,
+  writeCacheDump,
+} from "./cache-dump.js";
 import { completionCatalogOf, liveToolDescriptionOf } from "./completion-face.js";
 import type { OpenAiCompatDriverConnection } from "./connection.js";
 import { describeHttpFailure, wrapFetchFailure } from "./fetch-failure.js";
@@ -1030,9 +1036,9 @@ export abstract class OpenAiCompatActor extends ExpectationActor<CompletionExpec
     });
   }
 
-  #sleepBackoff(n: number, retryAfter?: number): Promise<void> {
+  #sleepBackoff(n: number, retryAfter: number = 0): Promise<void> {
     // Retry-After is a floor on the wait. The cap still bounds it.
-    const delay = Math.max(this.backoffMs(n), Math.min(retryAfter ?? 0, BACKOFF_CAP_MS));
+    const delay = Math.max(this.backoffMs(n), Math.min(retryAfter, BACKOFF_CAP_MS));
     if (delay <= 0) return Promise.resolve();
     const backoff = new AbortController();
     this.#backoffAbort = backoff;
@@ -1113,6 +1119,7 @@ export abstract class OpenAiCompatActor extends ExpectationActor<CompletionExpec
 
   #dumpCacheRound(): string | null {
     const root = this.expectation.document?.root;
+    if (isCacheDumpSuppressed(root)) return null;
     const workspacePath = root instanceof SessionRoot ? root.path : "";
     return writeCacheDump({
       workspacePath,

@@ -1,6 +1,6 @@
-import type { HarnessClient } from "@inhuman.tools/harness-client";
+import type { HarnessClient } from "@inhuman.tools/harness-peer/client";
 import { defineTool, InhumanPlugin, type WorkspaceEnvPort } from "@inhuman.tools/plugin-sdk";
-import type { FlowAnswer, FlowResult, FlowStep } from "@inhuman.tools/rpc-core";
+import type { FlowAnswer, FlowResult, FlowStep } from "@inhuman.tools/rpc";
 import { WebSocket } from "ws";
 import { z } from "zod";
 

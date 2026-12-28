@@ -29,14 +29,57 @@ importers:
         specifier: ^5.1.2
         version: 5.1.2(@opentelemetry/api@1.9.0)(@types/node@24.19.5)(happy-dom@21.0.4)(vite@7.3.8(@types/node@24.19.5)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.2)(tsx@4.23.16)(yaml@2.9.1))
 
+  deploy/harness-server:
+    dependencies:
+      '@inhuman.tools/env-capability-harness-plugin-storage':
+        specifier: workspace:^
+        version: link:../../env-capabilities/env-capability-harness-plugin-storage
+      '@inhuman.tools/harness':
+        specifier: workspace:^
+        version: link:../../runtime/harness
+      '@inhuman.tools/plugin-container-runtime':
+        specifier: workspace:^
+        version: link:../../plugins/inhuman-plugin-container-runtime
+      '@inhuman.tools/plugin-documents':
+        specifier: workspace:^
+        version: link:../../plugins/inhuman-plugin-documents
+      '@inhuman.tools/plugin-policy-tirith':
+        specifier: workspace:^
+        version: link:../../plugins/inhuman-plugin-policy-tirith
+      '@inhuman.tools/plugin-system-bots':
+        specifier: workspace:^
+        version: link:../../plugins/inhuman-plugin-system-bots
+      '@inhuman.tools/scope-plane':
+        specifier: workspace:^
+        version: link:../../plane/scope-plane
+      pg:
+        specifier: ^8.23.0
+        version: 8.23.1
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@electric-sql/client':
+        specifier: 1.5.28
+        version: 1.5.28
+      '@inhuman.tools/harness-peer':
+        specifier: workspace:^
+        version: link:../../plane/harness-peer
+      vitest:
+        specifier: ^5.1.2
+        version: 5.1.2(@opentelemetry/api@1.9.0)(@types/node@24.19.5)(happy-dom@21.0.4)(vite@7.3.8(@types/node@24.19.5)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.2)(tsx@4.23.16)(yaml@2.9.1))
+      ws:
+        specifier: ^8.23.3
+        version: 8.23.3
+
   env-capabilities/env-capability-decision:
     dependencies:
       '@here.build/arrival':
         specifier: ^0.15.1
         version: 0.15.1
-      '@inhuman.tools/decision-protocol':
+      '@inhuman.tools/harness-commons':
         specifier: workspace:^
-        version: link:../../runtime/decision-protocol
+        version: link:../../runtime/harness-commons
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -138,51 +181,11 @@ importers:
         specifier: ^5.1.2
         version: 5.1.2(@opentelemetry/api@1.9.0)(@types/node@24.19.5)(happy-dom@21.0.4)(vite@7.3.8(@types/node@24.19.5)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.2)(tsx@4.23.16)(yaml@2.9.1))
 
-  env-capabilities/env-capability-dotprompt:
+  env-capabilities/env-capability-harness-plugin-storage:
     dependencies:
       '@here.build/arrival':
         specifier: ^0.15.1
         version: 0.15.1
-      '@inhuman.tools/harness-commons':
-        specifier: workspace:^
-        version: link:../../runtime/harness-commons
-      dotprompt:
-        specifier: ^1.1.3
-        version: 1.1.3
-      yaml:
-        specifier: ^2.9.1
-        version: 2.9.1
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
-    devDependencies:
-      '@-internal-/eslint-configs':
-        specifier: workspace:*
-        version: link:../../internal/eslint-config
-      '@types/node':
-        specifier: ^24.19.5
-        version: 24.19.5
-      dedent:
-        specifier: ^1.7.2
-        version: 1.7.2
-      eslint:
-        specifier: ^10.17.0
-        version: 10.17.0(jiti@2.7.0)
-      typescript:
-        specifier: 7.1.2
-        version: 7.1.2
-      vitest:
-        specifier: ^5.1.2
-        version: 5.1.2(@opentelemetry/api@1.9.0)(@types/node@24.19.5)(happy-dom@21.0.4)(vite@7.3.8(@types/node@24.19.5)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.2)(tsx@4.23.16)(yaml@2.9.1))
-
-  env-capabilities/env-capability-meta-reactivity:
-    dependencies:
-      '@here.build/arrival':
-        specifier: ^0.15.1
-        version: 0.15.1
-      tiny-invariant:
-        specifier: ^1.3.3
-        version: 1.3.3
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -211,21 +214,18 @@ importers:
       '@here.build/arrival-modules':
         specifier: ^0.15.1
         version: 0.15.1(handlebars@4.7.10)(yaml@2.9.1)
-      '@inhuman.tools/env-capability-dotprompt':
-        specifier: workspace:^
-        version: link:../env-capability-dotprompt
-      '@inhuman.tools/error-with-invariant':
-        specifier: workspace:^
-        version: link:../../runtime/error-with-invariant
-      '@inhuman.tools/expectations':
-        specifier: workspace:^
-        version: link:../../runtime/expectations
       '@inhuman.tools/harness-commons':
         specifier: workspace:^
         version: link:../../runtime/harness-commons
       '@inhuman.tools/harness-model':
         specifier: workspace:^
         version: link:../../runtime/harness-model
+      dotprompt:
+        specifier: ^1.1.3
+        version: 1.1.3
+      yaml:
+        specifier: ^2.9.1
+        version: 2.9.1
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -797,9 +797,9 @@ importers:
 
   other-harness-integrations/pi/pi-activity:
     dependencies:
-      '@inhuman.tools/activity':
+      '@inhuman.tools/tool-call-normalize':
         specifier: workspace:^
-        version: link:../../../runtime/activity
+        version: link:../../../runtime/tool-call-normalize
     devDependencies:
       '@-internal-/eslint-configs':
         specifier: workspace:*
@@ -850,9 +850,9 @@ importers:
 
   other-harness-integrations/pi/pi-continuation:
     dependencies:
-      '@inhuman.tools/continuation':
+      '@inhuman.tools/tool-call-normalize':
         specifier: workspace:^
-        version: link:../../../runtime/continuation
+        version: link:../../../runtime/tool-call-normalize
     devDependencies:
       '@-internal-/eslint-configs':
         specifier: workspace:*
@@ -966,63 +966,14 @@ importers:
         specifier: ^8.23.3
         version: 8.23.3
 
-  plane/harness-client:
-    dependencies:
-      '@inhuman.tools/chunked-websocket':
-        specifier: workspace:^
-        version: link:../chunked-websocket
-      '@inhuman.tools/harness-contract':
-        specifier: workspace:^
-        version: link:../harness-contract
-      '@inhuman.tools/rpc-control':
-        specifier: workspace:^
-        version: link:../rpc-control
-      '@inhuman.tools/rpc-core':
-        specifier: workspace:^
-        version: link:../rpc-core
-      '@inhuman.tools/rpc-runtime':
-        specifier: workspace:^
-        version: link:../rpc-runtime
-      '@orpc/client':
-        specifier: ^1.17.4
-        version: 1.17.4(@opentelemetry/api@1.9.0)
-    devDependencies:
-      '@-internal-/eslint-configs':
-        specifier: workspace:*
-        version: link:../../internal/eslint-config
-      '@types/node':
-        specifier: ^24.19.5
-        version: 24.19.5
-      '@types/ws':
-        specifier: ^8.18.2
-        version: 8.18.2
-      eslint:
-        specifier: ^10.17.0
-        version: 10.17.0(jiti@2.7.0)
-      typescript:
-        specifier: 7.1.2
-        version: 7.1.2
-      vitest:
-        specifier: ^5.1.2
-        version: 5.1.2(@opentelemetry/api@1.9.0)(@types/node@24.19.5)(happy-dom@21.0.4)(vite@7.3.8(@types/node@24.19.5)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.2)(tsx@4.23.16)(yaml@2.9.1))
-      ws:
-        specifier: ^8.23.3
-        version: 8.23.3
-
   plane/harness-contract:
     dependencies:
       '@inhuman.tools/harness-core':
         specifier: workspace:^
         version: link:../../runtime/harness-core
-      '@inhuman.tools/rpc-control':
+      '@inhuman.tools/rpc':
         specifier: workspace:^
-        version: link:../rpc-control
-      '@inhuman.tools/rpc-core':
-        specifier: workspace:^
-        version: link:../rpc-core
-      '@inhuman.tools/rpc-runtime':
-        specifier: workspace:^
-        version: link:../rpc-runtime
+        version: link:../rpc
       '@orpc/contract':
         specifier: ^1.17.4
         version: 1.17.4(@opentelemetry/api@1.9.0)
@@ -1036,9 +987,6 @@ importers:
       '@-internal-/eslint-configs':
         specifier: workspace:*
         version: link:../../internal/eslint-config
-      '@inhuman.tools/rpc-local':
-        specifier: workspace:*
-        version: link:../rpc-local
       '@orpc/openapi':
         specifier: ^1.17.4
         version: 1.17.4(@opentelemetry/api@1.9.0)(ws@8.23.3)
@@ -1063,9 +1011,9 @@ importers:
 
   plane/harness-peer:
     dependencies:
-      '@inhuman.tools/expectations':
+      '@inhuman.tools/chunked-websocket':
         specifier: workspace:^
-        version: link:../../runtime/expectations
+        version: link:../chunked-websocket
       '@inhuman.tools/harness-contract':
         specifier: workspace:^
         version: link:../harness-contract
@@ -1075,6 +1023,12 @@ importers:
       '@inhuman.tools/model':
         specifier: workspace:^
         version: link:../../runtime/model
+      '@inhuman.tools/rpc':
+        specifier: workspace:^
+        version: link:../rpc
+      '@orpc/client':
+        specifier: ^1.17.4
+        version: 1.17.4(@opentelemetry/api@1.9.0)
     devDependencies:
       '@-internal-/eslint-configs':
         specifier: workspace:*
@@ -1082,155 +1036,26 @@ importers:
       '@types/node':
         specifier: ^24.19.5
         version: 24.19.5
-      eslint:
-        specifier: ^10.17.0
-        version: 10.17.0(jiti@2.7.0)
-      mobx:
-        specifier: 6.16.1
-        version: 6.16.1
-      typescript:
-        specifier: 7.1.2
-        version: 7.1.2
-      vitest:
-        specifier: ^5.1.2
-        version: 5.1.2(@opentelemetry/api@1.9.0)(@types/node@24.19.5)(happy-dom@21.0.4)(vite@7.3.8(@types/node@24.19.5)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.2)(tsx@4.23.16)(yaml@2.9.1))
-
-  plane/harness-protocols:
-    dependencies:
-      '@inhuman.tools/harness-core':
-        specifier: workspace:^
-        version: link:../../runtime/harness-core
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
-    devDependencies:
-      '@-internal-/eslint-configs':
-        specifier: workspace:*
-        version: link:../../internal/eslint-config
-      '@types/node':
-        specifier: ^24.19.5
-        version: 24.19.5
-      eslint:
-        specifier: ^10.17.0
-        version: 10.17.0(jiti@2.7.0)
-      typescript:
-        specifier: 7.1.2
-        version: 7.1.2
-      vitest:
-        specifier: ^5.1.2
-        version: 5.1.2(@opentelemetry/api@1.9.0)(@types/node@24.19.5)(happy-dom@21.0.4)(vite@7.3.8(@types/node@24.19.5)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.2)(tsx@4.23.16)(yaml@2.9.1))
-
-  plane/harness-sdk:
-    dependencies:
-      '@here.build/arrival':
-        specifier: ^0.15.1
-        version: 0.15.1
-      '@here.build/arrival-serializer':
-        specifier: ^0.15.1
-        version: 0.15.1
-      '@here.build/arrival-sugarcoat':
-        specifier: ^0.15.1
-        version: 0.15.1
-      '@here.build/collections':
-        specifier: ^0.10.0
-        version: 0.10.0(mobx@6.16.1)
-      '@inhuman.tools/expectations':
-        specifier: workspace:^
-        version: link:../../runtime/expectations
-      '@inhuman.tools/harness-commons':
-        specifier: workspace:^
-        version: link:../../runtime/harness-commons
-      '@inhuman.tools/harness-contract':
-        specifier: workspace:^
-        version: link:../harness-contract
-      '@inhuman.tools/harness-diagnostics':
-        specifier: workspace:^
-        version: link:../../runtime/harness-diagnostics
-      '@inhuman.tools/harness-model':
-        specifier: workspace:^
-        version: link:../../runtime/harness-model
-      '@inhuman.tools/harness-peer':
-        specifier: workspace:^
-        version: link:../harness-peer
-      '@inhuman.tools/model':
-        specifier: workspace:^
-        version: link:../../runtime/model
-      '@inhuman.tools/pretty-mcp':
-        specifier: workspace:^
-        version: link:../../ui/pretty-mcp
-      '@inhuman.tools/rpc-control':
-        specifier: workspace:^
-        version: link:../rpc-control
-      '@inhuman.tools/rpc-core':
-        specifier: workspace:^
-        version: link:../rpc-core
-      '@inhuman.tools/rpc-runtime':
-        specifier: workspace:^
-        version: link:../rpc-runtime
-      '@inhuman.tools/scope-plane':
-        specifier: workspace:^
-        version: link:../scope-plane
       '@types/ws':
         specifier: ^8.18.2
         version: 8.18.2
+      eslint:
+        specifier: ^10.17.0
+        version: 10.17.0(jiti@2.7.0)
       mobx:
         specifier: 6.16.1
         version: 6.16.1
-      sh-syntax:
-        specifier: ^0.8.7
-        version: 0.8.7
+      typescript:
+        specifier: 7.1.2
+        version: 7.1.2
+      vitest:
+        specifier: ^5.1.2
+        version: 5.1.2(@opentelemetry/api@1.9.0)(@types/node@24.19.5)(happy-dom@21.0.4)(vite@7.3.8(@types/node@24.19.5)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.2)(tsx@4.23.16)(yaml@2.9.1))
       ws:
         specifier: ^8.23.3
         version: 8.23.3
-    devDependencies:
-      '@-internal-/eslint-configs':
-        specifier: workspace:*
-        version: link:../../internal/eslint-config
-      '@types/node':
-        specifier: ^24.19.5
-        version: 24.19.5
-      eslint:
-        specifier: ^10.17.0
-        version: 10.17.0(jiti@2.7.0)
-      typescript:
-        specifier: 7.1.2
-        version: 7.1.2
-      vitest:
-        specifier: ^5.1.2
-        version: 5.1.2(@opentelemetry/api@1.9.0)(@types/node@24.19.5)(happy-dom@21.0.4)(vite@7.3.8(@types/node@24.19.5)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.2)(tsx@4.23.16)(yaml@2.9.1))
 
-  plane/rpc-control:
-    dependencies:
-      '@inhuman.tools/rpc-core':
-        specifier: workspace:^
-        version: link:../rpc-core
-      '@orpc/contract':
-        specifier: ^1.17.4
-        version: 1.17.4(@opentelemetry/api@1.9.0)
-      '@orpc/server':
-        specifier: ^1.17.4
-        version: 1.17.4(@opentelemetry/api@1.9.0)(ws@8.23.3)
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
-    devDependencies:
-      '@-internal-/eslint-configs':
-        specifier: workspace:*
-        version: link:../../internal/eslint-config
-      '@types/node':
-        specifier: ^24.19.5
-        version: 24.19.5
-      eslint:
-        specifier: ^10.17.0
-        version: 10.17.0(jiti@2.7.0)
-      typescript:
-        specifier: 7.1.2
-        version: 7.1.2
-      vitest:
-        specifier: ^5.1.2
-        version: 5.1.2(@opentelemetry/api@1.9.0)(@types/node@24.19.5)(happy-dom@21.0.4)(vite@7.3.8(@types/node@24.19.5)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.2)(tsx@4.23.16)(yaml@2.9.1))
-
-  plane/rpc-core:
+  plane/rpc:
     dependencies:
       '@inhuman.tools/harness-commons':
         specifier: workspace:^
@@ -1273,73 +1098,11 @@ importers:
         specifier: ^5.1.2
         version: 5.1.2(@opentelemetry/api@1.9.0)(@types/node@24.19.5)(happy-dom@21.0.4)(vite@7.3.8(@types/node@24.19.5)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.2)(tsx@4.23.16)(yaml@2.9.1))
 
-  plane/rpc-local:
-    dependencies:
-      '@inhuman.tools/harness-commons':
-        specifier: workspace:^
-        version: link:../../runtime/harness-commons
-      '@inhuman.tools/rpc-core':
-        specifier: workspace:^
-        version: link:../rpc-core
-      '@orpc/contract':
-        specifier: ^1.17.4
-        version: 1.17.4(@opentelemetry/api@1.9.0)
-      '@orpc/server':
-        specifier: ^1.17.4
-        version: 1.17.4(@opentelemetry/api@1.9.0)(ws@8.23.3)
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
-    devDependencies:
-      '@-internal-/eslint-configs':
-        specifier: workspace:*
-        version: link:../../internal/eslint-config
-      '@types/node':
-        specifier: ^24.19.5
-        version: 24.19.5
-      eslint:
-        specifier: ^10.17.0
-        version: 10.17.0(jiti@2.7.0)
-      typescript:
-        specifier: 7.1.2
-        version: 7.1.2
-      vitest:
-        specifier: ^5.1.2
-        version: 5.1.2(@opentelemetry/api@1.9.0)(@types/node@24.19.5)(happy-dom@21.0.4)(vite@7.3.8(@types/node@24.19.5)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.2)(tsx@4.23.16)(yaml@2.9.1))
-
-  plane/rpc-runtime:
-    dependencies:
-      '@inhuman.tools/rpc-core':
-        specifier: workspace:^
-        version: link:../rpc-core
-      '@orpc/contract':
-        specifier: ^1.17.4
-        version: 1.17.4(@opentelemetry/api@1.9.0)
-      '@orpc/server':
-        specifier: ^1.17.4
-        version: 1.17.4(@opentelemetry/api@1.9.0)(ws@8.23.3)
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
-    devDependencies:
-      '@-internal-/eslint-configs':
-        specifier: workspace:*
-        version: link:../../internal/eslint-config
-      '@types/node':
-        specifier: ^24.19.5
-        version: 24.19.5
-      eslint:
-        specifier: ^10.17.0
-        version: 10.17.0(jiti@2.7.0)
-      typescript:
-        specifier: 7.1.2
-        version: 7.1.2
-      vitest:
-        specifier: ^5.1.2
-        version: 5.1.2(@opentelemetry/api@1.9.0)(@types/node@24.19.5)(happy-dom@21.0.4)(vite@7.3.8(@types/node@24.19.5)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.2)(tsx@4.23.16)(yaml@2.9.1))
-
   plane/scope-plane:
     dependencies:
+      '@inhuman.tools/env-capability-harness-plugin-storage':
+        specifier: workspace:^
+        version: link:../../env-capabilities/env-capability-harness-plugin-storage
       '@inhuman.tools/harness-commons':
         specifier: workspace:^
         version: link:../../runtime/harness-commons
@@ -1349,81 +1112,22 @@ importers:
       '@inhuman.tools/model':
         specifier: workspace:^
         version: link:../../runtime/model
-      mobx:
-        specifier: 6.16.1
-        version: 6.16.1
-    devDependencies:
-      '@-internal-/eslint-configs':
-        specifier: workspace:*
-        version: link:../../internal/eslint-config
-      '@types/node':
-        specifier: ^24.19.5
-        version: 24.19.5
-      eslint:
-        specifier: ^10.17.0
-        version: 10.17.0(jiti@2.7.0)
-      typescript:
-        specifier: 7.1.2
-        version: 7.1.2
-      vitest:
-        specifier: ^5.1.2
-        version: 5.1.2(@opentelemetry/api@1.9.0)(@types/node@24.19.5)(happy-dom@21.0.4)(vite@7.3.8(@types/node@24.19.5)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.2)(tsx@4.23.16)(yaml@2.9.1))
-
-  plane/scope-plane-electric:
-    dependencies:
-      '@electric-sql/client':
-        specifier: 1.5.28
-        version: 1.5.28
-      '@inhuman.tools/harness-commons':
-        specifier: workspace:^
-        version: link:../../runtime/harness-commons
-      '@inhuman.tools/harness-contract':
-        specifier: workspace:^
-        version: link:../harness-contract
-      '@inhuman.tools/scope-plane':
-        specifier: workspace:^
-        version: link:../scope-plane
-    devDependencies:
-      '@-internal-/eslint-configs':
-        specifier: workspace:*
-        version: link:../../internal/eslint-config
-      '@types/node':
-        specifier: ^24.19.5
-        version: 24.19.5
-      '@types/pg':
-        specifier: ^8.23.1
-        version: 8.23.1
-      eslint:
-        specifier: ^10.17.0
-        version: 10.17.0(jiti@2.7.0)
-      pg:
-        specifier: ^8.23.0
-        version: 8.23.1
-      typescript:
-        specifier: 7.1.2
-        version: 7.1.2
-      vitest:
-        specifier: ^5.1.2
-        version: 5.1.2(@opentelemetry/api@1.9.0)(@types/node@24.19.5)(happy-dom@21.0.4)(vite@7.3.8(@types/node@24.19.5)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.2)(tsx@4.23.16)(yaml@2.9.1))
-
-  plane/scope-plane-postgres:
-    dependencies:
-      '@inhuman.tools/harness-commons':
-        specifier: workspace:^
-        version: link:../../runtime/harness-commons
-      '@inhuman.tools/harness-contract':
-        specifier: workspace:^
-        version: link:../harness-contract
-      '@inhuman.tools/scope-plane':
-        specifier: workspace:^
-        version: link:../scope-plane
       drizzle-orm:
         specifier: 0.45.4
         version: 0.45.4(@cloudflare/workers-types@5.20261210.1)(@electric-sql/pglite@0.6.3)(@opentelemetry/api@1.9.0)(@types/better-sqlite3@9.6.0)(@types/pg@8.23.1)(better-sqlite3@13.2.0)(kysely@0.29.9)(pg@8.23.1)
+      mobx:
+        specifier: 6.16.1
+        version: 6.16.1
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
     devDependencies:
       '@-internal-/eslint-configs':
         specifier: workspace:*
         version: link:../../internal/eslint-config
+      '@electric-sql/client':
+        specifier: 1.5.28
+        version: 1.5.28
       '@electric-sql/pglite':
         specifier: ^0.6.3
         version: 0.6.3
@@ -1478,9 +1182,9 @@ importers:
 
   plugins/inhuman-plugin-documents:
     dependencies:
-      '@inhuman.tools/error-with-invariant':
+      '@inhuman.tools/harness-commons':
         specifier: workspace:^
-        version: link:../../runtime/error-with-invariant
+        version: link:../../runtime/harness-commons
       '@inhuman.tools/harness-model':
         specifier: workspace:^
         version: link:../../runtime/harness-model
@@ -1527,9 +1231,6 @@ importers:
       '@-internal-/eslint-configs':
         specifier: workspace:*
         version: link:../../internal/eslint-config
-      '@inhuman.tools/harness-commons':
-        specifier: workspace:^
-        version: link:../../runtime/harness-commons
       '@inhuman.tools/turn':
         specifier: workspace:^
         version: link:../../runtime/turn
@@ -1558,9 +1259,9 @@ importers:
       '@ff-labs/fff-node':
         specifier: ^0.12.1
         version: 0.12.1
-      '@inhuman.tools/error-with-invariant':
-        specifier: workspace:^
-        version: link:../../runtime/error-with-invariant
+      '@here.build/arrival':
+        specifier: ^0.15.1
+        version: 0.15.1
       '@inhuman.tools/harness-commons':
         specifier: workspace:^
         version: link:../../runtime/harness-commons
@@ -1607,18 +1308,18 @@ importers:
 
   plugins/inhuman-plugin-metadata:
     dependencies:
-      '@inhuman.tools/activity':
+      '@inhuman.tools/harness-commons':
         specifier: workspace:^
-        version: link:../../runtime/activity
-      '@inhuman.tools/error-with-invariant':
-        specifier: workspace:^
-        version: link:../../runtime/error-with-invariant
+        version: link:../../runtime/harness-commons
       '@inhuman.tools/harness-model':
         specifier: workspace:^
         version: link:../../runtime/harness-model
       '@inhuman.tools/plugin-sdk':
         specifier: workspace:^
         version: link:../../runtime/harness-plugin-sdk
+      '@inhuman.tools/tool-call-normalize':
+        specifier: workspace:^
+        version: link:../../runtime/tool-call-normalize
       '@inhuman.tools/turn':
         specifier: workspace:^
         version: link:../../runtime/turn
@@ -1650,9 +1351,6 @@ importers:
       '@inhuman.tools/harness-model':
         specifier: workspace:^
         version: link:../../runtime/harness-model
-      '@inhuman.tools/harness-scheme':
-        specifier: workspace:^
-        version: link:../../runtime/harness-scheme
       '@inhuman.tools/turn':
         specifier: workspace:^
         version: link:../../runtime/turn
@@ -1681,15 +1379,18 @@ importers:
       '@electric-sql/pglite':
         specifier: ^0.6.3
         version: 0.6.3
+      '@inhuman.tools/env-capability-harness-plugin-storage':
+        specifier: workspace:^
+        version: link:../../env-capabilities/env-capability-harness-plugin-storage
       '@inhuman.tools/harness-commons':
         specifier: workspace:^
         version: link:../../runtime/harness-commons
       '@inhuman.tools/plugin-sdk':
         specifier: workspace:^
         version: link:../../runtime/harness-plugin-sdk
-      '@inhuman.tools/scope-plane-postgres':
+      '@inhuman.tools/scope-plane':
         specifier: workspace:^
-        version: link:../../plane/scope-plane-postgres
+        version: link:../../plane/scope-plane
       '@modelcontextprotocol/sdk':
         specifier: ^1.32.2
         version: 1.32.2(zod@4.6.7)
@@ -1703,9 +1404,6 @@ importers:
       '@electric-sql/pglite-pgvector':
         specifier: ^0.1.3
         version: 0.1.3(@electric-sql/pglite@0.6.3)
-      '@inhuman.tools/expectations':
-        specifier: workspace:^
-        version: link:../../runtime/expectations
       '@inhuman.tools/harness-model':
         specifier: workspace:^
         version: link:../../runtime/harness-model
@@ -1752,15 +1450,15 @@ importers:
       '@inhuman.tools/harness-model':
         specifier: workspace:^
         version: link:../../runtime/harness-model
+      '@inhuman.tools/harness-scheme':
+        specifier: workspace:^
+        version: link:../../runtime/harness-scheme
       '@inhuman.tools/plugin-sdk':
         specifier: workspace:^
         version: link:../../runtime/harness-plugin-sdk
       '@inhuman.tools/scheme-program':
         specifier: workspace:^
         version: link:../../runtime/scheme-program
-      '@inhuman.tools/scheme-watch':
-        specifier: workspace:^
-        version: link:../../runtime/scheme-watch
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -1810,6 +1508,9 @@ importers:
 
   plugins/inhuman-plugin-web-search:
     dependencies:
+      '@here.build/arrival':
+        specifier: ^0.15.1
+        version: 0.15.1
       '@inhuman.tools/harness-scheme':
         specifier: workspace:^
         version: link:../../runtime/harness-scheme
@@ -1836,120 +1537,6 @@ importers:
         specifier: ^5.1.2
         version: 5.1.2(@opentelemetry/api@1.9.0)(@types/node@24.19.5)(happy-dom@21.0.4)(vite@7.3.8(@types/node@24.19.5)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.2)(tsx@4.23.16)(yaml@2.9.1))
 
-  runtime/activity:
-    dependencies:
-      '@inhuman.tools/tool-call-normalize':
-        specifier: workspace:^
-        version: link:../tool-call-normalize
-    devDependencies:
-      '@-internal-/eslint-configs':
-        specifier: workspace:*
-        version: link:../../internal/eslint-config
-      eslint:
-        specifier: ^10.17.0
-        version: 10.17.0(jiti@2.7.0)
-      typescript:
-        specifier: 7.1.2
-        version: 7.1.2
-      vitest:
-        specifier: ^5.1.2
-        version: 5.1.2(@opentelemetry/api@1.9.0)(@types/node@24.19.5)(happy-dom@21.0.4)(vite@7.3.8(@types/node@24.19.5)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.2)(tsx@4.23.16)(yaml@2.9.1))
-
-  runtime/continuation:
-    dependencies:
-      '@inhuman.tools/tool-call-normalize':
-        specifier: workspace:^
-        version: link:../tool-call-normalize
-    devDependencies:
-      '@-internal-/eslint-configs':
-        specifier: workspace:*
-        version: link:../../internal/eslint-config
-      eslint:
-        specifier: ^10.17.0
-        version: 10.17.0(jiti@2.7.0)
-      typescript:
-        specifier: 7.1.2
-        version: 7.1.2
-      vitest:
-        specifier: ^5.1.2
-        version: 5.1.2(@opentelemetry/api@1.9.0)(@types/node@24.19.5)(happy-dom@21.0.4)(vite@7.3.8(@types/node@24.19.5)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.2)(tsx@4.23.16)(yaml@2.9.1))
-
-  runtime/decision-protocol:
-    devDependencies:
-      '@-internal-/eslint-configs':
-        specifier: workspace:*
-        version: link:../../internal/eslint-config
-      '@types/node':
-        specifier: ^24.19.5
-        version: 24.19.5
-      eslint:
-        specifier: ^10.17.0
-        version: 10.17.0(jiti@2.7.0)
-      typescript:
-        specifier: 7.1.2
-        version: 7.1.2
-      vitest:
-        specifier: ^5.1.2
-        version: 5.1.2(@opentelemetry/api@1.9.0)(@types/node@24.19.5)(happy-dom@21.0.4)(vite@7.3.8(@types/node@24.19.5)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.2)(tsx@4.23.16)(yaml@2.9.1))
-
-  runtime/error-with-invariant:
-    devDependencies:
-      '@-internal-/eslint-configs':
-        specifier: workspace:*
-        version: link:../../internal/eslint-config
-      '@types/node':
-        specifier: ^24.19.5
-        version: 24.19.5
-      eslint:
-        specifier: ^10.17.0
-        version: 10.17.0(jiti@2.7.0)
-      typescript:
-        specifier: 7.1.2
-        version: 7.1.2
-
-  runtime/expectations:
-    dependencies:
-      '@here.build/collections':
-        specifier: ^0.10.0
-        version: 0.10.0(mobx@6.16.1)
-      '@inhuman.tools/error-with-invariant':
-        specifier: workspace:^
-        version: link:../error-with-invariant
-      '@inhuman.tools/harness-commons':
-        specifier: workspace:^
-        version: link:../harness-commons
-      '@inhuman.tools/model':
-        specifier: workspace:^
-        version: link:../model
-      mobx:
-        specifier: 6.16.1
-        version: 6.16.1
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
-    devDependencies:
-      '@-internal-/eslint-configs':
-        specifier: workspace:*
-        version: link:../../internal/eslint-config
-      '@-internal-/tsconfig':
-        specifier: workspace:*
-        version: link:../../internal/tsconfig
-      '@types/node':
-        specifier: ^24.19.5
-        version: 24.19.5
-      eslint:
-        specifier: ^10.17.0
-        version: 10.17.0(jiti@2.7.0)
-      prettier:
-        specifier: ^3.10.3
-        version: 3.10.3
-      typescript:
-        specifier: 7.1.2
-        version: 7.1.2
-      vitest:
-        specifier: ^5.1.2
-        version: 5.1.2(@opentelemetry/api@1.9.0)(@types/node@24.19.5)(happy-dom@21.0.4)(vite@7.3.8(@types/node@24.19.5)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.2)(tsx@4.23.16)(yaml@2.9.1))
-
   runtime/harness:
     dependencies:
       '@electric-sql/pglite':
@@ -1964,27 +1551,15 @@ importers:
       '@hono/node-server':
         specifier: ^2.1.13
         version: 2.1.13(hono@5.0.3)
-      '@inhuman.tools/activity':
-        specifier: workspace:^
-        version: link:../activity
       '@inhuman.tools/chunked-websocket':
         specifier: workspace:^
         version: link:../../plane/chunked-websocket
-      '@inhuman.tools/continuation':
+      '@inhuman.tools/env-capability-harness-plugin-storage':
         specifier: workspace:^
-        version: link:../continuation
-      '@inhuman.tools/decision-protocol':
-        specifier: workspace:^
-        version: link:../decision-protocol
+        version: link:../../env-capabilities/env-capability-harness-plugin-storage
       '@inhuman.tools/env-capability-module-prompt':
         specifier: workspace:^
         version: link:../../env-capabilities/env-capability-module-prompt
-      '@inhuman.tools/error-with-invariant':
-        specifier: workspace:^
-        version: link:../error-with-invariant
-      '@inhuman.tools/expectations':
-        specifier: workspace:^
-        version: link:../expectations
       '@inhuman.tools/harness-commons':
         specifier: workspace:^
         version: link:../harness-commons
@@ -1994,27 +1569,15 @@ importers:
       '@inhuman.tools/harness-core':
         specifier: workspace:^
         version: link:../harness-core
-      '@inhuman.tools/harness-diagnostics':
-        specifier: workspace:^
-        version: link:../harness-diagnostics
       '@inhuman.tools/harness-model':
         specifier: workspace:^
         version: link:../harness-model
       '@inhuman.tools/harness-peer':
         specifier: workspace:^
         version: link:../../plane/harness-peer
-      '@inhuman.tools/harness-protocols':
-        specifier: workspace:^
-        version: link:../../plane/harness-protocols
-      '@inhuman.tools/harness-provider-sdk':
-        specifier: workspace:^
-        version: link:../harness-provider-sdk
       '@inhuman.tools/harness-scheme':
         specifier: workspace:^
         version: link:../harness-scheme
-      '@inhuman.tools/harness-sdk':
-        specifier: workspace:^
-        version: link:../../plane/harness-sdk
       '@inhuman.tools/model':
         specifier: workspace:^
         version: link:../model
@@ -2051,30 +1614,18 @@ importers:
       '@inhuman.tools/pretty-mcp':
         specifier: workspace:^
         version: link:../../ui/pretty-mcp
-      '@inhuman.tools/project-skills':
+      '@inhuman.tools/project-instructions':
         specifier: workspace:^
-        version: link:../project-skills
-      '@inhuman.tools/rpc-control':
+        version: link:../project-instructions
+      '@inhuman.tools/rpc':
         specifier: workspace:^
-        version: link:../../plane/rpc-control
-      '@inhuman.tools/rpc-core':
-        specifier: workspace:^
-        version: link:../../plane/rpc-core
-      '@inhuman.tools/rpc-runtime':
-        specifier: workspace:^
-        version: link:../../plane/rpc-runtime
+        version: link:../../plane/rpc
       '@inhuman.tools/scheme-program':
         specifier: workspace:^
         version: link:../scheme-program
-      '@inhuman.tools/scheme-watch':
-        specifier: workspace:^
-        version: link:../scheme-watch
       '@inhuman.tools/scope-plane':
         specifier: workspace:^
         version: link:../../plane/scope-plane
-      '@inhuman.tools/scope-plane-postgres':
-        specifier: workspace:^
-        version: link:../../plane/scope-plane-postgres
       '@inhuman.tools/substrate':
         specifier: workspace:^
         version: link:../substrate
@@ -2148,21 +1699,21 @@ importers:
       '@-internal-/eslint-configs':
         specifier: workspace:*
         version: link:../../internal/eslint-config
+      '@electric-sql/client':
+        specifier: 1.5.28
+        version: 1.5.28
       '@here.build/arrival-provenance':
         specifier: ^0.15.1
         version: 0.15.1
-      '@inhuman.tools/harness-client':
+      '@inhuman.tools/harness-tui':
         specifier: workspace:^
-        version: link:../../plane/harness-client
+        version: link:../../surfaces/tui
       '@inhuman.tools/plugin-machine-runtime':
         specifier: workspace:^
         version: link:../../plugins/inhuman-plugin-machine-runtime
       '@inhuman.tools/plugin-system-bots':
         specifier: workspace:^
         version: link:../../plugins/inhuman-plugin-system-bots
-      '@inhuman.tools/rpc-local':
-        specifier: workspace:*
-        version: link:../../plane/rpc-local
       '@modelcontextprotocol/server-filesystem':
         specifier: 2026.7.10
         version: 2026.7.10(zod@4.6.7)
@@ -2237,38 +1788,14 @@ importers:
         specifier: ^5.1.2
         version: 5.1.2(@opentelemetry/api@1.9.0)(@types/node@24.19.5)(happy-dom@21.0.4)(vite@7.3.8(@types/node@24.19.5)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.2)(tsx@4.23.16)(yaml@2.9.1))
 
-  runtime/harness-diagnostics:
-    devDependencies:
-      '@-internal-/eslint-configs':
-        specifier: workspace:*
-        version: link:../../internal/eslint-config
-      '@types/node':
-        specifier: ^24.19.5
-        version: 24.19.5
-      eslint:
-        specifier: ^10.17.0
-        version: 10.17.0(jiti@2.7.0)
-      typescript:
-        specifier: 7.1.2
-        version: 7.1.2
-      vitest:
-        specifier: ^5.1.2
-        version: 5.1.2(@opentelemetry/api@1.9.0)(@types/node@24.19.5)(happy-dom@21.0.4)(vite@7.3.8(@types/node@24.19.5)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.2)(tsx@4.23.16)(yaml@2.9.1))
-
   runtime/harness-model:
     dependencies:
       '@here.build/arrival':
         specifier: ^0.15.1
         version: 0.15.1
-      '@inhuman.tools/activity':
-        specifier: workspace:^
-        version: link:../activity
-      '@inhuman.tools/continuation':
-        specifier: workspace:^
-        version: link:../continuation
-      '@inhuman.tools/expectations':
-        specifier: workspace:^
-        version: link:../expectations
+      '@here.build/collections':
+        specifier: ^0.10.0
+        version: 0.10.0(mobx@6.16.1)
       '@inhuman.tools/harness-commons':
         specifier: workspace:^
         version: link:../harness-commons
@@ -2281,6 +1808,9 @@ importers:
       '@inhuman.tools/statusline':
         specifier: workspace:^
         version: link:../statusline
+      '@inhuman.tools/tool-call-normalize':
+        specifier: workspace:^
+        version: link:../tool-call-normalize
       mobx:
         specifier: 6.16.1
         version: 6.16.1
@@ -2335,34 +1865,6 @@ importers:
         specifier: ^5.1.2
         version: 5.1.2(@opentelemetry/api@1.9.0)(@types/node@24.19.5)(happy-dom@21.0.4)(vite@7.3.8(@types/node@24.19.5)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.2)(tsx@4.23.16)(yaml@2.9.1))
 
-  runtime/harness-provider-sdk:
-    dependencies:
-      '@inhuman.tools/expectations':
-        specifier: workspace:^
-        version: link:../expectations
-      '@inhuman.tools/harness-model':
-        specifier: workspace:^
-        version: link:../harness-model
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
-    devDependencies:
-      '@-internal-/eslint-configs':
-        specifier: workspace:*
-        version: link:../../internal/eslint-config
-      '@types/node':
-        specifier: ^24.19.5
-        version: 24.19.5
-      eslint:
-        specifier: ^10.17.0
-        version: 10.17.0(jiti@2.7.0)
-      typescript:
-        specifier: 7.1.2
-        version: 7.1.2
-      vitest:
-        specifier: ^5.1.2
-        version: 5.1.2(@opentelemetry/api@1.9.0)(@types/node@24.19.5)(happy-dom@21.0.4)(vite@7.3.8(@types/node@24.19.5)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.2)(tsx@4.23.16)(yaml@2.9.1))
-
   runtime/harness-scheme:
     dependencies:
       '@here.build/arrival':
@@ -2377,21 +1879,15 @@ importers:
       '@inhuman.tools/env-capability-module-prompt':
         specifier: workspace:^
         version: link:../../env-capabilities/env-capability-module-prompt
-      '@inhuman.tools/error-with-invariant':
+      '@inhuman.tools/harness-commons':
         specifier: workspace:^
-        version: link:../error-with-invariant
-      '@inhuman.tools/expectations':
-        specifier: workspace:^
-        version: link:../expectations
+        version: link:../harness-commons
       '@inhuman.tools/harness-model':
         specifier: workspace:^
         version: link:../harness-model
       '@inhuman.tools/scheme-program':
         specifier: workspace:^
         version: link:../scheme-program
-      '@inhuman.tools/scheme-watch':
-        specifier: workspace:^
-        version: link:../scheme-watch
       '@inhuman.tools/substrate':
         specifier: workspace:^
         version: link:../substrate
@@ -2407,6 +1903,9 @@ importers:
       mobx:
         specifier: 6.16.1
         version: 6.16.1
+      tiny-invariant:
+        specifier: ^1.3.3
+        version: 1.3.3
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -2417,9 +1916,9 @@ importers:
       '@here.build/arrival-provenance':
         specifier: ^0.15.1
         version: 0.15.1
-      '@inhuman.tools/harness-commons':
+      '@inhuman.tools/plugin-machine-runtime':
         specifier: workspace:^
-        version: link:../harness-commons
+        version: link:../../plugins/inhuman-plugin-machine-runtime
       '@types/node':
         specifier: ^24.19.5
         version: 24.19.5
@@ -2460,18 +1959,21 @@ importers:
       '@here.build/arrival':
         specifier: ^0.15.1
         version: 0.15.1
-      '@inhuman.tools/error-with-invariant':
+      '@inhuman.tools/harness-commons':
         specifier: workspace:^
-        version: link:../error-with-invariant
-      '@inhuman.tools/policy-bash-disassembler':
+        version: link:../harness-commons
+      '@inhuman.tools/harness-core':
         specifier: workspace:^
-        version: link:../policy-bash-disassembler
+        version: link:../harness-core
       brace-expansion:
         specifier: ^5.1.6
         version: 5.1.6
       minimatch:
         specifier: ^11.0.15
         version: 11.0.15
+      unbash:
+        specifier: ^4.0.12
+        version: 4.0.12
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -2495,85 +1997,11 @@ importers:
         specifier: ^5.1.2
         version: 5.1.2(@opentelemetry/api@1.9.0)(@types/node@24.19.5)(happy-dom@21.0.4)(vite@7.3.8(@types/node@24.19.5)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.2)(tsx@4.23.16)(yaml@2.9.1))
 
-  runtime/policy-bash-disassembler:
-    dependencies:
-      unbash:
-        specifier: ^4.0.12
-        version: 4.0.12
-    devDependencies:
-      '@-internal-/eslint-configs':
-        specifier: workspace:*
-        version: link:../../internal/eslint-config
-      '@types/node':
-        specifier: ^24.19.5
-        version: 24.19.5
-      eslint:
-        specifier: ^10.17.0
-        version: 10.17.0(jiti@2.7.0)
-      typescript:
-        specifier: 7.1.2
-        version: 7.1.2
-      vitest:
-        specifier: ^5.1.2
-        version: 5.1.2(@opentelemetry/api@1.9.0)(@types/node@24.19.5)(happy-dom@21.0.4)(vite@7.3.8(@types/node@24.19.5)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.2)(tsx@4.23.16)(yaml@2.9.1))
-
-  runtime/policy-tirith:
-    dependencies:
-      '@inhuman.tools/harness-core':
-        specifier: workspace:^
-        version: link:../harness-core
-      '@inhuman.tools/policy-bash-disassembler':
-        specifier: workspace:^
-        version: link:../policy-bash-disassembler
-      unbash:
-        specifier: ^4.0.12
-        version: 4.0.12
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
-    devDependencies:
-      '@-internal-/eslint-configs':
-        specifier: workspace:*
-        version: link:../../internal/eslint-config
-      '@types/node':
-        specifier: ^24.19.5
-        version: 24.19.5
-      eslint:
-        specifier: ^10.17.0
-        version: 10.17.0(jiti@2.7.0)
-      typescript:
-        specifier: 7.1.2
-        version: 7.1.2
-      vitest:
-        specifier: ^5.1.2
-        version: 5.1.2(@opentelemetry/api@1.9.0)(@types/node@24.19.5)(happy-dom@21.0.4)(vite@7.3.8(@types/node@24.19.5)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.2)(tsx@4.23.16)(yaml@2.9.1))
-
   runtime/project-instructions:
-    devDependencies:
-      '@-internal-/eslint-configs':
-        specifier: workspace:*
-        version: link:../../internal/eslint-config
-      '@types/node':
-        specifier: ^24.19.5
-        version: 24.19.5
-      eslint:
-        specifier: ^10.17.0
-        version: 10.17.0(jiti@2.7.0)
-      typescript:
-        specifier: 7.1.2
-        version: 7.1.2
-      vitest:
-        specifier: ^5.1.2
-        version: 5.1.2(@opentelemetry/api@1.9.0)(@types/node@24.19.5)(happy-dom@21.0.4)(vite@7.3.8(@types/node@24.19.5)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.2)(tsx@4.23.16)(yaml@2.9.1))
-
-  runtime/project-skills:
     dependencies:
       '@here.build/arrival':
         specifier: ^0.15.1
         version: 0.15.1
-      '@inhuman.tools/project-instructions':
-        specifier: workspace:^
-        version: link:../project-instructions
       yaml:
         specifier: ^2.9.1
         version: 2.9.1
@@ -2605,9 +2033,9 @@ importers:
       '@here.build/arrival-serializer':
         specifier: ^0.15.1
         version: 0.15.1
-      '@inhuman.tools/error-with-invariant':
+      '@inhuman.tools/harness-commons':
         specifier: workspace:^
-        version: link:../error-with-invariant
+        version: link:../harness-commons
       '@inhuman.tools/harness-model':
         specifier: workspace:^
         version: link:../harness-model
@@ -2621,43 +2049,6 @@ importers:
       '@-internal-/eslint-configs':
         specifier: workspace:*
         version: link:../../internal/eslint-config
-      '@types/node':
-        specifier: ^24.19.5
-        version: 24.19.5
-      eslint:
-        specifier: ^10.17.0
-        version: 10.17.0(jiti@2.7.0)
-      typescript:
-        specifier: 7.1.2
-        version: 7.1.2
-      vitest:
-        specifier: ^5.1.2
-        version: 5.1.2(@opentelemetry/api@1.9.0)(@types/node@24.19.5)(happy-dom@21.0.4)(vite@7.3.8(@types/node@24.19.5)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.2)(tsx@4.23.16)(yaml@2.9.1))
-
-  runtime/scheme-watch:
-    dependencies:
-      '@here.build/arrival':
-        specifier: ^0.15.1
-        version: 0.15.1
-      '@inhuman.tools/env-capability-meta-reactivity':
-        specifier: workspace:^
-        version: link:../../env-capabilities/env-capability-meta-reactivity
-      '@inhuman.tools/harness-model':
-        specifier: workspace:^
-        version: link:../harness-model
-      '@inhuman.tools/scheme-program':
-        specifier: workspace:^
-        version: link:../scheme-program
-    devDependencies:
-      '@-internal-/eslint-configs':
-        specifier: workspace:*
-        version: link:../../internal/eslint-config
-      '@here.build/arrival-modules':
-        specifier: ^0.15.1
-        version: 0.15.1(handlebars@4.7.10)(yaml@2.9.1)
-      '@inhuman.tools/substrate':
-        specifier: workspace:^
-        version: link:../substrate
       '@types/node':
         specifier: ^24.19.5
         version: 24.19.5
@@ -2729,9 +2120,9 @@ importers:
 
   runtime/tool-call-normalize:
     dependencies:
-      '@inhuman.tools/error-with-invariant':
+      '@inhuman.tools/harness-commons':
         specifier: workspace:^
-        version: link:../error-with-invariant
+        version: link:../harness-commons
       entities:
         specifier: ^9.0.0
         version: 9.0.0
@@ -2778,18 +2169,9 @@ importers:
       '@here.build/collections':
         specifier: ^0.10.0
         version: 0.10.0(mobx@6.16.1)
-      '@inhuman.tools/continuation':
-        specifier: workspace:^
-        version: link:../continuation
       '@inhuman.tools/env-capability-module-prompt':
         specifier: workspace:^
         version: link:../../env-capabilities/env-capability-module-prompt
-      '@inhuman.tools/error-with-invariant':
-        specifier: workspace:^
-        version: link:../error-with-invariant
-      '@inhuman.tools/expectations':
-        specifier: workspace:^
-        version: link:../expectations
       '@inhuman.tools/harness-commons':
         specifier: workspace:^
         version: link:../harness-commons
@@ -2802,9 +2184,6 @@ importers:
       '@inhuman.tools/harness-model':
         specifier: workspace:^
         version: link:../harness-model
-      '@inhuman.tools/harness-provider-sdk':
-        specifier: workspace:^
-        version: link:../harness-provider-sdk
       '@inhuman.tools/model':
         specifier: workspace:^
         version: link:../model
@@ -2814,12 +2193,6 @@ importers:
       '@inhuman.tools/policy':
         specifier: workspace:^
         version: link:../policy
-      '@inhuman.tools/policy-bash-disassembler':
-        specifier: workspace:^
-        version: link:../policy-bash-disassembler
-      '@inhuman.tools/policy-tirith':
-        specifier: workspace:^
-        version: link:../policy-tirith
       '@inhuman.tools/scheme-program':
         specifier: workspace:^
         version: link:../scheme-program
@@ -2909,21 +2282,15 @@ importers:
       '@inhuman.tools/harness':
         specifier: workspace:^
         version: link:../../runtime/harness
+      '@inhuman.tools/harness-commons':
+        specifier: workspace:^
+        version: link:../../runtime/harness-commons
       '@inhuman.tools/harness-contract':
         specifier: workspace:^
         version: link:../../plane/harness-contract
-      '@inhuman.tools/harness-diagnostics':
-        specifier: workspace:^
-        version: link:../../runtime/harness-diagnostics
       '@inhuman.tools/harness-model':
         specifier: workspace:^
         version: link:../../runtime/harness-model
-      '@inhuman.tools/harness-protocols':
-        specifier: workspace:^
-        version: link:../../plane/harness-protocols
-      '@inhuman.tools/harness-sdk':
-        specifier: workspace:^
-        version: link:../../plane/harness-sdk
       '@inhuman.tools/harness-tui':
         specifier: workspace:^
         version: link:../tui
@@ -2939,18 +2306,9 @@ importers:
       '@inhuman.tools/plugin-system-bots':
         specifier: workspace:^
         version: link:../../plugins/inhuman-plugin-system-bots
-      '@inhuman.tools/rpc-control':
+      '@inhuman.tools/rpc':
         specifier: workspace:^
-        version: link:../../plane/rpc-control
-      '@inhuman.tools/rpc-core':
-        specifier: workspace:^
-        version: link:../../plane/rpc-core
-      '@inhuman.tools/rpc-local':
-        specifier: workspace:^
-        version: link:../../plane/rpc-local
-      '@inhuman.tools/rpc-runtime':
-        specifier: workspace:^
-        version: link:../../plane/rpc-runtime
+        version: link:../../plane/rpc
       clipanion:
         specifier: 4.0.0-rc.4
         version: 4.0.0-rc.4(typanion@3.14.0)
@@ -2967,12 +2325,6 @@ importers:
       '@here.build/arrival':
         specifier: ^0.15.1
         version: 0.15.1
-      '@inhuman.tools/expectations':
-        specifier: workspace:^
-        version: link:../../runtime/expectations
-      '@inhuman.tools/harness-commons':
-        specifier: workspace:^
-        version: link:../../runtime/harness-commons
       '@inhuman.tools/harness-peer':
         specifier: workspace:^
         version: link:../../plane/harness-peer
@@ -2991,51 +2343,48 @@ importers:
 
   surfaces/tui:
     dependencies:
+      '@here.build/arrival':
+        specifier: ^0.15.1
+        version: 0.15.1
+      '@here.build/arrival-serializer':
+        specifier: ^0.15.1
+        version: 0.15.1
+      '@here.build/arrival-sugarcoat':
+        specifier: ^0.15.1
+        version: 0.15.1
       '@here.build/collections':
         specifier: ^0.10.0
         version: 0.10.0(mobx@6.16.1)
-      '@inhuman.tools/error-with-invariant':
-        specifier: workspace:^
-        version: link:../../runtime/error-with-invariant
-      '@inhuman.tools/expectations':
-        specifier: workspace:^
-        version: link:../../runtime/expectations
       '@inhuman.tools/harness-commons':
         specifier: workspace:^
         version: link:../../runtime/harness-commons
       '@inhuman.tools/harness-contract':
         specifier: workspace:^
         version: link:../../plane/harness-contract
-      '@inhuman.tools/harness-diagnostics':
-        specifier: workspace:^
-        version: link:../../runtime/harness-diagnostics
       '@inhuman.tools/harness-model':
         specifier: workspace:^
         version: link:../../runtime/harness-model
       '@inhuman.tools/harness-peer':
         specifier: workspace:^
         version: link:../../plane/harness-peer
-      '@inhuman.tools/harness-sdk':
-        specifier: workspace:^
-        version: link:../../plane/harness-sdk
       '@inhuman.tools/model':
         specifier: workspace:^
         version: link:../../runtime/model
       '@inhuman.tools/policy':
         specifier: workspace:^
         version: link:../../runtime/policy
-      '@inhuman.tools/rpc-control':
+      '@inhuman.tools/pretty-mcp':
         specifier: workspace:^
-        version: link:../../plane/rpc-control
-      '@inhuman.tools/rpc-core':
+        version: link:../../ui/pretty-mcp
+      '@inhuman.tools/rpc':
         specifier: workspace:^
-        version: link:../../plane/rpc-core
-      '@inhuman.tools/rpc-local':
+        version: link:../../plane/rpc
+      '@inhuman.tools/scope-plane':
         specifier: workspace:^
-        version: link:../../plane/rpc-local
-      '@inhuman.tools/rpc-runtime':
-        specifier: workspace:^
-        version: link:../../plane/rpc-runtime
+        version: link:../../plane/scope-plane
+      '@types/ws':
+        specifier: ^8.18.2
+        version: 8.18.2
       fast-deep-equal:
         specifier: 3.1.3
         version: 3.1.3
@@ -3045,9 +2394,15 @@ importers:
       mobx-state-tree:
         specifier: 7.4.0
         version: 7.4.0(mobx@6.16.1)(typescript@7.1.2)
+      sh-syntax:
+        specifier: ^0.8.7
+        version: 0.8.7
       string-width:
         specifier: ^9.0.0
         version: 9.0.0
+      ws:
+        specifier: ^8.23.3
+        version: 8.23.3
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -3117,12 +2472,6 @@ importers:
       '@inhuman.tools/chunked-websocket':
         specifier: workspace:^
         version: link:../../plane/chunked-websocket
-      '@inhuman.tools/expectations':
-        specifier: workspace:^
-        version: link:../../runtime/expectations
-      '@inhuman.tools/harness-client':
-        specifier: workspace:^
-        version: link:../../plane/harness-client
       '@inhuman.tools/harness-commons':
         specifier: workspace:^
         version: link:../../runtime/harness-commons
@@ -3153,18 +2502,9 @@ importers:
       '@inhuman.tools/pretty-mcp':
         specifier: workspace:^
         version: link:../../ui/pretty-mcp
-      '@inhuman.tools/rpc-control':
+      '@inhuman.tools/rpc':
         specifier: workspace:^
-        version: link:../../plane/rpc-control
-      '@inhuman.tools/rpc-core':
-        specifier: workspace:^
-        version: link:../../plane/rpc-core
-      '@inhuman.tools/rpc-local':
-        specifier: workspace:^
-        version: link:../../plane/rpc-local
-      '@inhuman.tools/rpc-runtime':
-        specifier: workspace:^
-        version: link:../../plane/rpc-runtime
+        version: link:../../plane/rpc
       '@inhuman.tools/scope-plane':
         specifier: workspace:^
         version: link:../../plane/scope-plane
@@ -3300,9 +2640,9 @@ importers:
       '@inhuman.tools/pretty-mcp':
         specifier: workspace:^
         version: link:../pretty-mcp
-      '@inhuman.tools/rpc-core':
+      '@inhuman.tools/rpc':
         specifier: workspace:^
-        version: link:../../plane/rpc-core
+        version: link:../../plane/rpc
       '@pierre/diffs':
         specifier: ^1.7.3
         version: 1.7.3(@shikijs/themes@4.5.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -3322,9 +2662,6 @@ importers:
       '@-internal-/eslint-configs':
         specifier: workspace:*
         version: link:../../internal/eslint-config
-      '@inhuman.tools/expectations':
-        specifier: workspace:^
-        version: link:../../runtime/expectations
       '@inhuman.tools/harness-commons':
         specifier: workspace:^
         version: link:../../runtime/harness-commons
@@ -3367,9 +2704,9 @@ importers:
       '@inhuman.tools/harness-core':
         specifier: workspace:^
         version: link:../../runtime/harness-core
-      '@inhuman.tools/rpc-core':
+      '@inhuman.tools/rpc':
         specifier: workspace:^
-        version: link:../../plane/rpc-core
+        version: link:../../plane/rpc
       '@tabler/icons-react':
         specifier: ^3.59.0
         version: 3.59.0(react@19.3.1)
@@ -5839,9 +5176,6 @@ packages:
 
   '@types/estree@1.0.11':
     resolution: {integrity: sha512-YBdNe5JcjYR0sPhJW1QIeRCmI11YhYvaRuGCs9+WCeTTb+Yhb2BE2XMe5/wAqF10FK5g3+q1PDhQABfT7aX0gg==}
-
-  '@types/estree@1.0.9':
-    resolution: {integrity: sha512-GhdPgy1el4/ImP05X05Uw4cw2/M93BCUmnEvWZNStlCzEKME4Fkk+YpoA5OiHNQmoS7Cafb8Xa3Pya8m1Qrzeg==}
 
   '@types/express-serve-static-core@5.1.3':
     resolution: {integrity: sha512-dPfW8NFiOF4wOHc7+N/QSxlY9cfSsenewGbAz8C8U/MULPd/YZ27LvJUIlzaXie7e6Ove9YunJGgC9tbHD2cKw==}
@@ -11320,11 +10654,9 @@ snapshots:
 
   '@types/estree-jsx@1.0.5':
     dependencies:
-      '@types/estree': 1.0.9
+      '@types/estree': 1.0.11
 
   '@types/estree@1.0.11': {}
-
-  '@types/estree@1.0.9': {}
 
   '@types/express-serve-static-core@5.1.3':
     dependencies:
@@ -12647,7 +11979,7 @@ snapshots:
 
   eslint-scope@9.1.3:
     dependencies:
-      '@types/estree': 1.0.9
+      '@types/estree': 1.0.11
       estraverse: 5.3.0
 
   eslint-visitor-keys@3.4.3: {}
@@ -12665,7 +11997,7 @@ snapshots:
       '@humanfs/node': 0.16.8
       '@humanwhocodes/module-importer': 1.0.1
       '@humanwhocodes/retry': 0.4.3
-      '@types/estree': 1.0.9
+      '@types/estree': 1.0.11
       ajv: 6.15.0
       cross-spawn: 7.0.6
       debug: 4.4.3
@@ -12707,7 +12039,7 @@ snapshots:
 
   estree-walker@3.0.3:
     dependencies:
-      '@types/estree': 1.0.9
+      '@types/estree': 1.0.11
 
   esutils@2.0.3: {}
 
@@ -13065,7 +12397,7 @@ snapshots:
 
   hast-util-to-jsx-runtime@2.3.6:
     dependencies:
-      '@types/estree': 1.0.9
+      '@types/estree': 1.0.11
       '@types/hast': 3.0.5
       '@types/unist': 3.0.3
       comma-separated-tokens: 2.0.3
@@ -13328,7 +12660,7 @@ snapshots:
 
   jsdoc-type-pratt-parser@9.4.0:
     dependencies:
-      '@types/estree': 1.0.9
+      '@types/estree': 1.0.11
 
   jsesc@3.1.0: {}
 

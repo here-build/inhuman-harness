@@ -12,7 +12,7 @@
  * job has no hub, so a report there is absence. A process-local atom
  * would miss every peer frame.
  */
-import { MapFieldAwareness, SHELL_TAILS_LANE, type SessionAwareness } from "@inhuman.tools/expectations";
+import { MapFieldAwareness, SHELL_TAILS_LANE, type SessionAwareness } from "../expectations/index.js";
 import { type ReactiveAwareness } from "@inhuman.tools/model";
 
 import { ToolCallJob } from "./jobs/ToolCallJob.js";

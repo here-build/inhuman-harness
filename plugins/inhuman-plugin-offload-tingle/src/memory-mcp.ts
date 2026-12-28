@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /**
  * Private workspace memory MCP stdio server backed by `PostgresUniversalStore`
- * over embedded PGlite (`@inhuman.tools/scope-plane-postgres/pglite`).
+ * over embedded PGlite (`@inhuman.tools/scope-plane/pglite`).
  */
-import { openPgliteDriver } from "@inhuman.tools/scope-plane-postgres/pglite";
+import { openPgliteDriver } from "@inhuman.tools/scope-plane/pglite";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";

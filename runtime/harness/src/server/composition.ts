@@ -2,7 +2,7 @@
  * Product composition: shipped driver-provider roster and server/local provider
  * contours. Importing this module loads providers. The public barrel must not.
  */
-import { registerProviders } from "@inhuman.tools/harness-provider-sdk";
+import { registerProviders } from "@inhuman.tools/turn/provider-sdk";
 
 import { anthropicProvider } from "#harness/providers/anthropic/index.js";
 import {

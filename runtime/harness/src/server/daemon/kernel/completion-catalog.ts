@@ -4,8 +4,8 @@
  * intern via session `kv/set` — a remembered model/connection write lands
  * last-choice onto project and kernel while walking candidates.
  */
-import { revalidationDemandOf, type ConnectionSpec } from "@inhuman.tools/expectations";
-import { fail } from "@inhuman.tools/harness-diagnostics";
+import { revalidationDemandOf, type ConnectionSpec } from "@inhuman.tools/harness-model/expectations";
+import { fail } from "@inhuman.tools/harness-commons/diagnostics";
 import { liveModelsOf } from "@inhuman.tools/harness-scheme";
 import type { ReactiveAwareness } from "@inhuman.tools/model";
 import { action, comparer, reaction, type IReactionDisposer } from "mobx";

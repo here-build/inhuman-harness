@@ -1,4 +1,4 @@
-import { step } from "@inhuman.tools/harness-diagnostics";
+import { step } from "@inhuman.tools/harness-commons/diagnostics";
 import type { WebSearchResult } from "@inhuman.tools/harness-model";
 import { z } from "zod";
 

@@ -10,6 +10,26 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
       "default": "./dist/index.js"
+    },
+    "./sdk": {
+      "types": "./dist/sdk/index.d.ts",
+      "import": "./dist/sdk/index.js",
+      "default": "./dist/sdk/index.js"
+    },
+    "./sdk/launch": {
+      "types": "./dist/sdk/launch/index.d.ts",
+      "import": "./dist/sdk/launch/index.js",
+      "default": "./dist/sdk/launch/index.js"
+    },
+    "./sdk/text": {
+      "types": "./dist/sdk/text/index.d.ts",
+      "import": "./dist/sdk/text/index.js",
+      "default": "./dist/sdk/text/index.js"
+    },
+    "./sdk/readonly": {
+      "types": "./dist/sdk/readonly-client.d.ts",
+      "import": "./dist/sdk/readonly-client.js",
+      "default": "./dist/sdk/readonly-client.js"
     }
   },
   "files": [
@@ -27,25 +47,26 @@
     "test:visual": "pnpm build && vitest run --project visual"
   },
   "dependencies": {
+    "@here.build/arrival": "^0.15.1",
+    "@here.build/arrival-serializer": "^0.15.1",
+    "@here.build/arrival-sugarcoat": "^0.15.1",
     "@here.build/collections": "^0.10.0",
-    "@inhuman.tools/error-with-invariant": "workspace:^",
-    "@inhuman.tools/expectations": "workspace:^",
     "@inhuman.tools/harness-commons": "workspace:^",
     "@inhuman.tools/harness-contract": "workspace:^",
-    "@inhuman.tools/harness-diagnostics": "workspace:^",
     "@inhuman.tools/harness-model": "workspace:^",
     "@inhuman.tools/harness-peer": "workspace:^",
-    "@inhuman.tools/harness-sdk": "workspace:^",
     "@inhuman.tools/model": "workspace:^",
     "@inhuman.tools/policy": "workspace:^",
-    "@inhuman.tools/rpc-control": "workspace:^",
-    "@inhuman.tools/rpc-core": "workspace:^",
-    "@inhuman.tools/rpc-local": "workspace:^",
-    "@inhuman.tools/rpc-runtime": "workspace:^",
+    "@inhuman.tools/pretty-mcp": "workspace:^",
+    "@inhuman.tools/rpc": "workspace:^",
+    "@inhuman.tools/scope-plane": "workspace:^",
+    "@types/ws": "^8.18.2",
     "fast-deep-equal": "3.1.3",
     "mobx": "^6.16.0",
     "mobx-state-tree": "7.4.0",
+    "sh-syntax": "^0.8.7",
     "string-width": "^9.0.0",
+    "ws": "^8.23.3",
     "zod": "^4.6.7"
   },
   "optionalDependencies": {

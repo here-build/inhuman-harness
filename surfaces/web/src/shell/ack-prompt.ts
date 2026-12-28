@@ -3,7 +3,7 @@
  * this says which of three prompts it is and builds the RPC each button sends. The daemon validates
  * every `store` against its own `ackOptions`, so the options here are offered, never trusted.
  */
-import type { HarnessClient } from "@inhuman.tools/harness-client";
+import type { HarnessClient } from "@inhuman.tools/harness-peer/client";
 import { DEFAULT_PROMPT_TTL, type GrantSubject } from "@inhuman.tools/harness-model/session";
 
 export type AckScope = "session" | "project" | "bot" | "global";

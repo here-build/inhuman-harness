@@ -38,8 +38,8 @@ import {
 import { applyCallback, is_callable_value } from "@here.build/arrival/host-internals";
 import { arrivalLoaderCapability, type Loader } from "@here.build/arrival-modules";
 import { promptIsolatedCapability, type PromptComplete } from "@inhuman.tools/env-capability-module-prompt";
-import { invariant } from "@inhuman.tools/error-with-invariant";
-import { Job } from "@inhuman.tools/expectations";
+import { invariant } from "@inhuman.tools/harness-commons";
+import { Job } from "@inhuman.tools/harness-model/expectations";
 import {
   CompactJob,
   CompletionExpectation,

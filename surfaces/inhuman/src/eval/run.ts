@@ -17,7 +17,7 @@ import {
   type BlobPeek,
   type EvalPermissionMode,
 } from "@inhuman.tools/harness-model";
-import { Client, ObservableAbortSignal } from "@inhuman.tools/harness-sdk";
+import { Client, ObservableAbortSignal } from "@inhuman.tools/harness-tui/sdk";
 import {
   applyResolvedAgent,
   hasCliAgentFlags,
@@ -25,9 +25,9 @@ import {
   stampTermContinue,
   type CliAgentFlags,
   type ShellStreams,
-} from "@inhuman.tools/harness-sdk/launch";
-import { formatIdentity, receiptPlainText, workCellFace } from "@inhuman.tools/harness-sdk/text";
-import { isRpcContractError } from "@inhuman.tools/rpc-core";
+} from "@inhuman.tools/harness-tui/sdk/launch";
+import { formatIdentity, receiptPlainText, workCellFace } from "@inhuman.tools/harness-tui/sdk/text";
+import { isRpcContractError } from "@inhuman.tools/rpc";
 import { autorun, observable, runInAction, when } from "mobx";
 
 import { visitEvalProgress } from "./progress.js";

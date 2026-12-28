@@ -3,7 +3,7 @@
 import { act, createElement, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { connectError, type ConnectFlowDone, type ConnectFlowPort } from "@inhuman.tools/harness-ui";
-import type { FlowResult, FlowStep } from "@inhuman.tools/rpc-core/flow";
+import type { FlowResult, FlowStep } from "@inhuman.tools/rpc/flow";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ConnectStep } from "../connect-step.js";

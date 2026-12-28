@@ -7,7 +7,15 @@ import type { Duplex } from "node:stream";
 import { isDeepStrictEqual } from "node:util";
 
 import { DefaultedMap } from "@here.build/collections";
-import { disposeKernelConnections, dropConnection } from "@inhuman.tools/expectations/executor";
+import {
+  createGitVerifyAnchorHook,
+  createInMemoryPluginStorageBacking,
+  InMemoryHarnessPluginStorage,
+  memoryDataDir,
+  workspaceId as computeMemoryWorkspaceId,
+  type HarnessPluginStoragePort,
+} from "@inhuman.tools/env-capability-harness-plugin-storage";
+import { disposeKernelConnections, dropConnection } from "@inhuman.tools/harness-model/expectations/executor";
 import { asSystemPrompt, asUserPrompt, disposableGuard } from "@inhuman.tools/harness-commons";
 import { KERNEL_SCOPE_ID, projectScopeId } from "@inhuman.tools/harness-contract";
 import {
@@ -32,7 +40,7 @@ import {
   type ShapeSubscribeFrame,
   type StoredGrantRowInsert,
 } from "@inhuman.tools/harness-contract/schema";
-import { fail, step } from "@inhuman.tools/harness-diagnostics";
+import { fail, step } from "@inhuman.tools/harness-commons/diagnostics";
 import {
   DEFAULT_COMPACT_STRATEGY,
   DEFAULT_COMPACT_TRIGGERS,
@@ -78,19 +86,10 @@ import {
   type DecisionResult,
   type EmbedPurpose,
   type EmbedResult,
-} from "@inhuman.tools/harness-provider-sdk";
+} from "@inhuman.tools/turn/provider-sdk";
 import { liveModelsOf } from "@inhuman.tools/harness-scheme";
-import { daemonSocketPath } from "@inhuman.tools/harness-sdk/paths";
+import { daemonSocketPath } from "@inhuman.tools/harness-commons/paths";
 import type { DocumentContainer, ModelNodeDelta, SerializedModelRow } from "@inhuman.tools/model";
-import {
-  InMemoryUniversalStore,
-  memoryDataDir,
-  PostgresUniversalStore,
-  workspaceId as computeMemoryWorkspaceId,
-  type CoreRow as MemoryCoreRow,
-  type PgExecutorPort,
-  type UniversalMemoryStore,
-} from "@inhuman.tools/plugin-offload-tingle";
 import {
   joinTightenOnlyTier,
   type ActionFn,
@@ -101,16 +100,16 @@ import {
   type PolicyEnrichResult,
   type PolicyTier,
 } from "@inhuman.tools/plugin-sdk";
-import { parseSkillMarkdown, qualifySkills, type DiscoveredSkill } from "@inhuman.tools/project-skills";
-import type { ControlContract } from "@inhuman.tools/rpc-control";
-import type { InferContractRouterInputs, InferContractRouterOutputs } from "@inhuman.tools/rpc-core";
+import { parseSkillMarkdown, qualifySkills, type DiscoveredSkill } from "@inhuman.tools/project-instructions/skills";
+import type { ControlContract } from "@inhuman.tools/rpc/control";
+import type { InferContractRouterInputs, InferContractRouterOutputs } from "@inhuman.tools/rpc";
 import {
   FlowCancelledError,
   isFlowCancelled,
   type FlowPromptFn,
   type RpcRequestContext,
-} from "@inhuman.tools/rpc-core/server";
-import type { RuntimeContract } from "@inhuman.tools/rpc-runtime";
+} from "@inhuman.tools/rpc/server";
+import type { RuntimeContract } from "@inhuman.tools/rpc/runtime";
 import {
   CommitDiffShapeSource,
   commitSessionNodesInBatch,
@@ -125,8 +124,15 @@ import {
   type ShapeSource,
   upsertSessionEffectInBatch,
 } from "@inhuman.tools/scope-plane";
-import { PostgresKvStore } from "@inhuman.tools/scope-plane-postgres";
-import { openPgliteDriver } from "@inhuman.tools/scope-plane-postgres/pglite";
+import {
+  bootstrapHarnessPostgres,
+  PostgresBlobBucket,
+  PostgresHarnessPluginStorage,
+  PostgresKvStore,
+  type PgDriverPort,
+  type PgPoolLike,
+} from "@inhuman.tools/scope-plane/postgres";
+import { openPgliteDriver } from "@inhuman.tools/scope-plane/pglite";
 import {
   sessionColumns,
   sessionSummary,
@@ -168,6 +174,7 @@ import {
   searchOfficialRegistry,
 } from "#harness/providers/mcp/index.js";
 import { currentEgressPolicy, publicHttpUrl, runWithEgressPolicy, type EgressPolicy } from "#harness/providers/ssrf.js";
+import { runWithUpstreamHeaders, type UpstreamHeaderPolicy } from "#harness/providers/upstream-headers.js";
 import { DisposableBag, KeyedHandles, type Disposer } from "#harness/runtime/hba/index.js";
 import {
   graphEligibleSessionIds,
@@ -177,49 +184,13 @@ import {
 } from "#harness/runtime/index.js";
 import type { CatalogEntry } from "#harness/tool-catalog/index.js";
 
-import { internLookedAt, probeCompletionCatalog, warmCompletionCatalog } from "./completion-catalog.js";
-import { duplicateConnectionOf, loginConnection, requireConnection, settingsBag, toListRow } from "./connection-rpc.js";
-import {
-  healKernelDependencies,
-  KERNEL_SEED_PACKAGES,
-  linkSeedPackage,
-  readRemovedSeeds,
-  resolveSeedPackageRoot,
-} from "./kernel-package.js";
-import {
-  hydrateKernelRootFromState,
-  kernelStateDigest,
-  parseAgentSpecMeta,
-  projectRowContentEqual,
-  type SessionAgentMeta,
-} from "./kernel-state.js";
-import { RemoteAccess, remoteLoggedIn, type RemoteStatus } from "./remote-access.js";
-import { RemoteConnector } from "./remote-connector.js";
-import { WEB_STATIC_DIR_ENV } from "./remote-http.js";
-import { applyConfigSet, applyPluginSet } from "./settings-config.js";
-import {
-  formatBotAuthoringMarkdown,
-  formatSkillMarkdown,
-  listSkillFiles,
-  readBotAuthoring,
-  readBotAuthoringFromSource,
-  removeBotFile,
-  removeSkillFile,
-  type SkillFile,
-  skillsHome,
-  validateBotName,
-  validateSkillName,
-  writeBotFile,
-  writeSkillFile,
-} from "./settings-files.js";
 import { callDecisionsEndpoint, callEmbeddingsEndpoint } from "../../../auxiliary-models/index.js";
+import { AsyncCachedBlobBucket } from "../../blobs/async-cached-bucket.js";
 import { blobKeyOf, type BlobBucketSync } from "../../blobs/bucket.js";
 import { FsBlobBucket } from "../../blobs/fs-bucket.js";
 import { MemoryBlobBucket } from "../../blobs/memory-bucket.js";
 import { BlobStore } from "../../blobs/store.js";
 import { providersForContour } from "../../composition.js";
-import { KernelReflector } from "./fs-reflection/KernelReflector.js";
-import { projectKernelConfigToRoot, reflectKernel } from "./fs-reflection/reflectKernel.js";
 import { defaultCompactSource, resolveCompactStrategyPath } from "../../defaults/index.js";
 import {
   WEB_EXTRACT_PIN_KV,
@@ -227,6 +198,7 @@ import {
   WEB_SEARCH_PIN_KV,
 } from "../../drivers/web-search/types.js";
 import { isAbortError, rpcBadRequest, rpcConflict, rpcInvariant } from "../../rpc/errors.js";
+import type { HarnessUsageEvent } from "../../usage-webhook.js";
 import { createKernelHttpRpc, type ExtraRpcPlanesFactory, type KernelHttpRpc } from "../../rpc/handler.js";
 import { parseConfigJson, parseKvBag, connectionSliceSchema, type ConfigJson } from "../../schemas/well-known.js";
 import {
@@ -286,6 +258,43 @@ import {
   FsVisualStore,
   type VisualStorePort,
 } from "../session/visual-store.js";
+import { internLookedAt, probeCompletionCatalog, warmCompletionCatalog } from "./completion-catalog.js";
+import { duplicateConnectionOf, loginConnection, requireConnection, settingsBag, toListRow } from "./connection-rpc.js";
+import { KernelReflector } from "./fs-reflection/KernelReflector.js";
+import { projectKernelConfigToRoot, reflectKernel } from "./fs-reflection/reflectKernel.js";
+import {
+  healKernelDependencies,
+  KERNEL_SEED_PACKAGES,
+  linkSeedPackage,
+  readRemovedSeeds,
+  resolveSeedPackageRoot,
+} from "./kernel-package.js";
+import {
+  hydrateKernelRootFromState,
+  kernelStateDigest,
+  parseAgentSpecMeta,
+  projectRowContentEqual,
+  type SessionAgentMeta,
+} from "./kernel-state.js";
+import { RemoteAccess, remoteLoggedIn, type RemoteStatus } from "./remote-access.js";
+import { RemoteConnector } from "./remote-connector.js";
+import { WEB_STATIC_DIR_ENV } from "./remote-http.js";
+import { applyConfigSet, applyPluginSet } from "./settings-config.js";
+import {
+  formatBotAuthoringMarkdown,
+  formatSkillMarkdown,
+  listSkillFiles,
+  readBotAuthoring,
+  readBotAuthoringFromSource,
+  removeBotFile,
+  removeSkillFile,
+  type SkillFile,
+  skillsHome,
+  validateBotName,
+  validateSkillName,
+  writeBotFile,
+  writeSkillFile,
+} from "./settings-files.js";
 
 type RuntimeInputs = InferContractRouterInputs<RuntimeContract>;
 type RuntimeOutputs = InferContractRouterOutputs<RuntimeContract>;
@@ -397,6 +406,21 @@ export type KernelClientPolicy = {
   readonly allowedKvKeys?: readonly string[];
 };
 
+export type KernelProviderPolicy = {
+  /** Connection abilities `role: "client"` may create/patch/delete (e.g. `["completion"]`). Default: `[]` (operator-only). */
+  readonly allowedClientAbilities?: readonly string[];
+  /** Optional driver allowlist for `role: "client"` connection creation (e.g. `["openai-compat", "openrouter"]`). */
+  readonly allowedClientDrivers?: readonly string[];
+  /** Connection IDs managed by operator / external config that `role: "client"` cannot modify or delete. */
+  readonly managedConnectionIds?: readonly string[];
+};
+
+export type KernelSystemPromptConfig = {
+  readonly systemPrompt?: string | null;
+  readonly mode?: "replace" | "append";
+  readonly byProvider?: Readonly<Record<string, string>>;
+};
+
 export type KernelDaemonOptions = {
   readonly contour?: KernelContour;
   readonly tenantId?: string;
@@ -404,8 +428,8 @@ export type KernelDaemonOptions = {
   readonly root?: string;
   readonly db?: HarnessKvStore;
   readonly ownsDb?: boolean;
-  /** Optional PostgreSQL executor (`pg.Pool` / `PgDriverPort`) for multi-tenant universal memory on `"server"` contour. */
-  readonly memoryPgExecutor?: PgExecutorPort;
+  /** Optional PostgreSQL driver/pool override for `harness/plugin-storage` on `"server"` contour. */
+  readonly memoryPgExecutor?: PgDriverPort | PgPoolLike;
   readonly memoryPgSchema?: string;
   readonly memoryPgVector?: boolean;
   readonly laneHub?: ShapeSource;
@@ -429,12 +453,19 @@ export type KernelDaemonOptions = {
   readonly nativeMcpToolConnections?: readonly string[];
   readonly managedAuthorization?: ManagedAuthorizationOptions;
   readonly clientPolicy?: KernelClientPolicy;
+  readonly providerPolicy?: KernelProviderPolicy;
+  /** Default product system prompt layered after `HARNESS_CONSTITUTION` (distinct from constitution). */
+  readonly defaultSystemPrompt?: string;
+  /** Optional provider- or connection-specific system prompt addenda keyed by driver name or connectionId. */
+  readonly systemPromptByProvider?: Readonly<Record<string, string>>;
   readonly describeToolCall?: DescribeToolCallHook;
+  /** Optional callback receiving normalized token usage events after each model completion. */
+  readonly onUsage?: (event: HarnessUsageEvent) => void;
   /** In-memory bearer token used by RemoteConnector to prove remote role to local HTTPServer (#03). */
   readonly remoteDaemonToken?: () => string;
   /** Operator-configured internal hostnames, wildcards, or CIDRs permitted on `"server"` contour (#06). */
   readonly egressAllowlist?: readonly string[];
-  /** Optional host-composed extra RPC planes (e.g. `@inhuman.tools/rpc-local` on CLI local daemons). */
+  /** Optional host-composed extra RPC planes (e.g. `@inhuman.tools/rpc/local` on CLI local daemons). */
   readonly extraRpcPlanes?: ExtraRpcPlanesFactory;
   /** Process shutdown hook invoked by host-mounted `local.daemon.shutdown`. */
   readonly onShutdown?: () => void;
@@ -466,7 +497,16 @@ export class KernelDaemon extends PlaneHost {
   readonly allowedGrantScopes: readonly GrantScope[] | undefined;
   readonly clientPolicy: KernelClientPolicy | undefined;
   readonly describeToolCall: DescribeToolCallHook | undefined;
+  #providerPolicy: KernelProviderPolicy | undefined;
+  readonly #managedConnectionIds = new Set<string>();
+  readonly #defaultSystemPrompt: string;
+  readonly #defaultSystemPromptByProvider: Readonly<Record<string, string>>;
+  #userSystemPrompt: string | null = null;
+  #userSystemPromptMode: "replace" | "append" = "replace";
+  #userSystemPromptByProvider: Readonly<Record<string, string>> = {};
   readonly #egressPolicy: EgressPolicy | undefined;
+  readonly #onUsage: ((event: HarnessUsageEvent) => void) | undefined;
+  #upstreamHeaders: UpstreamHeaderPolicy | undefined;
   readonly #extraRpcPlanes: ExtraRpcPlanesFactory | undefined;
   readonly #onShutdown: (() => void) | undefined;
   readonly #shutdownDeadlineMs: number;
@@ -548,11 +588,10 @@ export class KernelDaemon extends PlaneHost {
   readonly #writeChains = new Map<string, Promise<void>>();
   readonly #loginAttempts = new Map<string, object>();
   readonly #oauthHolders = new Map<string, () => void>();
-  readonly #memoryPgExecutor: PgExecutorPort | undefined;
+  readonly #memoryPgExecutor: PgDriverPort | PgPoolLike | undefined;
   readonly #memoryPgSchema: string | undefined;
-  readonly #memoryPgVector: boolean | undefined;
-  readonly #universalMemoryStores = new Map<string, Promise<UniversalMemoryStore>>();
-  readonly #memoryCoreMaps = new Map<string, Map<string, MemoryCoreRow>>();
+  readonly #localPluginStorageDrivers = new Map<string, Promise<PgDriverPort>>();
+  readonly #inMemoryPluginStorageBacking = createInMemoryPluginStorageBacking();
 
   httpRpc(): KernelHttpRpc {
     this.#rpc ??= createKernelHttpRpc(this, {
@@ -562,8 +601,206 @@ export class KernelDaemon extends PlaneHost {
     return this.#rpc;
   }
 
+  setUpstreamHeaders(policy: UpstreamHeaderPolicy | undefined): void {
+    this.#upstreamHeaders = policy;
+  }
+
+  emitUsage(
+    round: {
+      readonly connectionId?: string;
+      readonly model?: string;
+      readonly purpose?: string;
+      readonly inputTokens?: number | null;
+      readonly outputTokens?: number | null;
+      readonly totalTokens?: number | null;
+      readonly cachedInputTokens?: number | null;
+      readonly reasoningTokens?: number | null;
+    },
+    sessionId: string,
+  ): void {
+    if (this.#onUsage === undefined) return;
+    const inputTokens = typeof round.inputTokens === "number" && Number.isFinite(round.inputTokens) ? round.inputTokens : 0;
+    const outputTokens = typeof round.outputTokens === "number" && Number.isFinite(round.outputTokens) ? round.outputTokens : 0;
+    const totalTokens =
+      typeof round.totalTokens === "number" && Number.isFinite(round.totalTokens)
+        ? round.totalTokens
+        : inputTokens + outputTokens;
+    if (inputTokens <= 0 && outputTokens <= 0 && totalTokens <= 0) return;
+    try {
+      this.#onUsage({
+        tenantId: this.tenantId,
+        kernelId: this.kernelId,
+        sessionId,
+        connectionId: round.connectionId ?? "",
+        model: round.model ?? "",
+        purpose: round.purpose ?? "turn",
+        inputTokens,
+        outputTokens,
+        totalTokens,
+        ...(typeof round.cachedInputTokens === "number" ? { cachedInputTokens: round.cachedInputTokens } : {}),
+        ...(typeof round.reasoningTokens === "number" ? { reasoningTokens: round.reasoningTokens } : {}),
+        timestampMs: Date.now(),
+      });
+    } catch {
+      // Usage reporting must never break session execution.
+    }
+  }
+
   handleRpcRequest(request: Request, context: RpcRequestContext): Promise<Response | undefined> {
-    return runWithEgressPolicy(this.#effectiveEgressPolicy(), () => this.httpRpc().handleRpc(request, context));
+    const effectiveContext: RpcRequestContext =
+      context.principal.role === "client" && this.allowsClientConnections()
+        ? {
+            ...context,
+            clientCapabilities: new Set([...(context.clientCapabilities ?? []), "connections"]),
+          }
+        : context;
+    return runWithEgressPolicy(this.#effectiveEgressPolicy(), () =>
+      runWithUpstreamHeaders(this.#upstreamHeaders, () => this.httpRpc().handleRpc(request, effectiveContext)),
+    );
+  }
+
+  get providerPolicy(): KernelProviderPolicy | undefined {
+    return this.#providerPolicy;
+  }
+
+  setProviderPolicy(policy: KernelProviderPolicy | undefined): void {
+    this.#providerPolicy = policy;
+  }
+
+  allowsClientConnections(): boolean {
+    return (this.#providerPolicy?.allowedClientAbilities?.length ?? 0) > 0;
+  }
+
+  isManagedConnection(connectionId: string): boolean {
+    if (this.#managedConnectionIds.has(connectionId)) return true;
+    if (this.#providerPolicy?.managedConnectionIds?.includes(connectionId) === true) return true;
+    const row = this.#config().connections[connectionId];
+    return row?.settings?.__managed === true;
+  }
+
+  assertClientConnectionAllowed(
+    method: string,
+    options: {
+      readonly role?: "client" | "operator";
+      readonly driver?: string;
+      readonly connectionId?: string;
+      readonly isMcpSource?: boolean;
+    },
+  ): void {
+    if (options.role !== "client") return;
+    const policy = this.#providerPolicy;
+    const allowedAbilities = policy?.allowedClientAbilities ?? [];
+    rpcInvariant(allowedAbilities.length > 0, `${method}: client connection management is disabled`, "FORBIDDEN");
+    const allowedSet = new Set(allowedAbilities);
+
+    if (options.connectionId !== undefined) {
+      rpcInvariant(
+        !this.isManagedConnection(options.connectionId),
+        `${method}: cannot modify managed connection "${options.connectionId}"`,
+        "FORBIDDEN",
+      );
+    }
+
+    if (options.isMcpSource === true) {
+      rpcInvariant(allowedSet.has("mcp"), `${method}: MCP connections are not allowed for client role`, "FORBIDDEN");
+      return;
+    }
+
+    const driverName =
+      options.driver ??
+      (options.connectionId !== undefined
+        ? (this.connections[options.connectionId]?.driver.name ?? this.#config().connections[options.connectionId]?.driver)
+        : undefined);
+
+    if (driverName === undefined || driverName.trim() === "") return;
+
+    if (policy?.allowedClientDrivers !== undefined && !policy.allowedClientDrivers.includes(driverName)) {
+      rpcInvariant(false, `${method}: driver "${driverName}" is not allowed for client role`, "FORBIDDEN");
+    }
+
+    const spec = this.doc.root.drivers[driverName];
+    const abilities = spec?.abilityClaim ?? [];
+    rpcInvariant(
+      abilities.length > 0 && abilities.every((ability) => allowedSet.has(ability)),
+      `${method}: driver "${driverName}" abilities [${abilities.join(", ")}] are not allowed for client role`,
+      "FORBIDDEN",
+    );
+  }
+
+  setSystemPromptConfig(config: KernelSystemPromptConfig): void {
+    if (config.systemPrompt !== undefined) {
+      this.#userSystemPrompt = config.systemPrompt === null ? null : config.systemPrompt.trim();
+    }
+    if (config.mode !== undefined) {
+      this.#userSystemPromptMode = config.mode;
+    }
+    if (config.byProvider !== undefined) {
+      this.#userSystemPromptByProvider = { ...config.byProvider };
+    }
+  }
+
+  /**
+   * Resolves the layered product system prompt (distinct from `HARNESS_CONSTITUTION`):
+   * global default -> per-user override (`replace` or `append`) -> provider/connection addendum.
+   */
+  resolveSystemPrompt(ctx?: { readonly connectionId?: string; readonly model?: string }): string {
+    const baseDefault = this.#defaultSystemPrompt.trim();
+    const userPrompt = this.#userSystemPrompt?.trim() ?? "";
+    let resolved: string;
+    if (userPrompt !== "") {
+      resolved =
+        this.#userSystemPromptMode === "append" && baseDefault !== ""
+          ? `${baseDefault}\n\n${userPrompt}`
+          : userPrompt;
+    } else {
+      resolved = baseDefault;
+    }
+
+    const connId = ctx?.connectionId?.trim() ?? "";
+    if (connId !== "") {
+      const driverName = this.connections[connId]?.driver.name ?? this.#config().connections[connId]?.driver ?? "";
+      const mergedByProvider: Record<string, string> = {
+        ...this.#defaultSystemPromptByProvider,
+        ...this.#userSystemPromptByProvider,
+      };
+      const providerAddendum = (mergedByProvider[connId] ?? (driverName !== "" ? mergedByProvider[driverName] : undefined))?.trim() ?? "";
+      if (providerAddendum !== "") {
+        resolved = resolved !== "" ? `${resolved}\n\n${providerAddendum}` : providerAddendum;
+      }
+    }
+    return resolved;
+  }
+
+  async upsertManagedConnection(input: {
+    readonly id: string;
+    readonly driver: string;
+    readonly name?: string;
+    readonly settings?: Readonly<Record<string, unknown>>;
+    readonly secrets?: Readonly<Record<string, string>>;
+    readonly enabled?: boolean;
+  }): Promise<void> {
+    await this.ready;
+    const id = input.id.trim();
+    rpcInvariant(id !== "", "upsertManagedConnection: id is required");
+    assertServerConnectionUrls(this.contour, input.settings, this.#effectiveEgressPolicy()?.allowlist);
+    this.#managedConnectionIds.add(id);
+    const nextSettings: Record<string, unknown> = {
+      ...(input.settings ?? {}),
+      __managed: true,
+      ...(input.enabled === undefined ? {} : { enabled: input.enabled }),
+    };
+    this.adjustConfig((config) => {
+      config.connections[id] = connectionSliceSchema.parse({
+        driver: input.driver,
+        name: (input.name ?? id).trim() || id,
+        settings: nextSettings,
+      });
+    });
+    if (input.secrets !== undefined && Object.keys(input.secrets).length > 0) {
+      this.secrets.writeConnectionSecrets(id, { ...input.secrets });
+    }
+    warmCompletionCatalog(this, this, id);
+    await this.#syncConnectionsToDbAsync();
   }
 
   handleAssetRequest(request: Request): Promise<Response> {
@@ -876,70 +1113,79 @@ export class KernelDaemon extends PlaneHost {
     });
   }
 
-  memoryCoreMapFor(workspaceKey: string): Map<string, MemoryCoreRow> {
-    let map = this.#memoryCoreMaps.get(workspaceKey);
-    if (map === undefined) {
-      map = new Map<string, MemoryCoreRow>();
-      this.#memoryCoreMaps.set(workspaceKey, map);
-    }
-    return map;
-  }
-
   /**
-   * Resolves the contour-appropriate `UniversalMemoryStore` for a workspace:
-   * - `PostgresUniversalStore` over the explicit PG executor when configured,
-   * - `PostgresUniversalStore` over embedded PGlite (`memoryDataDir`) on `"local"` contour with a local directory,
-   * - `PostgresUniversalStore` over `this.db.driver` when the kernel DB exposes a PG executor,
-   * - `InMemoryUniversalStore` otherwise (e.g. `"server"` tests with `MemoryKvStore`).
+   * Resolves the contour-appropriate `HarnessPluginStoragePort` for a workspace + session:
+   * - `PostgresHarnessPluginStorage` over explicit `memoryPgExecutor` when configured (zero runtime DDL),
+   * - `PostgresHarnessPluginStorage` over embedded PGlite (`memoryDataDir`) on `"local"` contour,
+   * - `PostgresHarnessPluginStorage` over `this.db.driver` when `this.db` is `PostgresKvStore` (zero runtime DDL),
+   * - `InMemoryHarnessPluginStorage` otherwise (e.g. `"server"` tests over `MemoryKvStore`).
    */
-  universalMemoryStoreFor(workspaceKey: string): Promise<UniversalMemoryStore> {
-    const normalizedKey = workspaceKey.trim() || "default";
-    const existing = this.#universalMemoryStores.get(normalizedKey);
-    if (existing !== undefined) return existing;
+  async pluginStorageFor(input: {
+    readonly workspaceKey: string;
+    readonly sessionId?: string;
+    readonly pluginId?: string;
+  }): Promise<HarnessPluginStoragePort> {
+    const normalizedKey = input.workspaceKey.trim() || "default";
+    const isLocalDirectory = this.contour === "local" && existsSync(normalizedKey);
+    const wsId = isLocalDirectory
+      ? computeMemoryWorkspaceId(normalizedKey)
+      : createHash("sha256").update(normalizedKey).digest("hex").slice(0, 16);
+    const verifyAnchor = isLocalDirectory ? createGitVerifyAnchorHook(normalizedKey) : undefined;
 
-    const created = (async () => {
-      const wsId =
-        this.contour === "local" && existsSync(normalizedKey)
-          ? computeMemoryWorkspaceId(normalizedKey)
-          : createHash("sha256").update(normalizedKey).digest("hex").slice(0, 16);
-      const dbDriver = (this.db as { readonly driver?: Partial<PgExecutorPort> }).driver;
+    if (this.#memoryPgExecutor !== undefined) {
+      return new PostgresHarnessPluginStorage(this.#memoryPgExecutor, {
+        tenantId: this.tenantId,
+        kernelId: this.kernelId,
+        workspaceId: wsId,
+        sessionId: input.sessionId,
+        pluginId: input.pluginId,
+        ...(this.#memoryPgSchema === undefined ? {} : { schema: this.#memoryPgSchema }),
+        ...(verifyAnchor === undefined ? {} : { verifyAnchor }),
+      });
+    }
 
-      let store: UniversalMemoryStore;
-      if (this.#memoryPgExecutor !== undefined) {
-        store = new PostgresUniversalStore(this.#memoryPgExecutor, {
-          tenantId: this.tenantId,
-          kernelId: this.kernelId,
-          workspaceId: wsId,
-          ...(this.#memoryPgSchema === undefined ? {} : { schema: this.#memoryPgSchema }),
-          ...(this.#memoryPgVector === undefined ? {} : { enablePgVector: this.#memoryPgVector }),
-        });
-      } else if (this.contour === "local" && existsSync(normalizedKey)) {
-        const driver = openPgliteDriver(memoryDataDir(normalizedKey));
-        store = new PostgresUniversalStore(driver, {
-          workspaceId: wsId,
-          closeExecutorOnClose: true,
-        });
-      } else if (dbDriver !== undefined && typeof dbDriver.query === "function") {
-        store = new PostgresUniversalStore(dbDriver as PgExecutorPort, {
-          tenantId: this.tenantId,
-          kernelId: this.kernelId,
-          workspaceId: wsId,
-          ...(this.#memoryPgSchema === undefined ? {} : { schema: this.#memoryPgSchema }),
-          ...(this.#memoryPgVector === undefined ? {} : { enablePgVector: this.#memoryPgVector }),
-        });
-      } else {
-        store = new InMemoryUniversalStore({
-          tenantId: this.tenantId,
-          kernelId: this.kernelId,
-          workspaceId: wsId,
-        });
+    if (isLocalDirectory) {
+      let localDriverPromise = this.#localPluginStorageDrivers.get(wsId);
+      if (localDriverPromise === undefined) {
+        localDriverPromise = (async () => {
+          const driver = openPgliteDriver(memoryDataDir(normalizedKey));
+          await bootstrapHarnessPostgres({ driver });
+          return driver;
+        })();
+        this.#localPluginStorageDrivers.set(wsId, localDriverPromise);
       }
-      await store.bootstrap();
-      return store;
-    })();
+      const localDriver = await localDriverPromise;
+      return new PostgresHarnessPluginStorage(localDriver, {
+        tenantId: this.tenantId,
+        kernelId: this.kernelId,
+        workspaceId: wsId,
+        sessionId: input.sessionId,
+        pluginId: input.pluginId,
+        ...(verifyAnchor === undefined ? {} : { verifyAnchor }),
+      });
+    }
 
-    this.#universalMemoryStores.set(normalizedKey, created);
-    return created;
+    if (this.db instanceof PostgresKvStore) {
+      return new PostgresHarnessPluginStorage(this.db.driver, {
+        tenantId: this.tenantId,
+        kernelId: this.kernelId,
+        workspaceId: wsId,
+        sessionId: input.sessionId,
+        pluginId: input.pluginId,
+        schema: this.#memoryPgSchema ?? this.db.schema,
+        ...(verifyAnchor === undefined ? {} : { verifyAnchor }),
+      });
+    }
+
+    return new InMemoryHarnessPluginStorage({
+      backing: this.#inMemoryPluginStorageBacking,
+      tenantId: this.tenantId,
+      kernelId: this.kernelId,
+      workspaceId: wsId,
+      sessionId: input.sessionId,
+      pluginId: input.pluginId,
+      ...(verifyAnchor === undefined ? {} : { verifyAnchor }),
+    });
   }
 
   async createProject(input: ControlInputs["projects"]["create"]): Promise<ControlOutputs["projects"]["create"]> {
@@ -1136,6 +1382,7 @@ export class KernelDaemon extends PlaneHost {
     input: ControlInputs["connections"]["create"],
     prompt: FlowPromptFn,
     signal: AbortSignal,
+    callerRole: "client" | "operator" = "operator",
   ): Promise<{ readonly connectionId: string }> {
     await this.ready;
     assertServerConnectionUrls(this.contour, input.settings, this.#effectiveEgressPolicy()?.allowlist);
@@ -1153,6 +1400,7 @@ export class KernelDaemon extends PlaneHost {
         `connections.create: ${driver} driver is not allowed on server contour`,
         "FORBIDDEN",
       );
+      this.assertClientConnectionAllowed("connections.create", { role: callerRole, driver });
       const spec = this.doc.root.drivers[driver];
       rpcInvariant(spec !== undefined && spec.importPath.trim() !== "", `connections.create: unknown driver ${driver}`);
       try {
@@ -1182,6 +1430,7 @@ export class KernelDaemon extends PlaneHost {
       }
     } else {
       step("connections.create mcp");
+      this.assertClientConnectionAllowed("connections.create", { role: callerRole, isMcpSource: true });
       try {
         const bags = await adoptMcp(
           {
@@ -1242,13 +1491,17 @@ export class KernelDaemon extends PlaneHost {
     return { connectionId };
   }
 
-  async patchConnection(input: ControlInputs["connections"]["patch"]): Promise<ControlOutputs["connections"]["patch"]> {
+  async patchConnection(
+    input: ControlInputs["connections"]["patch"],
+    callerRole: "client" | "operator" = "operator",
+  ): Promise<ControlOutputs["connections"]["patch"]> {
     await this.ready;
     rpcInvariant(
       !isPrivatePluginConnection(input.connectionId),
       "connections.patch: cannot modify private plugin connection",
       "FORBIDDEN",
     );
+    this.assertClientConnectionAllowed("connections.patch", { role: callerRole, connectionId: input.connectionId });
     this.adjustConfig((config) => {
       const row = config.connections[input.connectionId];
       rpcInvariant(row !== undefined, `connections.patch: unknown connection ${input.connectionId}`, "NOT_FOUND");
@@ -1297,13 +1550,17 @@ export class KernelDaemon extends PlaneHost {
     return { ok: true };
   }
 
-  async deleteConnection(connectionId: string): Promise<ControlOutputs["connections"]["delete"]> {
+  async deleteConnection(
+    connectionId: string,
+    callerRole: "client" | "operator" = "operator",
+  ): Promise<ControlOutputs["connections"]["delete"]> {
     await this.ready;
     rpcInvariant(
       !isPrivatePluginConnection(connectionId),
       "connections.delete: cannot delete private plugin connection",
       "FORBIDDEN",
     );
+    this.assertClientConnectionAllowed("connections.delete", { role: callerRole, connectionId });
     if (this.connections[connectionId] === undefined && !(connectionId in this.#config().connections)) {
       return { deleted: false };
     }
@@ -1323,6 +1580,7 @@ export class KernelDaemon extends PlaneHost {
     connectionId: string,
     prompt: FlowPromptFn,
     signal: AbortSignal,
+    callerRole: "client" | "operator" = "operator",
   ): Promise<{ readonly authenticated: true }> {
     await this.ready;
     rpcInvariant(
@@ -1330,6 +1588,7 @@ export class KernelDaemon extends PlaneHost {
       "connections.startAuth: cannot authenticate private plugin connection",
       "FORBIDDEN",
     );
+    this.assertClientConnectionAllowed("connections.startAuth", { role: callerRole, connectionId });
     step(`connections.startAuth ${connectionId}`);
     let attempt: object | undefined;
     try {
@@ -1421,13 +1680,17 @@ export class KernelDaemon extends PlaneHost {
     }
   }
 
-  async logoutConnection(connectionId: string): Promise<ControlOutputs["connections"]["logout"]> {
+  async logoutConnection(
+    connectionId: string,
+    callerRole: "client" | "operator" = "operator",
+  ): Promise<ControlOutputs["connections"]["logout"]> {
     await this.ready;
     rpcInvariant(
       !isPrivatePluginConnection(connectionId),
       "connections.logout: cannot log out private plugin connection",
       "FORBIDDEN",
     );
+    this.assertClientConnectionAllowed("connections.logout", { role: callerRole, connectionId });
     step(`connections.logout ${connectionId}`);
     requireConnection(this.connections, connectionId, "connections.logout");
     logoutMcpHttp(connectionId, {
@@ -1439,13 +1702,17 @@ export class KernelDaemon extends PlaneHost {
     return { ok: true };
   }
 
-  async refreshConnectionModels(connectionId: string): Promise<ControlOutputs["connections"]["refreshModels"]> {
+  async refreshConnectionModels(
+    connectionId: string,
+    callerRole: "client" | "operator" = "operator",
+  ): Promise<ControlOutputs["connections"]["refreshModels"]> {
     await this.ready;
     rpcInvariant(
       !isPrivatePluginConnection(connectionId),
       "connections.refreshModels: cannot probe private plugin connection",
       "FORBIDDEN",
     );
+    this.assertClientConnectionAllowed("connections.refreshModels", { role: callerRole, connectionId });
     step(`connections.refreshModels ${connectionId}`);
     const spec = this.doc.root.connections[connectionId];
     rpcInvariant(spec !== undefined, `connections.refreshModels: unknown connection ${connectionId}`, "NOT_FOUND");
@@ -2088,7 +2355,6 @@ export class KernelDaemon extends PlaneHost {
     this.root = resolvedRoot;
     this.#memoryPgExecutor = options.memoryPgExecutor;
     this.#memoryPgSchema = options.memoryPgSchema;
-    this.#memoryPgVector = options.memoryPgVector;
     this.projectResources =
       contour === "server"
         ? new DbProjectResources((scope, scopeId, kind) => this.listServerScmRows(scope, scopeId, kind))
@@ -2121,7 +2387,11 @@ export class KernelDaemon extends PlaneHost {
     }
     this.allowedGrantScopes = options.managedAuthorization?.allowedGrantScopes;
     this.clientPolicy = options.clientPolicy;
+    this.#providerPolicy = options.providerPolicy;
+    this.#defaultSystemPrompt = options.defaultSystemPrompt?.trim() ?? "";
+    this.#defaultSystemPromptByProvider = options.systemPromptByProvider ? { ...options.systemPromptByProvider } : {};
     this.describeToolCall = options.describeToolCall;
+    this.#onUsage = options.onUsage;
     this.#shutdownDeadlineMs = options.shutdownDeadlineMs ?? SHUTDOWN_DEADLINE_MS;
     this.#egressPolicy =
       contour === "server"
@@ -2151,7 +2421,19 @@ export class KernelDaemon extends PlaneHost {
       options.secrets ?? (contour === "server" ? new MemorySecretsVault() : new FsSecretsVault(this.root));
     this.secrets = new PrivateOverlaySecretsVault(innerSecrets);
     this.#ownsSecrets = options.ownsSecrets ?? options.secrets === undefined;
-    const bucket = options.blobBucket ?? (contour === "server" ? new MemoryBlobBucket() : new FsBlobBucket(this.root));
+    const defaultServerBucket = (): BlobBucketSync => {
+      if (this.db instanceof PostgresKvStore) {
+        const pgDriver: PgDriverPort = this.db.driver;
+        return new AsyncCachedBlobBucket({
+          remote: new PostgresBlobBucket(pgDriver, {
+            schema: this.db.schema,
+            tenantId: this.tenantId,
+          }),
+        });
+      }
+      return new MemoryBlobBucket();
+    };
+    const bucket = options.blobBucket ?? (contour === "server" ? defaultServerBucket() : new FsBlobBucket(this.root));
     this.blobs = new BlobStore(bucket, {
       ownsBucket: options.ownsBlobs ?? options.blobBucket === undefined,
     });
@@ -2276,12 +2558,14 @@ export class KernelDaemon extends PlaneHost {
             return ref;
           };
     return runWithEgressPolicy(this.#effectiveEgressPolicy(), () =>
-      runWithPluginArtifactCache(this.pluginCache, () =>
-        runWithBlobWriter(writeBlob, () =>
-          runWithBlobReader(this.blobs.readBytes, () =>
-            runWithVisualReader(
-              (sid, id) => this.visuals.read(sid, id),
-              () => runWithAttachmentReader((sid, id) => this.readAttachmentBytesSync(sid, id), fn),
+      runWithUpstreamHeaders(this.#upstreamHeaders, () =>
+        runWithPluginArtifactCache(this.pluginCache, () =>
+          runWithBlobWriter(writeBlob, () =>
+            runWithBlobReader(this.blobs.readBytes, () =>
+              runWithVisualReader(
+                (sid, id) => this.visuals.read(sid, id),
+                () => runWithAttachmentReader((sid, id) => this.readAttachmentBytesSync(sid, id), fn),
+              ),
             ),
           ),
         ),
@@ -3988,7 +4272,8 @@ export class KernelDaemon extends PlaneHost {
     await this.#enqueueWrite(`session:${checkpoint.sessionId}`, "checkpoint commit", async () => {
       const row = checkpoint.sessionRow;
       const prev =
-        this.#sessionsCache.get(checkpoint.sessionId) ?? (await this.db.get("sessions", checkpoint.sessionId));
+        this.#sessionsCache.get(checkpoint.sessionId) ??
+        (await this.db.get("sessions", checkpoint.sessionId, { kernelId: this.kernelId }));
       const now = Date.now();
       const sessionDoc = options?.session != null && !options.session.isDestroyed ? options.session : undefined;
       const isStale = options?.force !== true && prev !== undefined && prev.revision > checkpoint.revision;
@@ -4021,6 +4306,10 @@ export class KernelDaemon extends PlaneHost {
               createdAtMs: row.createdAtMs ?? prev?.createdAtMs ?? now,
               lastActiveAtMs: row.lastActiveAtMs ?? now,
               archivedAtMs: row.archivedAtMs !== undefined ? row.archivedAtMs : (prev?.archivedAtMs ?? null),
+              pendingApprovalCount: prev?.pendingApprovalCount ?? 0,
+              isActive:
+                (row.archivedAtMs !== undefined ? row.archivedAtMs : (prev?.archivedAtMs ?? null)) === null &&
+                ((row.running ?? prev?.running ?? false) || (prev?.pendingApprovalCount ?? 0) > 0),
             };
       const deletedNodeIds =
         isStale && sessionDoc !== undefined
@@ -4034,7 +4323,7 @@ export class KernelDaemon extends PlaneHost {
               previousCreatedAt: this.#approvalCreatedAt.get(checkpoint.sessionId),
             })
           : undefined
-        : checkpoint.pendingApprovals;
+        : checkpoint.pendingApprovals.map((entry) => ({ ...entry, kernelId: this.kernelId }));
       const sessionGrants =
         sessionDoc !== undefined
           ? parseGrantRows(sessionDoc.root.grantsJson).map((entry) => toStoredGrantRow(this.kernelId, entry))
@@ -4058,13 +4347,13 @@ export class KernelDaemon extends PlaneHost {
         );
         if (!isStale) {
           for (const turn of checkpoint.dirtyTurns) {
-            tx.set("session_turns", turn);
+            tx.set("session_turns", { ...turn, kernelId: this.kernelId });
           }
         }
         if (pendingApprovals !== undefined) {
           tx.retainOnly(
             "pending_approvals",
-            { sessionId: checkpoint.sessionId },
+            { kernelId: this.kernelId, sessionId: checkpoint.sessionId },
             pendingApprovals.map((entry) => entry.approvalId),
           );
           if (pendingApprovals.length > 0) {
@@ -4074,7 +4363,7 @@ export class KernelDaemon extends PlaneHost {
         if (sessionGrants !== undefined) {
           tx.retainOnly(
             "grants",
-            { sessionId: checkpoint.sessionId },
+            { kernelId: this.kernelId, sessionId: checkpoint.sessionId },
             sessionGrants.map((entry) => entry.id),
           );
           if (sessionGrants.length > 0) {
@@ -4606,6 +4895,10 @@ export class KernelDaemon extends PlaneHost {
         revision,
         createdAtMs: prev?.createdAtMs ?? now,
         lastActiveAtMs: now,
+        pendingApprovalCount: prev?.pendingApprovalCount ?? 0,
+        isActive:
+          (prev?.archivedAtMs ?? null) === null &&
+          (face.running || (prev?.pendingApprovalCount ?? 0) > 0),
       };
       const sessionMetaChanged =
         force ||
@@ -4651,7 +4944,7 @@ export class KernelDaemon extends PlaneHost {
           if (approvalsChanged) {
             tx.retainOnly(
               "pending_approvals",
-              { sessionId },
+              { kernelId: this.kernelId, sessionId },
               pendingApprovals.map((row) => row.approvalId),
             );
             if (pendingApprovals.length > 0) {
@@ -4661,7 +4954,7 @@ export class KernelDaemon extends PlaneHost {
           if (grantsChanged) {
             tx.retainOnly(
               "grants",
-              { sessionId },
+              { kernelId: this.kernelId, sessionId },
               sessionGrants.map((row) => row.id),
             );
             if (sessionGrants.length > 0) {
@@ -4725,7 +5018,7 @@ export class KernelDaemon extends PlaneHost {
     if (!SHA256_HEX.test(sha256)) return false;
     const key = rowPairId(sessionId, sha256);
     if (this.#recordedBlobs.has(key)) return true;
-    const direct = await this.db.get("session_blobs", key);
+    const direct = await this.db.get("session_blobs", key, { kernelId: this.kernelId });
     if (direct !== undefined && direct.kernelId === this.kernelId && direct.sessionId === sessionId) {
       this.#recordedBlobs.add(key);
       return true;
@@ -5395,11 +5688,10 @@ export class KernelDaemon extends PlaneHost {
     this.#packPluginHost = null;
     this.#homeWatcher = null;
     this.#reflector = null;
-    for (const storePromise of this.#universalMemoryStores.values()) {
-      void storePromise.then((s) => s.close()).catch(() => undefined);
+    for (const driverPromise of this.#localPluginStorageDrivers.values()) {
+      void driverPromise.then((d) => d.close?.()).catch(() => undefined);
     }
-    this.#universalMemoryStores.clear();
-    this.#memoryCoreMaps.clear();
+    this.#localPluginStorageDrivers.clear();
     if (this.doc != null) disposeKernelConnections(this.doc.root);
     this.catalog[Symbol.dispose]();
     if (this.#ownsBlobs && !skipAsyncOwnedClose) this.blobs[Symbol.dispose]();

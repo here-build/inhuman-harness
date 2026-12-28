@@ -5,10 +5,10 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 
-import { ConnectionSpec, DriverSpec } from "@inhuman.tools/expectations";
-import { disposeKernelConnections } from "@inhuman.tools/expectations/executor";
+import { ConnectionSpec, DriverSpec } from "@inhuman.tools/harness-model/expectations";
+import { disposeKernelConnections } from "@inhuman.tools/harness-model/expectations/executor";
 import { ProgrammaticJob, SessionDocument } from "@inhuman.tools/harness-model";
-import { registerProviders } from "@inhuman.tools/harness-provider-sdk";
+import { registerProviders } from "@inhuman.tools/turn/provider-sdk";
 import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 
 import { memoryCredentialsStore, openDriverRegistry } from "#harness/connections/index.js";

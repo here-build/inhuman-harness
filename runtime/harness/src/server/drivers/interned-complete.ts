@@ -2,9 +2,9 @@
  * Session/research port: dispatch completion & decision rounds on their configured connection.
  * `KernelDaemon` has no `complete()`.
  */
-import { invariant } from "@inhuman.tools/error-with-invariant";
-import { ConnectionMiss } from "@inhuman.tools/expectations/driver";
-import type { Orchestrator } from "@inhuman.tools/expectations/executor";
+import { invariant } from "@inhuman.tools/harness-commons";
+import { ConnectionMiss } from "@inhuman.tools/harness-model/expectations/driver";
+import type { Orchestrator } from "@inhuman.tools/harness-model/expectations/executor";
 import { PromptMessage } from "@inhuman.tools/harness-model";
 import {
   buildDecideChoicePrompt,
@@ -26,7 +26,7 @@ import {
   type DecideChoiceResult,
   type DecideYesnoRequest,
   type DecideYesnoResult,
-} from "@inhuman.tools/harness-provider-sdk";
+} from "@inhuman.tools/turn/provider-sdk";
 import { runInAction } from "mobx";
 
 export async function internedComplete(orch: Orchestrator, req: CompleteRequest): Promise<CompleteResult> {

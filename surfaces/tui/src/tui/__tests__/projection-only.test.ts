@@ -20,11 +20,11 @@ import {
   STATUSLINE_NOTE_SEP,
   SystemToolJob,
 } from "@inhuman.tools/harness-model";
-import { Client, type HarnessRpc, type PlaneClient } from "@inhuman.tools/harness-sdk";
-import type { ShapeTransport } from "@inhuman.tools/harness-sdk/readonly";
-import type { ControlContract } from "@inhuman.tools/rpc-control";
-import { localContract, type LocalContract } from "@inhuman.tools/rpc-local";
-import type { RuntimeContract } from "@inhuman.tools/rpc-runtime";
+import { Client, type HarnessRpc, type PlaneClient } from "../../sdk/index.js";
+import type { ShapeTransport } from "../../sdk/readonly-client.js";
+import type { ControlContract } from "@inhuman.tools/rpc/control";
+import { localContract, type LocalContract } from "@inhuman.tools/rpc/local";
+import type { RuntimeContract } from "@inhuman.tools/rpc/runtime";
 import { runInAction } from "mobx";
 import { afterEach, describe, expect, it, vi } from "vitest";
 

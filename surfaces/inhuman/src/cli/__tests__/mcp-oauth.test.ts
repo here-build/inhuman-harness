@@ -3,8 +3,8 @@
  */
 import { Readable, Writable } from "node:stream";
 
-import { createUnixRpc, type KernelRpc } from "@inhuman.tools/harness-sdk";
-import type { FlowAnswer, FlowResult } from "@inhuman.tools/rpc-core";
+import { createUnixRpc, type KernelRpc } from "@inhuman.tools/harness-tui/sdk";
+import type { FlowAnswer, FlowResult } from "@inhuman.tools/rpc";
 import { expect, it } from "vitest";
 
 import { ShellContext, type Streams } from "../context.js";

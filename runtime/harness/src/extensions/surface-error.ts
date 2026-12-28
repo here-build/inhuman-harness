@@ -1,4 +1,4 @@
-import { ErrorWithInvariant } from "@inhuman.tools/error-with-invariant";
+import { ErrorWithInvariant } from "@inhuman.tools/harness-commons";
 
 /** A plugin program broke the surface contract. Callers match `message`. */
 export class PluginSurfaceError extends ErrorWithInvariant {}

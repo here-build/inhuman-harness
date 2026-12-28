@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { walkWork } from "@inhuman.tools/expectations";
+import { walkWork } from "@inhuman.tools/harness-model/expectations";
 import {
   AgentCallJob,
   CompletionExpectation,
@@ -11,7 +11,7 @@ import {
   SessionTurn,
   tapeCompletion,
 } from "@inhuman.tools/harness-model";
-import { Client } from "@inhuman.tools/harness-sdk";
+import { Client } from "@inhuman.tools/harness-tui/sdk";
 import { describe, expect, it } from "vitest";
 
 import { OpenAiCompatActor } from "#harness/providers/openai-compat/index.js";

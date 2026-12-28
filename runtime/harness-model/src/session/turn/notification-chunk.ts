@@ -2,7 +2,7 @@
  * Machine notify at a model-input boundary. Refs the origin atoms; render
  * is `notificationText`. Not a recall and not a steer.
  */
-import { WorkContainer } from "@inhuman.tools/expectations";
+import { WorkContainer } from "../../expectations/index.js";
 import { model, state } from "@inhuman.tools/model";
 
 import { AgentCallNotification } from "../jobs/AgentCallNotification.js";

@@ -6,6 +6,7 @@
 import { randomUUID } from "node:crypto";
 
 import { citationsSupported, retainedRefKeys } from "../extraction.js";
+import type { EpisodeRow, MemoryCommitRow } from "../schemas/memory.js";
 import { cosineSimilarity, reciprocalRankFusion } from "./rrf.js";
 import {
   buildNoteIdentifiersRaw,
@@ -47,7 +48,6 @@ import {
   type UniversalMemoryStore,
   type UpsertEmbeddingEntry,
 } from "./types.js";
-import type { EpisodeRow, MemoryCommitRow } from "../schemas/memory.js";
 
 interface StoredPartitionState {
   readonly episodes: Map<string, UniversalEpisodeRow>;

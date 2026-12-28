@@ -6,7 +6,7 @@
  * and tool boundaries a running wrap holds open live here too.
  */
 import { DisposableClass } from "@inhuman.tools/harness-commons";
-import { fail } from "@inhuman.tools/harness-diagnostics";
+import { fail } from "@inhuman.tools/harness-commons/diagnostics";
 import {
   AskAgentSpec,
   hostingTurnOf,

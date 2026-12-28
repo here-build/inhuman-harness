@@ -1,10 +1,10 @@
 /**
  * `inhuman login | logout | remote status`: remote access through the relay.
- * Daemon login/logout run over `@inhuman.tools/rpc-local` (`local.remote.*`) + `flow.{submit,cancel}`;
+ * Daemon login/logout run over `@inhuman.tools/rpc/local` (`local.remote.*`) + `flow.{submit,cancel}`;
  * `remote status` reads Electric `kernel_meta` (`KernelStateRow.remoteStatusJson`).
  */
-import type { KernelHandle, KernelRpc } from "@inhuman.tools/harness-sdk";
-import { localContract } from "@inhuman.tools/rpc-local";
+import type { KernelHandle, KernelRpc } from "@inhuman.tools/harness-tui/sdk";
+import { localContract } from "@inhuman.tools/rpc/local";
 import { Command, Option } from "clipanion";
 
 import { KernelCommand, type ShellContext, type Streams } from "./context.js";

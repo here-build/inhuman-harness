@@ -1,7 +1,7 @@
 /**
  * What clients see for the key-only catalogs, and how adopt answers each door.
  */
-import type { FlowStep } from "@inhuman.tools/rpc-core/flow";
+import type { FlowStep } from "@inhuman.tools/rpc/flow";
 import { describe, expect, it } from "vitest";
 
 import { adoptDriver } from "#harness/connections/adopt.js";

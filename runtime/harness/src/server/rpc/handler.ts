@@ -1,12 +1,12 @@
-import { createControlRouter } from "@inhuman.tools/rpc-control/server";
-import type { AnyContractRouter } from "@inhuman.tools/rpc-core";
+import { createControlRouter } from "@inhuman.tools/rpc/control/server";
+import type { AnyContractRouter } from "@inhuman.tools/rpc";
 import {
   createFlowRouter,
   createHarnessRpcHandler,
   FlowStore,
   type RpcRequestContext,
-} from "@inhuman.tools/rpc-core/server";
-import { createRuntimeRouter } from "@inhuman.tools/rpc-runtime/server";
+} from "@inhuman.tools/rpc/server";
+import { createRuntimeRouter } from "@inhuman.tools/rpc/runtime/server";
 import type { Router } from "@orpc/server";
 
 import { handleAssetRequest } from "./assets.js";
@@ -16,8 +16,8 @@ import type { KernelDaemon } from "../daemon/kernel/KernelDaemon.js";
 
 /**
  * Host composition hook allowing `packages/inhuman` (or tests with devDependencies)
- * to mount `@inhuman.tools/rpc-local` on local contours without coupling `@inhuman.tools/harness`
- * to `@inhuman.tools/rpc-local`.
+ * to mount `@inhuman.tools/rpc/local` on local contours without coupling `@inhuman.tools/harness`
+ * to `@inhuman.tools/rpc/local`.
  */
 export type ExtraRpcPlanesFactory = (ctx: {
   readonly kernel: KernelDaemon;

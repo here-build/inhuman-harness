@@ -22,8 +22,8 @@ import {
   type HarnessProtocolEvent,
   type HarnessRuntimePort,
   type HarnessToolCallStatus,
-} from "@inhuman.tools/harness-protocols";
-import { Client, type KernelHandle } from "@inhuman.tools/harness-sdk";
+} from "@inhuman.tools/harness/protocols";
+import { Client, type KernelHandle } from "@inhuman.tools/harness-tui/sdk";
 import { Command } from "clipanion";
 import { autorun } from "mobx";
 

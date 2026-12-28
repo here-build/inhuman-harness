@@ -8,7 +8,7 @@
  * wireName — model tools[] projection (regenerate freely).
  * connection source — kernel ConnectionSpec map key + server tool; never re-parse wireName.
  */
-import { invariant } from "@inhuman.tools/error-with-invariant";
+import { invariant } from "@inhuman.tools/harness-commons";
 import { DisposableClass, disposableGuard, prompt, type SystemPrompt } from "@inhuman.tools/harness-commons";
 import { action, computed, observable, runInAction } from "mobx";
 

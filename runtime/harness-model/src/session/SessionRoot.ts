@@ -1,4 +1,4 @@
-import { STATUSLINE_LANE, walkWork, WorkContainer } from "@inhuman.tools/expectations";
+import { STATUSLINE_LANE, walkWork, WorkContainer } from "../expectations/index.js";
 import { prompt, type UserPrompt } from "@inhuman.tools/harness-commons";
 import { FieldAwareness, model as modelDecorator, state } from "@inhuman.tools/model";
 import { comparer, computed, observable, type IObservableValue } from "mobx";

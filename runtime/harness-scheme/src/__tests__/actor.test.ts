@@ -15,7 +15,8 @@ import { KernelToolCatalog, type CatalogEntry } from "@inhuman.tools/turn/catalo
 import { runInAction } from "mobx";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
-import { interpretSchemeRepl, machineRuntimeSchemeCapability, type SchemeReplHost } from "../index.js";
+import { machineRuntimeSchemeCapability } from "@inhuman.tools/plugin-machine-runtime";
+import { interpretSchemeRepl, type SchemeReplHost } from "../index.js";
 
 // Same as the package testTimeout: 8s was tripped on a loaded 4-core CI runner (cold first test).
 const TIMEOUT = 30_000;

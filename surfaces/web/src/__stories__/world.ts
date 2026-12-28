@@ -7,8 +7,8 @@
  * daemon's timing. A story that wants a later state mutates the same models.
  */
 import type { RegionGraph } from "@here.build/arrival-provenance";
-import { ConnectionSpec, DriverSpec } from "@inhuman.tools/expectations";
-import type { HarnessClient, PlaneClient } from "@inhuman.tools/harness-client";
+import { ConnectionSpec, DriverSpec } from "@inhuman.tools/harness-model/expectations";
+import type { HarnessClient, PlaneClient } from "@inhuman.tools/harness-peer/client";
 import { prompt } from "@inhuman.tools/harness-commons";
 import type {
   ConnectionRow,
@@ -48,8 +48,8 @@ import { layerConfig, resolvedTip, withClassMode } from "@inhuman.tools/harness-
 import { ProjectDocument, type BlobAssetPort } from "@inhuman.tools/harness-peer";
 import { turnsOldestFirst } from "@inhuman.tools/harness-transcript/tape-read";
 import type { AttachmentAssetPort, VisualAssetPort } from "@inhuman.tools/harness-ui";
-import type { FlowResult, FlowStep } from "@inhuman.tools/rpc-core/flow";
-import type { LocalContract } from "@inhuman.tools/rpc-local";
+import type { FlowResult, FlowStep } from "@inhuman.tools/rpc/flow";
+import type { LocalContract } from "@inhuman.tools/rpc/local";
 import {
   KernelProjectionView,
   LiveShape,
@@ -1019,6 +1019,8 @@ export class StoryDial {
             createdAtMs: overview.lastMessageAt ?? 0,
             lastActiveAtMs: overview.lastMessageAt ?? 0,
             archivedAtMs: null,
+            pendingApprovalCount: 0,
+            isActive: overview.openTurn === true,
           });
         }
         this.kernelMeta.applyDelta({

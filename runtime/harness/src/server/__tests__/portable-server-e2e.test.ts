@@ -3,12 +3,12 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { createHarnessClient, isRpcContractError } from "@inhuman.tools/harness-client";
+import { createHarnessClient, isRpcContractError } from "@inhuman.tools/harness-peer/client";
 import {
   createSharedPgliteKvStore,
   createSharedPgliteSecretsBackend,
   openPgliteDriver,
-} from "@inhuman.tools/scope-plane-postgres/pglite";
+} from "@inhuman.tools/scope-plane/pglite";
 import sharp from "sharp";
 import { describe, expect, it, onTestFinished } from "vitest";
 

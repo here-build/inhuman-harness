@@ -1,4 +1,4 @@
-import { fail } from "@inhuman.tools/harness-diagnostics";
+import { fail } from "@inhuman.tools/harness-commons/diagnostics";
 import { startAmbientCompact as runtimeStartAmbientCompact } from "@inhuman.tools/turn/runtime";
 
 import { promptMessageOf } from "./prompt-message-of.js";

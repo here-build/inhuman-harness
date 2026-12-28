@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { ConnectionSpec } from "@inhuman.tools/expectations";
+import { ConnectionSpec } from "@inhuman.tools/harness-model/expectations";
 import { prompt } from "@inhuman.tools/harness-commons";
 import {
   CompletionExpectation,

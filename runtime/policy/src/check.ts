@@ -12,7 +12,7 @@
  * is the strictest disposition plus the votes at exactly that disposition (verdict.ts `join`).
  */
 
-import { partition, prep } from "@inhuman.tools/policy-bash-disassembler";
+import { partition, prep } from "./bash-disassembler/index.js";
 import { minimatch, type MinimatchOptions } from "minimatch";
 
 import type { ClassId } from "./classes.js";

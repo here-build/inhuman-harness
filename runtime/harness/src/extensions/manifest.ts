@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
 
-import { parseSkillMarkdown, splitFrontmatter } from "@inhuman.tools/project-skills";
+import { parseSkillMarkdown, splitFrontmatter } from "@inhuman.tools/project-instructions/skills";
 import type { z } from "zod";
 
 import { activePluginArtifactCache } from "./cache.js";

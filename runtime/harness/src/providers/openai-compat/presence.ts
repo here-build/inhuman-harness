@@ -1,4 +1,4 @@
-import type { DriverOffer } from "@inhuman.tools/expectations/driver";
+import type { DriverOffer } from "@inhuman.tools/harness-model/expectations/driver";
 import { getDomain } from "tldts";
 
 import { WELL_KNOWN_ENDPOINTS, wellKnownFromBaseUrl } from "./well-known.js";

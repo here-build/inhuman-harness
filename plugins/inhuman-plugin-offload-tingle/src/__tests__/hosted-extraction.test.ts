@@ -8,7 +8,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { walkWork } from "@inhuman.tools/expectations";
+import { walkWork } from "@inhuman.tools/harness-model/expectations";
 import {
   BotCallJob,
   CompletionExpectation,
@@ -319,7 +319,7 @@ describe("hosted extraction", { timeout: 90_000 }, () => {
             "writer_repl_1",
             "scheme_repl",
             JSON.stringify({
-              expr: `(mcp/call '${privateKeyA} 'commit :requestId ${JSON.stringify(prepared.requestId)} :inputDigest ${JSON.stringify(prepared.source.digest)} :candidate ${candidateExpr})`,
+              expr: `(storage/memory/commit :requestId ${JSON.stringify(prepared.requestId)} :inputDigest ${JSON.stringify(prepared.source.digest)} :candidate ${candidateExpr})`,
               description: "commit retained fact",
             }),
           ),
@@ -403,7 +403,7 @@ describe("hosted extraction", { timeout: 90_000 }, () => {
             "scout_repl_1",
             "scheme_repl",
             JSON.stringify({
-              expr: `(mcp/call '${privateKeyA} 'find :query "Borealis")`,
+              expr: `(json/stringify (dict :kind "hit" :pack (storage/memory/find :query "Borealis")))`,
               description: "find Borealis",
             }),
           ),
@@ -469,7 +469,7 @@ describe("hosted extraction", { timeout: 90_000 }, () => {
             "scout_b_repl",
             "scheme_repl",
             JSON.stringify({
-              expr: `(mcp/call '${privateKeyB} 'find :query "Borealis")`,
+              expr: `(json/stringify (storage/memory/find :query "Borealis"))`,
               description: "find Borealis",
             }),
           ),

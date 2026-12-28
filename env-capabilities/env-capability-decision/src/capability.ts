@@ -15,7 +15,7 @@ import {
   type DecisionCapabilities,
   type DecisionProtocol,
   type DecisionQuestion,
-} from "@inhuman.tools/decision-protocol";
+} from "@inhuman.tools/harness-commons/decision-protocol";
 import { z } from "zod";
 
 export class DecideError extends Error {

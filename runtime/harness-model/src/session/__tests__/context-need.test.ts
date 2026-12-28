@@ -1,5 +1,5 @@
 /** Context request validation and successful legacy-call projection. */
-import { CONTEXT_NEED_FOCUS_MAX_CHARS } from "@inhuman.tools/activity";
+import { CONTEXT_NEED_FOCUS_MAX_CHARS } from "@inhuman.tools/tool-call-normalize/activity";
 import { prompt } from "@inhuman.tools/harness-commons";
 import { expect, test } from "vitest";
 

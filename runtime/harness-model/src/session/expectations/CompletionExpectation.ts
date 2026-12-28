@@ -1,4 +1,4 @@
-import { WorkExpectation } from "@inhuman.tools/expectations";
+import { WorkExpectation } from "../../expectations/index.js";
 import { prompt, asUserPrompt, type SystemPrompt, type UserPrompt } from "@inhuman.tools/harness-commons";
 import { model as modelDecorator, state } from "@inhuman.tools/model";
 import { computed } from "mobx";

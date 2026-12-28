@@ -1,8 +1,8 @@
 /**
  * Transport lives in the sdk; spawning the daemon stays here.
  */
-import { step } from "@inhuman.tools/harness-diagnostics";
-import { Client, type KernelHandle, type KernelRpc } from "@inhuman.tools/harness-sdk";
+import { step } from "@inhuman.tools/harness-commons/diagnostics";
+import { Client, type KernelHandle, type KernelRpc } from "@inhuman.tools/harness-tui/sdk";
 
 import { ensureClient } from "./ensure-client.js";
 

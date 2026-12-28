@@ -4,7 +4,7 @@
  * Resolutions are computed here from the layer texts with the model's own `resolveCall`, so they cannot
  * drift from what the daemon decides.
  */
-import type { HarnessClient } from "@inhuman.tools/harness-client";
+import type { HarnessClient } from "@inhuman.tools/harness-peer/client";
 import type { KernelRow, ProjectRow, StoredGrantRow } from "@inhuman.tools/harness-contract";
 import {
   CLASS_IDS,

@@ -2,7 +2,7 @@
  * Host surfaces this package observes. Kernel/project/harness daemons stay
  * outside; composition supplies commands and park abort through these.
  */
-import type { Job, WorkExpectation } from "@inhuman.tools/expectations";
+import type { Job, WorkExpectation } from "@inhuman.tools/harness-model/expectations";
 import type { UserPrompt } from "@inhuman.tools/harness-commons";
 import type {
   CompletionExpectation,

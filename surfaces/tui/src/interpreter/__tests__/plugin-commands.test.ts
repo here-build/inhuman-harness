@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-import { ConnectionSpec } from "@inhuman.tools/expectations";
+import { ConnectionSpec } from "@inhuman.tools/harness-model/expectations";
 import { InstalledPlugin, KernelRoot, SessionRoot, SessionTurn } from "@inhuman.tools/harness-model";
 import { expect, test } from "vitest";
 

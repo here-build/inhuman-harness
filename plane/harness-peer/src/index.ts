@@ -11,7 +11,7 @@ export {
   publishKernelSeat,
   SessionDocument,
 } from "@inhuman.tools/harness-model";
-export { publishRevalidationDemand } from "@inhuman.tools/expectations";
+export { publishRevalidationDemand } from "@inhuman.tools/harness-model/expectations";
 
 export * from "./frames.js";
 export * from "./awareness.js";

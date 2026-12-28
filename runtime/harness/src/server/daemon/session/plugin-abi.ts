@@ -10,8 +10,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 
-import { invariant } from "@inhuman.tools/error-with-invariant";
-import { trace } from "@inhuman.tools/harness-diagnostics";
+import { invariant } from "@inhuman.tools/harness-commons";
+import { trace } from "@inhuman.tools/harness-commons/diagnostics";
 import { documentRoot, SessionRoot, ToolCallJob } from "@inhuman.tools/harness-model";
 
 import {

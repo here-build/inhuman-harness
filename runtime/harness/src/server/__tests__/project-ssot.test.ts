@@ -2,10 +2,10 @@ import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { createHarnessClient, isRpcContractError } from "@inhuman.tools/harness-client";
+import { createHarnessClient, isRpcContractError } from "@inhuman.tools/harness-peer/client";
 import { projectScopeId } from "@inhuman.tools/harness-contract";
 import { InhumanAction, InhumanPlugin } from "@inhuman.tools/plugin-sdk";
-import { createSharedPgliteKvStore } from "@inhuman.tools/scope-plane-postgres/pglite";
+import { createSharedPgliteKvStore } from "@inhuman.tools/scope-plane/pglite";
 import { runInAction } from "mobx";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { z } from "zod";

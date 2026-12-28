@@ -662,6 +662,7 @@ export class MemoryKvStore extends AsyncDisposableClass implements HarnessKvStor
                 return { ...rec, kernelId: this.#kernelId } as HarnessRowInsertMap[typeof op.table];
               });
         const rows = deduplicateBatchUpserts(op.table, preparedRows, op.options);
+        const touchedApprovalSessions = new Set<string>();
         for (const row of rows) {
           const key = compositeRowKey(getRowKernelId(row), getRowPrimaryKey(op.table, row));
           const existing = map.get(key);
@@ -676,8 +677,26 @@ export class MemoryKvStore extends AsyncDisposableClass implements HarnessKvStor
             }
           }
           const copy = { ...row } as Record<string, unknown>;
+          if (op.table === "sessions") {
+            const pendingCount =
+              typeof existing?.pendingApprovalCount === "number"
+                ? existing.pendingApprovalCount
+                : this.#countPendingApprovals(getRowKernelId(copy), String(copy.sessionId ?? ""));
+            copy.pendingApprovalCount = pendingCount;
+            copy.isActive = copy.archivedAtMs === null && (copy.running === true || pendingCount > 0);
+          } else if (op.table === "pending_approvals") {
+            if (existing !== undefined && typeof existing.sessionId === "string") {
+              touchedApprovalSessions.add(compositeRowKey(getRowKernelId(existing), existing.sessionId));
+            }
+            if (typeof copy.sessionId === "string") {
+              touchedApprovalSessions.add(compositeRowKey(getRowKernelId(copy), copy.sessionId));
+            }
+          }
           map.set(key, copy);
           acc.recordUpsert(op.table, copy);
+        }
+        if (op.table === "pending_approvals" && touchedApprovalSessions.size > 0) {
+          this.#syncSessionApprovalCounts(touchedApprovalSessions, acc);
         }
         return;
       }
@@ -685,6 +704,7 @@ export class MemoryKvStore extends AsyncDisposableClass implements HarnessKvStor
       case "deleteMany": {
         const kernelId = this.#resolveKernelId(op.kernelId);
         const deletedSessions: { readonly kernelId: string; readonly sessionId: string }[] = [];
+        const touchedApprovalSessions = new Set<string>();
         if (kernelId !== undefined) {
           for (const key of op.keys) {
             const composite = compositeRowKey(kernelId, key);
@@ -694,6 +714,8 @@ export class MemoryKvStore extends AsyncDisposableClass implements HarnessKvStor
             acc.recordDelete(op.table, existing);
             if (op.table === "sessions") {
               deletedSessions.push({ kernelId, sessionId: key });
+            } else if (op.table === "pending_approvals" && typeof existing.sessionId === "string") {
+              touchedApprovalSessions.add(compositeRowKey(kernelId, existing.sessionId));
             }
           }
         } else {
@@ -705,30 +727,42 @@ export class MemoryKvStore extends AsyncDisposableClass implements HarnessKvStor
             acc.recordDelete(op.table, existing);
             if (op.table === "sessions") {
               deletedSessions.push({ kernelId: getRowKernelId(existing), sessionId: pk });
+            } else if (op.table === "pending_approvals" && typeof existing.sessionId === "string") {
+              touchedApprovalSessions.add(compositeRowKey(getRowKernelId(existing), existing.sessionId));
             }
           }
         }
         this.#cascadeSessionDeletes(deletedSessions, acc);
+        if (op.table === "pending_approvals" && touchedApprovalSessions.size > 0) {
+          this.#syncSessionApprovalCounts(touchedApprovalSessions, acc);
+        }
         return;
       }
 
       case "deleteWhere": {
         const deletedSessions: { readonly kernelId: string; readonly sessionId: string }[] = [];
+        const touchedApprovalSessions = new Set<string>();
         for (const [composite, row] of [...map.entries()]) {
           if (!this.#matchesScopedWhere(row, op.where)) continue;
           map.delete(composite);
           acc.recordDelete(op.table, row);
           if (op.table === "sessions") {
             deletedSessions.push({ kernelId: getRowKernelId(row), sessionId: getRowPrimaryKey(op.table, row) });
+          } else if (op.table === "pending_approvals" && typeof row.sessionId === "string") {
+            touchedApprovalSessions.add(compositeRowKey(getRowKernelId(row), row.sessionId));
           }
         }
         this.#cascadeSessionDeletes(deletedSessions, acc);
+        if (op.table === "pending_approvals" && touchedApprovalSessions.size > 0) {
+          this.#syncSessionApprovalCounts(touchedApprovalSessions, acc);
+        }
         return;
       }
 
       case "retainOnly": {
         const keep = new Set(op.keepKeys);
         const deletedSessions: { readonly kernelId: string; readonly sessionId: string }[] = [];
+        const touchedApprovalSessions = new Set<string>();
         for (const [composite, row] of [...map.entries()]) {
           const pk = getRowPrimaryKey(op.table, row);
           if (keep.has(pk) || !this.#matchesScopedWhere(row, op.where)) continue;
@@ -736,11 +770,44 @@ export class MemoryKvStore extends AsyncDisposableClass implements HarnessKvStor
           acc.recordDelete(op.table, row);
           if (op.table === "sessions") {
             deletedSessions.push({ kernelId: getRowKernelId(row), sessionId: pk });
+          } else if (op.table === "pending_approvals" && typeof row.sessionId === "string") {
+            touchedApprovalSessions.add(compositeRowKey(getRowKernelId(row), row.sessionId));
           }
         }
         this.#cascadeSessionDeletes(deletedSessions, acc);
+        if (op.table === "pending_approvals" && touchedApprovalSessions.size > 0) {
+          this.#syncSessionApprovalCounts(touchedApprovalSessions, acc);
+        }
         return;
       }
+    }
+  }
+
+  #countPendingApprovals(kernelId: string, sessionId: string): number {
+    let count = 0;
+    for (const row of this.#tableMap("pending_approvals").values()) {
+      if (getRowKernelId(row) === kernelId && row.sessionId === sessionId) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  #syncSessionApprovalCounts(touchedCompositeKeys: ReadonlySet<string>, acc: MutableCommitAccumulator): void {
+    const sessionsMap = this.#tableMap("sessions");
+    for (const compositeKey of touchedCompositeKeys) {
+      const session = sessionsMap.get(compositeKey);
+      if (session === undefined) continue;
+      const kernelId = getRowKernelId(session);
+      const sessionId = String(session.sessionId ?? "");
+      const pendingApprovalCount = this.#countPendingApprovals(kernelId, sessionId);
+      const isActive = session.archivedAtMs === null && (session.running === true || pendingApprovalCount > 0);
+      if (session.pendingApprovalCount === pendingApprovalCount && session.isActive === isActive) {
+        continue;
+      }
+      const updated = { ...session, pendingApprovalCount, isActive };
+      sessionsMap.set(compositeKey, updated);
+      acc.recordUpsert("sessions", updated);
     }
   }
 

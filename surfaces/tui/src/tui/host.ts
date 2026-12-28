@@ -4,14 +4,14 @@
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 
-import { dumpSkipped, fail, installProcessLog, mute, note, openLog, step } from "@inhuman.tools/harness-diagnostics";
+import { dumpSkipped, fail, installProcessLog, mute, note, openLog, step } from "@inhuman.tools/harness-commons/diagnostics";
 import {
   clampChars,
   occupiedSessionIds,
   SESSION_TITLE_MAX_CHARS,
   type UnseatedConversationOverview,
 } from "@inhuman.tools/harness-model";
-import { Client } from "@inhuman.tools/harness-sdk";
+import { Client } from "../sdk/index.js";
 import {
   clearTermContinue,
   hasCliAgentFlags,
@@ -23,8 +23,8 @@ import {
   type ResolvedAgent,
   type ShellStreams,
   type Streams,
-} from "@inhuman.tools/harness-sdk/launch";
-import { daemonLogPath } from "@inhuman.tools/harness-sdk/paths";
+} from "../sdk/launch/index.js";
+import { daemonLogPath } from "@inhuman.tools/harness-commons/paths";
 import { when } from "mobx";
 
 import { tuiReplaceBoot, type HostToWorker, type WorkerToHost } from "./channel.js";

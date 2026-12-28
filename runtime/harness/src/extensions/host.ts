@@ -1,6 +1,6 @@
 import { relative, resolve as resolvePath } from "node:path";
 
-import { fail } from "@inhuman.tools/harness-diagnostics";
+import { fail } from "@inhuman.tools/harness-commons/diagnostics";
 import type { SlotId } from "@inhuman.tools/harness-contract/schema";
 
 import {

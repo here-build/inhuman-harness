@@ -1,9 +1,9 @@
-import type { ContextNeed } from "@inhuman.tools/activity";
+import type { ContextNeed } from "@inhuman.tools/tool-call-normalize/activity";
 
 import { CompactJob } from "./jobs/CompactJob.js";
 import { roundFactsFromChunks } from "./round-facts.js";
 
-export { CONTEXT_NEED_TOOL_NAME, type ContextNeed, type ContextNeedPreserve } from "@inhuman.tools/activity";
+export { CONTEXT_NEED_TOOL_NAME, type ContextNeed, type ContextNeedPreserve } from "@inhuman.tools/tool-call-normalize/activity";
 
 /**
  * Last valid context request after this tape's last compact cutoff.

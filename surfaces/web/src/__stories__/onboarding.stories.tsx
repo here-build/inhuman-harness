@@ -1,5 +1,5 @@
 import { connectError } from "@inhuman.tools/harness-ui";
-import type { FlowStep } from "@inhuman.tools/rpc-core/flow";
+import type { FlowStep } from "@inhuman.tools/rpc/flow";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { userEvent, waitFor, within } from "storybook/test";
 

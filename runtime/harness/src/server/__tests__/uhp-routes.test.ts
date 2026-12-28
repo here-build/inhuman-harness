@@ -5,9 +5,9 @@ import { join } from "node:path";
 import { asSystemPrompt, asUserPrompt } from "@inhuman.tools/harness-commons";
 import type { PendingApprovalRow, UiSlotRow } from "@inhuman.tools/harness-contract/schema";
 import { SessionSystemPrompt, SessionTurn } from "@inhuman.tools/harness-model/session";
-import { daemonSocketPath } from "@inhuman.tools/harness-sdk/paths";
-import { createUnixSocketFetch } from "@inhuman.tools/rpc-core/node";
-import { createSharedPgliteKvStore } from "@inhuman.tools/scope-plane-postgres/pglite";
+import { daemonSocketPath } from "@inhuman.tools/harness-commons/paths";
+import { createUnixSocketFetch } from "@inhuman.tools/rpc/node";
+import { createSharedPgliteKvStore } from "@inhuman.tools/scope-plane/pglite";
 import { runInAction } from "mobx";
 import { describe, expect, it, onTestFinished } from "vitest";
 

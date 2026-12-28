@@ -4,7 +4,7 @@
  */
 import { createServer } from "node:net";
 
-import type { FlowAnswer, FlowStep } from "@inhuman.tools/rpc-core/flow";
+import type { FlowAnswer, FlowStep } from "@inhuman.tools/rpc/flow";
 import { describe, expect, it } from "vitest";
 
 import { authorizeInBrowser, type BrowserAuthorizeUi } from "../authorize.js";

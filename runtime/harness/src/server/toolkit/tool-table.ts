@@ -6,7 +6,7 @@
  * session views, and private MCP lookup. Two kernel catalogs with the same
  * workspace path do not share overlay tables.
  */
-import { invariant } from "@inhuman.tools/error-with-invariant";
+import { invariant } from "@inhuman.tools/harness-commons";
 import { asSystemPrompt, prompt, type SystemPrompt } from "@inhuman.tools/harness-commons";
 import { AGENT_VOID, AskAgentSpec, mcpToolListHas, mcpToolListStamp, SessionRoot } from "@inhuman.tools/harness-model";
 import { action, observable } from "mobx";

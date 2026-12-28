@@ -1,4 +1,4 @@
-import type { RuntimeRpcPort } from "@inhuman.tools/rpc-runtime/server";
+import type { RuntimeRpcPort } from "@inhuman.tools/rpc/runtime/server";
 
 import { describeCommands, executeCommand } from "../commands/index.js";
 import { rpcInvariant } from "./errors.js";

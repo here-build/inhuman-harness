@@ -1,6 +1,6 @@
 import { existsSync, realpathSync, statSync } from "node:fs";
 
-import { invariant } from "@inhuman.tools/error-with-invariant";
+import { invariant } from "@inhuman.tools/harness-commons";
 import type { ProjectKind, ScmResourceKind, ScmResourceRow } from "@inhuman.tools/harness-contract/schema";
 
 import { BotsWatcher, projectBotsDir, readBotDirSources, type BotMarkdownSource } from "../bots/index.js";

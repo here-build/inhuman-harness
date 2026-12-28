@@ -1,8 +1,8 @@
-import { controlContract } from "@inhuman.tools/rpc-control";
-import { flowContract, listProcedures } from "@inhuman.tools/rpc-core";
-import { generateOpenApiSpec } from "@inhuman.tools/rpc-core/openapi";
-import { localContract } from "@inhuman.tools/rpc-local";
-import { runtimeContract } from "@inhuman.tools/rpc-runtime";
+import { controlContract } from "@inhuman.tools/rpc/control";
+import { flowContract, listProcedures } from "@inhuman.tools/rpc";
+import { generateOpenApiSpec } from "@inhuman.tools/rpc/openapi";
+import { localContract } from "@inhuman.tools/rpc/local";
+import { runtimeContract } from "@inhuman.tools/rpc/runtime";
 
 import { renderReadme } from "./readme.js";
 

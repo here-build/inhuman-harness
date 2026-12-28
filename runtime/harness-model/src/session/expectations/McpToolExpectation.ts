@@ -2,7 +2,7 @@
  * One MCP `tools/call`. Rides the MCP connection named `connectionId`.
  * Settlement stamps the enclosing ToolCallJob receipt. Seal (`completed`) is the Job executor.
  */
-import { WorkExpectation, type EndCause } from "@inhuman.tools/expectations";
+import { WorkExpectation, type EndCause } from "../../expectations/index.js";
 import { model, state } from "@inhuman.tools/model";
 import { computed } from "mobx";
 import type { ReadonlyDeep } from "type-fest";

@@ -2,7 +2,7 @@
  * A2A send (name or id). Completes when the target turn is written.
  * No `agentCallbacks` row. Not a DAG edge.
  */
-import { type JobEffectOwner, type UnknownOutcomeRecovery } from "@inhuman.tools/expectations";
+import { type JobEffectOwner, type UnknownOutcomeRecovery } from "../../expectations/index.js";
 import { model } from "@inhuman.tools/model";
 import { computed } from "mobx";
 

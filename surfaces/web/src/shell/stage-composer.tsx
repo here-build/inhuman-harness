@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { sessionMintPermissionMode, type ReasoningEffort } from "@inhuman.tools/harness-model";
 import { StageComposerBlock, adoptPictureFiles, clipboardImageFiles, useSkillSlash } from "@inhuman.tools/harness-ui";
-import type { SessionSettingsPatch } from "@inhuman.tools/rpc-core/schemas";
+import type { SessionSettingsPatch } from "@inhuman.tools/rpc/schemas";
 import { useRouter } from "@tanstack/react-router";
 import { observer } from "mobx-react-lite";
 

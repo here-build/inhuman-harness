@@ -1,8 +1,8 @@
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 
-import { AsyncDisposableClass, DisposableClass, disposableGuard } from "@inhuman.tools/harness-commons";
-import { fail } from "@inhuman.tools/harness-diagnostics";
-import type { AsyncSecretsStoreBackend, EncryptedSecretRecord, SecretsStoreBackend } from "@inhuman.tools/scope-plane";
+import { AsyncDisposableClass, disposableGuard } from "@inhuman.tools/harness-commons";
+import { fail } from "@inhuman.tools/harness-commons/diagnostics";
+import type { AsyncSecretsStoreBackend, EncryptedSecretRecord } from "@inhuman.tools/scope-plane";
 
 import type { ConnectionSecrets, SecretsVaultPort } from "./secrets.js";
 
@@ -76,25 +76,35 @@ function validateKeyRing(keyRing: SecretsKeyRing): void {
   }
 }
 
-export class MemorySecretsBackend extends DisposableClass implements SecretsStoreBackend {
+export class MemorySecretsBackend extends AsyncDisposableClass implements AsyncSecretsStoreBackend {
   readonly #records = new Map<string, EncryptedSecretRecord>();
 
-  getRecord(tenantId: string, kernelId: string, connectionId: string): EncryptedSecretRecord | undefined {
+  async getRecord(tenantId: string, kernelId: string, connectionId: string): Promise<EncryptedSecretRecord | undefined> {
     const found = this.#records.get(backendKey(tenantId, kernelId, connectionId));
     return found === undefined ? undefined : copyRecord(found);
   }
 
+  async listRecords(tenantId: string, kernelId: string): Promise<readonly EncryptedSecretRecord[]> {
+    const out: EncryptedSecretRecord[] = [];
+    for (const record of this.#records.values()) {
+      if (record.tenantId === tenantId && record.kernelId === kernelId) {
+        out.push(copyRecord(record));
+      }
+    }
+    return out;
+  }
+
   @disposableGuard
-  putRecord(record: EncryptedSecretRecord): void {
+  async putRecord(record: EncryptedSecretRecord): Promise<void> {
     this.#records.set(backendKey(record.tenantId, record.kernelId, record.connectionId), copyRecord(record));
   }
 
-  deleteRecord(tenantId: string, kernelId: string, connectionId: string): void {
-    if (this.disposed) return;
+  async deleteRecord(tenantId: string, kernelId: string, connectionId: string): Promise<void> {
+    if (this.closed) return;
     this.#records.delete(backendKey(tenantId, kernelId, connectionId));
   }
 
-  listConnectionIds(tenantId: string, kernelId: string): string[] {
+  async listConnectionIds(tenantId: string, kernelId: string): Promise<string[]> {
     const out: string[] = [];
     for (const record of this.#records.values()) {
       if (record.tenantId === tenantId && record.kernelId === kernelId) {
@@ -104,35 +114,25 @@ export class MemorySecretsBackend extends DisposableClass implements SecretsStor
     return out;
   }
 
-  protected override dispose(): void {
+  async close(): Promise<void> {
+    await this[Symbol.asyncDispose]();
+  }
+
+  protected override async disposeAsync(): Promise<void> {
     this.#records.clear();
   }
 }
 
 export type EncryptedSecretsVaultOptions = {
-  readonly backend: SecretsStoreBackend | AsyncSecretsStoreBackend;
+  readonly backend: AsyncSecretsStoreBackend;
   readonly keyRing: SecretsKeyRing;
   readonly tenantId: string;
   readonly kernelId: string;
   readonly ownsBackend?: boolean;
 };
 
-function isPromiseLike(value: unknown): value is Promise<unknown> {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    "then" in value &&
-    typeof (value as { then?: unknown }).then === "function"
-  );
-}
-
-function isAsyncBackend(backend: SecretsStoreBackend | AsyncSecretsStoreBackend): backend is AsyncSecretsStoreBackend {
-  return Symbol.asyncDispose in backend && !(Symbol.dispose in backend);
-}
-
 export class EncryptedSecretsVault extends AsyncDisposableClass implements SecretsVaultPort {
-  readonly #backend: SecretsStoreBackend | AsyncSecretsStoreBackend;
-  readonly #isAsyncBackend: boolean;
+  readonly #backend: AsyncSecretsStoreBackend;
   readonly #keyRing: SecretsKeyRing;
   readonly #tenantId: string;
   readonly #kernelId: string;
@@ -148,7 +148,6 @@ export class EncryptedSecretsVault extends AsyncDisposableClass implements Secre
     if (options.kernelId.trim() === "") throw new SecretsAuthError("EncryptedSecretsVault requires kernelId");
     validateKeyRing(options.keyRing);
     this.#backend = options.backend;
-    this.#isAsyncBackend = isAsyncBackend(options.backend);
     this.#keyRing = options.keyRing;
     this.#tenantId = options.tenantId;
     this.#kernelId = options.kernelId;
@@ -159,9 +158,8 @@ export class EncryptedSecretsVault extends AsyncDisposableClass implements Secre
     if (this.closed) return;
     await this.flush();
     const cache = new Map<string, EncryptedSecretRecord>();
-    const asyncBackend = this.#backend as AsyncSecretsStoreBackend;
-    if (typeof asyncBackend.listRecords === "function") {
-      const records = await asyncBackend.listRecords(this.#tenantId, this.#kernelId);
+    if (typeof this.#backend.listRecords === "function") {
+      const records = await this.#backend.listRecords(this.#tenantId, this.#kernelId);
       for (const rec of records) {
         cache.set(rec.connectionId, copyRecord(rec));
       }
@@ -207,21 +205,10 @@ export class EncryptedSecretsVault extends AsyncDisposableClass implements Secre
   }
 
   #getRecordSync(id: string): EncryptedSecretRecord | undefined {
-    if (this.#warmedCache !== null) {
-      return this.#warmedCache.get(id);
+    if (this.#warmedCache === null) {
+      throw new SecretsAuthError(`EncryptedSecretsVault must be warmed via warm() before reading "${id}"`);
     }
-    if (this.#isAsyncBackend) {
-      throw new SecretsAuthError(
-        `EncryptedSecretsVault with async backend must be warmed via warm() before reading "${id}"`,
-      );
-    }
-    const raw = (this.#backend as SecretsStoreBackend).getRecord(this.#tenantId, this.#kernelId, id);
-    if (isPromiseLike(raw)) {
-      throw new SecretsAuthError(
-        `EncryptedSecretsVault with async backend must be warmed via warm() before reading "${id}"`,
-      );
-    }
-    return raw;
+    return this.#warmedCache.get(id);
   }
 
   #decryptRecord(id: string, record: EncryptedSecretRecord): ConnectionSecrets {
@@ -296,30 +283,13 @@ export class EncryptedSecretsVault extends AsyncDisposableClass implements Secre
       this.#warmedCache.set(id, copyRecord(record));
     }
 
-    if (this.#isAsyncBackend) {
-      this.#enqueueAsyncWrite(() => (this.#backend as AsyncSecretsStoreBackend).putRecord(record));
-      return;
-    }
-
-    const res = (this.#backend as SecretsStoreBackend).putRecord(record) as unknown;
-    if (isPromiseLike(res)) {
-      this.#enqueueAsyncWrite(() => res.then(() => undefined));
-    }
+    this.#enqueueAsyncWrite(() => this.#backend.putRecord(record));
   }
 
   deleteConnectionSecrets(id: string): void {
     if (this.closed) return;
     this.#warmedCache?.delete(id);
-    if (this.#isAsyncBackend) {
-      this.#enqueueAsyncWrite(() =>
-        (this.#backend as AsyncSecretsStoreBackend).deleteRecord(this.#tenantId, this.#kernelId, id),
-      );
-      return;
-    }
-    const res = (this.#backend as SecretsStoreBackend).deleteRecord(this.#tenantId, this.#kernelId, id) as unknown;
-    if (isPromiseLike(res)) {
-      this.#enqueueAsyncWrite(() => res.then(() => undefined));
-    }
+    this.#enqueueAsyncWrite(() => this.#backend.deleteRecord(this.#tenantId, this.#kernelId, id));
   }
 
   @disposableGuard
@@ -333,20 +303,11 @@ export class EncryptedSecretsVault extends AsyncDisposableClass implements Secre
 
   @disposableGuard
   rewrapAll(): number {
-    let ids: string[];
-    if (this.#warmedCache !== null) {
-      ids = [...this.#warmedCache.keys()];
-    } else if (this.#isAsyncBackend) {
+    if (this.#warmedCache === null) {
       throw new SecretsAuthError("EncryptedSecretsVault: warm() must run before synchronous rewrapAll()");
-    } else {
-      const raw = (this.#backend as SecretsStoreBackend).listConnectionIds(this.#tenantId, this.#kernelId);
-      if (isPromiseLike(raw)) {
-        throw new SecretsAuthError("EncryptedSecretsVault: use rewrapAllAsync() or call warm() first");
-      }
-      ids = raw;
     }
     let count = 0;
-    for (const id of ids) {
+    for (const id of [...this.#warmedCache.keys()]) {
       if (this.rewrapConnectionSecrets(id)) count += 1;
     }
     return count;
@@ -368,12 +329,7 @@ export class EncryptedSecretsVault extends AsyncDisposableClass implements Secre
     this.#warmedCache?.clear();
     this.#warmedCache = null;
     if (!this.#ownsBackend) return;
-    if (Symbol.dispose in this.#backend) {
-      (this.#backend as SecretsStoreBackend)[Symbol.dispose]();
-    } else {
-      const asyncBackend = this.#backend as AsyncSecretsStoreBackend;
-      void Promise.resolve(asyncBackend.close?.() ?? asyncBackend[Symbol.asyncDispose]?.()).catch(() => undefined);
-    }
+    void Promise.resolve(this.#backend.close?.() ?? this.#backend[Symbol.asyncDispose]?.()).catch(() => undefined);
   }
 
   override [Symbol.asyncDispose](): Promise<void> {
@@ -388,20 +344,12 @@ export class EncryptedSecretsVault extends AsyncDisposableClass implements Secre
       this.#warmedCache?.clear();
       this.#warmedCache = null;
       if (this.#ownsBackend) {
-        if (Symbol.asyncDispose in this.#backend) {
-          await (this.#backend as AsyncSecretsStoreBackend)[Symbol.asyncDispose]();
-        } else if (Symbol.dispose in this.#backend) {
-          (this.#backend as SecretsStoreBackend)[Symbol.dispose]();
-        }
+        await this.#backend[Symbol.asyncDispose]();
       }
     }
   }
 }
 
-export { PostgresSecretsBackend } from "@inhuman.tools/scope-plane-postgres";
+export { PostgresSecretsBackend } from "@inhuman.tools/scope-plane/postgres";
 
-export {
-  type AsyncSecretsStoreBackend,
-  type SecretsStoreBackend,
-  type EncryptedSecretRecord,
-} from "@inhuman.tools/scope-plane";
+export { type AsyncSecretsStoreBackend, type EncryptedSecretRecord } from "@inhuman.tools/scope-plane";

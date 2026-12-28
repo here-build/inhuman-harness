@@ -24,10 +24,10 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@inhuman.tools/activity": "workspace:^",
-    "@inhuman.tools/error-with-invariant": "workspace:^",
+    "@inhuman.tools/harness-commons": "workspace:^",
     "@inhuman.tools/harness-model": "workspace:^",
     "@inhuman.tools/plugin-sdk": "workspace:^",
+    "@inhuman.tools/tool-call-normalize": "workspace:^",
     "@inhuman.tools/turn": "workspace:^",
     "zod": "^4.6.7"
   },

@@ -14,7 +14,7 @@ import {
   openPgliteDriver,
   PostgresUniversalStore,
 } from "@inhuman.tools/harness/server";
-import { daemonSocketPath } from "@inhuman.tools/harness-sdk/paths";
+import { daemonSocketPath } from "@inhuman.tools/harness-commons/paths";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { run } from "../../bin.js";

@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 
-import { ConnectionSpec, DriverSpec } from "@inhuman.tools/expectations";
+import { ConnectionSpec, DriverSpec } from "@inhuman.tools/harness-model/expectations";
 import { prompt } from "@inhuman.tools/harness-commons";
 import {
   type PendingApprovalRow,
@@ -27,17 +27,17 @@ import {
   SessionTurn,
   SystemToolJob,
 } from "@inhuman.tools/harness-model";
-import { Client, type HarnessRpc, type PlaneClient } from "@inhuman.tools/harness-sdk";
+import { Client, type HarnessRpc, type PlaneClient } from "../../sdk/index.js";
 import {
   clearTermContinue,
   pickContinueSession,
   readTermContinue,
   stampTermContinue,
-} from "@inhuman.tools/harness-sdk/launch";
-import type { ControlContract } from "@inhuman.tools/rpc-control";
-import type { FlowContract, FlowResult } from "@inhuman.tools/rpc-core";
-import { localContract, type LocalContract } from "@inhuman.tools/rpc-local";
-import type { RuntimeContract } from "@inhuman.tools/rpc-runtime";
+} from "../../sdk/launch/index.js";
+import type { ControlContract } from "@inhuman.tools/rpc/control";
+import type { FlowContract, FlowResult } from "@inhuman.tools/rpc";
+import { localContract, type LocalContract } from "@inhuman.tools/rpc/local";
+import type { RuntimeContract } from "@inhuman.tools/rpc/runtime";
 import { runInAction } from "mobx";
 import { afterEach, describe, expect, it, vi } from "vitest";
 

@@ -15,7 +15,7 @@
 import { Server } from "node:http";
 
 import { createAdaptorServer, type HttpBindings } from "@hono/node-server";
-import { fail, step } from "@inhuman.tools/harness-diagnostics";
+import { fail, step } from "@inhuman.tools/harness-commons/diagnostics";
 import { Hono } from "hono";
 
 export type OAuthLoopbackListen = {

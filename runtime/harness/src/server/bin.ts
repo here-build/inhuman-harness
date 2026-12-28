@@ -3,8 +3,8 @@ import { lstatSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from
 import { chmod } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 
-import { installProcessLog, note } from "@inhuman.tools/harness-diagnostics";
-import { daemonPidPath, daemonSocketPath } from "@inhuman.tools/harness-sdk/paths";
+import { installProcessLog, note } from "@inhuman.tools/harness-commons/diagnostics";
+import { daemonPidPath, daemonSocketPath } from "@inhuman.tools/harness-commons/paths";
 import type { InhumanPlugin } from "@inhuman.tools/plugin-sdk";
 
 import { HarnessDaemon } from "./daemon/server/HarnessDaemon.js";

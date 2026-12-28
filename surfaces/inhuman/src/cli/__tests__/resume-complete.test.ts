@@ -78,6 +78,8 @@ it("projects Electric recent_sessions rows and skips workers and archived sessio
     createdAtMs: 1,
     lastActiveAtMs: 10,
     archivedAtMs: null,
+    pendingApprovalCount: 0,
+    isActive: false,
     ...over,
   });
 

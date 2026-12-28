@@ -9,7 +9,7 @@ import {
   METADATA_SAME_ROUND_TEXT,
   SESSION_TITLE_MAX_CHARS,
   spokenResponseText,
-} from "@inhuman.tools/activity";
+} from "@inhuman.tools/tool-call-normalize/activity";
 import { prompt } from "@inhuman.tools/harness-commons";
 import { computed, type IComputedValue } from "mobx";
 
@@ -25,7 +25,7 @@ export {
   SESSION_DESCRIPTION_MAX_CHARS,
   SESSION_TITLE_MAX_CHARS,
   UPDATE_METADATA_TOOL_NAME,
-} from "@inhuman.tools/activity";
+} from "@inhuman.tools/tool-call-normalize/activity";
 
 export const GLANCE_LAST_PROMPT_MAX_CHARS = 160;
 export const GLANCE_ASK_DESCRIPTION_MAX_CHARS = 80;

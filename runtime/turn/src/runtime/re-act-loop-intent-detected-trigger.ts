@@ -15,7 +15,7 @@ import {
   RE_ACT_LOOP_INTENT_DETECTED_TRIGGER_TIMEOUT_MS,
   THOUGHT_CONTINUE_NOTE as CORE_THOUGHT_NOTE,
   verdictOf,
-} from "@inhuman.tools/continuation";
+} from "@inhuman.tools/tool-call-normalize/continuation";
 import { prompt } from "@inhuman.tools/harness-commons";
 import {
   CompletionExpectation,
@@ -35,7 +35,7 @@ import {
   type DecideChoiceRequest,
   type DecideChoiceResult,
   type DecisionResult,
-} from "@inhuman.tools/harness-provider-sdk";
+} from "../provider-sdk/index.js";
 import { splitThink } from "@inhuman.tools/tool-call-normalize";
 
 import type { PromptMessageFactory } from "./ports.js";

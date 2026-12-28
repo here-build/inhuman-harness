@@ -1,4 +1,4 @@
-import type { PermissionMode } from "@inhuman.tools/rpc-core/schemas";
+import type { PermissionMode } from "@inhuman.tools/rpc/schemas";
 import type {
   CommandCatalogEntry,
   CommandChoice,
@@ -6,7 +6,7 @@ import type {
   CommandsDescribeOutput,
   CommandsExecuteInput,
   CommandSurfaceNode,
-} from "@inhuman.tools/rpc-runtime";
+} from "@inhuman.tools/rpc/runtime";
 
 import { isMcpDriver } from "#harness/providers/mcp/index.js";
 

@@ -1,5 +1,5 @@
 {
-  "name": "@inhuman.tools/continuation-pi",
+  "name": "@inhuman.tools/tool-call-normalize/continuation-pi",
   "version": "0.0.1",
   "private": true,
   "description": "Pi extension: nudges the agent when it promised work and stopped, using pi's own model.",
@@ -37,7 +37,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@inhuman.tools/continuation": "workspace:^"
+    "@inhuman.tools/tool-call-normalize": "workspace:^"
   },
   "devDependencies": {
     "@-internal-/eslint-configs": "workspace:*",

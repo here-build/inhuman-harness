@@ -1,4 +1,4 @@
-import type { HarnessClient } from "@inhuman.tools/harness-client";
+import type { HarnessClient } from "@inhuman.tools/harness-peer/client";
 import { SessionTurn, type UserAttachmentIdentity, type UserVisualIdentity } from "@inhuman.tools/harness-model";
 import { isAtTip, previousPin, resolvedTip } from "@inhuman.tools/harness-model/session";
 import {

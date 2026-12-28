@@ -2,7 +2,7 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { createHarnessClient, isRpcContractError, ORPCError } from "@inhuman.tools/harness-client";
+import { createHarnessClient, isRpcContractError, ORPCError } from "@inhuman.tools/harness-peer/client";
 import { prompt } from "@inhuman.tools/harness-commons";
 import { projectScopeId } from "@inhuman.tools/harness-contract";
 import {
@@ -15,7 +15,7 @@ import {
   SessionTurn,
 } from "@inhuman.tools/harness-model";
 import { MemoryKvStore } from "@inhuman.tools/scope-plane";
-import { createSharedPgliteKvStore } from "@inhuman.tools/scope-plane-postgres/pglite";
+import { createSharedPgliteKvStore } from "@inhuman.tools/scope-plane/pglite";
 import { runInAction, when } from "mobx";
 import sharp from "sharp";
 import { describe, expect, it, onTestFinished } from "vitest";

@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import type { ConnectionRow, ProjectRow, ScmResourceRow, StoredGrantRow } from "@inhuman.tools/harness-contract/schema";
 import { InhumanAction, InhumanPlugin } from "@inhuman.tools/plugin-sdk";
-import type { FlowStep } from "@inhuman.tools/rpc-core/flow";
+import type { FlowStep } from "@inhuman.tools/rpc/flow";
 import { createLocalShapeTransport, LiveShape } from "@inhuman.tools/scope-plane";
 import { mkdtemp, readJson } from "fs-extra";
 import { when } from "mobx";

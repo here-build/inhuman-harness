@@ -2,9 +2,9 @@
  * Kernel-plane writer over HTTP oRPC v2 (`control` / `flow`) & Electric `connections` lane. No session, no TUI.
  */
 import type { ConnectionRow } from "@inhuman.tools/harness-contract";
-import type { KernelHandle, KernelRpc } from "@inhuman.tools/harness-sdk";
-import type { ControlContract } from "@inhuman.tools/rpc-control";
-import type { InferContractRouterInputs } from "@inhuman.tools/rpc-core";
+import type { KernelHandle, KernelRpc } from "@inhuman.tools/harness-tui/sdk";
+import type { ControlContract } from "@inhuman.tools/rpc/control";
+import type { InferContractRouterInputs } from "@inhuman.tools/rpc";
 
 import { type ShellContext, type Streams } from "./context.js";
 import { confirmCliAction, driveCliFlow } from "./flow.js";

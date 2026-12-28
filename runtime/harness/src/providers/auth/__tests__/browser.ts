@@ -2,7 +2,7 @@
  * What a client does with a typed `open-url` flow step: the browser lands on the
  * daemon's loopback callback, then the client answers `{ kind: "opened", url }`.
  */
-import type { FlowStep } from "@inhuman.tools/rpc-core/flow";
+import type { FlowStep } from "@inhuman.tools/rpc/flow";
 
 /** The authorize URL a typed `open-url` flow step carries. */
 export function parkedUrl(step: FlowStep): URL {

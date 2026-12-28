@@ -147,6 +147,8 @@ export type SessionRow = {
   createdAtMs: number;
   lastActiveAtMs: number;
   archivedAtMs: number | null;
+  pendingApprovalCount: number;
+  isActive: boolean;
 };
 
 export type SessionRowInsert = {
@@ -166,6 +168,8 @@ export type SessionRowInsert = {
   createdAtMs: number;
   lastActiveAtMs: number;
   archivedAtMs?: number | null | undefined;
+  pendingApprovalCount?: number | undefined;
+  isActive?: boolean | undefined;
 };
 
 export type SessionSummaryRow = SessionRow;

@@ -1,4 +1,4 @@
-import type { FlowStep } from "@inhuman.tools/rpc-core/flow";
+import type { FlowStep } from "@inhuman.tools/rpc/flow";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { hitCallback, parkedUrl } from "../../auth/__tests__/browser.js";

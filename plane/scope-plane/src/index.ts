@@ -98,4 +98,4 @@ export {
   type ProjectProjectionViewSources,
   type ResolvedKernelConnectionView,
 } from "./harness-views.js";
-export type { AsyncSecretsStoreBackend, EncryptedSecretRecord, SecretsStoreBackend } from "./secrets.js";
+export type { AsyncSecretsStoreBackend, EncryptedSecretRecord } from "./secrets.js";

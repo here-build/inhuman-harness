@@ -1,7 +1,7 @@
 {
   "name": "@inhuman.tools/scope-plane",
   "version": "0.5.2",
-  "description": "Scope tree types, inheritance, and the row port. Adapters are separate packages.",
+  "description": "Scope tree types, LiveShape / CommitDiffShapeSource contracts, and optional PostgreSQL/PGlite and ElectricSQL adapters.",
   "publishConfig": {
     "access": "public"
   },
@@ -34,6 +34,21 @@
       "types": "./dist/harness-views.d.ts",
       "import": "./dist/harness-views.js",
       "default": "./dist/harness-views.js"
+    },
+    "./postgres": {
+      "types": "./dist/postgres/index.d.ts",
+      "import": "./dist/postgres/index.js",
+      "default": "./dist/postgres/index.js"
+    },
+    "./pglite": {
+      "types": "./dist/postgres/pglite-driver.d.ts",
+      "import": "./dist/postgres/pglite-driver.js",
+      "default": "./dist/postgres/pglite-driver.js"
+    },
+    "./electric": {
+      "types": "./dist/electric/index.d.ts",
+      "import": "./dist/electric/index.js",
+      "default": "./dist/electric/index.js"
     }
   },
   "files": [
@@ -49,15 +64,39 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@inhuman.tools/env-capability-harness-plugin-storage": "workspace:^",
     "@inhuman.tools/harness-commons": "workspace:^",
     "@inhuman.tools/harness-contract": "workspace:^",
     "@inhuman.tools/model": "workspace:^",
-    "mobx": "^6.16.0"
+    "drizzle-orm": "0.45.4",
+    "mobx": "^6.16.0",
+    "zod": "^4.6.7"
+  },
+  "peerDependencies": {
+    "@electric-sql/client": "^1.5.28",
+    "@electric-sql/pglite": "^0.6.3",
+    "pg": ">=8"
+  },
+  "peerDependenciesMeta": {
+    "@electric-sql/client": {
+      "optional": true
+    },
+    "@electric-sql/pglite": {
+      "optional": true
+    },
+    "pg": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@-internal-/eslint-configs": "workspace:*",
+    "@electric-sql/client": "1.5.28",
+    "@electric-sql/pglite": "^0.6.3",
+    "@electric-sql/pglite-pgvector": "^0.1.3",
     "@types/node": "^24.19.5",
+    "@types/pg": "^8.23.1",
     "eslint": "^10.17.0",
+    "pg": "^8.23.0",
     "typescript": "7.1.2",
     "vitest": "^5.1.2"
   },

@@ -6,9 +6,9 @@
  * listener, so a browser client signs in the same way the TUI does.
  */
 
-import { fail, step } from "@inhuman.tools/harness-diagnostics";
-import type { FlowStep } from "@inhuman.tools/rpc-core/flow";
-import type { FlowPromptFn } from "@inhuman.tools/rpc-core/server";
+import { fail, step } from "@inhuman.tools/harness-commons/diagnostics";
+import type { FlowStep } from "@inhuman.tools/rpc/flow";
+import type { FlowPromptFn } from "@inhuman.tools/rpc/server";
 
 import {
   listenOAuthLoopback,

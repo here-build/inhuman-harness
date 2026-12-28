@@ -1,5 +1,5 @@
 /** Legacy serialized context calls use the normal system-tool executor. New calls are SystemToolJobs. */
-import { type JobEffectOwner, type UnknownOutcomeRecovery } from "@inhuman.tools/expectations";
+import { type JobEffectOwner, type UnknownOutcomeRecovery } from "../../expectations/index.js";
 import { model } from "@inhuman.tools/model";
 import { computed } from "mobx";
 

@@ -8,7 +8,7 @@
 import { randomBytes } from "node:crypto";
 import { hostname } from "node:os";
 
-import type { FlowPromptFn } from "@inhuman.tools/rpc-core/server";
+import type { FlowPromptFn } from "@inhuman.tools/rpc/server";
 
 import type { CredentialsStore } from "#harness/connections/credentials.js";
 import {

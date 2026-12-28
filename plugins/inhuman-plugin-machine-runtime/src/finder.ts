@@ -8,7 +8,7 @@ import { realpathSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 
 import { FileFinder } from "@ff-labs/fff-node";
-import { invariant } from "@inhuman.tools/error-with-invariant";
+import { invariant } from "@inhuman.tools/harness-commons";
 import { DisposableClass, disposableGuard } from "@inhuman.tools/harness-commons";
 
 import { errnoCode } from "./errno.js";

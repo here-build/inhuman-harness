@@ -17,8 +17,8 @@ import {
   type HarnessToolCallStatus,
   type UhpRequest,
   type UhpStreamEvent,
-} from "@inhuman.tools/harness-protocols";
-import type { RpcRequestContext } from "@inhuman.tools/rpc-core/server";
+} from "#harness/protocols/index.js";
+import type { RpcRequestContext } from "@inhuman.tools/rpc/server";
 import { ORPCError } from "@orpc/server";
 import { autorun } from "mobx";
 import { ZodError } from "zod";

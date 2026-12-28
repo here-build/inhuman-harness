@@ -15,7 +15,7 @@
  * licenses a `deny` or `ask` is the resolution table (authorization/resolve.ts) for the session's
  * mode, the call's cluster and the classes that voted.
  */
-import { Job, walkWork, type WorkContainer } from "@inhuman.tools/expectations";
+import { Job, walkWork, type WorkContainer } from "../../expectations/index.js";
 import { model, state } from "@inhuman.tools/model";
 import { computed } from "mobx";
 

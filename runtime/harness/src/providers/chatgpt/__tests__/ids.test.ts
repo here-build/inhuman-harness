@@ -1,4 +1,4 @@
-import { isDriverConnectionClass } from "@inhuman.tools/expectations/driver";
+import { isDriverConnectionClass } from "@inhuman.tools/harness-model/expectations/driver";
 import { describe, expect, it } from "vitest";
 
 import { ChatGptDriverConnection, CHATGPT_CLIENT_VERSION } from "../index.js";

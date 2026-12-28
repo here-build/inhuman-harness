@@ -3,7 +3,7 @@
  */
 import { createHash } from "node:crypto";
 
-import type { Job } from "@inhuman.tools/expectations";
+import type { Job } from "@inhuman.tools/harness-model/expectations";
 import { BotCallJob, CallJob } from "@inhuman.tools/harness-model/session";
 import { type IObservableValue, observable, runInAction } from "mobx";
 

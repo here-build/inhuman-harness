@@ -2,7 +2,7 @@
  * Shared ExpectationDriver connection for web-search vendor drivers.
  * Bootstrap is a no-op — HTTP is per interned method.
  */
-import { ConnectionMiss, type ExpectationActor, ExpectationDriver } from "@inhuman.tools/expectations/driver";
+import { ConnectionMiss, type ExpectationActor, ExpectationDriver } from "@inhuman.tools/harness-model/expectations/driver";
 import {
   WebExtractExpectation,
   type WebExtractResult,

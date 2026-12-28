@@ -3,7 +3,7 @@
  * A named import of `KernelDocument` alone lets the bundler drop the rest;
  * `KernelDocument.connect` then throws `Invariant failed` on `entityClasses.get`.
  */
-import * as expectations from "@inhuman.tools/expectations";
+import * as expectations from "./expectations/index.js";
 
 import { registerModelExports } from "./register-models.js";
 

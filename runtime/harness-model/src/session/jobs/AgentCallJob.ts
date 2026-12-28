@@ -1,5 +1,5 @@
 /** An invocation of an owned child agent. Bot requests use BotCallJob. */
-import { type JobEffectOwner, type JobResolution, type UnknownOutcomeRecovery } from "@inhuman.tools/expectations";
+import { type JobEffectOwner, type JobResolution, type UnknownOutcomeRecovery } from "../../expectations/index.js";
 import { asSystemPrompt, prompt, type SystemPrompt } from "@inhuman.tools/harness-commons";
 import { model, state } from "@inhuman.tools/model";
 import { computed } from "mobx";

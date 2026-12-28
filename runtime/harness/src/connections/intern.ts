@@ -2,9 +2,9 @@
  * Shared connection lifecycle over the existing expectation intern.
  * Do not add a second process-local connection table here.
  */
-import type { ConnectionSpec } from "@inhuman.tools/expectations";
-import type { ConnectionSecretsView, ExpectationDriver } from "@inhuman.tools/expectations/driver";
-import { acquireConnection } from "@inhuman.tools/expectations/executor";
+import type { ConnectionSpec } from "@inhuman.tools/harness-model/expectations";
+import type { ConnectionSecretsView, ExpectationDriver } from "@inhuman.tools/harness-model/expectations/driver";
+import { acquireConnection } from "@inhuman.tools/harness-model/expectations/executor";
 import { action } from "mobx";
 
 import type { DriverRegistry } from "./registry.js";

@@ -9,7 +9,7 @@
  */
 import { ProgrammaticJob, SCHEME_WATCH_TOOL_NAME } from "@inhuman.tools/harness-model";
 import { runProgram } from "@inhuman.tools/scheme-program";
-import { runWatch } from "@inhuman.tools/scheme-watch";
+import { runWatch } from "./watch/index.js";
 
 import { programHostOf, type SchemeReplHost } from "./env.js";
 

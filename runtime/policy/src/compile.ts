@@ -4,7 +4,7 @@
  * Extra keys on a command object are refused — verbs live under `subcommands`.
  */
 
-import { ErrorWithInvariant } from "@inhuman.tools/error-with-invariant";
+import { ErrorWithInvariant } from "@inhuman.tools/harness-commons";
 
 import { isClassId, type ClassId } from "./classes.js";
 import { GUARDS } from "./guards.js";

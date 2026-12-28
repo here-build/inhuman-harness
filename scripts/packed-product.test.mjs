@@ -42,7 +42,7 @@ function workspaceGlobs() {
   const text = readFileSync(join(ROOT, "pnpm-workspace.yaml"), "utf8");
   return [...text.matchAll(/^\s*-\s+"([^"]+)"/gm)]
     .map((m) => m[1])
-    .filter((glob) => glob.endsWith("/*") && !glob.startsWith("internal/"));
+    .filter((glob) => glob.endsWith("/*") && !glob.startsWith("internal/") && !glob.startsWith("deploy/"));
 }
 
 function collectDirs(baseDir, depth, out) {
@@ -197,8 +197,8 @@ test("server and wire packages do not depend on rpc-local or @orpc/standard-serv
   const isolatedPackages = [
     "@inhuman.tools/harness",
     "@inhuman.tools/harness-contract",
-    "@inhuman.tools/harness-sdk",
-    "@inhuman.tools/harness-client",
+    "@inhuman.tools/harness-tui/sdk",
+    "@inhuman.tools/harness-peer/client",
     "@inhuman.tools/harness-peer",
     "@inhuman.tools/turn",
   ];
@@ -210,7 +210,7 @@ test("server and wire packages do not depend on rpc-local or @orpc/standard-serv
       ...pkg.manifest.optionalDependencies,
       ...pkg.manifest.peerDependencies,
     };
-    assert.equal(runtimeDeps["@inhuman.tools/rpc-local"], undefined, `${name} must not depend on @inhuman.tools/rpc-local`);
+    assert.equal(runtimeDeps["@inhuman.tools/rpc/local"], undefined, `${name} must not depend on @inhuman.tools/rpc/local`);
     assert.equal(
       runtimeDeps["@orpc/standard-server-peer"],
       undefined,
@@ -220,7 +220,7 @@ test("server and wire packages do not depend on rpc-local or @orpc/standard-serv
 
   const cli = byName.get("inhuman");
   assert.ok(cli);
-  assert.ok(cli.manifest.dependencies?.["@inhuman.tools/rpc-local"], "inhuman must depend on @inhuman.tools/rpc-local");
+  assert.ok(cli.manifest.dependencies?.["@inhuman.tools/rpc/local"], "inhuman must depend on @inhuman.tools/rpc/local");
 
   const contractPkg = byName.get("@inhuman.tools/harness-contract");
   assert.ok(contractPkg);
@@ -237,7 +237,7 @@ test("server and wire packages do not depend on rpc-local or @orpc/standard-serv
   );
   const localImports = [];
   for (const { file, spec } of specsOf(nonTestFiles)) {
-    if (spec === "@inhuman.tools/rpc-local" || spec.startsWith("@inhuman.tools/rpc-local/")) {
+    if (spec === "@inhuman.tools/rpc/local" || spec.startsWith("@inhuman.tools/rpc/local/")) {
       localImports.push(posix(relative(ROOT, file)));
     }
   }
@@ -248,4 +248,57 @@ test("server and wire packages do not depend on rpc-local or @orpc/standard-serv
     }
   }
   assert.deepEqual(localImports, []);
+});
+
+test("hermetic server core does not import seed packs or leak .env / unpinned npm installs into Docker image", () => {
+  const seedPacks = [
+    "@inhuman.tools/plugin-tasks",
+    "@inhuman.tools/plugin-fusion",
+    "@inhuman.tools/plugin-goal",
+    "@inhuman.tools/plugin-offload-tingle",
+  ];
+  const violations = [];
+
+  for (const layer of ["runtime", "plane"]) {
+    const layerDir = join(ROOT, layer);
+    if (!existsSync(layerDir)) continue;
+    for (const entry of readdirSync(layerDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const srcDir = join(layerDir, entry.name, "src");
+      const files = walkFiles(srcDir).filter(
+        (file) =>
+          !file.includes(`${sep}__tests__${sep}`) &&
+          !file.includes(`${sep}__process__${sep}`) &&
+          !file.includes(`${sep}__research__${sep}`),
+      );
+      for (const { file, spec } of specsOf(files)) {
+        if (seedPacks.some((seed) => spec === seed || spec.startsWith(`${seed}/`))) {
+          violations.push(`seed-import:${posix(relative(ROOT, file))} -> ${spec}`);
+        }
+      }
+      for (const file of files) {
+        const rel = posix(relative(ROOT, file));
+        if (rel === "runtime/harness/src/server/daemon/kernel/kernel-package.ts") continue;
+        const text = readFileSync(file, "utf8");
+        if (text.includes("offload-tingle")) {
+          violations.push(`seed-special-case:${rel}`);
+        }
+      }
+    }
+  }
+
+  const dockerignoreLines = readFileSync(join(ROOT, ".dockerignore"), "utf8")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line !== "" && !line.startsWith("#"));
+  if (!dockerignoreLines.includes(".env") || !dockerignoreLines.includes("**/.env*")) {
+    violations.push("dockerignore:missing-.env-exclusion");
+  }
+
+  const dockerfile = readFileSync(join(ROOT, "deploy/harness-server/Dockerfile"), "utf8");
+  if (/\bnpm\s+install\b/.test(dockerfile)) {
+    violations.push("dockerfile:unpinned-npm-install");
+  }
+
+  assert.deepEqual(violations, []);
 });

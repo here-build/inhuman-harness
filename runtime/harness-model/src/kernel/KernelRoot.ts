@@ -5,7 +5,7 @@
  * {@link drivers} / {@link connections}. Plugin consent is the install-root
  * `package.json`. Secrets never ride this document.
  */
-import type { ConnectionSpec, DriverSpec } from "@inhuman.tools/expectations";
+import type { ConnectionSpec, DriverSpec } from "../expectations/index.js";
 import { Model, model as modelDecorator, state } from "@inhuman.tools/model";
 import { DEFAULT_STATUSLINE } from "@inhuman.tools/statusline/constants";
 import { runInAction } from "mobx";

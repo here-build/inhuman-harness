@@ -68,6 +68,11 @@
       "types": "./dist/tool-runtime/index.d.ts",
       "import": "./dist/tool-runtime/index.js",
       "default": "./dist/tool-runtime/index.js"
+    },
+    "./provider-sdk": {
+      "types": "./dist/provider-sdk/index.d.ts",
+      "import": "./dist/provider-sdk/index.js",
+      "default": "./dist/provider-sdk/index.js"
     }
   },
   "files": [
@@ -85,24 +90,18 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@here.build/collections": "^0.10.0",
     "@here.build/arrival": "^0.15.1",
     "@here.build/arrival-modules": "^0.15.1",
     "@here.build/arrival-serializer": "^0.15.1",
+    "@here.build/collections": "^0.10.0",
     "@inhuman.tools/env-capability-module-prompt": "workspace:^",
-    "@inhuman.tools/continuation": "workspace:^",
-    "@inhuman.tools/error-with-invariant": "workspace:^",
     "@inhuman.tools/harness-commons": "workspace:^",
     "@inhuman.tools/harness-contract": "workspace:^",
     "@inhuman.tools/harness-core": "workspace:^",
     "@inhuman.tools/harness-model": "workspace:^",
-    "@inhuman.tools/harness-provider-sdk": "workspace:^",
     "@inhuman.tools/model": "workspace:^",
-    "@inhuman.tools/expectations": "workspace:^",
     "@inhuman.tools/plugin-sdk": "workspace:^",
     "@inhuman.tools/policy": "workspace:^",
-    "@inhuman.tools/policy-bash-disassembler": "workspace:^",
-    "@inhuman.tools/policy-tirith": "workspace:^",
     "@inhuman.tools/scheme-program": "workspace:^",
     "@inhuman.tools/tool-call-normalize": "workspace:^",
     "mobx": "^6.16.0",

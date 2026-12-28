@@ -4,10 +4,10 @@
  * RFC 8707 `resource`, DCR / manual client fallback, `refreshAuthorization`).
  * Tokens go in secrets.json. Static Authorization and OAuth are exclusive.
  */
-import { invariant } from "@inhuman.tools/error-with-invariant";
-import type { ConnectionSecretsView } from "@inhuman.tools/expectations/driver";
-import type { FlowStep } from "@inhuman.tools/rpc-core/flow";
-import type { FlowPromptFn } from "@inhuman.tools/rpc-core/server";
+import { invariant } from "@inhuman.tools/harness-commons";
+import type { ConnectionSecretsView } from "@inhuman.tools/harness-model/expectations/driver";
+import type { FlowStep } from "@inhuman.tools/rpc/flow";
+import type { FlowPromptFn } from "@inhuman.tools/rpc/server";
 import {
   auth,
   discoverAuthorizationServerMetadata,
