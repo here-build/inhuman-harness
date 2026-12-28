@@ -89,16 +89,6 @@ function shapeOf(value: unknown): string {
   return "1 value";
 }
 
-/** First bound tool name reachable from `provenance` — the fragment probe's tool
- *  attribution (the offending string IS the tool response, no reconstruction needed). */
-function firstToolName(provenance: ReadonlySet<number>, trace: EvalTrace): string | undefined {
-  for (const pointId of provenance) {
-    const name = trace.toolNameFor(pointId);
-    if (name !== undefined) return name;
-  }
-  return undefined;
-}
-
 /** One resolved parsing origin: the tool that produced it, the format its FULL resolved
  *  value parses as (or the synthetic `"structured"` tag when the resolved value was never
  *  a string to begin with — the model sliced a stringified view of an already-structured
@@ -141,50 +131,37 @@ function firstParsingOrigin(provenance: ReadonlySet<number>, trace: EvalTrace): 
   return undefined;
 }
 
-/** Render the verbose (first-occurrence, teaching) hint. */
-function renderVerbose(toolName: string | undefined, format: string, shape: string, derived: boolean): string {
-  const toolRef = toolName === undefined ? "a tool" : `(${toolName} …)`;
-  const firstLine =
-    derived || format === "structured"
-      ? `;; hint: this string DERIVES from ${toolRef}'s response; the FULL response ${
-          format === "structured" ? "is already structured" : `parses as ${format}`
-        } — parse the response itself before slicing.`
-      : `;; hint: this string came from ${toolRef}'s response and parses as ${format} (${shape}).`;
-  if (format === "structured") {
-    return [firstLine, `;;   Read the tool's response directly — it's already a dict/vector, never a string.`].join(
-      "\n",
-    );
-  }
-  return [
-    firstLine,
-    `;;   (detect-parse resp) parses it — or (${parseFnNameFor(format)} resp) for the specific reason on refusal.`,
-    `;;   Available: ${AVAILABLE_PARSERS}.`,
-  ].join("\n");
-}
-
-/** Render the terse (repeat-occurrence) one-liner — same (tool, format) pair already
- *  taught in full this session. */
-function renderTerse(toolName: string | undefined, format: string, derived: boolean): string {
-  const toolRef = toolName === undefined ? "the tool's" : `${toolName}'s`;
-  return format === "structured"
-    ? `;; hint (again): this string derives from ${toolRef} response, which is already structured — read it directly.`
-    : derived
-      ? `;; hint (again): this string derives from ${toolRef} response, which parses as ${format} — see (detect-parse resp).`
-      : `;; hint (again): this string parses as ${format} — see (${parseFnNameFor(format)} resp) / (detect-parse resp).`;
-}
-
-/** Build the STRINGLY-COLLECTION enricher for one session's `EvalTrace` — the
- *  `RunInput.errorEnricher` (substrate runner.ts) closure. Construct ONCE per
- *  `ManifoldEnv` (manifold-tool.ts wires it alongside `trace`'s own opt-in) so the
- *  per-(tool,format) escalation state is session-scoped, matching the trace it reads. */
 export function createStringlyCollectionEnricher(trace: EvalTrace): (error: unknown) => string | undefined {
   const seen = new Set<string>();
 
   const render = (toolName: string | undefined, format: string, shape: string, derived: boolean): string => {
     const key = `${toolName ?? "?"}::${format}`;
-    if (seen.has(key)) return renderTerse(toolName, format, derived);
+    if (seen.has(key)) {
+      const toolRef = toolName === undefined ? "the tool's" : `${toolName}'s`;
+      return format === "structured"
+        ? `;; hint (again): this string derives from ${toolRef} response, which is already structured — read it directly.`
+        : derived
+          ? `;; hint (again): this string derives from ${toolRef} response, which parses as ${format} — see (detect-parse resp).`
+          : `;; hint (again): this string parses as ${format} — see (${parseFnNameFor(format)} resp) / (detect-parse resp).`;
+    }
     seen.add(key);
-    return renderVerbose(toolName, format, shape, derived);
+    const toolRef = toolName === undefined ? "a tool" : `(${toolName} …)`;
+    const firstLine =
+      derived || format === "structured"
+        ? `;; hint: this string DERIVES from ${toolRef}'s response; the FULL response ${
+            format === "structured" ? "is already structured" : `parses as ${format}`
+          } — parse the response itself before slicing.`
+        : `;; hint: this string came from ${toolRef}'s response and parses as ${format} (${shape}).`;
+    if (format === "structured") {
+      return [firstLine, `;;   Read the tool's response directly — it's already a dict/vector, never a string.`].join(
+        "\n",
+      );
+    }
+    return [
+      firstLine,
+      `;;   (detect-parse resp) parses it — or (${parseFnNameFor(format)} resp) for the specific reason on refusal.`,
+      `;;   Available: ${AVAILABLE_PARSERS}.`,
+    ].join("\n");
   };
 
   return (error: unknown): string | undefined => {
@@ -194,7 +171,14 @@ export function createStringlyCollectionEnricher(trace: EvalTrace): (error: unkn
     // FRAGMENT PROBE — the offending string parses on its own.
     const fragment = detectParse(offending.text);
     if (fragment.ok) {
-      const toolName = firstToolName(offending.provenance, trace);
+      let toolName: string | undefined;
+      for (const pointId of offending.provenance) {
+        const name = trace.toolNameFor(pointId);
+        if (name !== undefined) {
+          toolName = name;
+          break;
+        }
+      }
       return render(toolName, fragment.format, shapeOf(fragment.value), false);
     }
 

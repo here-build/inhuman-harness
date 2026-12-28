@@ -432,50 +432,34 @@ function sexpr(value: unknown): string {
   }
 }
 
-/** What a settled inner call actually returned. Not the Scheme value the form would have produced. */
-function rawCallLine(inner: ToolCallJob): string {
-  const snap = inner.outcomeSnap;
-  const name = inner.name.trim() === "" ? "tool" : inner.name.trim();
-  const args = sexpr(inner.args ?? {});
-  if (snap === undefined || !inner.completed) return `${name} ${args} — no outcome`;
-  if (!snap.ok) {
-    const own = typeof snap.text === "string" ? snap.text.trim() : "";
-    const raw = sexpr(rawOutcome(snap));
-    return `${name} ${args} — ${own !== "" ? own : raw}; raw ${raw}`;
-  }
-  return `${name} ${args} — raw ${sexpr(rawOutcome(snap))}`;
-}
-
-/**
- * The failing call is not a Scheme result, so name it: arguments, the tool's own
- * error, and the raw outcomes of the other calls this statement already made.
- */
-function toolFailureReport(
-  job: ProgrammaticJob,
-  failed: ToolCallJob,
-  snap: { readonly text?: string; readonly value?: unknown; readonly code?: string },
-  formAt: number,
-): string {
-  const name = failed.name.trim() === "" ? "tool" : failed.name.trim();
-  const own = typeof snap.text === "string" ? snap.text.trim() : "";
-  const raw = sexpr(rawOutcome(snap));
-  const detail = own !== "" ? own : raw;
-  const siblings = job.toolCalls.slice(formAt).filter((inner) => inner !== failed && inner.completed);
-  const lines = [`${name} ${sexpr(failed.args ?? {})} failed: ${detail}`, `raw ${raw}`];
-  if (siblings.length > 0) {
-    lines.push(
-      "Other tool calls in this statement already settled. Their raw results are not part of the statement's value:",
-      ...siblings.map((inner) => rawCallLine(inner)),
-    );
-  }
-  return lines.join("\n");
-}
-
 function resultFromSnap(job: ProgrammaticJob, inner: ToolCallJob, formAt: number): unknown {
   const snap = inner.outcomeSnap;
   invariant(snap !== undefined, `${inner.name} sealed without an outcome`);
   if (!snap.ok) {
-    throw new SchemeReplToolFailure(toolFailureReport(job, inner, snap, formAt), snap.code);
+    const name = inner.name.trim() === "" ? "tool" : inner.name.trim();
+    const own = typeof snap.text === "string" ? snap.text.trim() : "";
+    const raw = sexpr(rawOutcome(snap));
+    const detail = own !== "" ? own : raw;
+    const siblings = job.toolCalls.slice(formAt).filter((s) => s !== inner && s.completed);
+    const lines = [`${name} ${sexpr(inner.args ?? {})} failed: ${detail}`, `raw ${raw}`];
+    if (siblings.length > 0) {
+      lines.push(
+        "Other tool calls in this statement already settled. Their raw results are not part of the statement's value:",
+        ...siblings.map((s) => {
+          const sSnap = s.outcomeSnap;
+          const sName = s.name.trim() === "" ? "tool" : s.name.trim();
+          const sArgs = sexpr(s.args ?? {});
+          if (sSnap === undefined || !s.completed) return `${sName} ${sArgs} — no outcome`;
+          if (!sSnap.ok) {
+            const sOwn = typeof sSnap.text === "string" ? sSnap.text.trim() : "";
+            const sRaw = sexpr(rawOutcome(sSnap));
+            return `${sName} ${sArgs} — ${sOwn !== "" ? sOwn : sRaw}; raw ${sRaw}`;
+          }
+          return `${sName} ${sArgs} — raw ${sexpr(rawOutcome(sSnap))}`;
+        }),
+      );
+    }
+    throw new SchemeReplToolFailure(lines.join("\n"), snap.code);
   }
   const out: unknown = "value" in snap ? snap.value : typeof snap.text === "string" ? snap.text : undefined;
   if (!Array.isArray(out)) return out;
@@ -498,32 +482,6 @@ function readToolResult(job: ProgrammaticJob, inner: ToolCallJob, rig: ReplRig, 
     const code = failureCodeOf(error);
     if (code != null) rig.failureCode = code;
     throw error;
-  }
-}
-
-/** Abort-win leaves `inner` to seal on its own. */
-async function joinInner(inner: ToolCallJob, signal: AbortSignal): Promise<"settled" | "aborted"> {
-  if (signal.aborted || inner.cancelled) return "aborted";
-  if (inner.completed) return "settled";
-  let onAbort: (() => void) | undefined;
-  const aborted = new Promise<"aborted">((resolve) => {
-    onAbort = () => resolve("aborted");
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
-  const joined = when(() => inner.completed || inner.cancelled);
-  try {
-    const result = await Promise.race([
-      joined.then(
-        () => "settled" as const,
-        () => "aborted" as const,
-      ),
-      aborted,
-    ]);
-    if (result === "aborted" || inner.cancelled) return "aborted";
-    return "settled";
-  } finally {
-    joined.cancel();
-    if (onAbort !== undefined) signal.removeEventListener("abort", onAbort);
   }
 }
 
@@ -788,7 +746,28 @@ async function finishJoined(
 ): Promise<unknown> {
   cross(inner);
   dispatch?.();
-  if (!inner.completed && (await joinInner(inner, rig.signal)) === "aborted") throw abortThrow(rig.signal);
+  if (!inner.completed) {
+    if (rig.signal.aborted || inner.cancelled) throw abortThrow(rig.signal);
+    let onAbort: (() => void) | undefined;
+    const aborted = new Promise<"aborted">((resolve) => {
+      onAbort = () => resolve("aborted");
+      rig.signal.addEventListener("abort", onAbort, { once: true });
+    });
+    const joined = when(() => inner.completed || inner.cancelled);
+    try {
+      const result = await Promise.race([
+        joined.then(
+          () => "settled" as const,
+          () => "aborted" as const,
+        ),
+        aborted,
+      ]);
+      if (result === "aborted" || inner.cancelled) throw abortThrow(rig.signal);
+    } finally {
+      joined.cancel();
+      if (onAbort !== undefined) rig.signal.removeEventListener("abort", onAbort);
+    }
+  }
   return readToolResult(job, inner, rig, formAt);
 }
 

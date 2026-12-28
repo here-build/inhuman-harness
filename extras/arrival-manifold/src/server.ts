@@ -123,16 +123,6 @@ export function stripJsonRpcFrame(message: string): string {
   return message.replace(JSONRPC_FRAME, "");
 }
 
-/** Fallback stub function for standalone/unit-test calls to `unwrapToolResult` — a
- *  private counter starting at 1 for THIS call only. Production wiring (`toBoundServer`
- *  below) always supplies the `AttachmentCollector`'s `stub`, whose numbering resets per
- *  manifold-tool CALL (not per `unwrapToolResult` invocation) and captures the original
- *  block for pass-through. */
-function defaultAttachmentStub(): (block: ContentBlockish) => string {
-  let index = 0;
-  return (block) => formatAttachmentStub(++index, block);
-}
-
 /** H-5 REVERSE MARSHALLING (frozen alongside H-4 in manifold-tool.ts). A tool's
  *  CallToolResult re-enters evaluation as a value, so nested composition
  *  `(toy/add :a (toy/add :a 1 :b 1) :b 3)` works. Resolution, in order:
@@ -203,9 +193,11 @@ export function unwrapToolResult(
     structuredContent?: unknown;
     isError?: boolean;
   },
-  stub: (block: ContentBlockish) => string = defaultAttachmentStub(),
+  stub?: (block: ContentBlockish) => string,
   onAutoPresent?: (format: string, value: unknown) => void,
 ): unknown {
+  let stubIndex = 0;
+  const resolveStub = stub ?? ((block: ContentBlockish) => formatAttachmentStub(++stubIndex, block));
   // `ContentBlockish` is a duck-typed view whose fields are all optional `unknown`, so
   // any non-null object inhabits it — the predicate is the proof, not an assertion.
   // Non-object elements (malformed wire) are dropped, which is also what the text/binary
@@ -274,37 +266,10 @@ export function unwrapToolResult(
     // the untouched block-array passthrough.
   }
   if (blocks.some(isBinaryContentBlock)) {
-    if (blocks.length === 1) return stub(blocks[0]!);
-    return blocks.map((b) => (isBinaryContentBlock(b) ? { type: "text", text: stub(b) } : b));
+    if (blocks.length === 1) return resolveStub(blocks[0]!);
+    return blocks.map((b) => (isBinaryContentBlock(b) ? { type: "text", text: resolveStub(b) } : b));
   }
   return result.content;
-}
-
-/** Filter a connected server's tool list to an explicit allowlist BEFORE binding
- *  and BEFORE catalog rendering — an unlisted tool neither binds nor appears in any
- *  catalog mode. An allowlisted name absent from the connected server's actual tool
- *  list is a loud typo-guard error. */
-function filterToAllowlist(slug: string, tools: readonly Tool[], allowlist: readonly string[]): readonly Tool[] {
-  const available = new Set(tools.map((t) => t.name));
-  const unknown = allowlist.filter((name) => !available.has(name));
-  if (unknown.length > 0) {
-    throw new Error(
-      `arrival-manifold: server "${slug}" tools allowlist names unknown tool(s) ${unknown.join(", ")} — ` +
-        `available: ${[...available].join(", ") || "(none)"}`,
-    );
-  }
-  const allowed = new Set(allowlist);
-  return tools.filter((t) => allowed.has(t.name));
-}
-
-/** Same `${slug}/${tool}` convention bind.ts's `buildManifoldEnv` binding loop uses to
- *  mint each tool's qualified name (the empty-slug single-server shape binds the bare
- *  name) — replicated here (not imported) because `toBoundServer` runs BEFORE
- *  `buildManifoldEnv` even exists to derive it from, and this is the ONLY other seam that
- *  needs a qualified name: the observed-signature latch keys by the SAME string
- *  `signatureByName`/`toolParts` use, so a later soft refresh can zip them positionally. */
-function qualifiedToolName(slug: string, toolName: string): string {
-  return slug === "" ? toolName : `${slug}/${toolName}`;
 }
 
 function toBoundServer(
@@ -314,11 +279,23 @@ function toBoundServer(
   allowlist: readonly string[] | undefined,
   observedSignatures: ObservedSignatureTracker,
 ): BoundServer {
-  const tools = allowlist === undefined ? allTools : filterToAllowlist(connected.slug, allTools, allowlist);
+  let tools = allTools;
+  if (allowlist !== undefined) {
+    const available = new Set(allTools.map((t) => t.name));
+    const unknown = allowlist.filter((name) => !available.has(name));
+    if (unknown.length > 0) {
+      throw new Error(
+        `arrival-manifold: server "${connected.slug}" tools allowlist names unknown tool(s) ${unknown.join(", ")} — ` +
+          `available: ${[...available].join(", ") || "(none)"}`,
+      );
+    }
+    const allowed = new Set(allowlist);
+    tools = allTools.filter((t) => allowed.has(t.name));
+  }
   return {
     slug: connected.slug,
     tools: tools.map((tool) => {
-      const qualifiedName = qualifiedToolName(connected.slug, tool.name);
+      const qualifiedName = connected.slug === "" ? tool.name : `${connected.slug}/${tool.name}`;
       return {
         name: tool.name,
         description: tool.description,
