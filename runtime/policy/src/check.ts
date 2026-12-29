@@ -59,10 +59,6 @@ const INERT_ENV = new Set([
   "CI",
 ]);
 
-function inertEnvName(name: string): boolean {
-  return INERT_ENV.has(name) || /^LC_[A-Z]+$/.test(name);
-}
-
 /** What the floor cannot see through: env vars, stdin-appended args, expansions. Only lifts approve. */
 function blindSpot(question: {
   readonly envDelta: Readonly<Record<string, string>>;
@@ -71,7 +67,7 @@ function blindSpot(question: {
 }): LiftKind | undefined {
   if (question.nonLiteral) return "nonliteral";
   if (question.wrapChain.includes("xargs")) return "xargs";
-  if (Object.keys(question.envDelta).some((name) => !inertEnvName(name))) return "env";
+  if (Object.keys(question.envDelta).some((name) => !INERT_ENV.has(name) && !/^LC_[A-Z]+$/.test(name))) return "env";
   return undefined;
 }
 
@@ -106,7 +102,7 @@ export function explainBash(
   const hits: FloorVerdict[] = prepared.questions.flatMap((question) => {
     const paths: PathClusters = { ...base, expand: question.nonLiteral, dotglob };
     const argv0 = identityName(question.argv0, names, which);
-    const root = rootInherited(term);
+    const root: Inherited = { policy: term.policy ?? "ask", cls: term.class ?? ROOT_CLASS, id: "bash" };
     const floorToks = [argv0];
     const floor = evalCommand(
       term,
@@ -146,7 +142,7 @@ export function explainBash(
         ? shaped
         : shaped.disposition === "policyApprove"
           ? lifted(reason)
-          : markLifted(shaped, reason);
+          : { disposition: shaped.disposition, votes: shaped.votes.map((vote) => ({ lift: reason, ...vote })) };
     const unit = unitOf(term, argv0, question.readings, names);
     if (unit !== undefined) seenUnits.push(unit);
     return [withUnit(seen, unit), ...redirVotes(question.redirects, { ...base, expand: true, dotglob })];
@@ -157,10 +153,6 @@ export function explainBash(
   return seenUnits.length === 0 ? verdict : { ...verdict, seen: seenUnits };
 }
 
-function markLifted(verdict: FloorVerdict, reason: LiftKind): FloorVerdict {
-  return { disposition: verdict.disposition, votes: verdict.votes.map((vote) => ({ lift: reason, ...vote })) };
-}
-
 /** `bash` → `bash:npm` → `bash:npm/publish`. */
 function childId(parent: string, name: string): string {
   return parent === "bash" ? `bash:${name}` : `${parent}/${name}`;
@@ -168,10 +160,6 @@ function childId(parent: string, name: string): string {
 
 function lifted(reason: LiftKind): FloorVerdict {
   return cast("ask", ROOT_CLASS, `lift:${reason}`, { lift: reason });
-}
-
-function rootInherited(term: CommandNode): Inherited {
-  return { policy: term.policy ?? "ask", cls: term.class ?? ROOT_CLASS, id: "bash" };
 }
 
 /**
@@ -184,33 +172,26 @@ function unitOf(
   readings: readonly { readonly tokens: readonly string[] }[],
   names: ReadonlySet<string>,
 ): UnitIdentity | undefined {
-  const units = readings.map((reading) => unitOfReading(term, argv0, reading.tokens, names));
+  const units = readings.map(({ tokens }): UnitIdentity => {
+    let node = names.has(argv0) ? commandChild(term, argv0) : undefined;
+    const spine: string[] = [];
+    let at = 0;
+    while (node !== undefined) {
+      const next = tokens[at];
+      if (next === undefined || !isLeadingPositional(next)) break;
+      const child = commandChild(node, next);
+      if (child === undefined) break;
+      spine.push(next);
+      node = child;
+      at += 1;
+    }
+    const arity = node?.familyArgs ?? 0;
+    const familyArgs = tokens.slice(at).filter(isLeadingPositional).slice(0, arity);
+    return { argv0, spine, familyArgs };
+  });
   const first = units[0];
   if (first === undefined) return { argv0, spine: [], familyArgs: [] };
   return units.every((unit) => JSON.stringify(unit) === JSON.stringify(first)) ? first : undefined;
-}
-
-function unitOfReading(
-  term: CommandNode,
-  argv0: string,
-  tokens: readonly string[],
-  names: ReadonlySet<string>,
-): UnitIdentity {
-  let node = names.has(argv0) ? commandChild(term, argv0) : undefined;
-  const spine: string[] = [];
-  let at = 0;
-  while (node !== undefined) {
-    const next = tokens[at];
-    if (next === undefined || !isLeadingPositional(next)) break;
-    const child = commandChild(node, next);
-    if (child === undefined) break;
-    spine.push(next);
-    node = child;
-    at += 1;
-  }
-  const arity = node?.familyArgs ?? 0;
-  const familyArgs = tokens.slice(at).filter(isLeadingPositional).slice(0, arity);
-  return { argv0, spine, familyArgs };
 }
 
 function collectSpineValueFlags(term: CommandNode, argv0: string, suffix: readonly string[]): Set<string> {
@@ -285,22 +266,8 @@ function evalCommand(
   inherited: Inherited,
   paths: PathClusters,
 ): FloorVerdict {
-  const vote = evalNode(node, ctx, bindings, depth, inherited, paths);
-  const extra = guardVotes(node, ctx.toks, ctx.flags, paths);
-  return extra.length === 0 ? vote : join([vote, ...extra]);
-}
-
-function evalNode(
-  node: CommandNode,
-  ctx: Ctx,
-  bindings: Readonly<Record<string, number>>,
-  depth: number,
-  inherited: Inherited,
-  paths: PathClusters,
-): FloorVerdict {
   const policy = node.policy ?? inherited.policy;
   const cls = node.class ?? inherited.cls;
-  const here = bindings;
   let toks = ctx.toks;
   let cutConsumed = ctx.cutConsumed;
   if (toks[0] === CUT && node.dash === undefined && !cutConsumed) {
@@ -310,36 +277,40 @@ function evalNode(
   const self: Inherited = { policy, cls, id: inherited.id };
   const own = cast(policy, cls, self.id);
 
+  let vote: FloorVerdict;
   if (toks[0] === CUT && node.dash !== undefined) {
     const dashVote = evalDash(
       node.dash,
       toks.slice(1),
-      here,
+      bindings,
       depth + 1,
       { ...self, id: childId(self.id, "--") },
       paths,
     );
-    const matcherHits = matcherVotes(node, toks, ctx.flags, here, depth, self);
-    return shapeOf([...matcherHits, dashVote], own);
+    const matcherHits = matcherVotes(node, toks, ctx.flags, bindings, depth, self);
+    vote = shapeOf([...matcherHits, dashVote], own);
+  } else {
+    const next = tokenAt(toks, 0);
+    const child = commandChild(node, next);
+    const matcherHits = matcherVotes(node, toks, ctx.flags, bindings, depth, self);
+    if (child) {
+      const childVote = evalCommand(
+        child,
+        { toks: toks.slice(1), flags: ctx.flags, cutConsumed },
+        bindings,
+        depth + 1,
+        { ...self, id: childId(self.id, next!) },
+        paths,
+      );
+      vote = shapeOf([...matcherHits, childVote], own);
+    } else {
+      const files = fileVotes(node, stripCut(toks), paths);
+      vote = join([shapeOf(matcherHits, own), ...files]);
+    }
   }
 
-  const next = tokenAt(toks, 0);
-  const child = commandChild(node, next);
-  const matcherHits = matcherVotes(node, toks, ctx.flags, here, depth, self);
-  if (child) {
-    const childVote = evalCommand(
-      child,
-      { toks: toks.slice(1), flags: ctx.flags, cutConsumed },
-      here,
-      depth + 1,
-      { ...self, id: childId(self.id, next!) },
-      paths,
-    );
-    return shapeOf([...matcherHits, childVote], own);
-  }
-
-  const files = fileVotes(node, stripCut(toks), paths);
-  return join([shapeOf(matcherHits, own), ...files]);
+  const extra = guardVotes(node, ctx.toks, ctx.flags, paths);
+  return extra.length === 0 ? vote : join([vote, ...extra]);
 }
 
 function matcherVotes(
@@ -424,15 +395,6 @@ function stripCut(toks: readonly string[]): readonly string[] {
   return [...toks.slice(0, i), ...toks.slice(i + 1)];
 }
 
-function matcherLabel(matcher: Matcher): string {
-  const parts = [
-    ...Object.keys(matcher.flags),
-    ...matcher.toks.map((tok) => `tok:${tok}`),
-    ...matcher.globs.map((glob) => `glob:${glob}`),
-  ];
-  return parts.length === 0 ? "*" : parts.join("+");
-}
-
 function evalMatcher(
   matcher: Matcher,
   toks: readonly string[],
@@ -442,12 +404,22 @@ function evalMatcher(
   parent: Inherited,
 ): FloorVerdict | undefined {
   if (!flagsMatch(matcher.flags, flags, bindings, depth)) return undefined;
-  if (!positionalsMatch(matcher, toks)) return undefined;
+  if (
+    (matcher.globs.length > 0 || matcher.toks.length > 0) &&
+    !toks.some((tok) => matcher.toks.includes(tok) || matcher.globs.some((glob) => globMatch(glob, tok)))
+  ) {
+    return undefined;
+  }
+  const labelParts = [
+    ...Object.keys(matcher.flags),
+    ...matcher.toks.map((tok) => `tok:${tok}`),
+    ...matcher.globs.map((glob) => `glob:${glob}`),
+  ];
   const cls = matcher.class ?? parent.cls;
   const here: Inherited = {
     policy: matcher.policy ?? parent.policy,
     cls,
-    id: `${parent.id}[${matcherLabel(matcher)}]`,
+    id: `${parent.id}[${labelParts.length === 0 ? "*" : labelParts.join("+")}]`,
   };
   const nested = matcher.matchers
     .map((child) => evalMatcher(child, toks, flags, bindings, depth, here))
@@ -471,27 +443,16 @@ function flagsMatch(
   const entries = Object.values(spec);
   if (entries.length === 0) return true;
   const applyShadow = entries.length === 1;
-  return entries.every((flag) => flagHits(flag, flags, bindings, depth, applyShadow));
-}
-
-function flagHits(
-  flag: FlagConstraint,
-  flags: Readonly<Record<string, readonly string[]>>,
-  bindings: Readonly<Record<string, number>>,
-  depth: number,
-  applyShadow: boolean,
-): boolean {
-  const live = applyShadow ? flag.names.filter((name) => (bindings[name] ?? depth) === depth) : flag.names;
-  if (live.length === 0) return false;
-  const present = live.filter((name) => Object.hasOwn(flags, name));
-  if (present.length === 0) return false;
-  if (flag.vals.length === 0) return true;
-  return present.some((name) => (flags[name] ?? []).some((value) => flag.vals.some((glob) => globMatch(glob, value))));
-}
-
-function positionalsMatch(matcher: Matcher, toks: readonly string[]): boolean {
-  if (matcher.globs.length === 0 && matcher.toks.length === 0) return true;
-  return toks.some((tok) => matcher.toks.includes(tok) || matcher.globs.some((glob) => globMatch(glob, tok)));
+  return entries.every((flag) => {
+    const live = applyShadow ? flag.names.filter((name) => (bindings[name] ?? depth) === depth) : flag.names;
+    if (live.length === 0) return false;
+    const present = live.filter((name) => Object.hasOwn(flags, name));
+    if (present.length === 0) return false;
+    if (flag.vals.length === 0) return true;
+    return present.some((name) =>
+      (flags[name] ?? []).some((value) => flag.vals.some((glob) => globMatch(glob, value))),
+    );
+  });
 }
 
 function fileVotes(node: CommandNode, toks: readonly string[], paths: PathClusters): FloorVerdict[] {
@@ -506,14 +467,19 @@ function fileVotes(node: CommandNode, toks: readonly string[], paths: PathCluste
 }
 
 function shellPathVote(kind: ArgType, path: string, paths: PathClusters): FloorVerdict {
-  return pathVote(kind, rebase(paths.cwd, path), paths);
-}
-
-/** A relative path is relative to the shell's cwd, not the workspace root. */
-function rebase(cwd: string | undefined, path: string): string {
-  if (cwd === undefined || cwd === "" || cwd === "." || path === "" || path.startsWith("/")) return path;
-  if (path.startsWith("~") || path.includes("$")) return path;
-  return `${cwd}/${path}`;
+  // A relative path is relative to the shell's cwd, not the workspace root.
+  const cwd = paths.cwd;
+  const rebased =
+    cwd === undefined ||
+    cwd === "" ||
+    cwd === "." ||
+    path === "" ||
+    path.startsWith("/") ||
+    path.startsWith("~") ||
+    path.includes("$")
+      ? path
+      : `${cwd}/${path}`;
+  return pathVote(kind, rebased, paths);
 }
 
 function redirVotes(
@@ -521,18 +487,11 @@ function redirVotes(
   paths: PathClusters,
 ): FloorVerdict[] {
   return redirects.flatMap((redirect) => {
-    const cluster = redirCluster(redirect.operator);
-    if (cluster === undefined) return [];
-    if (redirect.target === "/dev/null") return [];
+    const op = redirect.operator;
+    const cluster = op.includes("<<") ? undefined : op.includes(">") ? "write" : op.includes("<") ? "read" : undefined;
+    if (cluster === undefined || redirect.target === "/dev/null") return [];
     return [shellPathVote(cluster === "read" ? "read_path" : "write_path", redirect.target, paths)];
   });
-}
-
-function redirCluster(operator: string): "read" | "write" | undefined {
-  if (operator.includes("<<")) return undefined;
-  if (operator.includes(">")) return "write";
-  if (operator.includes("<")) return "read";
-  return undefined;
 }
 
 /** minimatch treats `/` as a separator. A token is not a path, so `/` is hidden first. */

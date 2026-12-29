@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { clampFinishIn, repairFinish } from "../finish.js";
+import { repairFinish } from "../finish.js";
 
 describe("repairFinish", () => {
   it("preserves aborted even when toolsFound", () => {
@@ -19,12 +19,10 @@ describe("repairFinish", () => {
     expect(repairFinish("repair", "stop", true)).toBe("tool_calls");
     expect(repairFinish("repair", null, true)).toBe("tool_calls");
   });
-});
 
-describe("clampFinishIn", () => {
-  it("maps cancelled/abort → aborted", () => {
-    expect(clampFinishIn("cancelled")).toBe("aborted");
-    expect(clampFinishIn("abort")).toBe("aborted");
-    expect(clampFinishIn("aborted")).toBe("aborted");
+  it("maps cancelled/abort → aborted in pass/detect modes", () => {
+    expect(repairFinish("pass", "cancelled", false)).toBe("aborted");
+    expect(repairFinish("pass", "abort", false)).toBe("aborted");
+    expect(repairFinish("detect", "aborted", false)).toBe("aborted");
   });
 });

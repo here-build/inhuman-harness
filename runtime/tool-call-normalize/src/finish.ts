@@ -1,28 +1,24 @@
 import type { FinishReason } from "./types.js";
 
-export function clampFinishIn(raw: string | null | undefined): FinishReason {
-  if (raw === "length" || raw === "content_filter" || raw === "error" || raw === "aborted") {
-    return raw;
-  }
-  if (raw === "tool_calls") return "tool_calls";
-  // null, "", eos_token, function_call, tool_use, abort, unknown → stop
-  if (raw === "abort" || raw === "cancelled") return "aborted";
-  return "stop";
-}
-
 export function repairFinish(
   mode: "pass" | "detect" | "repair" | "strict",
   finishIn: string | null | undefined,
   toolsFound: boolean,
 ): FinishReason {
-  const clamped = clampFinishIn(finishIn);
+  const clamped: FinishReason =
+    finishIn === "length" || finishIn === "content_filter" || finishIn === "error" || finishIn === "aborted"
+      ? finishIn
+      : finishIn === "tool_calls"
+        ? "tool_calls"
+        : finishIn === "abort" || finishIn === "cancelled"
+          ? "aborted"
+          : "stop"; // null, "", eos_token, function_call, tool_use, unknown → stop
   if (mode === "pass" || mode === "detect") {
     return clamped;
   }
   // Terminal provider reasons win over toolsFound (audit-014 H1).
   // aborted/cancelled generation must not become tool_calls and execute mutators.
-  if (clamped === "length") return "length";
-  if (clamped === "content_filter" || clamped === "error" || clamped === "aborted") {
+  if (clamped === "length" || clamped === "content_filter" || clamped === "error" || clamped === "aborted") {
     return clamped;
   }
   if (toolsFound) return "tool_calls";

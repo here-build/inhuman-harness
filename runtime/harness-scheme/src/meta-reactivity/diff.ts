@@ -107,10 +107,6 @@ function lookupIdentity(index: IdentityIndex, item: Identified): Identified | un
   return index.slow.find((prior) => sameIdentity(prior, item));
 }
 
-export function assertUniqueIdentities(items: readonly Identified[]): void {
-  buildIdentityIndex(items);
-}
-
 function isBorrowedJsArray(value: unknown): boolean {
   return value instanceof AValue && Array.isArray((value as { source?: unknown }).source);
 }
@@ -153,7 +149,7 @@ export async function identifyItems(
     const id = (await applyIdentity(identity, item, callCtx)) as SchemeValue;
     out.push({ kind: "value", id, item });
   }
-  assertUniqueIdentities(out);
+  buildIdentityIndex(out);
   return out;
 }
 

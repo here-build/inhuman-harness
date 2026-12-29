@@ -15,7 +15,6 @@
 
 import {
   type ArithmeticExpression,
-  type AssignmentPrefix,
   type Command,
   type Node as BashNode,
   type ParseError,
@@ -220,13 +219,37 @@ function walkNode(node: BashNode, ctx: Ctx, frame: Frame): void {
       walkNode(node.body, ctx, frame);
       return;
     case "If":
+      ctx.unparsed.push({ via: "control-flow", source: slice(ctx, node) });
+      walkNode(node.clause, ctx, frame);
+      walkNode(node.then, ctx, frame);
+      if (node.else !== undefined) walkNode(node.else, ctx, frame);
+      return;
     case "For":
-    case "ArithmeticFor":
-    case "While":
     case "Select":
+      ctx.unparsed.push({ via: "control-flow", source: slice(ctx, node) });
+      walkWord(node.name, ctx, frame);
+      for (const word of node.wordlist) walkWord(word, ctx, frame);
+      walkNode(node.body, ctx, frame);
+      return;
+    case "ArithmeticFor":
+      ctx.unparsed.push({ via: "control-flow", source: slice(ctx, node) });
+      walkArith(node.initialize, ctx, frame);
+      walkArith(node.test, ctx, frame);
+      walkArith(node.update, ctx, frame);
+      walkNode(node.body, ctx, frame);
+      return;
+    case "While":
+      ctx.unparsed.push({ via: "control-flow", source: slice(ctx, node) });
+      walkNode(node.clause, ctx, frame);
+      walkNode(node.body, ctx, frame);
+      return;
     case "Case":
       ctx.unparsed.push({ via: "control-flow", source: slice(ctx, node) });
-      walkControlInner(node, ctx, frame);
+      walkWord(node.word, ctx, frame);
+      for (const item of node.items) {
+        for (const pattern of item.pattern) walkWord(pattern, ctx, frame);
+        walkNode(item.body, ctx, frame);
+      }
       return;
     case "Function":
       ctx.unparsed.push({ via: "function", source: slice(ctx, node) });
@@ -249,52 +272,24 @@ function walkNode(node: BashNode, ctx: Ctx, frame: Frame): void {
   }
 }
 
-function walkControlInner(node: BashNode, ctx: Ctx, frame: Frame): void {
-  switch (node.type) {
-    case "If":
-      walkNode(node.clause, ctx, frame);
-      walkNode(node.then, ctx, frame);
-      if (node.else !== undefined) walkNode(node.else, ctx, frame);
-      return;
-    case "For":
-    case "Select":
-      walkWord(node.name, ctx, frame);
-      for (const word of node.wordlist) walkWord(word, ctx, frame);
-      walkNode(node.body, ctx, frame);
-      return;
-    case "ArithmeticFor":
-      walkArith(node.initialize, ctx, frame);
-      walkArith(node.test, ctx, frame);
-      walkArith(node.update, ctx, frame);
-      walkNode(node.body, ctx, frame);
-      return;
-    case "While":
-      walkNode(node.clause, ctx, frame);
-      walkNode(node.body, ctx, frame);
-      return;
-    case "Case":
-      walkWord(node.word, ctx, frame);
-      for (const item of node.items) {
-        for (const pattern of item.pattern) walkWord(pattern, ctx, frame);
-        walkNode(item.body, ctx, frame);
-      }
-      return;
-    default:
-      return;
-  }
-}
-
 function walkCommand(command: Command, ctx: Ctx, frame: Frame): void {
   const envDelta = { ...ctx.envDelta };
   let nonLiteral = ctx.nonLiteral;
   for (const prefix of command.prefix) {
-    takeAssignment(prefix, envDelta);
+    if (prefix.name !== undefined) envDelta[prefix.name] = prefix.value?.value ?? "";
     if (prefix.value !== undefined && !isInertWord(prefix.value)) nonLiteral = true;
     if (prefix.array !== undefined) nonLiteral = true;
-    walkAssignment(prefix, ctx, frame);
+    walkWord(prefix.value, ctx, frame);
+    if (prefix.array !== undefined) {
+      for (const word of prefix.array) walkWord(word, ctx, frame);
+    }
+    walkParts(prefix.indexParts, ctx, frame);
   }
   const redirects = [...frame.redirects, ...command.redirects];
-  for (const redirect of redirects) walkRedirect(redirect, ctx, frame);
+  for (const redirect of redirects) {
+    walkWord(redirect.target, ctx, frame);
+    walkWord(redirect.body, ctx, frame);
+  }
 
   if (command.name === undefined) {
     ctx.orphans.push(...redirects.flatMap(emitRedirect));
@@ -350,8 +345,23 @@ function walkCommand(command: Command, ctx: Ctx, frame: Frame): void {
     case "ksh":
       peelShellC(command, raw, peeledKind, suffix, innerCtx, frame, redirects);
       return;
-    case "env":
-      if (envHasDashFlags(suffix, command.suffix)) {
+    case "env": {
+      // `env -C` / `-S` / `-u` change context this matcher does not apply. Only inspect flags BEFORE wrapped argv0.
+      let envHasDashFlag = false;
+      for (let i = 0; i < suffix.length; i++) {
+        const arg = suffix[i]!;
+        const word = command.suffix[i];
+        if (word !== undefined && !isInertWord(word)) {
+          if (isVarAssignment(arg)) continue;
+          envHasDashFlag = true;
+          break;
+        }
+        if (arg === "--") break;
+        if (isVarAssignment(arg)) continue;
+        envHasDashFlag = arg.startsWith("-");
+        break;
+      }
+      if (envHasDashFlag) {
         for (const word of command.suffix) walkWord(word, ctx, frame);
         ctx.unparsed.push({ via: "script-string", source: slice(ctx, command) });
         emitCommand(innerCtx, raw, suffix, { ...frame, redirects }, false);
@@ -359,6 +369,7 @@ function walkCommand(command: Command, ctx: Ctx, frame: Frame): void {
       }
       peelInner(command, peeledKind, suffix, innerCtx, frame, redirects, false);
       return;
+    }
     case "xargs":
     case "timeout":
     case "nice":
@@ -374,8 +385,8 @@ function walkCommand(command: Command, ctx: Ctx, frame: Frame): void {
     default: {
       for (const word of command.suffix) walkWord(word, ctx, frame);
       if (
-        isInterpreterId(peeledKind) &&
-        interpreterIsOpaque(command, suffix, INTERPRETER_SPECS[peeledKind], { ...frame, redirects })
+        Object.hasOwn(INTERPRETER_SPECS, peeledKind) &&
+        interpreterIsOpaque(command, suffix, INTERPRETER_SPECS[peeledKind as InterpreterId], { ...frame, redirects })
       ) {
         ctx.unparsed.push({ via: "script-string", source: slice(ctx, command) });
       }
@@ -803,10 +814,6 @@ const SHELL_FLAG_SPEC: FlagSpec = {
 type InterpreterId =
   "python" | "node" | "bun" | "deno" | "perl" | "ruby" | "php" | "lua" | "osascript" | "awk" | "pwsh" | "tclsh";
 
-function isInterpreterId(value: string): value is InterpreterId {
-  return Object.hasOwn(INTERPRETER_SPECS, value);
-}
-
 const INTERPRETER_SPECS: Readonly<Record<InterpreterId, FlagSpec>> = {
   python: {
     inlineShorts: new Set(["-c"]),
@@ -962,10 +969,6 @@ const INTERPRETER_SPECS: Readonly<Record<InterpreterId, FlagSpec>> = {
   },
 };
 
-function normalizeToken(flag: string, caseInsensitive: boolean): string {
-  return caseInsensitive ? flag.toLowerCase() : flag;
-}
-
 function scanCommandArgs(suffix: readonly string[], rawWords: readonly Word[], spec: FlagSpec): ArgScanResult {
   const ci = spec.caseInsensitive === true;
   let seenInlineFlag = false;
@@ -978,9 +981,6 @@ function scanCommandArgs(suffix: readonly string[], rawWords: readonly Word[], s
   let seenAnyFlag = false;
   let allFlagsSafeMetaOnly = true;
 
-  const isInlineLong = (norm: string): boolean => spec.inlineLongs?.has(norm) === true;
-  const isValueLong = (norm: string): boolean => spec.valueLongs?.has(norm) === true;
-  const isBoolLong = (norm: string): boolean => spec.boolLongs?.has(norm) === true;
   const isMeta = (norm: string): boolean => spec.safeMetaFlags?.has(norm) === true;
 
   for (let i = 0; i < suffix.length; i++) {
@@ -1015,17 +1015,18 @@ function scanCommandArgs(suffix: readonly string[], rawWords: readonly Word[], s
     if (spec.singleDashLongs === true || arg.startsWith("--")) {
       const stripped = arg.replace(/^--?/, "");
       const eq = stripped.indexOf("=");
-      const name = normalizeToken(eq === -1 ? stripped : stripped.slice(0, eq), ci);
+      const rawName = eq === -1 ? stripped : stripped.slice(0, eq);
+      const name = ci ? rawName.toLowerCase() : rawName;
       const prefixed = `--${name}`;
       if (!isMeta(name) && !isMeta(prefixed)) allFlagsSafeMetaOnly = false;
       const hitName = spec.singleDashLongs === true ? name : prefixed;
-      if (isInlineLong(hitName)) {
+      if (spec.inlineLongs?.has(hitName) === true) {
         seenInlineFlag = true;
         if (eq === -1 && i + 1 < suffix.length) i++;
-      } else if (isValueLong(hitName)) {
+      } else if (spec.valueLongs?.has(hitName) === true) {
         if (spec.fileValueLongs?.has(hitName) === true) seenFileFlag = true;
         if (eq === -1 && i + 1 < suffix.length) i++;
-      } else if (!isBoolLong(hitName)) {
+      } else if (spec.boolLongs?.has(hitName) !== true) {
         unknownFlag = true;
       }
       continue;
@@ -1122,11 +1123,6 @@ function isVarAssignment(arg: string): boolean {
   return /^[a-z_]\w*=/i.test(arg);
 }
 
-function takeAssignment(prefix: AssignmentPrefix, envDelta: Record<string, string>): void {
-  if (prefix.name === undefined) return;
-  envDelta[prefix.name] = prefix.value?.value ?? "";
-}
-
 function takeEnvText(text: string, envDelta: Record<string, string>): void {
   const eq = text.indexOf("=");
   if (eq <= 0) return;
@@ -1156,34 +1152,39 @@ const PEEL_NAMES = new Set([
   "builtin",
 ]);
 
-function normalizeInterpreterBase(base: string): InterpreterId | undefined {
-  const lower = base.toLowerCase();
-  if (/^python(?:\d+(?:\.\d+)*)?$/.test(lower) || /^pypy(?:\d+(?:\.\d+)*)?$/.test(lower)) return "python";
-  if (lower === "node" || lower === "nodejs") return "node";
-  if (lower === "bun") return "bun";
-  if (lower === "deno") return "deno";
-  if (/^perl(?:\d+(?:\.\d+)*)?$/.test(lower)) return "perl";
-  if (/^ruby(?:\d+(?:\.\d+)*)?$/.test(lower)) return "ruby";
-  if (/^php(?:\d+(?:\.\d+)*)?$/.test(lower)) return "php";
-  if (/^lua(?:\d+(?:\.\d+)*)?$/.test(lower) || lower === "luajit") return "lua";
-  if (lower === "osascript") return "osascript";
-  if (lower === "awk" || lower === "gawk" || lower === "mawk" || lower === "nawk") return "awk";
-  if (lower === "pwsh" || lower === "powershell") return "pwsh";
-  if (lower === "tclsh") return "tclsh";
-  return undefined;
-}
-
-function baseNameOf(raw: string): string {
-  const slash = raw.lastIndexOf("/");
-  return slash === -1 ? raw : raw.slice(slash + 1) || raw;
-}
-
 type CommandKind = string | InterpreterId | "path-blocked" | undefined;
 
 /** Named peeler/interpreter is itself. Path-form peels when `which` agrees; otherwise fail-closed for shells/interpreters. */
 function classifyCommand(raw: string, which: Which | undefined): CommandKind {
-  const base = baseNameOf(raw);
-  const interpreter = normalizeInterpreterBase(base);
+  const slash = raw.lastIndexOf("/");
+  const base = slash === -1 ? raw : raw.slice(slash + 1) || raw;
+  const lower = base.toLowerCase();
+  const interpreter: InterpreterId | undefined =
+    /^python(?:\d+(?:\.\d+)*)?$/.test(lower) || /^pypy(?:\d+(?:\.\d+)*)?$/.test(lower)
+      ? "python"
+      : lower === "node" || lower === "nodejs"
+        ? "node"
+        : lower === "bun"
+          ? "bun"
+          : lower === "deno"
+            ? "deno"
+            : /^perl(?:\d+(?:\.\d+)*)?$/.test(lower)
+              ? "perl"
+              : /^ruby(?:\d+(?:\.\d+)*)?$/.test(lower)
+                ? "ruby"
+                : /^php(?:\d+(?:\.\d+)*)?$/.test(lower)
+                  ? "php"
+                  : /^lua(?:\d+(?:\.\d+)*)?$/.test(lower) || lower === "luajit"
+                    ? "lua"
+                    : lower === "osascript"
+                      ? "osascript"
+                      : lower === "awk" || lower === "gawk" || lower === "mawk" || lower === "nawk"
+                        ? "awk"
+                        : lower === "pwsh" || lower === "powershell"
+                          ? "pwsh"
+                          : lower === "tclsh"
+                            ? "tclsh"
+                            : undefined;
   if (raw.includes("/")) {
     if (PEEL_NAMES.has(base)) {
       return resolveKnown(raw, PEEL_NAMES, which) ?? "path-blocked";
@@ -1198,23 +1199,6 @@ function classifyCommand(raw: string, which: Which | undefined): CommandKind {
   return interpreter;
 }
 
-/** `env -C` / `-S` / `-u` change context this matcher does not apply. Only inspect flags BEFORE wrapped argv0. */
-function envHasDashFlags(suffix: readonly string[], rawWords: readonly Word[]): boolean {
-  for (let i = 0; i < suffix.length; i++) {
-    const arg = suffix[i]!;
-    const word = rawWords[i];
-    if (word !== undefined && !isInertWord(word)) {
-      if (isVarAssignment(arg)) continue;
-      return true;
-    }
-    if (arg === "--") return false;
-    if (isVarAssignment(arg)) continue;
-    if (arg.startsWith("-")) return true;
-    return false;
-  }
-  return false;
-}
-
 function withWrap(ctx: Ctx, name: string): Ctx {
   return { ...ctx, wrapChain: [...ctx.wrapChain, name] };
 }
@@ -1226,19 +1210,6 @@ function slice(ctx: Ctx, node: { pos: number; end: number }): string {
 function walkWord(word: Word | undefined, ctx: Ctx, frame: Frame): void {
   if (word === undefined) return;
   walkParts(word.parts, ctx, frame);
-}
-
-function walkAssignment(prefix: AssignmentPrefix, ctx: Ctx, frame: Frame): void {
-  walkWord(prefix.value, ctx, frame);
-  if (prefix.array !== undefined) {
-    for (const word of prefix.array) walkWord(word, ctx, frame);
-  }
-  walkParts(prefix.indexParts, ctx, frame);
-}
-
-function walkRedirect(redirect: Redirect, ctx: Ctx, frame: Frame): void {
-  walkWord(redirect.target, ctx, frame);
-  walkWord(redirect.body, ctx, frame);
 }
 
 function walkParts(parts: readonly WordPart[] | undefined, ctx: Ctx, frame: Frame): void {

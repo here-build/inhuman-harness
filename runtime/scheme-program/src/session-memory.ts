@@ -58,18 +58,6 @@ export class SessionReplMemory {
   }
 }
 
-export function readPersistentEntries(store: PersistentBindingsLike): IterableIterator<[string, string]> {
-  return store.entries();
-}
-
-export function persistentBindingCount(store: PersistentBindingsLike): number {
-  return store.size;
-}
-
-export function writePersistentBinding(store: PersistentBindingsLike, name: string, source: string): void {
-  store.set(name, source);
-}
-
 const NUMBER_LITERAL = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?$|^[+-]?\d+\/\d+$|^#[bodx][+-]?[0-9a-f]+$/i;
 const BOOL_OR_NIL_LITERAL = /^(?:#t|#f|#true|#false|true|false|nil)$/;
 const CHAR_LITERAL = /^#\\/;

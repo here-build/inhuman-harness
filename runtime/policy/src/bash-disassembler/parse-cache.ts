@@ -1,6 +1,6 @@
 /**
  * Bounded LRU cache for `unbash.parse()` results keyed by exact command string.
- * Both `prep` and `peelLeadingCd` treat the returned `ParsedScript` as immutable,
+ * Both `prep` and `peelShellCwd` treat the returned `ParsedScript` as immutable,
  * so sharing parsed ASTs avoids re-parsing the same command across policy / tirith / disassembler.
  */
 import { parse, type ParsedScript } from "unbash";

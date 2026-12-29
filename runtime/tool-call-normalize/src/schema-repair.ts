@@ -119,63 +119,6 @@ export function maybeUnstringifyJson(value: unknown, expected: JsonSchema | unde
   return parsed;
 }
 
-function dropOptionalNulls(obj: Record<string, unknown>, schema: JsonSchema | undefined): Record<string, unknown> {
-  const req = requiredSet(schema);
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(obj)) {
-    if ((v === null || v === undefined) && !req.has(k)) continue;
-    out[k] = v;
-  }
-  return out;
-}
-
-function wrapBareStringArray(value: unknown, schema: JsonSchema | undefined): unknown {
-  if (typeof value !== "string" || !schema) return value;
-  if (!typesOf(schema).includes("array")) return value;
-  if (conforms(value, schema)) return value;
-  // after unstringify still a non-JSON plain string
-  const items = schema.items;
-  if (items && typeof items === "object" && !Array.isArray(items)) {
-    const itemTypes = typesOf(items as JsonSchema);
-    if (itemTypes.includes("string") || itemTypes.length === 0) {
-      return [value];
-    }
-  } else if (!items) {
-    return [value];
-  }
-  return value;
-}
-
-function restringifyStringFields(
-  obj: Record<string, unknown>,
-  schema: JsonSchema | undefined,
-): Record<string, unknown> {
-  const props = propMap(schema);
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(obj)) {
-    const ps = props[k];
-    out[k] = ps && typesOf(ps).includes("string") && (isPlainObject(v) || Array.isArray(v)) ? JSON.stringify(v) : v;
-  }
-  return out;
-}
-
-function repairObject(obj: Record<string, unknown>, schema: JsonSchema | undefined): Record<string, unknown> {
-  let cur = dropOptionalNulls(obj, schema);
-  const props = propMap(schema);
-
-  // per-property unstringify + wrap
-  const next: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(cur)) {
-    const ps = props[k];
-    let val = maybeUnstringifyJson(v, ps);
-    val = wrapBareStringArray(val, ps);
-    next[k] = val;
-  }
-  cur = next;
-  cur = restringifyStringFields(cur, schema);
-  return cur;
-}
-
 /**
  * Apply schema-local repair to a tool's arguments object.
  * No-op when tool has no parameters schema (untyped path).
@@ -188,21 +131,46 @@ export function schemaRepairArgs(
   const schema = toolSchema(tools, toolName);
   if (!schema) return args;
 
+  const props = propMap(schema);
+  const req = requiredSet(schema);
   let cur: unknown = args;
 
-  // root wrap: bare string → single required string field object
+  // 4. root wrap: bare string → single required string field object
   if (typeof cur === "string") {
-    const props = propMap(schema);
     const keys = Object.keys(props);
-    const req = [...requiredSet(schema)];
-    const targetKey = req.length === 1 ? req[0] : keys.length === 1 ? keys[0] : undefined;
-    if (targetKey && typesOf(props[targetKey!]).includes("string")) {
+    const reqKeys = [...req];
+    const targetKey = reqKeys.length === 1 ? reqKeys[0] : keys.length === 1 ? keys[0] : undefined;
+    if (targetKey && typesOf(props[targetKey]).includes("string")) {
       cur = { [targetKey]: cur };
     }
   }
 
   if (!isPlainObject(cur)) return args;
-  return repairObject(cur, schema);
+
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(cur)) {
+    // 1. drop null/undefined on optional properties
+    if ((v === null || v === undefined) && !req.has(k)) continue;
+    const ps = props[k];
+    // 2. maybeUnstringify at failure sites only
+    let val = maybeUnstringifyJson(v, ps);
+    // 3. wrap bare non-JSON string as single-element array (string items)
+    if (typeof val === "string" && ps && typesOf(ps).includes("array") && !conforms(val, ps)) {
+      const items = ps.items;
+      if (items && typeof items === "object" && !Array.isArray(items)) {
+        const itemTypes = typesOf(items as JsonSchema);
+        if (itemTypes.includes("string") || itemTypes.length === 0) val = [val];
+      } else if (!items) {
+        val = [val];
+      }
+    }
+    // 5. re-stringify: schema type string + value object/array → JSON.stringify
+    if (ps && typesOf(ps).includes("string") && (isPlainObject(val) || Array.isArray(val))) {
+      val = JSON.stringify(val);
+    }
+    out[k] = val;
+  }
+  return out;
 }
 
 /**

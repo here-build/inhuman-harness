@@ -46,13 +46,7 @@ import { failureCodeOf } from "./failure.js";
 import { filePathOf } from "./file-path.js";
 import type { ProgramHost, ProgramRuntime } from "./host.js";
 import { SCHEME_REPL_DISPLAY_NOTE, SCHEME_REPL_UNWRAP_NOTES } from "./notes.js";
-import {
-  extractPureDefine,
-  persistentBindingCount,
-  readPersistentEntries,
-  writePersistentBinding,
-  type PersistentBindingsLike,
-} from "./session-memory.js";
+import { extractPureDefine, type PersistentBindingsLike } from "./session-memory.js";
 import { structuredJson } from "./source.js";
 
 const rejectInner = action((leaf: ApprovableJob, reason?: unknown): void => {
@@ -128,14 +122,16 @@ export type EvaluateOpts = {
   | { readonly kind: "source-body"; readonly shared: SharedEval }
 );
 
-function isBareCancelReason(reason: unknown): boolean {
-  if (reason == null || reason === "cancel" || reason === "cancelled") return true;
-  if (isAbortError(reason) && !isTimeoutAbortReason(reason)) return true;
-  return reason instanceof Error && /^cancelled$/i.test(reason.message.trim());
-}
-
 export function errorText(error: unknown): string {
-  if (isBareCancelReason(error)) return "Error: Scheme REPL call cancelled";
+  if (
+    error == null ||
+    error === "cancel" ||
+    error === "cancelled" ||
+    (isAbortError(error) && !isTimeoutAbortReason(error)) ||
+    (error instanceof Error && /^cancelled$/i.test(error.message.trim()))
+  ) {
+    return "Error: Scheme REPL call cancelled";
+  }
   if (isTimeoutAbortReason(error)) {
     const text = cancelOutcomeText(error);
     return text.startsWith("Error:") ? text : `Error: ${text}`;
@@ -185,14 +181,13 @@ function haltResult(signal: AbortSignal, timeoutMs: number | undefined, error?: 
   return undefined;
 }
 
-function resultNoteText(result: CallResult): string {
-  if ("text" in result) return result.text;
-  return result.value.map((item) => (typeof item === "string" ? item : item.text)).join(" ");
-}
-
 export function sealChunk(chunk: ProgrammaticJob, result: CallResult): void {
   if (chunk.completed) return;
-  rememberJobResult(chunk, resultNoteText(result), RESULT_NOTE_CHARS);
+  const noteText =
+    "text" in result
+      ? result.text
+      : result.value.map((item) => (typeof item === "string" ? item : item.text)).join(" ");
+  rememberJobResult(chunk, noteText, RESULT_NOTE_CHARS);
   chunk.outcomeSnap = result;
   chunk.markComplete();
 }
@@ -203,27 +198,17 @@ export function canApplyProgramResults(host: ProgramHost): boolean {
 
 const TIMEOUT_PREVIEW_CHARS = 1200;
 
-function safeJobRef(job: ToolCallJob): string | undefined {
-  try {
-    const id = job.uuid;
-    return id.length >= 8 ? `job:${id.slice(0, 8)}` : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function boundedPreview(value: unknown): string {
-  const raw = typeof value === "string" ? value : (JSON.stringify(value) ?? "");
-  return raw.length <= TIMEOUT_PREVIEW_CHARS
-    ? raw
-    : `${raw.slice(0, TIMEOUT_PREVIEW_CHARS)}…(+${raw.length - TIMEOUT_PREVIEW_CHARS} chars)`;
-}
-
 function formatTimeoutResult(base: FailResult, chunk: ProgrammaticJob): FailResult {
   const calls = chunk.toolCalls;
   if (calls.length === 0) return base;
   const lines = calls.map((inner) => {
-    const ref = safeJobRef(inner);
+    let ref: string | undefined;
+    try {
+      const id = inner.uuid;
+      ref = id.length >= 8 ? `job:${id.slice(0, 8)}` : undefined;
+    } catch {
+      ref = undefined;
+    }
     const label = `[${ref ?? (inner.toolCallId || inner.name)}] ${inner.name}`;
     if (inner instanceof CallJob) {
       const spec = inner.argString("spec").trim() || (inner instanceof BotCallJob ? inner.botName.trim() : "");
@@ -237,7 +222,13 @@ function formatTimeoutResult(base: FailResult, chunk: ProgrammaticJob): FailResu
         const snap = inner.outcomeSnap;
         if (snap?.ok === true) {
           const recall = ref != null ? ` (full result: context_recall ${JSON.stringify({ ref })})` : "";
-          return `- ${label}${metaText}: status=completed${recall} — result: ${boundedPreview(inner.observationPayload())}`;
+          const payload = inner.observationPayload();
+          const rawPreview = typeof payload === "string" ? payload : (JSON.stringify(payload) ?? "");
+          const preview =
+            rawPreview.length <= TIMEOUT_PREVIEW_CHARS
+              ? rawPreview
+              : `${rawPreview.slice(0, TIMEOUT_PREVIEW_CHARS)}…(+${rawPreview.length - TIMEOUT_PREVIEW_CHARS} chars)`;
+          return `- ${label}${metaText}: status=completed${recall} — result: ${preview}`;
         }
         return `- ${label}${metaText}: status=failed — ${snap?.text ?? "failed"}`;
       }
@@ -419,8 +410,8 @@ export async function evaluateForms(
       }
       if (!canApplyProgramResults(host)) return { kind: "park" };
       scope = rooted.scope;
-      if (persistentBindings !== undefined && tick == null && persistentBindingCount(persistentBindings) > 0) {
-        for (const [, source] of readPersistentEntries(persistentBindings)) {
+      if (persistentBindings !== undefined && tick == null && persistentBindings.size > 0) {
+        for (const [, source] of persistentBindings.entries()) {
           try {
             await execState(source, {
               capabilities,
@@ -475,7 +466,7 @@ export async function evaluateForms(
         if (!canApplyProgramResults(host)) return { kind: "park" };
         if (persistentBindings !== undefined && tick == null && trackSessionState) {
           const pure = extractPureDefine(raw);
-          if (pure !== undefined) writePersistentBinding(persistentBindings, pure.name, pure.source);
+          if (pure !== undefined) persistentBindings.set(pure.name, pure.source);
         }
         if (argsFailures !== undefined && trackSessionState) {
           const head = headSymbolOf(raw);
@@ -490,7 +481,13 @@ export async function evaluateForms(
           lastRaw = value;
           if (!collectPrintedValues) continue;
           const printed = observationText(value);
-          values.push(wasTopLevelDisplay ? withDisplayNote(printed) : printed);
+          values.push(
+            wasTopLevelDisplay
+              ? typeof printed === "string"
+                ? `${SCHEME_REPL_DISPLAY_NOTE}\n${printed}`
+                : { ...printed, text: `${SCHEME_REPL_DISPLAY_NOTE}\n${printed.text}` }
+              : printed,
+          );
         }
         for (const rec of displaySink.drain()) {
           values.push(`#| ${rec.src}:  ${toSExprString(rec.value)} |#`);
@@ -667,11 +664,6 @@ function formatEscalationTeaching(
   }
   const detail = params !== undefined ? ` ${params}` : "";
   return `\n  Repeated error (#3+, escalated) on '${target}'.${detail} Stop retrying the same failing pattern — inspect the error and change your approach materially.`;
-}
-
-function withDisplayNote(value: PrintedValue): PrintedValue {
-  if (typeof value === "string") return `${SCHEME_REPL_DISPLAY_NOTE}\n${value}`;
-  return { ...value, text: `${SCHEME_REPL_DISPLAY_NOTE}\n${value.text}` };
 }
 
 export function printedValues(values: readonly PrintedValue[], kinds: readonly TopLevelSplice[]): PrintedValue[] {

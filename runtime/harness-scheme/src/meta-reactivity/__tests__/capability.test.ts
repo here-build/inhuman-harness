@@ -49,7 +49,7 @@ const report = (list: string) => `
 `;
 
 describe("metaReactivityCapability", () => {
-  it("first snapshot is empty, then add/remove/change; abandon and commitKeys hold the baseline", async () => {
+  it("first snapshot is empty, then add/remove/change; abandon and commit hold independent keys", async () => {
     const job = {};
     const empty = await tick(job, report(`(list (dict :id 1 :body "a") (dict :id 2 :body "b"))`));
     metaReactivityCapability.commit(job);
@@ -85,12 +85,16 @@ describe("metaReactivityCapability", () => {
     metaReactivityCapability.commit(two);
     await tick(
       two,
-      `(list
-         (meta-reactivity/added :identity :id (list (dict :watch "comments" :id 1) (dict :watch "comments" :id 2)))
-         (meta-reactivity/added :identity :id (list (dict :watch "reviewers" :id 1) (dict :watch "reviewers" :id 9))))`,
+      `(meta-reactivity/added :identity :id (list (dict :watch "comments" :id 1) (dict :watch "comments" :id 2)))`,
       watchKeyOf,
     );
-    baselineOf(two).commitKeys(["comments"]);
+    metaReactivityCapability.commit(two);
+    await tick(
+      two,
+      `(meta-reactivity/added :identity :id (list (dict :watch "reviewers" :id 1) (dict :watch "reviewers" :id 9)))`,
+      watchKeyOf,
+    );
+    metaReactivityCapability.abandon(two);
     const partial = await tick(
       two,
       `(list

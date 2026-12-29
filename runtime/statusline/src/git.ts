@@ -23,7 +23,6 @@ import { gitDirOf } from "@inhuman.tools/project-instructions";
 import {
   parse,
   type ArithmeticExpression,
-  type Command,
   type DoubleQuotedChild,
   type Node as BashNode,
   type Redirect,
@@ -99,8 +98,19 @@ function nodeHasGit(node: BashNode, depth: number): boolean {
   switch (node.type) {
     case "Statement":
       return nodeHasGit(node.command, depth) || node.redirects.some((redirect) => redirectHasGit(redirect, depth));
-    case "Command":
-      return commandHasGit(node, depth);
+    case "Command": {
+      for (const assignment of node.prefix) {
+        if (assignment.value !== undefined && wordHasGit(assignment.value, depth)) return true;
+        if (assignment.array !== undefined && assignment.array.some((entry) => wordHasGit(entry, depth))) return true;
+      }
+      if (node.name !== undefined && wordHasGit(node.name, depth)) return true;
+      if (node.suffix.some((arg) => wordHasGit(arg, depth))) return true;
+      if (node.redirects.some((redirect) => redirectHasGit(redirect, depth))) return true;
+      const tokens = [node.name, ...node.suffix]
+        .filter((word): word is Word => word !== undefined)
+        .map((word) => word.value);
+      return tokensHaveGit(tokens, depth);
+    }
     case "Pipeline":
     case "AndOr":
       return node.commands.some((child) => nodeHasGit(child, depth));
@@ -139,30 +149,21 @@ function nodeHasGit(node: BashNode, depth: number): boolean {
   }
 }
 
-function commandHasGit(command: Command, depth: number): boolean {
-  for (const assignment of command.prefix) {
-    if (assignment.value !== undefined && wordHasGit(assignment.value, depth)) return true;
-    if (assignment.array !== undefined && assignment.array.some((entry) => wordHasGit(entry, depth))) return true;
-  }
-  if (command.name !== undefined && wordHasGit(command.name, depth)) return true;
-  if (command.suffix.some((arg) => wordHasGit(arg, depth))) return true;
-  if (command.redirects.some((redirect) => redirectHasGit(redirect, depth))) return true;
-
-  const tokens = [command.name, ...command.suffix]
-    .filter((word): word is Word => word !== undefined)
-    .map((word) => word.value);
-  return tokensHaveGit(tokens, depth);
-}
-
 function tokensHaveGit(tokens: readonly string[], depth: number): boolean {
   let i = 0;
   while (i < tokens.length) {
     const raw = tokens[i] ?? "";
-    const base = baseCommandName(raw);
     if (GIT_EXE.test(raw)) return true;
+    const base = raw.replaceAll("\\", "/").split("/").pop()?.toLowerCase() ?? "";
     if (WRAPPERS.has(base)) {
       i += 1;
-      i = skipWrapperFlags(tokens, i, WRAPPER_VALUE_FLAGS[base]);
+      const valued = WRAPPER_VALUE_FLAGS[base];
+      while (i < tokens.length && (tokens[i] ?? "").startsWith("-")) {
+        const flag = tokens[i] ?? "";
+        i += 1;
+        if (flag === "--") break;
+        if (!flag.includes("=") && valued?.has(flag) && i < tokens.length) i += 1;
+      }
       if (base === "timeout" && i < tokens.length && !tokens[i]!.startsWith("-")) i += 1;
       if (base === "env") {
         while (i < tokens.length && /^[a-z_]\w*=/i.test(tokens[i] ?? "")) i += 1;
@@ -170,38 +171,20 @@ function tokensHaveGit(tokens: readonly string[], depth: number): boolean {
       continue;
     }
     if (SHELL_NAMES.has(base)) {
-      const script = inlineShellScript(tokens.slice(i + 1));
+      let script: string | undefined;
+      for (let j = i + 1; j < tokens.length; j += 1) {
+        const arg = tokens[j] ?? "";
+        if (arg === "--" || !arg.startsWith("-")) break;
+        if (arg === "-c" || (!arg.startsWith("--") && arg.endsWith("c"))) {
+          script = tokens[j + 1];
+          break;
+        }
+      }
       if (script !== undefined && hasGitCommand(script, depth + 1)) return true;
     }
     break;
   }
   return false;
-}
-
-function baseCommandName(raw: string): string {
-  return raw.replaceAll("\\", "/").split("/").pop()?.toLowerCase() ?? "";
-}
-
-function skipWrapperFlags(tokens: readonly string[], start: number, valued: ReadonlySet<string> | undefined): number {
-  let i = start;
-  while (i < tokens.length && (tokens[i] ?? "").startsWith("-")) {
-    const flag = tokens[i] ?? "";
-    i += 1;
-    if (flag === "--") break;
-    if (!flag.includes("=") && valued?.has(flag) && i < tokens.length) i += 1;
-  }
-  return i;
-}
-
-function inlineShellScript(args: readonly string[]): string | undefined {
-  for (let i = 0; i < args.length; i += 1) {
-    const arg = args[i] ?? "";
-    if (arg === "--" || !arg.startsWith("-")) return undefined;
-    if (arg === "-c" || (!arg.startsWith("--") && arg.endsWith("c"))) {
-      return args[i + 1];
-    }
-  }
-  return undefined;
 }
 
 function redirectHasGit(redirect: Redirect, depth: number): boolean {

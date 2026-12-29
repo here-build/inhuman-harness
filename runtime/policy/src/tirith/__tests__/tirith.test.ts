@@ -8,7 +8,6 @@ import {
   checkTirith,
   disposeTirithHome,
   parseTirithEvidence,
-  parseTirithOutput,
   tirithCoverage,
   tirithDisposition,
   tirithMessage,
@@ -21,15 +20,6 @@ afterEach(async () => {
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
-
-const output = (extra = {}) =>
-  JSON.stringify({
-    schema_version: 3,
-    action: "allow",
-    findings: [],
-    bypass_honored: false,
-    ...extra,
-  });
 
 describe("Native MIT WASM shell policy engine", () => {
   it("allows benign commands and blocks attack shapes in-memory", async () => {
@@ -48,7 +38,7 @@ describe("Native MIT WASM shell policy engine", () => {
     expect(coarse.findings.some((f) => f.rule_id === "shortened_url")).toBe(true);
     expect(tirithDisposition(coarse)).toBe("deny");
 
-    const ask = await checkTirith('node -e "require(\'child_process\').execSync(\'id\')"', {
+    const ask = await checkTirith("node -e \"require('child_process').execSync('id')\"", {
       cwd: process.cwd(),
     });
     expect(ask.action).toBe("warn");
@@ -72,32 +62,6 @@ describe("Native MIT WASM shell policy engine", () => {
     const aborted = await checkTirith("git status", { cwd: process.cwd(), signal: AbortSignal.abort() });
     expect(aborted.action).toBe("error");
     expect(tirithDisposition(aborted)).toBe("block");
-  });
-
-  it.each([
-    ["allow", 0],
-    ["warn", 2],
-    ["block", 1],
-  ] as const)("accepts %s with exit %s", (action, code) => {
-    expect(parseTirithOutput(output({ action }), code).action).toBe(action);
-  });
-
-  it.each([
-    ["garbage", 0],
-    ["null", 0],
-    [output({ schema_version: 99 }), 0],
-    [output({ action: "unknown" }), 0],
-    [output({ bypass_honored: true }), 0],
-    [output({ findings: "invalid" }), 0],
-    [output({ findings: [{}] }), 0],
-    [output(), 1],
-    [output({ action: "block" }), 0],
-    [output({ action: "warn" }), 0],
-    [output(), 3],
-    [output(), 4],
-    [output(), null],
-  ] as const)("rejects invalid/mismatched scanner results (%s, %s)", (stdout, code) => {
-    expect(() => parseTirithOutput(stdout, code)).toThrow();
   });
 
   it("ignores inherited bypass/config and project policy weakening", async () => {

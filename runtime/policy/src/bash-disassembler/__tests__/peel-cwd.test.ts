@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import { peelLeadingCd, peelShellCwd } from "../peel-cwd.js";
+import { peelShellCwd } from "../peel-cwd.js";
 
-describe("peelLeadingCd", () => {
+describe("peelShellCwd", () => {
   it.each([
     ["cd ./scripts && npm test", { cwd: "./scripts", command: "npm test" }],
     ["cd ../bin && ./tool", { cwd: "../bin", command: "./tool" }],
@@ -15,7 +15,7 @@ describe("peelLeadingCd", () => {
     ["command cd src && ls", { cwd: "src", command: "ls" }],
     ["cd dest", { cwd: "dest", command: "" }],
   ] as const)("%s", (source, want) => {
-    expect(peelLeadingCd(source)).toEqual(want);
+    expect(peelShellCwd(source)).toEqual(want);
   });
 
   it.each([
@@ -30,7 +30,7 @@ describe("peelLeadingCd", () => {
     "cd $HOME && ls",
     "cd dest & ls",
   ])("does not peel %s", (source) => {
-    expect(peelLeadingCd(source)).toBeNull();
+    expect(peelShellCwd(source)).toBeNull();
   });
 
   it("keeps an agreeing cwd arg; refuses a disagreement", () => {

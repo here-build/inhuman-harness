@@ -14,7 +14,7 @@ import {
   type PolicyRuleSeverity,
 } from "@inhuman.tools/harness-core";
 
-import { findingSchema, outputSchema, type TirithFinding, type TirithOutput } from "./schemas/tirith.js";
+import { findingSchema, type TirithFinding } from "./schemas/tirith.js";
 
 export type TirithReport = {
   readonly action: "allow" | "warn" | "block" | "error";
@@ -24,14 +24,6 @@ export type TirithReport = {
 
 type ShellCheckOptions = { readonly cwd: string; readonly signal?: AbortSignal };
 export type ShellChecker = (command: string, options: ShellCheckOptions) => Promise<TirithReport>;
-
-const codes = { allow: 0, warn: 2, block: 1 } as const;
-
-export function parseTirithOutput(stdout: string, code: number | null): TirithOutput {
-  const output = outputSchema.parse(JSON.parse(stdout) as unknown);
-  if (codes[output.action] !== code) throw new Error(`Tirith verdict disagrees with exit code ${code}`);
-  return output;
-}
 
 export function tirithFailure(error: unknown): TirithReport {
   return { action: "error", findings: [], error: error instanceof Error ? error.message : String(error) };
@@ -268,9 +260,7 @@ function mapFinding(finding: PolicyFinding): TirithFinding {
     title: finding.title,
     description: finding.description,
     ...(finding.remediation === undefined ? {} : { remediation: finding.remediation }),
-    ...(finding.matched === undefined
-      ? {}
-      : { evidence: [{ matched: finding.matched, type: "command_pattern" }] }),
+    ...(finding.matched === undefined ? {} : { evidence: [{ matched: finding.matched, type: "command_pattern" }] }),
   };
 }
 

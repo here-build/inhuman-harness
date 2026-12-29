@@ -2,7 +2,7 @@ import { AExact, AString } from "@here.build/arrival/reflect-internals";
 import { describe, expect, it } from "vitest";
 
 import { accessKey } from "../access-key.js";
-import { assertUniqueIdentities, diffLists, type Identified, type ListDiff } from "../diff.js";
+import { diffLists, type Identified, type ListDiff } from "../diff.js";
 
 const item = (body: string) => new AString(body);
 const id = (n: number) => new AExact(n);
@@ -57,7 +57,7 @@ describe("diffLists", () => {
       },
       positionGrow: { added: ["b"], removed: [], changed: [] },
     });
-    expect(() => assertUniqueIdentities([valued(1, "a"), valued(1, "b")])).toThrow(/duplicate identity/);
+    expect(() => diffLists(undefined, [valued(1, "a"), valued(1, "b")])).toThrow(/duplicate identity/);
   });
 
   it("prefers keyOf over provenance and doors an empty key", () => {

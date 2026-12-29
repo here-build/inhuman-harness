@@ -17,8 +17,9 @@ type PeeledCd = {
   readonly command: string;
 };
 
-export function peelLeadingCd(source: string): PeeledCd | null {
-  const script = parseBashCached(source);
+/** Keep an explicit `cwd` arg when it names the same leaf; never override a disagreement. */
+export function peelShellCwd(command: string, cwdArg?: string): PeeledCd | null {
+  const script = parseBashCached(command);
   if (script.errors !== undefined && script.errors.length > 0) return null;
   const statements = script.commands;
   if (statements.length === 0) return null;
@@ -27,33 +28,28 @@ export function peelLeadingCd(source: string): PeeledCd | null {
 
   const node = first.command;
   const simple = asSimpleCommand(node);
+  let peeledCwd: string | null = null;
+  let remainder = "";
   if (simple !== null) {
-    const cwd = cwdOnlyPath(simple);
-    if (cwd === null) return null;
-    if (statements.length === 1) return { cwd, command: "" };
-    return { cwd, command: source.slice(statements[1]!.pos).trim() };
+    peeledCwd = cwdOnlyPath(simple);
+    if (peeledCwd === null) return null;
+    remainder = statements.length === 1 ? "" : command.slice(statements[1]!.pos).trim();
+  } else {
+    if (node.type !== "AndOr" || node.operators[0] !== "&&") return null;
+    const head = asSimpleCommand(node.commands[0]);
+    if (head === null) return null;
+    peeledCwd = cwdOnlyPath(head);
+    if (peeledCwd === null) return null;
+    const rest = node.commands[1];
+    remainder = rest === undefined ? "" : command.slice(rest.pos).trim();
   }
 
-  if (node.type !== "AndOr" || node.operators[0] !== "&&") return null;
-  const head = asSimpleCommand(node.commands[0]);
-  if (head === null) return null;
-  const cwd = cwdOnlyPath(head);
-  if (cwd === null) return null;
-  const rest = node.commands[1];
-  if (rest === undefined) return { cwd, command: "" };
-  return { cwd, command: source.slice(rest.pos).trim() };
-}
-
-/** Keep an explicit `cwd` arg when it names the same leaf; never override a disagreement. */
-export function peelShellCwd(command: string, cwdArg?: string): PeeledCd | null {
-  const peeled = peelLeadingCd(command);
-  if (peeled === null) return null;
-  if (cwdArg !== undefined && cwdArg !== "" && normalizeCwdToken(cwdArg) !== normalizeCwdToken(peeled.cwd)) {
+  if (cwdArg !== undefined && cwdArg !== "" && normalizeCwdToken(cwdArg) !== normalizeCwdToken(peeledCwd)) {
     return null;
   }
   return {
-    cwd: cwdArg !== undefined && cwdArg !== "" ? cwdArg : peeled.cwd,
-    command: peeled.command,
+    cwd: cwdArg !== undefined && cwdArg !== "" ? cwdArg : peeledCwd,
+    command: remainder,
   };
 }
 

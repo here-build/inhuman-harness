@@ -18,7 +18,7 @@ import { minimatch } from "minimatch";
 
 import type { ClassId } from "./classes.js";
 import { expandBraces } from "./glob-expand.js";
-import type { Disposition, FloorVerdict, WriteRemainderKind } from "./types.js";
+import type { FloorVerdict, WriteRemainderKind } from "./types.js";
 import { cast, join } from "./verdict.js";
 
 type PathRule = {
@@ -44,10 +44,6 @@ export function mergePathTerms(
 ): PathTerm | undefined {
   if (enable === undefined && block === undefined) return undefined;
   return { cluster, missClass, rules: [...(enable ?? []), ...(block ?? [])] };
-}
-
-export function checkPath(term: PathTerm, path: string): Disposition {
-  return explainPath(term, path).disposition;
 }
 
 /** The disposition of one path with the rules that decided it. */
@@ -203,7 +199,7 @@ export function writeRemainderKind(term: PathTerm, path: string): WriteRemainder
   const resolved = normalizePath(path);
   switch (true) {
     case resolved === undefined:
-    case checkPath(term, path) !== "deny":
+    case explainPath(term, path).disposition !== "deny":
       return null;
     case !term.rules.some((rule) => resolved !== undefined && rule.polarity === "deny" && matchesRule(rule, resolved)):
       return "outside";
@@ -232,55 +228,24 @@ function matchesRule(rule: PathRule, exact: string, foldedExact?: string): boole
   const folded = rule.polarity === "block" || rule.polarity === "deny";
   const resolved = folded ? (foldedExact ?? fold(exact)) : exact;
   const stem = folded ? foldedRuleOf(rule).stem : rule.stem;
-  switch (true) {
-    case rule.stem === ".":
-      return isRelative(resolved);
-    case rule.unanchored && hasSegment(resolved, stem):
-    case !rule.unanchored && isPrefix(resolved, stem):
-      return !(rule.polarity === "block" && rule.stem === ".claude" && isClaudeWorktree(resolved));
-    default:
-      return false;
+  if (rule.stem === ".") return resolved !== "/" && !resolved.startsWith("/");
+  const hit = rule.unanchored
+    ? resolved === stem ||
+      resolved.startsWith(`${stem}/`) ||
+      resolved.includes(`/${stem}/`) ||
+      resolved.endsWith(`/${stem}`)
+    : resolved === stem || (stem === "/" ? resolved.startsWith("/") : resolved.startsWith(`${stem}/`));
+  if (!hit) return false;
+  // `.claude` write_block does not cover `.claude/worktrees` (any depth).
+  if (rule.polarity === "block" && rule.stem === ".claude") {
+    return !(
+      resolved === ".claude/worktrees" ||
+      resolved.startsWith(".claude/worktrees/") ||
+      resolved.includes("/.claude/worktrees/") ||
+      resolved.endsWith("/.claude/worktrees")
+    );
   }
-}
-
-/** `.claude` write_block does not cover `.claude/worktrees` (any depth). */
-function isClaudeWorktree(path: string): boolean {
-  switch (true) {
-    case path === ".claude/worktrees":
-    case path.startsWith(".claude/worktrees/"):
-    case path.includes("/.claude/worktrees/"):
-    case path.endsWith("/.claude/worktrees"):
-      return true;
-    default:
-      return false;
-  }
-}
-
-function isPrefix(path: string, stem: string): boolean {
-  switch (true) {
-    case path === stem:
-      return true;
-    case stem === "/":
-      return path.startsWith("/");
-    default:
-      return path.startsWith(`${stem}/`);
-  }
-}
-
-function hasSegment(path: string, stem: string): boolean {
-  switch (true) {
-    case path === stem:
-    case path.startsWith(`${stem}/`):
-    case path.includes(`/${stem}/`):
-    case path.endsWith(`/${stem}`):
-      return true;
-    default:
-      return false;
-  }
-}
-
-function isRelative(path: string): boolean {
-  return path !== "/" && !path.startsWith("/");
+  return true;
 }
 
 /** Undefined = unresolvable (ask). No `..`, `~`, `$`, glob, NUL. */

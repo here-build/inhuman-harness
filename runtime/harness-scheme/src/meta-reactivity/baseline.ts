@@ -2,8 +2,8 @@
  * Host store for one watch bag. Baseline is the last *committed* item list at
  * an access key — identity is applied at observe time, not stored.
  *
- * `resetPeriod` starts a tick (clears pending + done). `commit` / `commitKeys` /
- * `abandon` seal it. A forgotten seal leaves the previous baseline (re-emit),
+ * `resetPeriod` starts a tick (clears pending + done). `commit` / `abandon`
+ * seal it. A forgotten seal leaves the previous baseline (re-emit),
  * which is abandon. `doneRequested` / `doneChecked` / `doneResult` track
  * whether `meta-reactivity/done-condition` ran this tick and what it requested.
  *
@@ -195,17 +195,6 @@ export class WatchBaseline {
     for (const [key, items] of this.#pending) {
       this.#baselines.set(key, items);
       this.#rawBaselines.delete(key);
-    }
-    this.#pending.clear();
-  }
-
-  commitKeys(keys: readonly string[]): void {
-    for (const key of keys) {
-      const items = this.#pending.get(key);
-      if (items !== undefined) {
-        this.#baselines.set(key, items);
-        this.#rawBaselines.delete(key);
-      }
     }
     this.#pending.clear();
   }
