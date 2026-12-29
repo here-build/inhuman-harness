@@ -38,36 +38,10 @@ export type JobRecoveryOptions = {
   readonly releaseCall?: (call: CallJob) => void;
 };
 
-function leftoverInFlight(job: Job): boolean {
-  if (job instanceof MCPToolJob && job.dispatched) return true;
-  if (job instanceof MCPToolJob || job instanceof WebSearchToolJob || job instanceof WebExtractToolJob) {
-    const attempt = job.expectation;
-    return !attempt.isDone && attempt.startedAtMs != null;
-  }
-  return false;
-}
-
-function toUnknownRecoveryPolicy(policy: unknown): UnknownRecoveryPolicy {
-  if (policy === "unknown-no-replay" || policy === "resume-inner" || policy === "resume-queued") return policy;
-  return "unspecified";
-}
-
 function failOpen(job: Job, code: "crash" | "cancel", text: string): void {
   for (const node of job.work) {
     if (node instanceof WorkExpectation && !node.isDone) node.fail(code, text, "null");
   }
-}
-
-function stampUnknown(job: Job): void {
-  if (job instanceof CallJob) {
-    job.settleResult(new FailureOutcome({ code: "error", message: UNKNOWN_TEXT }));
-    return;
-  }
-  if (job instanceof ToolCallJob || job instanceof ProgrammaticJob) {
-    job.outcomeSnap ??= { ok: false, text: UNKNOWN_TEXT };
-  }
-  failOpen(job, "crash", UNKNOWN_TEXT);
-  if (!job.completed) job.markComplete();
 }
 
 /** Classify one job by delegating to `@inhuman.tools/harness-core`. */
@@ -79,16 +53,23 @@ function classifyJobRecovery(job: Job): JobRecoveryAction {
         ? {
             kind: "receipted",
             has_receipt: job.receiptJson != null && job.receiptJson !== "",
-            in_flight_attempt: leftoverInFlight(job),
+            in_flight_attempt:
+              (job instanceof MCPToolJob && job.dispatched) ||
+              ((job instanceof MCPToolJob || job instanceof WebSearchToolJob || job instanceof WebExtractToolJob) &&
+                !job.expectation.isDone &&
+                job.expectation.startedAtMs != null),
           }
         : job instanceof CompletionJob
           ? { kind: "completion", attempt_done: job.expectation.isDone }
           : { kind: "generic" };
+  const policy = job.unknownRecovery;
+  const unknownRecovery: UnknownRecoveryPolicy =
+    policy === "unknown-no-replay" || policy === "resume-inner" || policy === "resume-queued" ? policy : "unspecified";
   return coreClassifyJobRecovery({
     subject,
     state: job.completed ? "completed" : job.cancelled ? "cancelled" : "open",
     orchestrated: job.orchestrated,
-    unknownRecovery: toUnknownRecoveryPolicy(job.unknownRecovery),
+    unknownRecovery,
   });
 }
 
@@ -104,7 +85,15 @@ function applyJobRecovery(
     case "dispatch":
       return;
     case "unknown":
-      stampUnknown(job);
+      if (job instanceof CallJob) {
+        job.settleResult(new FailureOutcome({ code: "error", message: UNKNOWN_TEXT }));
+        return;
+      }
+      if (job instanceof ToolCallJob || job instanceof ProgrammaticJob) {
+        job.outcomeSnap ??= { ok: false, text: UNKNOWN_TEXT };
+      }
+      failOpen(job, "crash", UNKNOWN_TEXT);
+      if (!job.completed) job.markComplete();
       return;
     case "cancel":
       if (job instanceof SessionTurn) {

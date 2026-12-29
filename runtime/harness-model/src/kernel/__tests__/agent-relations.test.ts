@@ -7,7 +7,6 @@ import { expect, test } from "vitest";
 
 import { outgoingAgentRelations } from "../../session/agent-relations.js";
 import { AgentCallJob, BotCallJob, SessionDocument, SessionSystemPrompt, SessionTurn } from "../../session/index.js";
-import { applyAgentRelations } from "../agent-relations.js";
 import { KernelRoot } from "../KernelRoot.js";
 
 test("kernel agentCalls follow interned tape calls and retract leftovers", () => {
@@ -31,7 +30,7 @@ test("kernel agentCalls follow interned tape calls and retract leftovers", () =>
     queue: [],
   });
   const kernel = new KernelRoot();
-  applyAgentRelations(kernel, "parent", outgoingAgentRelations(session.root));
+  kernel.reconcileAgentRelations("parent", outgoingAgentRelations(session.root));
   const snap = () =>
     Object.values(kernel.agentCalls)
       .map((row) => ({
@@ -63,11 +62,11 @@ test("kernel agentCalls follow interned tape calls and retract leftovers", () =>
   ]);
 
   nested.completed = true;
-  applyAgentRelations(kernel, "parent", outgoingAgentRelations(session.root));
+  kernel.reconcileAgentRelations("parent", outgoingAgentRelations(session.root));
   expect(kernel.agentCalls[nested.uuid]?.completed).toBe(true);
 
   session.root.head = new SessionTurn({ turnTail: new SessionSystemPrompt(), prompt: prompt.user`done`, queue: [] });
-  applyAgentRelations(kernel, "other", [
+  kernel.reconcileAgentRelations("other", [
     {
       id: "keep-other",
       workerSessionId: "w",
@@ -76,7 +75,7 @@ test("kernel agentCalls follow interned tape calls and retract leftovers", () =>
       completed: false,
     },
   ]);
-  applyAgentRelations(kernel, "parent", outgoingAgentRelations(session.root));
+  kernel.reconcileAgentRelations("parent", outgoingAgentRelations(session.root));
   expect(snap()).toEqual([
     {
       id: "keep-other",

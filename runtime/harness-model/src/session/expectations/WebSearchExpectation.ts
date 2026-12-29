@@ -56,7 +56,11 @@ export class WebSearchExpectation extends WorkExpectation<WebSearchResult, WebSe
 
   override applySettlement(result: WebSearchResult): void {
     this.value = result.value;
-    sealEnclosingToolCall(this, snapOf(result));
+    sealEnclosingToolCall(this, {
+      ok: result.ok,
+      ...(typeof result.text === "string" ? { text: result.text } : {}),
+      ...(result.value === undefined ? {} : { value: result.value }),
+    });
   }
 
   @state.action
@@ -70,14 +74,6 @@ export class WebSearchExpectation extends WorkExpectation<WebSearchResult, WebSe
     }
     return wrote;
   }
-}
-
-function snapOf(result: WebSearchResult): ToolOutcomeSnap {
-  return {
-    ok: result.ok,
-    ...(typeof result.text === "string" ? { text: result.text } : {}),
-    ...(result.value === undefined ? {} : { value: result.value }),
-  };
 }
 
 function sealEnclosingToolCall(from: WebSearchExpectation, outcome: ToolOutcomeSnap): void {

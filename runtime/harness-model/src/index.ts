@@ -12,7 +12,7 @@ export {
   type SessionLifecyclePhase,
 } from "./kernel/SessionOverview.js";
 export * from "./kernel/KernelAgentRelation.js";
-export { applyAgentRelations, writeAgentRelations } from "./kernel/agent-relations.js";
+export { writeAgentRelations } from "./kernel/agent-relations.js";
 export * from "./kernel/seat.js";
 export {
   KernelRoot,

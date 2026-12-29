@@ -25,23 +25,6 @@ export type OperatorCallView = {
   readonly outcome: unknown | null;
 };
 
-function operatorDelivery(call: CallJob): OperatorCallView["delivery"] {
-  return call.completed ? "delivered" : "pending";
-}
-
-function operatorState(call: CallJob, catalog: CallsCatalog): OperatorCallView["state"] {
-  if (call.completed) return "terminal";
-  if (isCallPaused(call, catalog)) return "paused";
-  if (call instanceof BotCallJob && call.acceptedAt != null) return call.orchestrated ? "running" : "accepted";
-  return call.orchestrated ? "running" : "admitted";
-}
-
-function operatorBlocker(call: CallJob, catalog: CallsCatalog): string | null {
-  if (isCallPaused(call, catalog)) return "disabled";
-  if (!(call instanceof BotCallJob) || call.diagnostic == null) return null;
-  return call.diagnostic.message;
-}
-
 export function operatorCallView(call: CallJob, callerSessionId: string, catalog: CallsCatalog): OperatorCallView {
   const stamped = call.outcome;
   const terminal =
@@ -50,15 +33,32 @@ export function operatorCallView(call: CallJob, callerSessionId: string, catalog
       : stamped instanceof FailureOutcome
         ? { ok: false as const, code: stamped.code, message: stamped.message }
         : null;
+  const paused = isCallPaused(call, catalog);
+  const state: OperatorCallView["state"] = call.completed
+    ? "terminal"
+    : paused
+      ? "paused"
+      : call instanceof BotCallJob && call.acceptedAt != null
+        ? call.orchestrated
+          ? "running"
+          : "accepted"
+        : call.orchestrated
+          ? "running"
+          : "admitted";
+  const blocker = paused
+    ? "disabled"
+    : call instanceof BotCallJob && call.diagnostic != null
+      ? call.diagnostic.message
+      : null;
   return {
     requestId: call.uuid,
     callerSessionId,
     tool: call.name,
     workerSessionId: call.workerSessionId,
     contributionRevision: call instanceof BotCallJob ? call.contributionRevision : "",
-    state: operatorState(call, catalog),
-    blocker: operatorBlocker(call, catalog),
-    delivery: operatorDelivery(call),
+    state,
+    blocker,
+    delivery: call.completed ? "delivered" : "pending",
     outcome: terminal,
   };
 }

@@ -33,28 +33,23 @@ function turnOf(...chunks: Array<CompletionJob | CompactJob>): SessionTurn {
   });
 }
 
-test("Turn occupancy: used, limit, soft-compact tokens, remaining fill", () => {
+test("Turn occupancy: used, limit, remaining fill", () => {
   const empty = turnOf();
   expect({
     used: empty.contextUsed,
     limit: empty.contextLimit,
-    soft: empty.contextSoftCompactAt(),
     remaining: empty.contextRemainingProgress(),
-  }).toEqual({ used: 0, limit: 0, soft: 0, remaining: null });
+  }).toEqual({ used: 0, limit: 0, remaining: null });
 
   const mid = turnOf(completion(40, 100));
   expect({
     used: mid.contextUsed,
     limit: mid.contextLimit,
-    softDefault: mid.contextSoftCompactAt(),
-    softHalf: mid.contextSoftCompactAt("50%"),
     remaining: mid.contextRemainingProgress(),
     remainingHalf: mid.contextRemainingProgress("50%"),
   }).toEqual({
     used: 40,
     limit: 100,
-    softDefault: 80,
-    softHalf: 50,
     remaining: 0.5,
     remainingHalf: 0.2,
   });

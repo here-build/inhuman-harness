@@ -7,14 +7,10 @@ import type { Leave } from "./schema.js";
 
 export const REF_CHARS = 8;
 
-export function jobRef(uuid: string): string {
-  return `job:${uuid.slice(0, REF_CHARS)}`;
-}
-
 /** A node that is not yet materialized in a document has no uuid; it simply has no ref. */
 export function refOfNode(node: { readonly uuid: string }): string | undefined {
   try {
-    return jobRef(node.uuid);
+    return `job:${node.uuid.slice(0, REF_CHARS)}`;
   } catch {
     return undefined;
   }
@@ -90,60 +86,38 @@ function identityOf(f: StubFacts): string {
   }
 }
 
-function recallHint(f: StubFacts): string {
-  return f.kind === "tool.read" ? `re-read or recall ${f.ref}` : `recall ${f.ref}`;
-}
-
 export function stubLine(f: StubFacts): string {
-  return `[${f.tool} elided: ${identityOf(f)} — ${recallHint(f)}]`;
-}
-
-function exitCodeOf(value: unknown): number | null {
-  if (value == null || typeof value !== "object") return null;
-  const code = (value as Record<string, unknown>).exitCode;
-  return typeof code === "number" ? code : null;
-}
-
-function tailLines(f: StubFacts, count: number): string {
-  const rec = f.value != null && typeof f.value === "object" ? (f.value as Record<string, unknown>) : null;
-  const stdout = typeof rec?.stdout === "string" ? rec.stdout : "";
-  const stderr = typeof rec?.stderr === "string" ? rec.stderr : "";
-  const text = rec === null || (stdout === "" && stderr === "") ? f.full : `${stdout}\n${stderr}`;
-  const lines = text
-    .split("\n")
-    .map((line) => line.trimEnd())
-    .filter((line) => line !== "");
-  return lines
-    .slice(-count)
-    .map((line) => oneLine(line, 160))
-    .join(" | ");
-}
-
-function shellSummary(f: StubFacts): string {
-  const command = oneLine(argString(f.args, "command"), 80);
-  const exit = exitCodeOf(f.value);
-  const status = exit === null ? (f.ok ? "ok" : "failed") : `exit ${exit}`;
-  const tail = tailLines(f, 5);
-  return `[shell \`${command}\` ${status}, ${humanSize(f.full.length)} elided${tail === "" ? "" : `; tail: ${tail}`} — recall ${f.ref}]`;
-}
-
-function errorSummary(f: StubFacts): string {
-  const first = oneLine(f.full.split("\n").find((line) => line.trim() !== "") ?? "", 200);
-  const code = f.code === undefined || f.code === "" ? "" : ` (${f.code})`;
-  return `[${f.tool} failed${code}: ${first} — recall ${f.ref}]`;
-}
-
-function genericSummary(f: StubFacts): string {
-  return `${oneLine(f.full, 200)} [${f.tool} elided, ${humanSize(f.full.length)} — recall ${f.ref}]`;
+  const hint = f.kind === "tool.read" ? `re-read or recall ${f.ref}` : `recall ${f.ref}`;
+  return `[${f.tool} elided: ${identityOf(f)} — ${hint}]`;
 }
 
 /** The remainder of a tool result whose horizon has passed. */
 export function toolRemainder(leave: Leave, f: StubFacts, failed: boolean): string {
   if (leave === "none" || leave === "stub") return stubLine(f);
   if (leave === "summary") {
-    if (f.kind === "tool.shell") return shellSummary(f);
-    if (failed) return errorSummary(f);
-    return genericSummary(f);
+    if (f.kind === "tool.shell") {
+      const command = oneLine(argString(f.args, "command"), 80);
+      const rec = f.value != null && typeof f.value === "object" ? (f.value as Record<string, unknown>) : null;
+      const exit = typeof rec?.exitCode === "number" ? rec.exitCode : null;
+      const status = exit === null ? (f.ok ? "ok" : "failed") : `exit ${exit}`;
+      const stdout = typeof rec?.stdout === "string" ? rec.stdout : "";
+      const stderr = typeof rec?.stderr === "string" ? rec.stderr : "";
+      const text = rec === null || (stdout === "" && stderr === "") ? f.full : `${stdout}\n${stderr}`;
+      const tail = text
+        .split("\n")
+        .map((line) => line.trimEnd())
+        .filter((line) => line !== "")
+        .slice(-5)
+        .map((line) => oneLine(line, 160))
+        .join(" | ");
+      return `[shell \`${command}\` ${status}, ${humanSize(f.full.length)} elided${tail === "" ? "" : `; tail: ${tail}`} — recall ${f.ref}]`;
+    }
+    if (failed) {
+      const first = oneLine(f.full.split("\n").find((line) => line.trim() !== "") ?? "", 200);
+      const code = f.code === undefined || f.code === "" ? "" : ` (${f.code})`;
+      return `[${f.tool} failed${code}: ${first} — recall ${f.ref}]`;
+    }
+    return `${oneLine(f.full, 200)} [${f.tool} elided, ${humanSize(f.full.length)} — recall ${f.ref}]`;
   }
   return `${f.full.slice(0, leave.head)}\n${stubLine(f)}`;
 }

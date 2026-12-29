@@ -8,12 +8,11 @@
  * programs attach to the open completion. Notification cells, approval notes,
  * and steers collect parallel to tools — they never anchor or break a round.
  * Inner scheme invocations
- * live on `ProgrammaticJob` children, not this walk. `messagesFrom` and
- * `Transcript.fromWork` walk it. Remaining eat cells
- * (`MessageChunk`, text cell) yield `cell` so `fromWork` stays a walk —
- * the last-eat and rounds views ignore them. A new chunk kind is a union
- * member plus per-view handling. An uncommitted compact, prompt, ReACT, and
- * non-eat values are silent.
+ * live on `ProgrammaticJob` children, not this walk. `messagesFrom` walks it.
+ * Remaining eat cells (`MessageChunk`, text cell) yield `cell` so the walk
+ * stays total — the last-eat and rounds views ignore them. A new chunk kind
+ * is a union member plus per-view handling. An uncommitted compact, prompt,
+ * ReACT, and non-eat values are silent.
  *
  * Rounds here group the materialized cell list so cutoff card cells
  * can themselves be rounds. A successful `CompactJob` replaces the prefix and
@@ -110,22 +109,13 @@ export type CompactRead = {
 };
 
 /** Compact-dropped `read_file` jobs are not in this projection (compact policy). */
-export function historyBehind(turn: SessionTurn, read?: CompactRead): CompletionMessage[] {
-  const ctx = historyRead(turn, read);
-  const own = messagesFrom(turnSpine(turn), ctx, () =>
-    turn.turnTail instanceof SessionTurn ? historyBehind(turn.turnTail, read) : [],
-  );
-  return finishHistory(own, () => (turn.turnTail instanceof SessionTurn ? historyBehind(turn.turnTail, read) : []));
-}
-
-/** Eat a successful compact saw: history strictly before the job, tail included. */
-export function eatBeforeCompact(turn: SessionTurn, job: CompactJob, read?: CompactRead): CompletionMessage[] {
+export function historyBehind(turn: SessionTurn, read?: CompactRead, stopBefore?: CompactJob): CompletionMessage[] {
   const ctx = historyRead(turn, read);
   const own = messagesFrom(
     turnSpine(turn),
     ctx,
     () => (turn.turnTail instanceof SessionTurn ? historyBehind(turn.turnTail, read) : []),
-    job,
+    stopBefore,
   );
   return finishHistory(own, () => (turn.turnTail instanceof SessionTurn ? historyBehind(turn.turnTail, read) : []));
 }
@@ -136,24 +126,18 @@ function finishHistory(own: HistorySlice, tail: () => CompletionMessage[]): Comp
   return [...tail(), ...own.pending];
 }
 
-type HistoryRead = {
+export type HistoryRead = {
   readonly tailNeed: ContextNeed | null;
   readonly kv: Readonly<Record<string, string>>;
   readonly configFloor: number;
 };
 
-function historyRead(turn: SessionTurn, read: CompactRead | undefined): HistoryRead {
+export function historyRead(turn: SessionTurn, read: CompactRead | undefined): HistoryRead {
   return {
     tailNeed: turn.turnTail instanceof SessionTurn ? turn.turnTail.contextNeed : null,
-    kv: read?.kv ?? sessionKv(turn),
+    kv: read?.kv ?? (turn.parent instanceof SessionRoot ? turn.parent.kvs : {}),
     configFloor: read?.configFloor != null && read.configFloor >= 1 ? read.configFloor : COMPACT_KEEP_DIAL,
   };
-}
-
-function sessionKv(turn: SessionTurn): Readonly<Record<string, string>> {
-  const parent = turn.parent;
-  if (parent instanceof SessionRoot) return parent.kvs;
-  return {};
 }
 
 type HistorySlice = {
@@ -295,29 +279,6 @@ export class Transcript {
   }
 
   static fromCells(cells: readonly EatCell[], cap?: number, cards?: Iterable<EatCell>): Transcript {
-    return new Transcript(cells, cap ?? inferCap(cells), cards);
-  }
-
-  static fromWork(work: readonly unknown[], cap?: number): Transcript {
-    const cells: EatCell[] = [];
-    const cards = new Set<EatCell>();
-    for (const event of walkTranscript(work)) {
-      if (event.kind === "compact") {
-        const projected = projectCompactMessages(cells, event.chunk, work, {
-          tailNeed: null,
-          kv: {},
-          configFloor: COMPACT_KEEP_DIAL,
-        });
-        cells.length = 0;
-        cards.clear();
-        for (const cell of projected) {
-          cells.push(cell);
-          if (cell instanceof CompactJob) cards.add(cell);
-        }
-        continue;
-      }
-      cells.push(event.chunk);
-    }
     return new Transcript(cells, cap ?? inferCap(cells), cards);
   }
 
@@ -481,18 +442,16 @@ export class Transcript {
 }
 
 /**
- * Content-token stand-in: `ceil(chars / 4)`. Replace this one function when
- * per-cell prompt/response tokens exist on the model.
+ * Content meter — see preamble.
+ * Content-token stand-in: `ceil(chars / 4)`. Replace when per-cell
+ * prompt/response tokens exist on the model.
  */
-export function estimateTokens(text: string): number {
-  if (text.length === 0) return 0;
-  return Math.ceil(text.length / 4);
-}
-
-/** Content meter — see preamble. */
 export function contentTokensOf(cells: readonly unknown[]): number {
   let used = 0;
-  for (const cell of cells) used += estimateTokens(textOfCell(cell));
+  for (const cell of cells) {
+    const len = textOfCell(cell).length;
+    if (len > 0) used += Math.ceil(len / 4);
+  }
   return used;
 }
 
@@ -653,9 +612,16 @@ export function projectCompactRows(
   }
   for (const cell of zones.keep.cells) {
     if (cell instanceof MessageChunk) continue;
-    if (isCompletionMessage(cell)) rows.push({ kind: "keep", cell });
+    rows.push({ kind: "keep", cell });
   }
   return { zones, rows };
+}
+
+export function floorsFor(job: CompactJob, chunks: readonly unknown[], read: HistoryRead) {
+  const index = chunks.indexOf(job);
+  const before = index === -1 ? chunks : chunks.slice(0, index);
+  const need = contextNeedFromChunks(before, read.tailNeed);
+  return keepFloorsOfJob(job, need, read);
 }
 
 /**
@@ -663,32 +629,6 @@ export function projectCompactRows(
  * knows it is a prior card, and `transcript/compaction-results` is no longer
  * always empty. Its text is `standIn`.
  */
-export function projectionMessages(card: CompactJob, rows: readonly CompactProjectionRow[]): CompletionMessage[] {
-  const out: CompletionMessage[] = [];
-  if (card.standIn.trim() !== "") out.push(card);
-  for (const row of rows) {
-    if (row.kind === "keep") out.push(row.cell);
-    else if (row.text !== "") out.push(row.text);
-  }
-  return out;
-}
-
-function floorsFor(job: CompactJob, chunks: readonly unknown[], read: HistoryRead) {
-  const index = chunks.indexOf(job);
-  const before = index === -1 ? chunks : chunks.slice(0, index);
-  const need = contextNeedFromChunks(before, read.tailNeed);
-  return keepFloorsOfJob(job, need, read);
-}
-
-/** Card, squeeze lines, and verbatim keep cells for the wire and the next eat. */
-export function compactLeadRows(turn: SessionTurn, job: CompactJob, read?: CompactRead): CompactProjectionRow[] {
-  const ctx = historyRead(turn, read);
-  const eat = eatBeforeCompact(turn, job, read);
-  const { rows } = projectCompactRows(Transcript.fromCells(eat), floorsFor(job, turnSpine(turn), ctx));
-  const card = job.standIn.trim();
-  return card === "" ? rows : [{ kind: "user" as const, text: card }, ...rows];
-}
-
 function projectCompactMessages(
   eat: readonly EatCell[],
   job: CompactJob,
@@ -696,11 +636,13 @@ function projectCompactMessages(
   read: HistoryRead,
 ): CompletionMessage[] {
   const { rows } = projectCompactRows(Transcript.fromCells(eat), floorsFor(job, chunks, read));
-  return projectionMessages(job, rows);
-}
-
-function isCompletionMessage(cell: EatCell): cell is CompletionMessage {
-  return !(cell instanceof MessageChunk);
+  const out: CompletionMessage[] = [];
+  if (job.standIn.trim() !== "") out.push(job);
+  for (const row of rows) {
+    if (row.kind === "keep") out.push(row.cell);
+    else if (row.text !== "") out.push(row.text);
+  }
+  return out;
 }
 
 export function textOfCell(cell: unknown): string {

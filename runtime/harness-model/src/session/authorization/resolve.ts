@@ -131,7 +131,11 @@ function failure(value: "human" | "deny" | "ask" | undefined, fallback: "human" 
 /** A resolver as written, for a tier. `ask` is `human`. A judge's `onDeny` defaults by tier. */
 export function normalizeResolver(input: ResolverInput, tier: AuthTier): Resolver {
   if (typeof input === "string") {
-    return input === "ask" ? { kind: "human" } : input === "judge" ? defaultJudge(tier) : { kind: input };
+    return input === "ask"
+      ? { kind: "human" }
+      : input === "judge"
+        ? { ...DEFAULT_JUDGE, onDeny: tier === "deny" ? "human" : "deny" }
+        : { kind: input };
   }
   return {
     kind: "judge",
@@ -139,10 +143,6 @@ export function normalizeResolver(input: ResolverInput, tier: AuthTier): Resolve
     onDeny: failure(input.onDeny, tier === "deny" ? "human" : "deny"),
     onFail: failure(input.onFail, "human"),
   };
-}
-
-function defaultJudge(tier: AuthTier): JudgeResolver {
-  return { ...DEFAULT_JUDGE, onDeny: tier === "deny" ? "human" : "deny" };
 }
 
 /** The stricter of two resolvers; judges merge field by field. */
@@ -167,13 +167,9 @@ export function strictest(a: Resolver, b: Resolver): Resolver {
   };
 }
 
-function isTierCell(cell: CellInput): cell is { "soft-deny"?: ResolverInput; ask?: ResolverInput } {
-  return typeof cell === "object" && !("judge" in cell);
-}
-
 function fromCell(cell: CellInput | undefined, tier: AuthTier): Resolver | undefined {
   if (cell === undefined) return undefined;
-  if (!isTierCell(cell)) return normalizeResolver(cell, tier);
+  if (typeof cell !== "object" || "judge" in cell) return normalizeResolver(cell, tier);
   const picked = tier === "deny" ? cell["soft-deny"] : cell.ask;
   return picked === undefined ? undefined : normalizeResolver(picked, tier);
 }
@@ -206,15 +202,6 @@ function tierOf(cluster: ClusterTableInput | undefined, tier: AuthTier): CellInp
   return tier === "deny" ? cluster?.["soft-deny"] : cluster?.ask;
 }
 
-function inPrefix(rule: readonly string[], unit: readonly string[]): boolean {
-  return rule.length <= unit.length && rule.every((part, i) => part === unit[i]);
-}
-
-function pathCovers(rule: string, path: string): boolean {
-  const stem = rule.endsWith("/") && rule.length > 1 ? rule.slice(0, -1) : rule;
-  return path === stem || path.startsWith(`${stem}/`) || stem === ".";
-}
-
 /** Does a user-added specific entry cover the whole call? A command entry must cover every voting unit. */
 export function matches(match: SpecificMatch, subject: CallSubject | undefined): boolean {
   if (subject === undefined) return false;
@@ -231,12 +218,16 @@ export function matches(match: SpecificMatch, subject: CallSubject | undefined):
     const units = subject.units ?? [];
     return (
       units.length > 0 &&
-      units.every((unit) => inPrefix(match.command, [unit.argv0, ...unit.spine, ...unit.familyArgs]))
+      units.every((unit) => {
+        const parts = [unit.argv0, ...unit.spine, ...unit.familyArgs];
+        return match.command.length <= parts.length && match.command.every((part, i) => part === parts[i]);
+      })
     );
   }
   if ("path" in match) {
     const paths = (subject.paths ?? []).filter((p) => p.cluster === match.cluster);
-    return paths.length > 0 && paths.every((p) => pathCovers(match.path, p.path));
+    const stem = match.path.endsWith("/") && match.path.length > 1 ? match.path.slice(0, -1) : match.path;
+    return paths.length > 0 && paths.every((p) => p.path === stem || p.path.startsWith(`${stem}/`) || stem === ".");
   }
   return subject.tool === match.tool;
 }
@@ -264,25 +255,7 @@ function fromLayer(
   return fromRules(cfg.rules, key, q) ?? fromTable(cfg[key], q);
 }
 
-/** `auto.preset: "full"`: nothing asks a person; every judge failure denies. */
-function fullAuto(resolver: Resolver): Resolver {
-  if (resolver.kind === "human") return { kind: "judge", params: {}, onDeny: "deny", onFail: "deny" };
-  if (resolver.kind === "judge") return { ...resolver, onDeny: "deny", onFail: "deny" };
-  return resolver;
-}
-
-function presetFull(layers: Layers): boolean {
-  return [layers.managedSet, layers.session, layers.user].some((cfg) => cfg?.auto?.preset === "full");
-}
-
 const HUMAN: Resolver = { kind: "human" };
-
-/** Every `human` (as a resolver, onDeny or onFail) becomes `deny`: no person is there to answer. */
-function withoutHuman(resolver: Resolver): Resolver {
-  if (resolver.kind === "human") return { kind: "deny" };
-  if (resolver.kind === "judge") return { ...resolver, onDeny: "deny", onFail: "deny" };
-  return resolver;
-}
 
 export function resolveCall(layers: Layers, q: CallQuery): Resolution {
   // Yolo is the bypass itself: nothing in any configuration layer outranks it — not managed cells,
@@ -309,7 +282,18 @@ export function resolveCall(layers: Layers, q: CallQuery): Resolution {
     if (base !== undefined) break;
   }
   let eff: Resolver = base ?? HUMAN;
-  if (q.mode === "auto" && presetFull(layers)) eff = fullAuto(eff);
+  // `auto.preset: "full"`: nothing asks a person; every judge failure denies.
+  if (
+    q.mode === "auto" &&
+    [layers.managedSet, layers.session, layers.user].some((cfg) => cfg?.auto?.preset === "full")
+  ) {
+    eff =
+      eff.kind === "human"
+        ? { kind: "judge", params: {}, onDeny: "deny", onFail: "deny" }
+        : eff.kind === "judge"
+          ? { ...eff, onDeny: "deny", onFail: "deny" }
+          : eff;
+  }
   const tighteners: ReadonlyArray<readonly [LayerName, AuthorizationConfig | undefined]> = [
     ["managed", layers.managedRequire],
     ["project", layers.project],
@@ -338,7 +322,10 @@ export function resolveCall(layers: Layers, q: CallQuery): Resolution {
     onDeny: eff.kind === "judge" && eff.onDeny === "human",
     onFail: eff.kind === "judge" && eff.onFail === "human",
   };
-  return { resolver: withoutHuman(eff), layer, interaction };
+  // Unattended: every `human` (as a resolver, onDeny or onFail) becomes `deny` — no person is there to answer.
+  const resolver: Resolver =
+    eff.kind === "human" ? { kind: "deny" } : eff.kind === "judge" ? { ...eff, onDeny: "deny", onFail: "deny" } : eff;
+  return { resolver, layer, interaction };
 }
 
 const DIST: AuthorizationConfig = (() => {

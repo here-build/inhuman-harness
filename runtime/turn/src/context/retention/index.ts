@@ -15,7 +15,7 @@ export {
   type ResolveInput,
   type ResolveResult,
 } from "./resolve.js";
-export { REF_CHARS, jobRef, visualRef } from "./render.js";
+export { REF_CHARS, visualRef } from "./render.js";
 export {
   contextRetentionSchema,
   parseRetentionLayer,
@@ -29,7 +29,7 @@ export {
   type RuleInput,
 } from "./schema.js";
 export { decideRetentionStep, stampRetentionClock, type StepFacts } from "./step.js";
-export { kindOfJob, parseJobStamp, stampJobRetention, type JobStamp } from "./stamp.js";
+export { parseJobStamp, stampJobRetention, type JobStamp } from "./stamp.js";
 export { buildView, parseClock, policyOfTurn, type RetentionClock, type RetentionView } from "./view.js";
 
 /**

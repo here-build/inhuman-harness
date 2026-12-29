@@ -12,7 +12,6 @@ export {
   bindBehaviorEntries,
   bindSessionCatalog,
   catalogOf,
-  catalogTriggersReactLoop,
   KernelToolCatalog,
   requireCatalog,
 } from "./catalog.js";

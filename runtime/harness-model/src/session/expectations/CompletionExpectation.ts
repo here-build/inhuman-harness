@@ -287,7 +287,16 @@ export class CompletionExpectation extends WorkExpectation<CompletionResult, Com
    * is a miss even if the snapshot cells are warm.
    */
   expectPromptCacheHit(): boolean {
-    if (followsCutoff(this)) return false;
+    const turn = owningTurn(this);
+    if (turn !== null) {
+      const tape = reactChunks(turn);
+      const index = tapeIndexOf(tape, this);
+      for (let i = index - 1; i >= 0; i -= 1) {
+        const cell = tape[i];
+        if (completionOnTape(cell) != null) break;
+        if (cell instanceof CompactJob && cell.cutoff) return false;
+      }
+    }
     for (const prior of this.spine()) {
       if (prior === this) continue;
       if (prior.isWarm) return true;
@@ -377,7 +386,9 @@ export class CompletionExpectation extends WorkExpectation<CompletionResult, Com
     if (next.finishReason !== undefined) this.finishReason = next.finishReason;
     this.responseText = next.text;
     if (next.thought !== undefined) this.responseThought = next.thought;
-    if (next.thoughtKind !== undefined) this.responseThoughtKind = thoughtKindOf(next.thoughtKind);
+    if (next.thoughtKind !== undefined) {
+      this.responseThoughtKind = next.thoughtKind === "raw" || next.thoughtKind === "summary" ? next.thoughtKind : null;
+    }
   }
 
   /** The host keeps limits and occupancy current, including during backoff. */
@@ -462,15 +473,14 @@ export class CompletionExpectation extends WorkExpectation<CompletionResult, Com
   override applySettlement(result: CompletionResult): void {
     this.responseText = result.text;
     if (typeof result.thought === "string") this.responseThought = result.thought;
-    if (typeof result.thoughtKind === "string") this.responseThoughtKind = thoughtKindOf(result.thoughtKind);
+    if (typeof result.thoughtKind === "string") {
+      this.responseThoughtKind =
+        result.thoughtKind === "raw" || result.thoughtKind === "summary" ? result.thoughtKind : null;
+    }
     this.markThoughtEnded();
     const schema = this.responseSchema;
     assertResponseMatchesSchema(result.text, schema == null ? null : JSON.stringify(schema));
   }
-}
-
-function thoughtKindOf(value: unknown): "raw" | "summary" | null {
-  return value === "raw" || value === "summary" ? value : null;
 }
 
 type CutoffMark = { readonly compact: CompactJob; readonly turn: SessionTurn };
@@ -542,18 +552,4 @@ function tapeIndexOf(tape: readonly unknown[], expectation: CompletionExpectatio
     if (cell === expectation || tapeCompletion(cell) === expectation) return i;
   }
   return -1;
-}
-
-function followsCutoff(expectation: CompletionExpectation): boolean {
-  const turn = owningTurn(expectation);
-  if (turn === null) return false;
-  const tape = reactChunks(turn);
-  const index = tapeIndexOf(tape, expectation);
-  if (index <= 0) return false;
-  for (let i = index - 1; i >= 0; i -= 1) {
-    const cell = tape[i];
-    if (completionOnTape(cell) != null) return false;
-    if (cell instanceof CompactJob && cell.cutoff) return true;
-  }
-  return false;
 }

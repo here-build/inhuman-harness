@@ -10,12 +10,12 @@ describe("work graph", () => {
     expect(expectation.work).toEqual([expectation]);
   });
 
-  it("attachDocument attaches a SessionDocument and exposes it via document and awareness", () => {
+  it("mounting onto a SessionDocument exposes it via document and awareness", () => {
     const root = new TestSessionRoot();
     const doc = new DocumentContainer(root) as SessionDocument;
     const expectation = new TestExpectation({ connectionId: "c1" });
     expect(expectation.document).toBeNull();
-    expectation.attachDocument(doc);
+    root.declared.push(expectation);
     expect(expectation.document).toBe(doc);
     expect(expectation.awareness).toBe(doc.awareness);
     doc.destroy();

@@ -8,8 +8,7 @@
  * wireName — model tools[] projection (regenerate freely).
  * connection source — kernel ConnectionSpec map key + server tool; never re-parse wireName.
  */
-import { invariant } from "@inhuman.tools/harness-commons";
-import { DisposableClass, disposableGuard, prompt, type SystemPrompt } from "@inhuman.tools/harness-commons";
+import { DisposableClass, disposableGuard, invariant, prompt, type SystemPrompt } from "@inhuman.tools/harness-commons";
 import { action, computed, observable, runInAction } from "mobx";
 
 import { releaseCatalogRoots } from "./bindings.js";
@@ -238,14 +237,6 @@ export class KernelToolCatalog extends DisposableClass {
     });
     releaseCatalogRoots(this);
   }
-}
-
-export function catalogTriggersReactLoop(catalog: KernelToolCatalog, wire: string): boolean {
-  const entry = catalog.catalogEntry(wire);
-  if (entry?.continuation != null) return entry.continuation.kind === "observation";
-  if (entry?.triggersReactLoop === false) return false;
-  if (entry?.triggersReactLoop === true) return true;
-  return true;
 }
 
 export function requireCatalog<T extends KernelToolCatalog>(catalog: T | undefined, what: string): T {

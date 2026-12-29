@@ -129,17 +129,6 @@ export function withClassMode(
   return next;
 }
 
-/** Turn any `allow` on a capped class into the auto judge. For layers a person wrote through a button. */
-export function capAuthorization(config: AuthorizationConfig): AuthorizationConfig {
-  let next = config;
-  for (const id of CAPPED_CLASSES) {
-    if (MODES.some((mode) => JSON.stringify(config[mode]?.classes?.[id]) === JSON.stringify("allow"))) {
-      next = withClassMode(next, id, "auto");
-    }
-  }
-  return next;
-}
-
 /** Parse a layer's text; an invalid or empty one is `{}`. */
 export function layerConfig(text: string): AuthorizationConfig {
   const parsed = parseAuthorizationConfig(text);

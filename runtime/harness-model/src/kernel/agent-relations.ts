@@ -5,14 +5,6 @@ import type { AgentRelationSnap } from "../shared/agent-relation.js";
 
 export type { AgentRelationSnap } from "../shared/agent-relation.js";
 
-export function applyAgentRelations(
-  kernel: KernelRoot,
-  callerSessionId: string,
-  calls: readonly AgentRelationSnap[],
-): void {
-  kernel.reconcileAgentRelations(callerSessionId, calls);
-}
-
 export function writeAgentRelations(
   kernel: KernelRoot,
   callerSessionId: string,

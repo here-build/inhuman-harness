@@ -53,30 +53,17 @@ export abstract class WorkExpectation<TResult = unknown, TReport = unknown>
   @observable.ref private accessor lastProgress: TReport | null = null;
   #progressCacheStarted = false;
   #settledPromise: Promise<ExpectationOutcome> | null = null;
-  #attachedContainer: SessionDocument | null = null;
-  #attachedAwareness: ReactiveAwareness<SessionAwareness> | null = null;
-
-  attachDocument(document: SessionDocument | null): void {
-    this.#attachedContainer = document;
-  }
-
-  attachAwareness(awareness: ReactiveAwareness<SessionAwareness> | null): void {
-    this.#attachedAwareness = awareness;
-  }
 
   override get document(): SessionDocument | null {
-    if (this.#attachedContainer != null) return this.#attachedContainer;
     const doc = super.document;
     if (doc != null) return doc as SessionDocument;
     return null;
   }
 
   get awareness(): ReactiveAwareness<SessionAwareness> | null {
-    if (this.#attachedAwareness != null) {
-      this.#ensureProgressCache();
-      return this.#attachedAwareness;
-    }
-    const hub = (this.document?.awareness ?? this.container?.awareness ?? null) as ReactiveAwareness<SessionAwareness> | null;
+    const hub = (this.document?.awareness ??
+      this.container?.awareness ??
+      null) as ReactiveAwareness<SessionAwareness> | null;
     if (hub != null) this.#ensureProgressCache();
     return hub;
   }

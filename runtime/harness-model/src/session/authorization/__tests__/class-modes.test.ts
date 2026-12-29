@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { capAuthorization, classOverrideIn, overlayUserLayer, withClassMode } from "../class-modes.js";
+import { capClassMode, classOverrideIn, overlayUserLayer, withClassMode } from "../class-modes.js";
 import { layersOf } from "../layers.js";
 import { resolveCall } from "../resolve.js";
 
@@ -28,7 +28,7 @@ describe("class modes", () => {
   it("a risky class never stores always", () => {
     expect({
       set: classOverrideIn(withClassMode(undefined, "credential", "always"), "credential"),
-      cap: classOverrideIn(capAuthorization({ auto: { classes: { credential: "allow" } } }), "credential"),
+      cap: capClassMode("credential", "always"),
     }).toEqual({ set: "auto", cap: "auto" });
   });
 

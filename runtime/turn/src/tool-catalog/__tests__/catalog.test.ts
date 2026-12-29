@@ -1,13 +1,7 @@
 import { BotSpec } from "@inhuman.tools/harness-model";
 import { describe, expect, it } from "vitest";
 
-import {
-  catalogRecipe,
-  catalogTriggersReactLoop,
-  invokeCyclePath,
-  KernelToolCatalog,
-  type CatalogEntry,
-} from "../index.js";
+import { catalogRecipe, invokeCyclePath, KernelToolCatalog, type CatalogEntry } from "../index.js";
 
 function packEntry(wireName: string, pluginName: string, extra: Partial<CatalogEntry> = {}): CatalogEntry {
   return {
@@ -176,9 +170,9 @@ describe("harness-tool-catalog", () => {
       representation: Object.fromEntries(
         catalog.catalogEntries().map((row) => [row.wireName, row.representation ?? null]),
       ),
-      sideChannelLoop: catalogTriggersReactLoop(catalog, "update_metadata"),
-      sideOnly: catalogTriggersReactLoop(catalog, "side_only"),
-      absent: catalogTriggersReactLoop(catalog, "not_a_tool"),
+      sideChannelLoop: catalog.catalogEntry("update_metadata")?.triggersReactLoop ?? true,
+      sideOnly: catalog.catalogEntry("side_only")?.triggersReactLoop ?? true,
+      absent: catalog.catalogEntry("not_a_tool"),
     }).toEqual({
       representation: {
         write_file: "both",
@@ -192,7 +186,7 @@ describe("harness-tool-catalog", () => {
       },
       sideChannelLoop: false,
       sideOnly: true,
-      absent: true,
+      absent: undefined,
     });
   });
 

@@ -1,5 +1,6 @@
 /** Cancel writes `cancelled`, not `approved`. Deny-side stamps a receipt. */
 import {
+  applyToolOutcomeReceipt,
   CLASSIFIER_DENIED,
   POLICY_PROHIBITS,
   SessionSystemPrompt,
@@ -9,7 +10,6 @@ import {
 } from "@inhuman.tools/harness-model";
 import { describe, expect, it } from "vitest";
 
-import { stampToolOutcome } from "../approval/approved.js";
 import { cancelUnstartedTool, inboundTurnGuard, stampLicenseDeny } from "../index.js";
 
 function deny(leaf: SystemToolJob): void {
@@ -177,7 +177,7 @@ describe("deny receipt / cancel", () => {
         leaf.receiptJson = JSON.stringify({ ok: true, text: "kept" });
       },
       act: (leaf: SystemToolJob) => {
-        stampToolOutcome(leaf, "cancelled");
+        applyToolOutcomeReceipt(leaf, "cancelled");
         deny(leaf);
       },
       out: {

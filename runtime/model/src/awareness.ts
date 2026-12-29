@@ -202,10 +202,6 @@ export class ReactiveAwareness<S extends AwarenessShape = AwarenessShape> {
     this.#emitUpdate({ added: [], updated: [clientId], removed: [] }, origin);
   }
 
-  clearField<K extends string & keyof S>(lane: K, clientId: number = this.clientId): void {
-    this.clearLane(lane, clientId);
-  }
-
   @action
   removeClient(clientId: number, origin?: unknown): void {
     const existed = this.#clients.has(clientId) || this.meta.has(clientId);

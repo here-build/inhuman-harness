@@ -185,7 +185,7 @@ describe("@inhuman.tools/model", () => {
         namedItems: { primary: new ContainerItem({ text: "Named", priority: 2 }) },
       });
       const source = new DocumentContainer(root);
-      source.setMeta("ui", "theme", "dark");
+      source.getMetaMap("ui").set("theme", "dark");
       const replica = DocumentContainer.fromSnapshot<ContainerRoot>(source.toSnapshot());
       replica.readOnly = true;
 
@@ -275,22 +275,19 @@ describe("@inhuman.tools/model", () => {
       expect(replica.root.flags).toEqual(["init-flag"]);
       expect(replica.root.tags.k).toBeUndefined();
 
-      // 8. Metadata map writes (getMetaMap().set / setMeta / deleteMeta / clear) throw before mutation
+      // 8. Metadata map writes (getMetaMap().set / delete / clear) throw before mutation
       expect(() => {
         replica.getMetaMap("ui").set("theme", "light");
       }).toThrowError(ReadOnlyDocumentError);
-      expect(replica.getMeta("ui", "theme")).toBe("dark");
+      expect(replica.getMetaMap("ui").get("theme")).toBe("dark");
 
       expect(() => {
-        replica.setMeta("ui", "theme", "light");
-      }).toThrowError(ReadOnlyDocumentError);
-      expect(() => {
-        replica.deleteMeta("ui", "theme");
+        replica.getMetaMap("ui").delete("theme");
       }).toThrowError(ReadOnlyDocumentError);
       expect(() => {
         replica.getMetaMap("ui").clear();
       }).toThrowError(ReadOnlyDocumentError);
-      expect(replica.getMeta("ui", "theme")).toBe("dark");
+      expect(replica.getMetaMap("ui").get("theme")).toBe("dark");
 
       expect(batches).toBe(0);
       expect(replica.revision).toBe(revisionBefore);
@@ -311,9 +308,9 @@ describe("@inhuman.tools/model", () => {
       expect(replica.root.tags.remoteKey).toBe("yes");
       expect(replica.root.flags).toEqual(["init-flag", "remote-flag"]);
 
-      source.setMeta("ui", "theme", "solarized");
+      source.getMetaMap("ui").set("theme", "solarized");
       replica.hydrateFromSnapshot(source.toSnapshot());
-      expect(replica.getMeta("ui", "theme")).toBe("solarized");
+      expect(replica.getMetaMap("ui").get("theme")).toBe("solarized");
     });
 
     it("batches patches and increments revision when mutations occur inside transact or @state.action", () => {

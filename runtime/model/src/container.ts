@@ -1059,18 +1059,6 @@ export class DocumentContainer<TRoot extends Model = Model, TAwareness extends A
     return map;
   }
 
-  setMeta(namespace: string, key: string, value: unknown): void {
-    this.getMetaMap(namespace).set(key, value);
-  }
-
-  getMeta(namespace: string, key: string): unknown | undefined {
-    return this.#meta.get(namespace)?.get(key);
-  }
-
-  deleteMeta(namespace: string, key: string): boolean {
-    return this.getMetaMap(namespace).delete(key);
-  }
-
   exportMeta(): Record<string, Record<string, unknown>> {
     const meta: Record<string, Record<string, unknown>> = {};
     for (const [ns, map] of this.#meta) {
@@ -1148,10 +1136,6 @@ export class DocumentContainer<TRoot extends Model = Model, TAwareness extends A
       };
       this.#emitBatch(batch);
     }
-  }
-
-  getMap<T = unknown>(name: string): Map<string, T> {
-    return this.getMetaMap(name) as unknown as Map<string, T>;
   }
 
   hydrateFromSnapshot(snapshot: SerializedDocument): void {

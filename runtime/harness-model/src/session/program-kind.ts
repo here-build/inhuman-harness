@@ -41,9 +41,6 @@ const DECISION_LIMIT = 512;
 /** Wire tool names. A catalog tool never spells itself kebab-case or namespaced. */
 const WIRE_NAME = /^[a-z]\w*$/i;
 let cachedBuiltins: ReadonlySet<string> | undefined;
-function getBuiltins(): ReadonlySet<string> {
-  return (cachedBuiltins ??= rosterNames(BASE_ROSTER));
-}
 
 const SYNTAX = new Set([
   "if",
@@ -73,7 +70,25 @@ export function programKind(expr: string): Promise<JobKind> {
   if (hit !== undefined) return Promise.resolve(hit);
   const inflight = pending.get(expr);
   if (inflight !== undefined) return inflight;
-  const promise = settle(expr);
+  const promise = (async (): Promise<JobKind> => {
+    let kind: JobKind;
+    try {
+      const forms = await parse(expr);
+      const kinds = new Set<ActionKind>();
+      const seen = new WeakSet<object>();
+      const env = new Set<string>();
+      for (const form of forms) visit(form, env, kinds, seen);
+      kind = kinds.size !== 1 ? "workflow" : kinds.has("agent") ? "agent" : kinds.has("bot") ? "bot" : "command";
+    } catch {
+      kind = "workflow";
+    }
+    runInAction(() => {
+      decisions.set(expr, kind);
+      if (decisions.size > DECISION_LIMIT) decisions.delete(decisions.keys().next().value!);
+    });
+    pending.delete(expr);
+    return kind;
+  })();
   pending.set(expr, promise);
   return promise;
 }
@@ -83,62 +98,35 @@ export function programKindNow(expr: string): JobKind {
   return decisions.get(expr) ?? "workflow";
 }
 
-async function settle(expr: string): Promise<JobKind> {
-  let kind: JobKind;
-  try {
-    kind = kindOf(await parse(expr));
-  } catch {
-    kind = "workflow";
-  }
-  runInAction(() => {
-    decisions.set(expr, kind);
-    if (decisions.size > DECISION_LIMIT) decisions.delete(decisions.keys().next().value!);
-  });
-  pending.delete(expr);
-  return kind;
-}
-
-function rosterNames(roster: readonly EnvCapability[]): ReadonlySet<string> {
-  const names = new Set<string>();
-  const seen = new Set<EnvCapability>();
-  const walk = (capability: EnvCapability): void => {
-    if (seen.has(capability)) return;
-    seen.add(capability);
-    for (const dep of capability.deps ?? []) walk(dep);
-    for (const name of Object.keys(capability.spec.symbols ?? {})) names.add(name);
-  };
-  for (const capability of roster) walk(capability);
-  return names;
-}
-
-function kindOf(forms: readonly SchemeValue[]): JobKind {
-  const kinds = new Set<ActionKind>();
-  const seen = new WeakSet<object>();
-  const env = new Set<string>();
-  for (const form of forms) visit(form, env, kinds, seen);
-  return onlyKind(kinds);
-}
-
-function onlyKind(kinds: ReadonlySet<ActionKind>): JobKind {
-  if (kinds.size !== 1) return "workflow";
-  if (kinds.has("agent")) return "agent";
-  if (kinds.has("bot")) return "bot";
-  return "command";
-}
-
-function actionOf(name: string): ActionKind | undefined {
-  if (name.startsWith("agent/")) return "agent";
-  if (name.startsWith("bot/")) return "bot";
-  if (name === "mcp/call") return "command";
-  // `car`, `cadr`, … are kernel accessors no roster frame binds.
-  if (!WIRE_NAME.test(name) || getBuiltins().has(name) || /^c[ad]+r$/.test(name)) return undefined;
-  return "command";
-}
-
 function record(name: string, env: ReadonlySet<string>, kinds: Set<ActionKind>): void {
   if (name.startsWith(":") || env.has(name)) return;
-  const action = actionOf(name);
-  if (action !== undefined) kinds.add(action);
+  if (name.startsWith("agent/")) {
+    kinds.add("agent");
+    return;
+  }
+  if (name.startsWith("bot/")) {
+    kinds.add("bot");
+    return;
+  }
+  if (name === "mcp/call") {
+    kinds.add("command");
+    return;
+  }
+  if (cachedBuiltins === undefined) {
+    const builtins = new Set<string>();
+    const seen = new Set<EnvCapability>();
+    const walk = (capability: EnvCapability): void => {
+      if (seen.has(capability)) return;
+      seen.add(capability);
+      for (const dep of capability.deps ?? []) walk(dep);
+      for (const sym of Object.keys(capability.spec.symbols ?? {})) builtins.add(sym);
+    };
+    for (const capability of BASE_ROSTER) walk(capability);
+    cachedBuiltins = builtins;
+  }
+  // `car`, `cadr`, … are kernel accessors no roster frame binds.
+  if (!WIRE_NAME.test(name) || cachedBuiltins.has(name) || /^c[ad]+r$/.test(name)) return;
+  kinds.add("command");
 }
 
 function visit(node: SchemeValue, env: Set<string>, kinds: Set<ActionKind>, seen: WeakSet<object>): void {
@@ -180,7 +168,9 @@ function visitSyntax(
       return;
     }
     case "lambda":
-      visitLambda(rest, env, kinds, seen);
+      if (rest instanceof APair) {
+        visitOperands(rest.cdr, nested(env, formalsOf(rest.car)), kinds, seen);
+      }
       return;
     case "define":
     case "define-macro":
@@ -207,11 +197,6 @@ function visitSyntax(
     default:
       visitOperands(rest, env, kinds, seen);
   }
-}
-
-function visitLambda(rest: SchemeValue, env: Set<string>, kinds: Set<ActionKind>, seen: WeakSet<object>): void {
-  if (!(rest instanceof APair)) return;
-  visitOperands(rest.cdr, nested(env, formalsOf(rest.car)), kinds, seen);
 }
 
 function visitDefine(rest: SchemeValue, env: Set<string>, kinds: Set<ActionKind>, seen: WeakSet<object>): void {
@@ -326,19 +311,15 @@ function visitTail(
   seen: WeakSet<object>,
 ): void {
   if (symbolName(exprs[0]) === "=>") {
-    if (exprs.length >= 2) visitApplied(exprs[1], env, kinds, seen);
+    if (exprs.length >= 2) {
+      const target = exprs[1];
+      const name = symbolName(target);
+      if (name === undefined) visit(target, env, kinds, seen);
+      else record(name, env, kinds);
+    }
     return;
   }
   for (const expr of exprs) visit(expr, env, kinds, seen);
-}
-
-function visitApplied(node: SchemeValue, env: Set<string>, kinds: Set<ActionKind>, seen: WeakSet<object>): void {
-  const name = symbolName(node);
-  if (name === undefined) {
-    visit(node, env, kinds, seen);
-    return;
-  }
-  record(name, env, kinds);
 }
 
 function visitQuasiquote(
@@ -397,8 +378,16 @@ function lowered(node: SchemeValue): SchemeValue {
 }
 
 function bindingsOf(node: SchemeValue): Binding[] {
-  if (node instanceof AVector && node.evalElements) return paired(node.__vector__);
   const out: Binding[] = [];
+  if (node instanceof AVector && node.evalElements) {
+    const els = node.__vector__;
+    for (let i = 0; i + 1 < els.length; i += 2) {
+      const name = symbolName(els[i]);
+      const init = els[i + 1];
+      if (name !== undefined) out.push({ name, init, step: undefined });
+    }
+    return out;
+  }
   const spine = new WeakSet<object>();
   let cursor = node;
   while (cursor instanceof APair) {
@@ -413,16 +402,6 @@ function bindingsOf(node: SchemeValue): Binding[] {
           : undefined;
     if (one !== undefined) out.push(one);
     cursor = cursor.cdr;
-  }
-  return out;
-}
-
-function paired(els: readonly SchemeValue[]): Binding[] {
-  const out: Binding[] = [];
-  for (let i = 0; i + 1 < els.length; i += 2) {
-    const name = symbolName(els[i]);
-    const init = els[i + 1];
-    if (name !== undefined) out.push({ name, init, step: undefined });
   }
   return out;
 }

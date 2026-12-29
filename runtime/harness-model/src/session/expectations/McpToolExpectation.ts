@@ -51,7 +51,11 @@ export class McpToolExpectation extends WorkExpectation<McpToolResult, McpToolRe
 
   override applySettlement(result: McpToolResult): void {
     this.value = result.value;
-    sealEnclosingToolCall(this, snapOf(result));
+    sealEnclosingToolCall(this, {
+      ok: result.ok,
+      ...(typeof result.text === "string" ? { text: result.text } : {}),
+      ...(result.value === undefined ? {} : { value: result.value }),
+    });
   }
 
   @state.action
@@ -70,14 +74,6 @@ export class McpToolExpectation extends WorkExpectation<McpToolResult, McpToolRe
     }
     return wrote;
   }
-}
-
-function snapOf(result: McpToolResult): ToolOutcomeSnap {
-  return {
-    ok: result.ok,
-    ...(typeof result.text === "string" ? { text: result.text } : {}),
-    ...(result.value === undefined ? {} : { value: result.value }),
-  };
 }
 
 function sealEnclosingToolCall(from: McpToolExpectation, outcome: ToolOutcomeSnap): void {

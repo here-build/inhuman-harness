@@ -52,10 +52,6 @@ export class ProjectRoot extends Model<any, null> {
     this.pluginConfigs[id] = configJson;
   }
 
-  getPluginConfig(pluginId: string): string | undefined {
-    return this.pluginConfigs[pluginId.trim()];
-  }
-
   @state.action
   configureOverlay(overlay: {
     readonly projectId?: string;

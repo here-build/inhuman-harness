@@ -26,11 +26,7 @@ import { TurnPromptChunk } from "./prompt-chunk.js";
 import { ReACTChunk, type RoundContextNote } from "./react-chunk.js";
 import type { RoundDecision } from "./round-decision.js";
 import type { SessionUnit, TurnChunk } from "./types.js";
-import {
-  parseUserAttachments,
-  userAttachmentsJson,
-  type UserAttachmentIdentity,
-} from "./user-attachment.js";
+import { parseUserAttachments, userAttachmentsJson, type UserAttachmentIdentity } from "./user-attachment.js";
 import { parseUserVisuals, userVisualsJson, type UserVisualIdentity } from "./user-visual.js";
 import { AgentCallNotification } from "../jobs/AgentCallNotification.js";
 import { CompactJob } from "../jobs/CompactJob.js";
@@ -479,17 +475,6 @@ export class SessionTurn extends SequenceJob {
       if (hit !== null) return hit;
     }
     return null;
-  }
-
-  /**
-   * Token occupancy that fires soft compact: `contextLimit * soft ratio`.
-   * `trigger` is a `compactTriggers.soft` literal. 0 if the window is unknown.
-   */
-  contextSoftCompactAt(trigger: string = DEFAULT_COMPACT_TRIGGERS.soft): number {
-    const ratio = parseCompactTrigger(trigger);
-    const limit = this.contextLimit;
-    if (ratio == null || limit <= 0) return 0;
-    return Math.floor(limit * ratio);
   }
 
   /**

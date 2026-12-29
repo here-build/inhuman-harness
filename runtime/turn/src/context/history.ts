@@ -59,7 +59,15 @@ import {
   type ToolImage,
 } from "./squeeze.js";
 import { liveCatalogOf, selectCompletionTools, type ContextTool } from "./tools.js";
-import { compactLeadRows } from "./transcript.js";
+import {
+  type CompactProjectionRow,
+  floorsFor,
+  historyBehind,
+  historyRead,
+  projectCompactRows,
+  Transcript,
+  turnSpine,
+} from "./transcript.js";
 import type { KernelToolCatalog } from "../tool-catalog/index.js";
 
 export type HistoryToolCall = {
@@ -114,15 +122,6 @@ type ProjectionCaches = {
   readonly rounds: Map<CompletionExpectation, Round>;
   readonly lifted: Map<ToolCallJob, ReturnType<typeof liftToolImages>>;
 };
-
-function createProjectionCaches(): ProjectionCaches {
-  return {
-    tapes: new Map(),
-    completionIndexes: new Map(),
-    rounds: new Map(),
-    lifted: new Map(),
-  };
-}
 
 function tapeOfTurn(turn: SessionTurn, caches?: ProjectionCaches): readonly unknown[] {
   const cached = caches?.tapes.get(turn);
@@ -365,11 +364,6 @@ function pictureLine(index: number, visual: UserVisualIdentity, omitted: boolean
   return `[Image #${index}: ${visual.mime}, ${visual.width}x${visual.height}${resized}${path}]`;
 }
 
-function elidedPictureLine(index: number, visual: UserVisualIdentity): string {
-  const path = visual.sourcePath == null || visual.sourcePath === "" ? "" : `, ${visual.sourcePath}`;
-  return `[Image #${index} elided: ${visual.mime} ${visual.width}x${visual.height}${path} — recall ${visualRef(visual.id)}]`;
-}
-
 function picturedPrompt(expectation: CompletionExpectation, caches?: ProjectionCaches): boolean {
   const turn = owningTurn(expectation);
   if (turn == null || turn.visuals.length === 0) return false;
@@ -481,7 +475,11 @@ function userPictureParts(
     if (visual == null) continue;
     const number = index + 1;
     if (visible[index] === false) {
-      parts.push({ type: "text", text: elidedPictureLine(number, visual) });
+      const path = visual.sourcePath == null || visual.sourcePath === "" ? "" : `, ${visual.sourcePath}`;
+      parts.push({
+        type: "text",
+        text: `[Image #${number} elided: ${visual.mime} ${visual.width}x${visual.height}${path} — recall ${visualRef(visual.id)}]`,
+      });
       continue;
     }
     const bytes = readVisual == null ? null : readVisual(visual.id);
@@ -705,11 +703,6 @@ function historyToolCall(
   return { ...base, arguments: { kind: "complete", json: JSON.stringify(args) } };
 }
 
-function thinkingExpired(completion: CompletionExpectation, ctx: Projection): boolean {
-  const rule = kindRule(ctx.view.policyOf(completion), "thinking", ctx.view.dialect);
-  return horizonExpired(rule.keep, ctx.view, { consumer: completion, owner: completion });
-}
-
 function* emitCompletionOnTape(completion: CompletionExpectation, ctx: Projection): Generator<HistoryMessage> {
   const round = roundOf(completion, ctx.catalog, ctx.caches);
   const prior = promptMessages(completion, ctx);
@@ -727,7 +720,11 @@ function* emitCompletionOnTape(completion: CompletionExpectation, ctx: Projectio
     if (call.name === CONTEXT_NEED_TOOL_NAME) suppressed.add(call.toolCallId);
   }
   const visible = stored.filter((call) => !suppressed.has(call.id));
-  const dropThinking = thinkingExpired(completion, ctx);
+  const dropThinking = horizonExpired(
+    kindRule(ctx.view.policyOf(completion), "thinking", ctx.view.dialect).keep,
+    ctx.view,
+    { consumer: completion, owner: completion },
+  );
   const sameEndpoint = completion.connectionId === ctx.view.tip.connectionId && completion.model === ctx.view.tip.model;
   const signatureById = sameEndpoint
     ? new Map(
@@ -854,11 +851,6 @@ function* emitCompletionOnTape(completion: CompletionExpectation, ctx: Projectio
   for (const row of prior) yield row;
 }
 
-function dialectOf(tip: CompletionExpectation, given: string | undefined): string | undefined {
-  if (given !== undefined) return given;
-  return /claude|anthropic/i.test(tip.model) ? "anthropic" : undefined;
-}
-
 /** History before vendor wire encoding. */
 export function* projectModelHistory(
   tip: CompletionExpectation,
@@ -908,15 +900,20 @@ export function* projectModelHistory(
   const note = tipTurn?.derivation?.note.trim() ?? "";
   if (note !== "") yield { role: "system", content: note };
   const cutoff = tipTurn == null ? null : latestCompactCutoff(tipTurn);
-  const leadRows = [];
+  const leadRows: CompactProjectionRow[] = [];
   if (cutoff != null) {
-    const kv = root instanceof SessionRoot ? root.kvs : {};
-    for (const row of compactLeadRows(cutoff.turn, cutoff.job, {
-      kv,
+    const read = {
+      kv: root instanceof SessionRoot ? root.kvs : {},
       configFloor: cutoff.job.keepTurns ?? undefined,
-    })) {
-      leadRows.push(row);
-    }
+    };
+    const eat = historyBehind(cutoff.turn, read, cutoff.job);
+    const { rows } = projectCompactRows(
+      Transcript.fromCells(eat),
+      floorsFor(cutoff.job, turnSpine(cutoff.turn), historyRead(cutoff.turn, read)),
+    );
+    const card = cutoff.job.standIn.trim();
+    if (card !== "") leadRows.push({ kind: "user", text: card });
+    leadRows.push(...rows);
   }
   const lead: CompletionExpectation[] = [];
   for (const row of leadRows) {
@@ -926,9 +923,14 @@ export function* projectModelHistory(
   }
   const view = buildView(tip, [...lead, ...tip.spine()], {
     ...(options.clockAt === undefined ? {} : { clockAt: options.clockAt }),
-    dialect: dialectOf(tip, options.dialect),
+    dialect: options.dialect ?? (/claude|anthropic/i.test(tip.model) ? "anthropic" : undefined),
   });
-  const caches = createProjectionCaches();
+  const caches: ProjectionCaches = {
+    tapes: new Map(),
+    completionIndexes: new Map(),
+    rounds: new Map(),
+    lifted: new Map(),
+  };
   const ctx: Projection = {
     catalog,
     echoEmptyThought,

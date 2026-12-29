@@ -28,34 +28,6 @@ export const WRITE_ARG_TOOLS: ReadonlySet<string> = new Set(["write_file", "edit
 
 export type RetainedJob = ToolCallJob | ProgrammaticJob;
 
-export function kindOfJob(job: RetainedJob, entryClass?: string): RetentionKind {
-  if (job instanceof ProgrammaticJob) return "tool.program";
-  if (job instanceof MCPToolJob) return "tool.mcp";
-  if (job instanceof WebSearchToolJob) return "tool.web.search";
-  if (job instanceof WebExtractToolJob) return "tool.web.fetch";
-  if (job instanceof FileMutateToolJob) return "tool.write";
-  if (job instanceof AgentCallJob || job instanceof BotCallJob || job instanceof AgentMessageJob) return "tool.agent";
-  if (
-    job instanceof AgentCallbackJob ||
-    job instanceof AgentNotifyJob ||
-    isDeclarativeRoundTool(job.name) ||
-    job.isSideChannel
-  ) {
-    return "tool.comm";
-  }
-  if (job.name === "shell") return "tool.shell";
-  if (SEARCH_TOOLS.has(job.name)) return "tool.search";
-  if (READ_TOOLS.has(job.name) || entryClass === "read") return "tool.read";
-  return "tool.other";
-}
-
-/** `tools` keys that can name this job, most specific first. */
-export function namesOfJob(job: RetainedJob): string[] {
-  if (job instanceof ProgrammaticJob) return [job.toolName];
-  if (job instanceof MCPToolJob) return [`mcp:${job.connectionKey}/${job.serverToolName}`, job.name];
-  return [job.name];
-}
-
 const stampSchema = z.object({
   kind: z.string(),
   keep: z.array(horizonSchema),
@@ -83,8 +55,37 @@ export function stampJobRetention(
   policy: ResolvedPolicy,
   opts: { readonly entryClass?: string; readonly hint?: RuleInput } = {},
 ): void {
-  const kind = kindOfJob(job, opts.entryClass);
-  const names = namesOfJob(job);
+  const kind: RetentionKind =
+    job instanceof ProgrammaticJob
+      ? "tool.program"
+      : job instanceof MCPToolJob
+        ? "tool.mcp"
+        : job instanceof WebSearchToolJob
+          ? "tool.web.search"
+          : job instanceof WebExtractToolJob
+            ? "tool.web.fetch"
+            : job instanceof FileMutateToolJob
+              ? "tool.write"
+              : job instanceof AgentCallJob || job instanceof BotCallJob || job instanceof AgentMessageJob
+                ? "tool.agent"
+                : job instanceof AgentCallbackJob ||
+                    job instanceof AgentNotifyJob ||
+                    isDeclarativeRoundTool(job.name) ||
+                    job.isSideChannel
+                  ? "tool.comm"
+                  : job.name === "shell"
+                    ? "tool.shell"
+                    : SEARCH_TOOLS.has(job.name)
+                      ? "tool.search"
+                      : READ_TOOLS.has(job.name) || opts.entryClass === "read"
+                        ? "tool.read"
+                        : "tool.other";
+  const names =
+    job instanceof ProgrammaticJob
+      ? [job.toolName]
+      : job instanceof MCPToolJob
+        ? [`mcp:${job.connectionKey}/${job.serverToolName}`, job.name]
+        : [job.name];
   const rule = ruleFor(policy, { kind, names, ...(opts.hint === undefined ? {} : { hint: opts.hint }) });
   const argsRule =
     (job instanceof ToolCallJob && WRITE_ARG_TOOLS.has(job.name)) || job instanceof ProgrammaticJob
