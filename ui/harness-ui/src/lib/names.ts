@@ -114,9 +114,44 @@ export function projectNames(paths: readonly string[]): Map<string, string> {
 
 /** Formats a raw model identifier or provider API name into a clean display label. */
 export function naturalName(id: string, apiName?: string): string {
-  const cleanedApi = apiName === undefined ? "" : stripApiName(apiName);
-  if (cleanedApi !== "") return normalizeModelPhrase(cleanedApi);
-  const slug = stripBadgesFromSlug(stripVendorPrefix(id.trim()));
+  if (apiName !== undefined) {
+    let text = apiName.trim();
+    const colon = text.indexOf(": ");
+    if (colon > 0) text = text.slice(colon + 2).trim();
+    const cleanedApi = text
+      .replaceAll(/\s*\(([^()]+)\)\s*$/g, (full, inner: string) =>
+        BADGE_TAGS.has(inner.trim().toLowerCase()) || inner.trim().toLowerCase() === "self-moderated" ? "" : full,
+      )
+      .trim();
+    if (cleanedApi !== "") {
+      const replaced = cleanedApi
+        .replaceAll(/\bcommand[\s-]+r[\s-]+plus\b/gi, "Command-R+")
+        .replaceAll(/\bcommand[\s-]+r\+/gi, "Command-R+")
+        .replaceAll(/\bcommand[\s-]+r\b/gi, "Command-R")
+        .replaceAll(/\bcommand[\s-]+a\b/gi, "Command-A");
+      return replaced
+        .split(/\s+/)
+        .filter((word) => word !== "")
+        .map((word) => {
+          if (/^Command-(?:A|R\+?)$/i.test(word)) return word;
+          if (word.includes("-")) {
+            return word
+              .split("-")
+              .map((sub) => formatModelToken(sub))
+              .join("-");
+          }
+          return formatModelToken(word);
+        })
+        .join(" ");
+    }
+  }
+  const stripped = stripVendorPrefix(id.trim());
+  const withoutColon = stripped.split(":")[0] ?? stripped;
+  const slugParts = withoutColon.split("-").filter((part) => part !== "");
+  while (slugParts.length > 1 && BADGE_TAGS.has(slugParts[slugParts.length - 1]!.toLowerCase())) {
+    slugParts.pop();
+  }
+  const slug = slugParts.join("-");
   if (slug === "") return id.trim();
   const normalizedSlug = slug
     .replaceAll(/\bcommand-r-plus\b/gi, "Command-R+")
@@ -135,49 +170,6 @@ export function stripVendorPrefix(id: string): string {
   const slash = id.indexOf("/");
   if (slash <= 0 || slash === id.length - 1) return id;
   return id.slice(slash + 1);
-}
-
-function stripBadgesFromSlug(slug: string): string {
-  const withoutColon = slug.split(":")[0] ?? slug;
-  const parts = withoutColon.split("-").filter((part) => part !== "");
-  while (parts.length > 1 && BADGE_TAGS.has(parts[parts.length - 1]!.toLowerCase())) {
-    parts.pop();
-  }
-  return parts.join("-");
-}
-
-function stripApiName(apiName: string): string {
-  let text = apiName.trim();
-  const colon = text.indexOf(": ");
-  if (colon > 0) text = text.slice(colon + 2).trim();
-  text = text
-    .replaceAll(/\s*\(([^()]+)\)\s*$/g, (full, inner: string) =>
-      BADGE_TAGS.has(inner.trim().toLowerCase()) || inner.trim().toLowerCase() === "self-moderated" ? "" : full,
-    )
-    .trim();
-  return text;
-}
-
-function normalizeModelPhrase(phrase: string): string {
-  const replaced = phrase
-    .replaceAll(/\bcommand[\s-]+r[\s-]+plus\b/gi, "Command-R+")
-    .replaceAll(/\bcommand[\s-]+r\+/gi, "Command-R+")
-    .replaceAll(/\bcommand[\s-]+r\b/gi, "Command-R")
-    .replaceAll(/\bcommand[\s-]+a\b/gi, "Command-A");
-  return replaced
-    .split(/\s+/)
-    .filter((word) => word !== "")
-    .map((word) => {
-      if (/^Command-(?:A|R\+?)$/i.test(word)) return word;
-      if (word.includes("-")) {
-        return word
-          .split("-")
-          .map((sub) => formatModelToken(sub))
-          .join("-");
-      }
-      return formatModelToken(word);
-    })
-    .join(" ");
 }
 
 function formatModelToken(part: string): string {

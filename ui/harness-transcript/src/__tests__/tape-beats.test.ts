@@ -11,7 +11,7 @@ import {
 } from "@inhuman.tools/harness-model";
 import { describe, expect, it } from "vitest";
 
-import { schemeExprReady, schemeExprSettled } from "../scheme-unwrap.js";
+import { schemeExprReady, schemeProgramUnwrap } from "../scheme-unwrap.js";
 import { agentSpans, groupBeats } from "../tape-beats.js";
 import { metadataMark, tapeCells, type TapeCell } from "../tape-read.js";
 
@@ -127,7 +127,7 @@ describe("progress marks", () => {
     root.head = turn;
     const doc = SessionDocument.bootstrap(root);
     await schemeExprReady(expr);
-    expect(schemeExprSettled(expr)).toBe(true);
+    expect(schemeProgramUnwrap(program, 1)).toBe(false);
     const cells = tapeCells(root);
     expect(cells.map(face)).toEqual([
       "round",
@@ -155,7 +155,11 @@ describe("progress marks", () => {
     const root = new SessionRoot({ sessionId: "s", path: "/tmp/web" });
     const first = completion("From wire");
     first.expectation.setResponseCalls([
-      responseCall("m1", "update_metadata", JSON.stringify({ current_turn_title: "Wire title", current_turn_description: "d1" })),
+      responseCall(
+        "m1",
+        "update_metadata",
+        JSON.stringify({ current_turn_title: "Wire title", current_turn_description: "d1" }),
+      ),
     ]);
     const second = completion("From repl");
     const program = new ProgrammaticJob({

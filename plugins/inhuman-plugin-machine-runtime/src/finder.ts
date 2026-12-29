@@ -8,21 +8,9 @@ import { realpathSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 
 import { FileFinder } from "@ff-labs/fff-node";
-import { invariant } from "@inhuman.tools/harness-commons";
-import { DisposableClass, disposableGuard } from "@inhuman.tools/harness-commons";
+import { invariant, DisposableClass, disposableGuard } from "@inhuman.tools/harness-commons";
 
 import { errnoCode } from "./errno.js";
-
-async function rootKey(root: string): Promise<string> {
-  try {
-    return await realpath(root);
-  } catch (error) {
-    if (errnoCode(error) === "ENOENT") {
-      throw new Error(`no such project root: ${root}`);
-    }
-    throw error;
-  }
-}
 
 function canonicalKeyOrRaw(root: string): string {
   try {
@@ -45,7 +33,15 @@ export class FileFinderPool extends DisposableClass {
   @disposableGuard
   async acquire(root: string, signal?: AbortSignal): Promise<FileFinder> {
     invariant(FileFinder.isAvailable(), "fff native binary is not available on this platform");
-    const key = await rootKey(root);
+    let key: string;
+    try {
+      key = await realpath(root);
+    } catch (error) {
+      if (errnoCode(error) === "ENOENT") {
+        throw new Error(`no such project root: ${root}`);
+      }
+      throw error;
+    }
     if (this.disposed) throw new Error("acquire: disposed");
     const live = this.#finders.get(key);
     if (live !== undefined && !live.isDestroyed) return live;

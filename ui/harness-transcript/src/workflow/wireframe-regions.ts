@@ -260,7 +260,6 @@ export class WorkflowProvenance {
   revision = 0;
 
   readonly #crossingsByKey = new Map<string, WorkflowCrossing>();
-  readonly #crossingsByInvId = new Map<number, WorkflowCrossing>();
   readonly #pendingStarts: WorkflowCrossing[] = [];
   readonly #filterVerdicts = new Map<string, boolean>();
   readonly #inFlightVerdicts = new Map<string, Promise<void>>();
@@ -363,7 +362,6 @@ export class WorkflowProvenance {
     if (entry === undefined) return;
     entry.invId = inv.id;
     entry.inv = inv;
-    this.#crossingsByInvId.set(inv.id, entry);
   }
 
   readonly #onCrossing = (event: CrossingLifecycleEvent): void => {
@@ -422,11 +420,6 @@ export class WorkflowProvenance {
     }
     this.bump();
   };
-
-  /** Sync any metadata written asynchronously onto `Invocation` via `inv.setMetadata(...)`. */
-  crossingByInvId(invId: number): WorkflowCrossing | undefined {
-    return this.#crossingsByInvId.get(invId);
-  }
 }
 
 const traceProvenance = new WeakMap<EvalTrace, WorkflowProvenance>();
@@ -462,10 +455,6 @@ export function attachWorkflowProvenance(trace: EvalTrace, prov: WorkflowProvena
     prov.bump();
     return stamped;
   };
-}
-
-export function getWorkflowProvenance(trace: EvalTrace): WorkflowProvenance | undefined {
-  return traceProvenance.get(trace);
 }
 
 /** Build a `WireframeProgram` and extracted `mux` conditions from Scheme source text. */

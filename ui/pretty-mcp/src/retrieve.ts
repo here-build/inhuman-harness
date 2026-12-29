@@ -77,25 +77,18 @@ export function defaultPaths(cwd = process.cwd()): DefaultPaths {
   };
 }
 
-export function namespaceOf(qualifiedName: string): string {
-  const slash = qualifiedName.indexOf("/");
-  return slash === -1 ? qualifiedName : qualifiedName.slice(0, slash);
-}
-
 function listedToolCount(detail: SmitheryDetail): number {
   return detail.toolCount > 0 ? detail.toolCount : detail.tools.length;
 }
 
 export function admitSmithery(detail: SmitheryDetail): boolean {
   const n = listedToolCount(detail);
-  if (FARMS.has(namespaceOf(detail.qualifiedName))) return false;
+  const slash = detail.qualifiedName.indexOf("/");
+  const namespace = slash === -1 ? detail.qualifiedName : detail.qualifiedName.slice(0, slash);
+  if (FARMS.has(namespace)) return false;
   if (detail.useCount < USE_FLOOR) return false;
   if (n === 0 || n > TOOL_CAP) return false;
   return true;
-}
-
-export function isMegaSkipped(detail: SmitheryDetail): boolean {
-  return listedToolCount(detail) > TOOL_CAP && detail.useCount >= USE_FLOOR;
 }
 
 export function serverFromSmithery(detail: SmitheryDetail): CalibratedServer {
@@ -132,7 +125,7 @@ export function assembleCalibration(
   const servers: CalibratedServer[] = [TOOLKIT, ...official];
   let megaSkipped = 0;
   for (const detail of details) {
-    if (isMegaSkipped(detail)) megaSkipped += 1;
+    if (listedToolCount(detail) > TOOL_CAP && detail.useCount >= USE_FLOOR) megaSkipped += 1;
     if (admitSmithery(detail)) servers.push(serverFromSmithery(detail));
   }
   return {
@@ -245,9 +238,9 @@ export class HelpRequested extends Error {
 
 export function normalizeParseArgsError(error: unknown): Error {
   const message = error instanceof Error ? error.message : String(error);
-  const unknownMatch = message.match(/Unknown option '([^']+)'/);
+  const unknownMatch = /Unknown option '([^']+)'/.exec(message);
   if (unknownMatch !== null) return new Error(`unknown argument: ${unknownMatch[1]}`);
-  const missingMatch = message.match(/Option '([^']+)' argument missing/);
+  const missingMatch = /Option '([^']+)' argument missing/.exec(message);
   if (missingMatch !== null) {
     const flag = missingMatch[1]!.split(" ")[0];
     return new Error(`${flag} needs a value`);

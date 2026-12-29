@@ -202,14 +202,7 @@ export async function regionElkLayout(
     }
   };
   for (const r of graph.roots) indexIters(r, new Map());
-  const crossIteration = (from: number, to: number): boolean => {
-    const fi = iterOf.get(from);
-    const ti = iterOf.get(to);
-    if (!fi || !ti) return false;
-    for (const [fanout, k] of fi) if (ti.has(fanout) && ti.get(fanout) !== k) return true;
-    return false;
-  };
-  // Is this edge REALIZED under the current Z-tab selection — i.e. does every iteration
+  // Is an edge REALIZED under the current Z-tab selection — i.e. does every iteration
   // coordinate on either endpoint agree with its fanout's selected tab? A folded wire is
   // otherwise a lie of aggregation (the union of ALL passes drawn solid): an edge whose
   // flow happened only in OTHER iterations must not read as this pass's dataflow. Where
@@ -219,24 +212,6 @@ export async function regionElkLayout(
     const fr = byId.get(fanoutId);
     const len = fr?.kind === "fanout" ? fr.iterations.length : 1;
     return Math.min(selTabs.get(fanoutId) ?? 0, Math.max(0, len - 1));
-  };
-  const realizedNow = (from: number, to: number): boolean => {
-    for (const coords of [iterOf.get(from), iterOf.get(to)]) {
-      if (!coords) continue;
-      for (const [fanout, k] of coords) if (k !== selOf(fanout)) return false;
-    }
-    return true;
-  };
-  /** GHOST NAVIGATION — the selection delta that REALIZES a ghost edge: every endpoint
-   *  coordinate disagreeing with the current tabs. Clicking the ghost applies these and
-   *  the divergent route becomes the selected pass. */
-  const gotoOf = (from: number, to: number): [number, number][] => {
-    const delta = new Map<number, number>();
-    for (const coords of [iterOf.get(from), iterOf.get(to)]) {
-      if (!coords) continue;
-      for (const [fanout, k] of coords) if (k !== selOf(fanout)) delta.set(fanout, k);
-    }
-    return [...delta];
   };
 
   // FOLD RUNTIME ITERATIONS ONTO AST-SCOPE IDENTITY. The model carries a loop as
@@ -249,12 +224,6 @@ export async function regionElkLayout(
   // node set we lay out: stable regardless of `selTabs`, so a tab switch no longer changes
   // which nodes mount (a 1000-iter `map` still folds to ONE body — all passes share scopes).
   const dags = buildScopeDags(graph);
-  // A region's structural key within its immediate container (mirrors scope-dag's `nodeKey`).
-  const scopeKeyOf = (r: Region): string => {
-    if (r.kind === "leaf") return r.scope;
-    if (r.kind === "fanout") return `#c${r.scope}`;
-    return `#out${r.id}`;
-  };
   // A region's container key: the SCOPE PATH of its enclosing fanout chain (`""` at root).
   // Mirrors the ScopeDag container keys — path-keyed so a nested map's passes fold together
   // (iter indices excluded) while two different instantiations of the same source-level map
@@ -273,13 +242,14 @@ export async function regionElkLayout(
     homeKeyCache.set(r.id, key);
     return key;
   };
-  /** The container a fanout OPENS — its own dag key (home path extended by its scope). */
-  const openedKeyOf = (r: Region & { kind: "fanout" }): string => childContainerKey(homeKeyOf(r), r.scope);
   // Resolve any region (any iteration's instance) to its FOLDED ScopeNode — the union node
   // every pass of this call shares. `instances[0]` is the iteration-0 region: a STABLE
   // representative id, the same across tab switches, used as the ELK node id and the drawn
   // card terminal so identity is scope, not per-iteration invocation.
-  const scopeNodeOf = (r: Region): ScopeNode | undefined => dags.get(homeKeyOf(r))?.nodes.get(scopeKeyOf(r));
+  const scopeNodeOf = (r: Region): ScopeNode | undefined => {
+    const scopeKey = r.kind === "leaf" ? r.scope : r.kind === "fanout" ? `#c${r.scope}` : `#out${r.id}`;
+    return dags.get(homeKeyOf(r))?.nodes.get(scopeKey);
+  };
   const reprOf = (r: Region): Region => scopeNodeOf(r)?.instances[0] ?? r;
   // The folded instances behind a representative id, for the PositionedRegion (a later step
   // picks the shown value by tab index). Keyed by representative id once built.
@@ -363,7 +333,7 @@ export async function regionElkLayout(
     const merged = mergedFanout(r);
     // Data folds to this fanout's union (its scope-PATH container in the dags); the selected
     // pass only leads the order.
-    const children = buildBody(r.iterations[sel] ?? [], r.id, openedKeyOf(r));
+    const children = buildBody(r.iterations[sel] ?? [], r.id, childContainerKey(homeKeyOf(r), r.scope));
     const node: ElkNode = {
       id: String(r.id),
       layoutOptions: {
@@ -428,11 +398,6 @@ export async function regionElkLayout(
   // is top-level. This is what makes the IN-CONTAINER dataflow visible: an `A→B`
   // between two leaves inside a loop body now orders those leaves left→right.
   const rootEdges: { id: string; sources: string[]; targets: string[] }[] = [];
-  const edgesFor = (containerId: number | null): { id: string; sources: string[]; targets: string[] }[] => {
-    if (containerId === null) return rootEdges;
-    const node = elkById.get(containerId)!;
-    return (node.edges ??= []) as { id: string; sources: string[]; targets: string[] }[];
-  };
   // Is `a` a VISIBLE ancestor of `b`? Used to skip a containment wire (a frame to a
   // node inside it) — those belong to the region-input/output ports, not spaghetti.
   const isVisAncestor = (a: number, b: number): boolean => {
@@ -468,10 +433,6 @@ export async function regionElkLayout(
   // wires into one dataflow port; distinct producers inside the container still get
   // distinct slots, and the 1 slot a producer has today still becomes N when
   // structured-output provenance splits it per field.
-  const scopeOf = (id: number): string => {
-    const r = byId.get(id);
-    return r?.kind === "leaf" ? r.scope : String(id);
-  };
   const exitPorts = new Map<number, string[]>(); // frame → producer scopes; slot = index
   const entrancePorts = new Map<number, string[]>();
   // SEED each container's port slots from its DECLARED boundary ports (Stage 2 —
@@ -534,13 +495,6 @@ export async function regionElkLayout(
     segments.push(seg);
     return true;
   };
-  /** A wholly-duplicate route (a per-pass/per-element fold) bumps its TERMINAL segment's
-   *  fold count — the view badges that hop `×(1+folds)`, so the wire says how many flows
-   *  it represents instead of silently standing in for all of them. */
-  const bumpFold = (from: WireEnd, to: WireEnd): void => {
-    const seg = seenSeg.get(`${endKey(from)}>${endKey(to)}`);
-    if (seg) seg.folds++;
-  };
 
   // WIRE CONSERVATION — every edge is CLASSIFIED, never silently filtered. The non-`wire`
   // fates each have a defined rendering elsewhere (see `WireAudit`); `unaccounted` is a bug.
@@ -553,12 +507,23 @@ export async function regionElkLayout(
     unaccounted: 0,
   };
   // CROSS-ITERATION edges (a loop-carried back-edge across passes of the same fanout) ride the
-  // TCO loop-back line, not an in-pass data wire (see `crossIteration`). Remember their producers'
+  // TCO loop-back line, not an in-pass data wire. Remember their producers'
   // STRUCTURAL scopes: a seeded port slot whose producer's flow rides the recursion line is
   // RECURSION-SERVED, not dormant — it must not stub.
   const recursionServed = new Set<string>();
   const dataEdges = graph.edges.filter((e) => {
-    if (!crossIteration(e.from, e.to)) return true;
+    const fi = iterOf.get(e.from);
+    const ti = iterOf.get(e.to);
+    let isCross = false;
+    if (fi && ti) {
+      for (const [fanout, k] of fi) {
+        if (ti.has(fanout) && ti.get(fanout) !== k) {
+          isCross = true;
+          break;
+        }
+      }
+    }
+    if (!isCross) return true;
     wireAudit.loopback++;
     const r = byId.get(e.from);
     if (r?.kind === "leaf") recursionServed.add(r.scope);
@@ -594,8 +559,15 @@ export async function regionElkLayout(
   // ORIGINAL edge order — slot allocation must be tab-independent (flipping a Z-tab may not
   // reshuffle port slots). Ghost/solid interleaving is handled by pushSeg's solidify upgrade.
   for (const e of dataEdges) {
-    const ghost = !realizedNow(e.from, e.to);
-    const goto = ghost ? gotoOf(e.from, e.to) : undefined;
+    const delta = new Map<number, number>();
+    for (const coords of [iterOf.get(e.from), iterOf.get(e.to)]) {
+      if (!coords) continue;
+      for (const [fanout, k] of coords) {
+        if (k !== selOf(fanout)) delta.set(fanout, k);
+      }
+    }
+    const ghost = delta.size > 0;
+    const goto = ghost ? [...delta] : undefined;
     const fromId = reprId(e.from);
     const toId = reprId(e.to);
     const vFrom = liftToVisible(fromId);
@@ -633,7 +605,8 @@ export async function regionElkLayout(
         }
       }
       const entity = e.from; // concrete producer id — tags the route for tracing/colour
-      const dataflow = scopeOf(e.from); // structural key — collapses iterations to one slot
+      const fromRegion = byId.get(e.from);
+      const dataflow = fromRegion?.kind === "leaf" ? fromRegion.scope : String(e.from); // structural key — collapses iterations to one slot
       const way: WireEnd[] = [];
       // Producer side: the card (if visible) then a right-edge exit port for each
       // container it leaves, innermost→outermost. A hidden producer (`vFrom` is a
@@ -699,7 +672,10 @@ export async function regionElkLayout(
       } else if (claimed) wireAudit.wire++;
       else {
         wireAudit.folded++;
-        if (way.length >= 2) bumpFold(way[way.length - 2]!, way[way.length - 1]!);
+        if (way.length >= 2) {
+          const seg = seenSeg.get(`${endKey(way[way.length - 2]!)}>${endKey(way[way.length - 1]!)}`);
+          if (seg) seg.folds++;
+        }
       }
     }
   }
@@ -733,17 +709,6 @@ export async function regionElkLayout(
   // Resolve each routed hop to an ELK edge docked at its endpoints, hung on the container
   // that is the lowest common visible ancestor of both endpoints (a card→own-frame-port hop
   // lives inside that frame; a sibling exit→entrance hop lives in their shared parent).
-  const ancestorsOf = (id: number): number[] => {
-    const s: number[] = [];
-    for (let c: number | null = id; c !== null; c = visParent(c)) s.push(c);
-    return s;
-  };
-  const lcaOf = (a: number, b: number): number | null => {
-    if (a === b) return a;
-    const as = new Set(ancestorsOf(a));
-    for (const x of ancestorsOf(b)) if (as.has(x)) return x;
-    return null;
-  };
   const seenElk = new Set<string>();
   for (const [a, b] of deferred) {
     const src = a.portId ?? String(a.node);
@@ -751,7 +716,23 @@ export async function regionElkLayout(
     const key = `${src}>${tgt}`;
     if (seenElk.has(key)) continue;
     seenElk.add(key);
-    edgesFor(lcaOf(a.node, b.node)).push({ id: key, sources: [src], targets: [tgt] });
+    let containerId: number | null = null;
+    if (a.node === b.node) {
+      containerId = a.node;
+    } else {
+      const as = new Set(chainToRoot(a.node));
+      for (const x of chainToRoot(b.node)) {
+        if (as.has(x)) {
+          containerId = x;
+          break;
+        }
+      }
+    }
+    const targetEdges =
+      containerId === null
+        ? rootEdges
+        : ((elkById.get(containerId)!.edges ??= []) as { id: string; sources: string[]; targets: string[] }[]);
+    targetEdges.push({ id: key, sources: [src], targets: [tgt] });
   }
 
   // PARALLEL TRACKS STACK VERTICALLY. ELK lays nodes into left→right layers FROM edges; a

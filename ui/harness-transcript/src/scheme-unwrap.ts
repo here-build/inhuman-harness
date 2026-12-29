@@ -83,10 +83,6 @@ export function schemeSideChannelOnly(expr: string): boolean {
 const headsOf = observable.map<string, readonly (string | undefined)[] | "error">([], { deep: false });
 const pending = new Map<string, Promise<void>>();
 
-export function schemeExprSettled(expr: string): boolean {
-  return headsOf.has(expr);
-}
-
 export function schemeExprReady(expr: string): Promise<void> {
   if (headsOf.has(expr)) return Promise.resolve();
   const inflight = pending.get(expr);

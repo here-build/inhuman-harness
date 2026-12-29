@@ -19,7 +19,7 @@ import { defaultPaths, HelpRequested, normalizeParseArgsError, parseArgv, retrie
 import { validateCatalogFile } from "./schema.js";
 
 export { catalogIndex, generateCatalog, installedCatalogDir, loadCatalogDir, loadCatalogDirSync } from "./catalog.js";
-export { fetchMcpServerTools, parseChromeToolReference, parseMcpToolsList, parsePlaywrightReadme } from "./official.js";
+export { parseChromeToolReference, parseMcpToolsList, parsePlaywrightReadme } from "./official.js";
 export { defaultPaths, HelpRequested, parseArgv, retrieve } from "./retrieve.js";
 
 const USAGE = `pretty-mcp retrieve [--fetch] [--cache <path>] [--out <path>] [--docs-dir <path>]

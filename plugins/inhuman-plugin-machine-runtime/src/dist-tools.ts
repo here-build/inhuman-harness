@@ -18,6 +18,7 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 
+import { applyFuzzyEdit } from "@inhuman.tools/harness-commons";
 import { asToolOutcome, optionalDescription, type ToolOutcomeSnap } from "@inhuman.tools/harness-model/schemas";
 import { InhumanTool } from "@inhuman.tools/plugin-sdk";
 import { extraRootAllowed, ToolError } from "@inhuman.tools/turn/tool-runtime";
@@ -27,19 +28,11 @@ import { z } from "zod";
 import { MAX_FILE_READ_BYTES, MAX_FILE_WRITE_BYTES } from "./bounds.js";
 import { errnoCode } from "./errno.js";
 import { finderFor } from "./finder.js";
-import { applyFuzzyEdit } from "./fuzzy-match.js";
 import { namedBotsHome } from "./named-bots-home.js";
 import { toolResultSchema } from "./tool-result.js";
 import { elidedArgumentRef, overwriteExistingDoor, overwriteExistingOf, priorTextSync } from "./write-gate.js";
 
 export { ToolError } from "@inhuman.tools/turn/tool-runtime";
-
-type DistContext = {
-  readonly root: string;
-  readonly signal?: AbortSignal;
-  /** write_file / edit_file: host snapshot of prior text (null = binary / too large / missing). */
-  readonly onPriorContent?: (text: string | null) => void;
-};
 
 /**
  * Historical name for the canonical tool outcome (`ToolOutcomeSnap`, owned by
@@ -128,14 +121,6 @@ const editFileInput = z.object({
   description: optionalDescription("file"),
 });
 
-type ReadFileInput = z.infer<typeof readFileInput>;
-type ListDirInput = z.infer<typeof listDirInput>;
-type GrepInput = z.infer<typeof grepInput>;
-type GlobInput = z.infer<typeof globInput>;
-type FffSearchInput = z.infer<typeof fffSearchInput>;
-type WriteFileInput = z.infer<typeof writeFileInput>;
-type EditFileInput = z.infer<typeof editFileInput>;
-
 function requireRoot(ctx: { readonly root?: string }): string {
   const root = ctx.root;
   if (root == null || root === "") throw new TypeError("ctx.root string required");
@@ -159,21 +144,17 @@ const escapeDoor = (
     Why: file tools stay inside the workspace unless this path was granted for the session.
     Use a path inside the workspace, or shell when the command itself is allowed to run outside it.`;
 
-async function realpathOrLexical(resolved: string): Promise<string> {
-  try {
-    return await realpath(resolved);
-  } catch (error) {
-    if (errnoCode(error) === "ENOENT") return resolved;
-    throw error;
-  }
-}
-
 /** Lexical `..` collapse + realpath re-check (symlink escape). Extra-root only when licensed. */
 export async function resolveInRoot(root: string, candidate: string): Promise<string> {
   const resolved = path.resolve(root, candidate);
   if (!contains(root, resolved)) {
     ToolError.invariant(namedBotsAllowed(resolved) || extraRootAllowed(), escapeDoor(candidate, root));
-    return realpathOrLexical(resolved);
+    try {
+      return await realpath(resolved);
+    } catch (error) {
+      if (errnoCode(error) === "ENOENT") return resolved;
+      throw error;
+    }
   }
   try {
     const real = await realpath(resolved);
@@ -260,92 +241,13 @@ async function resolveLeafLink(root: string, candidate: string, leaf: string, le
   return real;
 }
 
-async function readFileTool(args: ReadFileInput, context: DistContext): Promise<ToolResult> {
-  const target = await resolveInRoot(context.root, args.path);
-  const info = await statOrDoor(target, args.path);
-  if (info.isDirectory()) {
-    return {
-      ok: false,
-      text: `${args.path} is a directory — use list_dir to see what is in it`,
-    };
-  }
-
-  const handle = await open(target, fsConstants.O_RDONLY);
-  let raw: string;
-  let clipped = false;
-  try {
-    const budget = Math.min(info.size, MAX_FILE_READ_BYTES);
-    const buffer = Buffer.allocUnsafe(budget);
-    const { bytesRead } = await handle.read(buffer, 0, budget, 0);
-    raw = buffer.subarray(0, bytesRead).toString("utf8");
-    clipped = info.size > budget;
-  } finally {
-    await handle.close();
-  }
-
-  const offset = args.offset;
-  const limit = args.limit;
-  const lineNumbers = args.lineNumbers === true;
-  let body = raw;
-  if (offset !== undefined || limit !== undefined || lineNumbers) {
-    const lines = raw.split("\n");
-    const from = (offset ?? 1) - 1;
-    const slice = lines.slice(from, limit === undefined ? undefined : from + limit);
-    body = lineNumbers ? slice.map((line, i) => `${from + i + 1}: ${line}`).join("\n") : slice.join("\n");
-  }
-  if (clipped) body += `\n…[file is ${info.size} bytes; read the first ${MAX_FILE_READ_BYTES}]`;
-  return { ok: true, text: body };
-}
-
-async function listDirTool(args: ListDirInput, context: DistContext): Promise<ToolResult> {
-  const target = await resolveInRoot(context.root, args.path);
-  const info = await statOrDoor(target, args.path);
-  if (!info.isDirectory())
-    return {
-      ok: false,
-      text: `${args.path} is not a directory — use read_file for a file`,
-    };
-
-  const depth = args.depth ?? 1;
-  const entries: string[] = [];
-  let capped = false;
-  const walk = async (dir: string, level: number): Promise<void> => {
-    if (level > depth || capped) return;
-    const listing = await readdir(dir, { withFileTypes: true });
-    for (const entry of listing.sort((a, b) => a.name.localeCompare(b.name))) {
-      if (entries.length >= LIST_MAX_ENTRIES) {
-        capped = true;
-        return;
-      }
-      const absolute = path.join(dir, entry.name);
-      const relative = path.relative(context.root, absolute) || ".";
-      if (entry.isDirectory()) {
-        entries.push(`${relative}/`);
-        if (!SKIPPED_DIRS.has(entry.name)) await walk(absolute, level + 1);
-      } else {
-        entries.push(relative);
-      }
-    }
-  };
-  await walk(target, 1);
-
-  if (entries.length === 0) return { ok: true, value: [], text: `(empty directory: ${args.path})` };
-  const marker = capped ? `…[listing capped at ${LIST_MAX_ENTRIES} entries]` : "";
-  return {
-    ok: true,
-    value: entries,
-    truncated: capped,
-    text: marker === "" ? entries.join("\n") : `${entries.join("\n")}\n${marker}`,
-  };
-}
-
 function posixRel(root: string, absolute: string): string {
   return (path.relative(root, absolute) || ".").split(path.sep).join("/");
 }
 
-async function workspaceFinder(context: DistContext) {
+async function workspaceFinder(root: string, signal?: AbortSignal) {
   try {
-    return await finderFor(context.root, context.signal);
+    return await finderFor(root, signal);
   } catch (error) {
     throw new ToolError(error instanceof Error ? error.message : String(error));
   }
@@ -367,305 +269,12 @@ export function constrainQuery(
   return parts.join(" ");
 }
 
-function globUnder(pattern: string, pathRel: string | undefined): string {
-  if (pathRel === undefined || pathRel === "" || pathRel === ".") return pattern;
-  const prefix = pathRel.replace(/\/$/, "");
-  if (pattern.startsWith(`${prefix}/`) || pattern.startsWith(`${prefix}\\`)) return pattern;
-  return `${prefix}/${pattern}`;
-}
-
 function searchCwd(args: { readonly cwd?: string; readonly path?: string }): string {
   for (const key of ["cwd", "path"] as const) {
     const value = args[key];
     if (typeof value === "string" && value !== "") return value;
   }
   return ".";
-}
-
-async function globTool(args: GlobInput, context: DistContext): Promise<ToolResult> {
-  const pattern = args.pattern;
-  if (pattern === "") {
-    return { ok: false, text: `glob: "pattern" must not be empty — call glob again with a pattern like "**/*.ts"` };
-  }
-  const asWritten = searchCwd(args);
-  const start = await resolveInRoot(context.root, asWritten);
-  const info = await statOrDoor(start, asWritten);
-  const pathRel = posixRel(context.root, start);
-  if (!info.isDirectory() && pathRel !== ".") {
-    return {
-      ok: false,
-      text: `${asWritten} is not a directory — use read_file for a file`,
-    };
-  }
-  const finder = await workspaceFinder(context);
-  const pageSize = args.limit ?? GLOB_MAX_MATCHES;
-  const found = finder.glob(globUnder(pattern, info.isDirectory() ? pathRel : undefined), { pageSize });
-  if (!found.ok) return { ok: false, text: `glob: ${found.error}` };
-  const paths = found.value.items.map((item) => item.relativePath.split(path.sep).join("/"));
-  if (paths.length === 0) return { ok: true, value: [], text: `(no files match ${pattern})` };
-  const more =
-    found.value.totalMatched > paths.length ? `…[${found.value.totalMatched} total; showing ${paths.length}]` : "";
-  return {
-    ok: true,
-    value: paths,
-    truncated: found.value.totalMatched > paths.length,
-    text: more === "" ? paths.join("\n") : `${paths.join("\n")}\n${more}`,
-  };
-}
-
-async function grepTool(args: GrepInput, context: DistContext): Promise<ToolResult> {
-  const pattern = args.pattern;
-  const modeRaw = args.mode ?? "plain";
-  const mode = modeRaw.trim().toLowerCase();
-  if (mode !== "plain" && mode !== "regex" && mode !== "fuzzy") {
-    return {
-      ok: false,
-      text: `grep: "mode" must be plain, regex, or fuzzy, got ${modeRaw} — call grep again with one of those`,
-    };
-  }
-  const asWritten = args.path ?? ".";
-  const start = await resolveInRoot(context.root, asWritten);
-  const info = await statOrDoor(start, asWritten);
-  const pathRel = posixRel(context.root, start);
-  const finder = await workspaceFinder(context);
-  const glob = args.glob;
-  // A file path must stay a file. `constrainQuery` slash-suffixes directory
-  // prefixes (`src/` → files under src). Suffixing `admission.ts/` matches
-  // nothing — the agent then sees Scheme `'()` printed as `nil`.
-  const query = constrainQuery(
-    pattern,
-    pathRel === "." ? undefined : pathRel,
-    glob,
-    info.isDirectory() || pathRel === ".",
-  );
-  const pageSize = args.limit ?? GREP_MAX_MATCHES;
-  const isDir = info.isDirectory() || pathRel === ".";
-  const dirPrefix = pathRel.endsWith("/") ? pathRel : `${pathRel}/`;
-  const matchesPath = (rel: string): boolean => {
-    if (pathRel === ".") return true;
-    return isDir ? rel.startsWith(dirPrefix) : rel === pathRel;
-  };
-  const batchSize = pathRel === "." ? pageSize : Math.max(pageSize, 100);
-  const deadline = Date.now() + GREP_MAX_MS;
-  const matchedItems: Array<{ relativePath: string; lineNumber: number; lineContent: string }> = [];
-  let cursor: NonNullable<Parameters<typeof finder.grep>[1]>["cursor"] | null = null;
-  let moreAvailable = false;
-
-  while (true) {
-    const remainingMs = Math.max(1, deadline - Date.now());
-    const result = finder.grep(query, {
-      mode,
-      pageSize: batchSize,
-      cursor: cursor ?? undefined,
-      timeBudgetMs: remainingMs,
-      beforeContext: args.before,
-      afterContext: args.after,
-    });
-    if (!result.ok) return { ok: false, text: `grep: ${result.error}` };
-    if (mode === "regex" && result.value.regexFallbackError !== undefined) {
-      return {
-        ok: false,
-        text: `grep: "pattern" is not a valid regular expression — ${result.value.regexFallbackError}`,
-      };
-    }
-    for (const match of result.value.items) {
-      const rel = match.relativePath.split(path.sep).join("/");
-      if (!matchesPath(rel)) continue;
-      matchedItems.push({ relativePath: rel, lineNumber: match.lineNumber, lineContent: match.lineContent });
-      if (matchedItems.length > pageSize) break;
-    }
-    cursor = result.value.nextCursor;
-    if (matchedItems.length > pageSize) {
-      moreAvailable = true;
-      break;
-    }
-    if (cursor === null || Date.now() >= deadline) {
-      moreAvailable = cursor !== null && pathRel === ".";
-      break;
-    }
-  }
-
-  if (matchedItems.length === 0) {
-    return { ok: true, value: [], text: `(no matches for /${pattern}/)` };
-  }
-  const cappedItems = matchedItems.slice(0, pageSize);
-  const lines = cappedItems.map((match) => `${match.relativePath}:${match.lineNumber}: ${match.lineContent.trim()}`);
-  const truncated = matchedItems.length > pageSize || moreAvailable;
-  const extra = truncated ? `…[more matches; raise limit (now ${pageSize}) or narrow glob/path]` : "";
-  return {
-    ok: true,
-    value: lines,
-    truncated,
-    text: extra === "" ? lines.join("\n") : `${lines.join("\n")}\n${extra}`,
-  };
-}
-
-async function fffSearchTool(args: FffSearchInput, context: DistContext): Promise<ToolResult> {
-  const query = args.query;
-  if (query.trim() === "") {
-    return {
-      ok: false,
-      text: `fff_search: "query" must not be empty — call fff_search again with the file name you are looking for`,
-    };
-  }
-  const asWritten = searchCwd(args);
-  const start = await resolveInRoot(context.root, asWritten);
-  const info = await statOrDoor(start, asWritten);
-  if (!info.isDirectory()) return { ok: false, text: `${asWritten} is not a directory — use read_file for a file` };
-  const pathRel = posixRel(context.root, start);
-  const finder = await workspaceFinder(context);
-  const scoped = pathRel === "." ? query.trim() : `${pathRel}/ ${query.trim()}`;
-  const pageSize = args.limit ?? FFF_SEARCH_MAX;
-  const found = finder.fileSearch(scoped, { pageSize });
-  if (!found.ok) return { ok: false, text: `fff_search: ${found.error}` };
-  if (found.value.items.length === 0) return { ok: true, value: [], text: `(no files match ${query})` };
-  const lines = found.value.items.map((item) => item.relativePath.split(path.sep).join("/"));
-  return { ok: true, value: lines, text: lines.join("\n") };
-}
-
-/** Existing files keep their inode (`O_TRUNC`). Missing files spawn. */
-async function writeFileTool(args: WriteFileInput, context: DistContext): Promise<ToolResult> {
-  const asWritten = args.path;
-  const content = args.content;
-  const elisionRef = elidedArgumentRef(content);
-  if (elisionRef !== null) {
-    return {
-      ok: false,
-      code: "elided_content",
-      text: `write_file: content contains only a history elision marker, not the file's actual text. No file was changed. 1. Call context_recall with ${JSON.stringify({ ref: elisionRef })} and page through the original args. 2. Retry write_file with the actual content. If that ref is unknown or unreachable, generate the requested content instead; do not invent a ref or copy the marker.`,
-    };
-  }
-  const size = Buffer.byteLength(content, "utf8");
-  if (size > MAX_FILE_WRITE_BYTES) {
-    return {
-      ok: false,
-      text: `write_file: content is ${size} bytes, over the ${MAX_FILE_WRITE_BYTES}-byte limit — write it in pieces with edit_file`,
-    };
-  }
-
-  const { target, parent } = await resolveWriteTarget(context.root, asWritten);
-  return withFsLock(target, async () => {
-    const existing = await statOrNull(target);
-    if (existing?.isDirectory() === true) return { ok: false, text: `${asWritten} is a directory, not a file` };
-
-    const rel = path.relative(context.root, target).split(path.sep).join("/") || asWritten;
-
-    if (existing === null) {
-      context.onPriorContent?.(null);
-      await mkdir(parent, { recursive: true });
-      try {
-        await writeFileBytes(target, content, "utf8");
-      } catch (error) {
-        throw new ToolError(`could not write ${asWritten}: ${error instanceof Error ? error.message : String(error)}`);
-      }
-      return { ok: true, text: `created ${rel} (${size} bytes)` };
-    }
-
-    const prior = priorTextSync(target);
-    context.onPriorContent?.(prior);
-    if (!overwriteExistingOf(args)) {
-      return { ok: false, text: overwriteExistingDoor(asWritten) };
-    }
-
-    try {
-      await writeFileBytes(target, content, "utf8");
-    } catch (error) {
-      throw new ToolError(`could not write ${asWritten}: ${error instanceof Error ? error.message : String(error)}`);
-    }
-    return { ok: true, text: `replaced ${rel} (${size} bytes)` };
-  });
-}
-
-/**
- * Re-read at apply time (not confirmation) so a stale edit fails the match as a door.
- * Every refusal names a count or boundary (unnamed "edit failed" causes identical retries).
- */
-async function editFileTool(args: EditFileInput, context: DistContext): Promise<ToolResult> {
-  const asWritten = args.path;
-  const oldString = args.old_string;
-  const newString = args.new_string;
-  const replaceAll = args.replace_all === true;
-
-  if (oldString === "") {
-    return {
-      ok: false,
-      text: `edit_file: "old_string" must not be empty — use write_file to create ${asWritten} or replace all of it`,
-    };
-  }
-  if (oldString === newString) {
-    return {
-      ok: false,
-      text: `edit_file: "old_string" and "new_string" are identical — the edit would change nothing`,
-    };
-  }
-
-  const { target } = await resolveWriteTarget(context.root, asWritten);
-  return withFsLock(target, async () => {
-    const info = await statOrNull(target);
-    if (info === null)
-      return {
-        ok: false,
-        text: `no such file under the project root: ${asWritten} — use write_file to create it`,
-      };
-    if (info.isDirectory()) return { ok: false, text: `${asWritten} is a directory, not a file` };
-    if (info.size > MAX_FILE_READ_BYTES)
-      return {
-        ok: false,
-        text: `edit_file: ${asWritten} is ${info.size} bytes, too large to edit in place`,
-      };
-
-    const before = await readFileBytes(target, "utf8");
-    context.onPriorContent?.(before);
-    const fuzzy = applyFuzzyEdit(before, oldString, newString, replaceAll);
-    if (!fuzzy.ok) {
-      if (fuzzy.reason === "not_found") {
-        const elisionRef = elidedArgumentRef(oldString);
-        if (elisionRef !== null) {
-          return {
-            ok: false,
-            code: "elided_match",
-            text: `edit_file: old_string looks like a history elision marker and does not occur in ${asWritten}. No file was changed. 1. Call read_file for ${JSON.stringify({ path: asWritten })} to get the current text. 2. If you need the original call's arguments, call context_recall with ${JSON.stringify({ ref: elisionRef })} and page through them; an unknown ref cannot recover content. 3. Retry edit_file with the exact current text as old_string and the actual replacement as new_string.`,
-          };
-        }
-        return {
-          ok: false,
-          text: `edit_file: that exact text does not appear in ${asWritten}. The file may have changed since you read it — read it again and quote the current text, including whitespace.`,
-        };
-      }
-      return {
-        ok: false,
-        text: `edit_file: that text appears ${fuzzy.occurrences} times in ${asWritten}. Include more surrounding lines to make it unique, or pass replace_all=true to change all ${fuzzy.occurrences}.`,
-      };
-    }
-
-    const after = fuzzy.content;
-    const size = Buffer.byteLength(after, "utf8");
-    if (size > MAX_FILE_WRITE_BYTES) {
-      return {
-        ok: false,
-        text: `edit_file: the result would be ${size} bytes, over the ${MAX_FILE_WRITE_BYTES}-byte limit`,
-      };
-    }
-
-    await atomicWriteFile(target, after, asWritten);
-    const relative = path.relative(context.root, target) || asWritten;
-    const stageSuffix = fuzzy.stage === "exact" ? "" : ` via ${fuzzy.stage} match`;
-    return {
-      ok: true,
-      text: `edited ${relative} (${fuzzy.occurrences} replacement${fuzzy.occurrences === 1 ? "" : "s"}${stageSuffix}, ${size} bytes)`,
-    };
-  });
-}
-
-async function atomicWriteFile(target: string, content: string, asWritten: string): Promise<void> {
-  const scratch = `${target}.harness-${process.pid}-${randomBytes(6).toString("hex")}.tmp`;
-  try {
-    await writeFileBytes(scratch, content, "utf8");
-    await rename(scratch, target);
-  } catch (error) {
-    await unlink(scratch).catch(() => undefined);
-    throw new ToolError(`could not write ${asWritten}: ${error instanceof Error ? error.message : String(error)}`);
-  }
 }
 
 /** Serialize write_file / edit_file on one resolved path so unique spans in one turn both land. ponytail: in-process only; flock if two daemons share a tree. */
@@ -706,6 +315,11 @@ async function statOrDoor(target: string, asWritten: string): Promise<Stats> {
   }
 }
 
+function onPriorContentOf(ctx: { readonly [key: string]: unknown }): ((text: string | null) => void) | undefined {
+  const fn = ctx.onPriorContent;
+  return typeof fn === "function" ? (fn as (text: string | null) => void) : undefined;
+}
+
 export const readFile = new InhumanTool({
   name: "read_file",
   description: "Read a UTF-8 text file under the project root.",
@@ -713,7 +327,43 @@ export const readFile = new InhumanTool({
   representation: "symbol",
   input: readFileInput,
   output: toolResultSchema,
-  run: (input, ctx) => readFileTool(input, { root: requireRoot(ctx), signal: ctx.signal }),
+  async run(args, ctx) {
+    const root = requireRoot(ctx);
+    const target = await resolveInRoot(root, args.path);
+    const info = await statOrDoor(target, args.path);
+    if (info.isDirectory()) {
+      return {
+        ok: false,
+        text: `${args.path} is a directory — use list_dir to see what is in it`,
+      };
+    }
+
+    const handle = await open(target, fsConstants.O_RDONLY);
+    let raw: string;
+    let clipped = false;
+    try {
+      const budget = Math.min(info.size, MAX_FILE_READ_BYTES);
+      const buffer = Buffer.allocUnsafe(budget);
+      const { bytesRead } = await handle.read(buffer, 0, budget, 0);
+      raw = buffer.subarray(0, bytesRead).toString("utf8");
+      clipped = info.size > budget;
+    } finally {
+      await handle.close();
+    }
+
+    const offset = args.offset;
+    const limit = args.limit;
+    const lineNumbers = args.lineNumbers === true;
+    let body = raw;
+    if (offset !== undefined || limit !== undefined || lineNumbers) {
+      const lines = raw.split("\n");
+      const from = (offset ?? 1) - 1;
+      const slice = lines.slice(from, limit === undefined ? undefined : from + limit);
+      body = lineNumbers ? slice.map((line, i) => `${from + i + 1}: ${line}`).join("\n") : slice.join("\n");
+    }
+    if (clipped) body += `\n…[file is ${info.size} bytes; read the first ${MAX_FILE_READ_BYTES}]`;
+    return { ok: true, text: body };
+  },
 });
 
 export const listDir = new InhumanTool({
@@ -723,7 +373,49 @@ export const listDir = new InhumanTool({
   representation: "symbol",
   input: listDirInput,
   output: toolResultSchema,
-  run: (input, ctx) => listDirTool(input, { root: requireRoot(ctx), signal: ctx.signal }),
+  async run(args, ctx) {
+    const root = requireRoot(ctx);
+    const target = await resolveInRoot(root, args.path);
+    const info = await statOrDoor(target, args.path);
+    if (!info.isDirectory()) {
+      return {
+        ok: false,
+        text: `${args.path} is not a directory — use read_file for a file`,
+      };
+    }
+
+    const depth = args.depth ?? 1;
+    const entries: string[] = [];
+    let capped = false;
+    const walk = async (dir: string, level: number): Promise<void> => {
+      if (level > depth || capped) return;
+      const listing = await readdir(dir, { withFileTypes: true });
+      for (const entry of listing.sort((a, b) => a.name.localeCompare(b.name))) {
+        if (entries.length >= LIST_MAX_ENTRIES) {
+          capped = true;
+          return;
+        }
+        const absolute = path.join(dir, entry.name);
+        const relative = path.relative(root, absolute) || ".";
+        if (entry.isDirectory()) {
+          entries.push(`${relative}/`);
+          if (!SKIPPED_DIRS.has(entry.name)) await walk(absolute, level + 1);
+        } else {
+          entries.push(relative);
+        }
+      }
+    };
+    await walk(target, 1);
+
+    if (entries.length === 0) return { ok: true, value: [], text: `(empty directory: ${args.path})` };
+    const marker = capped ? `…[listing capped at ${LIST_MAX_ENTRIES} entries]` : "";
+    return {
+      ok: true,
+      value: entries,
+      truncated: capped,
+      text: marker === "" ? entries.join("\n") : `${entries.join("\n")}\n${marker}`,
+    };
+  },
 });
 
 export const grep = new InhumanTool({
@@ -734,7 +426,88 @@ export const grep = new InhumanTool({
   representation: "symbol",
   input: grepInput,
   output: toolResultSchema,
-  run: (input, ctx) => grepTool(input, { root: requireRoot(ctx), signal: ctx.signal }),
+  async run(args, ctx) {
+    const root = requireRoot(ctx);
+    const pattern = args.pattern;
+    const modeRaw = args.mode ?? "plain";
+    const mode = modeRaw.trim().toLowerCase();
+    if (mode !== "plain" && mode !== "regex" && mode !== "fuzzy") {
+      return {
+        ok: false,
+        text: `grep: "mode" must be plain, regex, or fuzzy, got ${modeRaw} — call grep again with one of those`,
+      };
+    }
+    const asWritten = args.path ?? ".";
+    const start = await resolveInRoot(root, asWritten);
+    const info = await statOrDoor(start, asWritten);
+    const pathRel = posixRel(root, start);
+    const finder = await workspaceFinder(root, ctx.signal);
+    // A file path must stay a file. `constrainQuery` slash-suffixes directory
+    // prefixes (`src/` → files under src). Suffixing `admission.ts/` matches
+    // nothing — the agent then sees Scheme `'()` printed as `nil`.
+    const query = constrainQuery(
+      pattern,
+      pathRel === "." ? undefined : pathRel,
+      args.glob,
+      info.isDirectory() || pathRel === ".",
+    );
+    const pageSize = args.limit ?? GREP_MAX_MATCHES;
+    const isDir = info.isDirectory() || pathRel === ".";
+    const dirPrefix = pathRel.endsWith("/") ? pathRel : `${pathRel}/`;
+    const batchSize = pathRel === "." ? pageSize : Math.max(pageSize, 100);
+    const deadline = Date.now() + GREP_MAX_MS;
+    const matchedItems: Array<{ relativePath: string; lineNumber: number; lineContent: string }> = [];
+    let cursor: NonNullable<Parameters<typeof finder.grep>[1]>["cursor"] | null = null;
+    let moreAvailable = false;
+
+    while (true) {
+      const remainingMs = Math.max(1, deadline - Date.now());
+      const result = finder.grep(query, {
+        mode,
+        pageSize: batchSize,
+        cursor: cursor ?? undefined,
+        timeBudgetMs: remainingMs,
+        beforeContext: args.before,
+        afterContext: args.after,
+      });
+      if (!result.ok) return { ok: false, text: `grep: ${result.error}` };
+      if (mode === "regex" && result.value.regexFallbackError !== undefined) {
+        return {
+          ok: false,
+          text: `grep: "pattern" is not a valid regular expression — ${result.value.regexFallbackError}`,
+        };
+      }
+      for (const match of result.value.items) {
+        const rel = match.relativePath.split(path.sep).join("/");
+        if (pathRel !== "." && !(isDir ? rel.startsWith(dirPrefix) : rel === pathRel)) continue;
+        matchedItems.push({ relativePath: rel, lineNumber: match.lineNumber, lineContent: match.lineContent });
+        if (matchedItems.length > pageSize) break;
+      }
+      cursor = result.value.nextCursor;
+      if (matchedItems.length > pageSize) {
+        moreAvailable = true;
+        break;
+      }
+      if (cursor === null || Date.now() >= deadline) {
+        moreAvailable = cursor !== null && pathRel === ".";
+        break;
+      }
+    }
+
+    if (matchedItems.length === 0) {
+      return { ok: true, value: [], text: `(no matches for /${pattern}/)` };
+    }
+    const cappedItems = matchedItems.slice(0, pageSize);
+    const lines = cappedItems.map((match) => `${match.relativePath}:${match.lineNumber}: ${match.lineContent.trim()}`);
+    const truncated = matchedItems.length > pageSize || moreAvailable;
+    const extra = truncated ? `…[more matches; raise limit (now ${pageSize}) or narrow glob/path]` : "";
+    return {
+      ok: true,
+      value: lines,
+      truncated,
+      text: extra === "" ? lines.join("\n") : `${lines.join("\n")}\n${extra}`,
+    };
+  },
 });
 
 export const glob = new InhumanTool({
@@ -745,7 +518,44 @@ export const glob = new InhumanTool({
   representation: "symbol",
   input: globInput,
   output: toolResultSchema,
-  run: (input, ctx) => globTool(input, { root: requireRoot(ctx), signal: ctx.signal }),
+  async run(args, ctx) {
+    const root = requireRoot(ctx);
+    const pattern = args.pattern;
+    if (pattern === "") {
+      return { ok: false, text: `glob: "pattern" must not be empty — call glob again with a pattern like "**/*.ts"` };
+    }
+    const asWritten = searchCwd(args);
+    const start = await resolveInRoot(root, asWritten);
+    const info = await statOrDoor(start, asWritten);
+    const pathRel = posixRel(root, start);
+    if (!info.isDirectory() && pathRel !== ".") {
+      return {
+        ok: false,
+        text: `${asWritten} is not a directory — use read_file for a file`,
+      };
+    }
+    const finder = await workspaceFinder(root, ctx.signal);
+    const pageSize = args.limit ?? GLOB_MAX_MATCHES;
+    let scopedPattern = pattern;
+    if (info.isDirectory() && pathRel !== "" && pathRel !== ".") {
+      const prefix = pathRel.replace(/\/$/, "");
+      if (!pattern.startsWith(`${prefix}/`) && !pattern.startsWith(`${prefix}\\`)) {
+        scopedPattern = `${prefix}/${pattern}`;
+      }
+    }
+    const found = finder.glob(scopedPattern, { pageSize });
+    if (!found.ok) return { ok: false, text: `glob: ${found.error}` };
+    const paths = found.value.items.map((item) => item.relativePath.split(path.sep).join("/"));
+    if (paths.length === 0) return { ok: true, value: [], text: `(no files match ${pattern})` };
+    const more =
+      found.value.totalMatched > paths.length ? `…[${found.value.totalMatched} total; showing ${paths.length}]` : "";
+    return {
+      ok: true,
+      value: paths,
+      truncated: found.value.totalMatched > paths.length,
+      text: more === "" ? paths.join("\n") : `${paths.join("\n")}\n${more}`,
+    };
+  },
 });
 
 export const fffSearch = new InhumanTool({
@@ -756,14 +566,32 @@ export const fffSearch = new InhumanTool({
   representation: "symbol",
   input: fffSearchInput,
   output: toolResultSchema,
-  run: (input, ctx) => fffSearchTool(input, { root: requireRoot(ctx), signal: ctx.signal }),
+  async run(args, ctx) {
+    const root = requireRoot(ctx);
+    const query = args.query;
+    if (query.trim() === "") {
+      return {
+        ok: false,
+        text: `fff_search: "query" must not be empty — call fff_search again with the file name you are looking for`,
+      };
+    }
+    const asWritten = searchCwd(args);
+    const start = await resolveInRoot(root, asWritten);
+    const info = await statOrDoor(start, asWritten);
+    if (!info.isDirectory()) return { ok: false, text: `${asWritten} is not a directory — use read_file for a file` };
+    const pathRel = posixRel(root, start);
+    const finder = await workspaceFinder(root, ctx.signal);
+    const scoped = pathRel === "." ? query.trim() : `${pathRel}/ ${query.trim()}`;
+    const pageSize = args.limit ?? FFF_SEARCH_MAX;
+    const found = finder.fileSearch(scoped, { pageSize });
+    if (!found.ok) return { ok: false, text: `fff_search: ${found.error}` };
+    if (found.value.items.length === 0) return { ok: true, value: [], text: `(no files match ${query})` };
+    const lines = found.value.items.map((item) => item.relativePath.split(path.sep).join("/"));
+    return { ok: true, value: lines, text: lines.join("\n") };
+  },
 });
 
-function onPriorContentOf(ctx: { readonly [key: string]: unknown }): ((text: string | null) => void) | undefined {
-  const fn = ctx.onPriorContent;
-  return typeof fn === "function" ? (fn as (text: string | null) => void) : undefined;
-}
-
+/** Existing files keep their inode (`O_TRUNC`). Missing files spawn. */
 export const writeFile = new InhumanTool({
   name: "write_file",
   description:
@@ -772,14 +600,67 @@ export const writeFile = new InhumanTool({
   representation: "both",
   input: writeFileInput,
   output: toolResultSchema,
-  run: (input, ctx) =>
-    writeFileTool(input, {
-      root: requireRoot(ctx),
-      signal: ctx.signal,
-      onPriorContent: onPriorContentOf(ctx),
-    }),
+  async run(args, ctx) {
+    const root = requireRoot(ctx);
+    const onPriorContent = onPriorContentOf(ctx);
+    const asWritten = args.path;
+    const content = args.content;
+    const elisionRef = elidedArgumentRef(content);
+    if (elisionRef !== null) {
+      return {
+        ok: false,
+        code: "elided_content",
+        text: `write_file: content contains only a history elision marker, not the file's actual text. No file was changed. 1. Call context_recall with ${JSON.stringify({ ref: elisionRef })} and page through the original args. 2. Retry write_file with the actual content. If that ref is unknown or unreachable, generate the requested content instead; do not invent a ref or copy the marker.`,
+      };
+    }
+    const size = Buffer.byteLength(content, "utf8");
+    if (size > MAX_FILE_WRITE_BYTES) {
+      return {
+        ok: false,
+        text: `write_file: content is ${size} bytes, over the ${MAX_FILE_WRITE_BYTES}-byte limit — write it in pieces with edit_file`,
+      };
+    }
+
+    const { target, parent } = await resolveWriteTarget(root, asWritten);
+    return withFsLock(target, async () => {
+      const existing = await statOrNull(target);
+      if (existing?.isDirectory() === true) return { ok: false, text: `${asWritten} is a directory, not a file` };
+
+      const rel = path.relative(root, target).split(path.sep).join("/") || asWritten;
+
+      if (existing === null) {
+        onPriorContent?.(null);
+        await mkdir(parent, { recursive: true });
+        try {
+          await writeFileBytes(target, content, "utf8");
+        } catch (error) {
+          throw new ToolError(
+            `could not write ${asWritten}: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+        return { ok: true, text: `created ${rel} (${size} bytes)` };
+      }
+
+      const prior = priorTextSync(target);
+      onPriorContent?.(prior);
+      if (!overwriteExistingOf(args)) {
+        return { ok: false, text: overwriteExistingDoor(asWritten) };
+      }
+
+      try {
+        await writeFileBytes(target, content, "utf8");
+      } catch (error) {
+        throw new ToolError(`could not write ${asWritten}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      return { ok: true, text: `replaced ${rel} (${size} bytes)` };
+    });
+  },
 });
 
+/**
+ * Re-read at apply time (not confirmation) so a stale edit fails the match as a door.
+ * Every refusal names a count or boundary (unnamed "edit failed" causes identical retries).
+ */
 export const editFile = new InhumanTool({
   name: "edit_file",
   description:
@@ -788,12 +669,93 @@ export const editFile = new InhumanTool({
   representation: "both",
   input: editFileInput,
   output: toolResultSchema,
-  run: (input, ctx) =>
-    editFileTool(input, {
-      root: requireRoot(ctx),
-      signal: ctx.signal,
-      onPriorContent: onPriorContentOf(ctx),
-    }),
+  async run(args, ctx) {
+    const root = requireRoot(ctx);
+    const onPriorContent = onPriorContentOf(ctx);
+    const asWritten = args.path;
+    const oldString = args.old_string;
+    const newString = args.new_string;
+    const replaceAll = args.replace_all === true;
+
+    if (oldString === "") {
+      return {
+        ok: false,
+        text: `edit_file: "old_string" must not be empty — use write_file to create ${asWritten} or replace all of it`,
+      };
+    }
+    if (oldString === newString) {
+      return {
+        ok: false,
+        text: `edit_file: "old_string" and "new_string" are identical — the edit would change nothing`,
+      };
+    }
+
+    const { target } = await resolveWriteTarget(root, asWritten);
+    return withFsLock(target, async () => {
+      const info = await statOrNull(target);
+      if (info === null) {
+        return {
+          ok: false,
+          text: `no such file under the project root: ${asWritten} — use write_file to create it`,
+        };
+      }
+      if (info.isDirectory()) return { ok: false, text: `${asWritten} is a directory, not a file` };
+      if (info.size > MAX_FILE_READ_BYTES) {
+        return {
+          ok: false,
+          text: `edit_file: ${asWritten} is ${info.size} bytes, too large to edit in place`,
+        };
+      }
+
+      const before = await readFileBytes(target, "utf8");
+      onPriorContent?.(before);
+      const fuzzy = applyFuzzyEdit(before, oldString, newString, replaceAll);
+      if (!fuzzy.ok) {
+        if (fuzzy.reason === "not_found") {
+          const elisionRef = elidedArgumentRef(oldString);
+          if (elisionRef !== null) {
+            return {
+              ok: false,
+              code: "elided_match",
+              text: `edit_file: old_string looks like a history elision marker and does not occur in ${asWritten}. No file was changed. 1. Call read_file for ${JSON.stringify({ path: asWritten })} to get the current text. 2. If you need the original call's arguments, call context_recall with ${JSON.stringify({ ref: elisionRef })} and page through them; an unknown ref cannot recover content. 3. Retry edit_file with the exact current text as old_string and the actual replacement as new_string.`,
+            };
+          }
+          return {
+            ok: false,
+            text: `edit_file: that exact text does not appear in ${asWritten}. The file may have changed since you read it — read it again and quote the current text, including whitespace.`,
+          };
+        }
+        return {
+          ok: false,
+          text: `edit_file: that text appears ${fuzzy.occurrences} times in ${asWritten}. Include more surrounding lines to make it unique, or pass replace_all=true to change all ${fuzzy.occurrences}.`,
+        };
+      }
+
+      const after = fuzzy.content;
+      const size = Buffer.byteLength(after, "utf8");
+      if (size > MAX_FILE_WRITE_BYTES) {
+        return {
+          ok: false,
+          text: `edit_file: the result would be ${size} bytes, over the ${MAX_FILE_WRITE_BYTES}-byte limit`,
+        };
+      }
+
+      const scratch = `${target}.harness-${process.pid}-${randomBytes(6).toString("hex")}.tmp`;
+      try {
+        await writeFileBytes(scratch, after, "utf8");
+        await rename(scratch, target);
+      } catch (error) {
+        await unlink(scratch).catch(() => undefined);
+        throw new ToolError(`could not write ${asWritten}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      const relative = path.relative(root, target) || asWritten;
+      const stageSuffix = fuzzy.stage === "exact" ? "" : ` via ${fuzzy.stage} match`;
+      return {
+        ok: true,
+        text: `edited ${relative} (${fuzzy.occurrences} replacement${fuzzy.occurrences === 1 ? "" : "s"}${stageSuffix}, ${size} bytes)`,
+      };
+    });
+  },
 });
 
 export const DIST_TOOLS = [readFile, listDir, grep, glob, fffSearch, writeFile, editFile] as const;

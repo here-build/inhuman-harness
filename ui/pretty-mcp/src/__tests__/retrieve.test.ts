@@ -6,15 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import { runValidate } from "../cli.js";
 import { parseChromeToolReference, parseMcpToolsList, parsePlaywrightReadme } from "../official.js";
-import {
-  admitSmithery,
-  argHistogram,
-  assembleCalibration,
-  isMegaSkipped,
-  loadOfficial,
-  namespaceOf,
-  parseArgv,
-} from "../retrieve.js";
+import { admitSmithery, argHistogram, assembleCalibration, loadOfficial, parseArgv } from "../retrieve.js";
 import { slimTool } from "../smithery.js";
 import { TOOLKIT } from "../toolkit.js";
 import type { SmitheryDetail } from "../types.js";
@@ -113,24 +105,19 @@ describe("admitSmithery", () => {
     );
   });
 
-  it("rejects farms, low use, empty, and mega", () => {
+  it("rejects farms (with or without slash), low use, empty, and mega", () => {
     expect(admitSmithery(detail({ qualifiedName: "axel-belfort/x", useCount: 9000, toolCount: 1 }))).toBe(false);
+    expect(admitSmithery(detail({ qualifiedName: "axel-belfort", useCount: 9000, toolCount: 1 }))).toBe(false);
+    expect(admitSmithery(detail({ qualifiedName: "filesystem", useCount: 9000, toolCount: 1 }))).toBe(true);
     expect(admitSmithery(detail({ qualifiedName: "ok", useCount: 1999, toolCount: 1 }))).toBe(false);
     expect(admitSmithery(detail({ qualifiedName: "ok", useCount: 5000, toolCount: 0 }))).toBe(false);
     expect(admitSmithery(detail({ qualifiedName: "ok", useCount: 5000, toolCount: 101 }))).toBe(false);
   });
 
-  it("counts mega separately from admit", () => {
+  it("counts mega separately from admit in assembleCalibration", () => {
     const mega = detail({ qualifiedName: "pipeworx/gateway", useCount: 8000, toolCount: 2530 });
-    expect(isMegaSkipped(mega)).toBe(true);
     expect(admitSmithery(mega)).toBe(false);
-  });
-});
-
-describe("namespaceOf", () => {
-  it("splits on the first slash", () => {
-    expect(namespaceOf("axel-belfort/one")).toBe("axel-belfort");
-    expect(namespaceOf("filesystem")).toBe("filesystem");
+    expect(assembleCalibration([mega], [], "2026-09-08T00:00:00Z").counts.megaSkipped).toBe(1);
   });
 });
 

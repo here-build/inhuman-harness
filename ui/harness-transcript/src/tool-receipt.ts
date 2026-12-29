@@ -146,7 +146,13 @@ export function toolReceipt(
 export function schemeHead(job: ProgrammaticJob): string {
   const args = job.args;
   const description = args != null && typeof args.description === "string" ? args.description.trim() : "";
-  return description !== "" ? description : firstLine(job.expr);
+  if (description !== "") return description;
+  return (
+    job.expr
+      .split(/\r?\n/)
+      .find((item) => item.trim() !== "")
+      ?.trim() ?? ""
+  );
 }
 
 export function schemeSummary(job: ProgrammaticJob): string {
@@ -159,7 +165,9 @@ export function schemeReceipt(job: ProgrammaticJob): ToolBody {
   const parts: ToolPart[] = [];
   if (job.expr.trim() !== "") parts.push({ kind: "code", text: job.expr, lang: "scm" });
   parts.push(...schemeResult(job));
-  return pack(parts);
+  if (parts.length === 0) return { kind: "empty" };
+  if (parts.length === 1) return parts[0];
+  return { kind: "parts", parts };
 }
 
 function editDiff(job: ToolCallJob, reads: readonly ToolCallJob[], blobs: BlobPeek | undefined): ToolBody | null {
@@ -169,14 +177,38 @@ function editDiff(job: ToolCallJob, reads: readonly ToolCallJob[], blobs: BlobPe
   const path = job.argString("path");
   const prior = priorOf(job, path, oldText, reads, blobs);
   if (prior !== null && oldText !== "" && containsSpan(prior, oldText)) {
+    let replaced: string;
+    if (job.args?.replace_all === true) {
+      replaced = prior.split(oldText).join(newText);
+    } else {
+      const at = prior.indexOf(oldText);
+      replaced = at === -1 ? prior : prior.slice(0, at) + newText + prior.slice(at + oldText.length);
+    }
     return {
       kind: "diff",
       oldText: prior,
-      newText: replaceSpan(prior, oldText, newText, job.args?.replace_all === true),
+      newText: replaced,
       path,
     };
   }
-  const lineStart = lineOf(prior, oldText) ?? stampedLine(job);
+  let computedLine: number | undefined;
+  if (prior != null && oldText !== "") {
+    const normalizedFile = prior.replaceAll("\r\n", "\n");
+    const normalizedSpan = oldText.replaceAll("\r\n", "\n");
+    let index = normalizedFile.indexOf(normalizedSpan);
+    if (index === -1) {
+      const first = normalizedSpan.split("\n")[0] ?? "";
+      if (first !== "" && first !== normalizedSpan) {
+        index = normalizedFile.indexOf(first);
+      }
+    }
+    if (index !== -1) {
+      let line = 1;
+      for (let i = 0; i < index; i++) if (normalizedFile[i] === "\n") line += 1;
+      if (line > 1) computedLine = line;
+    }
+  }
+  const lineStart = computedLine ?? stampedLine(job);
   return lineStart === undefined
     ? { kind: "diff", oldText, newText, path }
     : { kind: "diff", oldText, newText, path, lineStart };
@@ -230,8 +262,30 @@ function shellBody(job: ToolCallJob, projectPath: string): ToolBody {
     writtenCwd === "" || writtenCwd === "." || writtenCwd === "./" ? "" : workspacePath(projectPath, writtenCwd);
   const directory = shownCwd === "" || shownCwd === "." || shownCwd === "./" ? undefined : shownCwd;
   const denied = denialText(job);
-  const output = denied ?? shellOutput(job);
-  const exitCode = denied === null ? shellExit(job) : undefined;
+  const value = job.outcomeSnap?.value;
+  let output: string;
+  if (denied !== null) {
+    output = denied;
+  } else if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+    const stdout = "stdout" in value && typeof value.stdout === "string" ? value.stdout : "";
+    const stderr = "stderr" in value && typeof value.stderr === "string" ? value.stderr : "";
+    const parts = [stdout, stderr].filter((part) => part !== "");
+    output = parts.length > 0 ? parts.join("\n") : resultText(job);
+  } else {
+    output = resultText(job);
+  }
+  let exitCode: number | undefined;
+  if (
+    denied === null &&
+    value !== null &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    "exitCode" in value &&
+    typeof value.exitCode === "number" &&
+    Number.isFinite(value.exitCode)
+  ) {
+    exitCode = value.exitCode;
+  }
   return {
     kind: "shell",
     command,
@@ -239,13 +293,6 @@ function shellBody(job: ToolCallJob, projectPath: string): ToolBody {
     output,
     ...(exitCode === undefined ? {} : { exitCode }),
   };
-}
-
-function shellExit(job: ToolCallJob): number | undefined {
-  const value = job.outcomeSnap?.value;
-  if (value === null || typeof value !== "object" || Array.isArray(value) || !("exitCode" in value)) return undefined;
-  const code = value.exitCode;
-  return typeof code === "number" && Number.isFinite(code) ? code : undefined;
 }
 
 function generic(job: ToolCallJob): ToolBody {
@@ -316,6 +363,8 @@ function isFilePrint(value: unknown): value is { text: string; face: { kind: "fi
 function looksLikeScheme(text: string): boolean {
   const trimmed = text.trimStart();
   return (
+    text.includes("\n#| … output hard-truncated at ") ||
+    text.includes("…(+") ||
     trimmed.startsWith(";;") ||
     trimmed.startsWith("#|") ||
     trimmed.startsWith("(") ||
@@ -339,27 +388,18 @@ function decodeDisplayString(text: string): string {
   }
 }
 
-function pack(parts: readonly ToolPart[]): ToolBody {
-  if (parts.length === 0) return { kind: "empty" };
-  if (parts.length === 1) return parts[0];
-  return { kind: "parts", parts };
-}
-
 function denialText(job: ToolCallJob): string | null {
-  if (!isDenied(job)) return null;
   const snap = job.outcomeSnap;
-  const text = typeof snap?.text === "string" ? snap.text.trim() : "";
+  if (snap == null) return null;
+  const vote = job.policyResult;
+  const denied =
+    snap.code === "policy_denied" ||
+    ((vote === "block" || vote === "deny") && snap.ok !== true && job.humanApprove !== true);
+  if (!denied) return null;
+  const text = typeof snap.text === "string" ? snap.text.trim() : "";
   const policy = (job.policyMessage ?? "").trim();
   if (policy !== "" && (text === "" || text === policy)) return policy;
   return text;
-}
-
-function isDenied(job: ToolCallJob): boolean {
-  const snap = job.outcomeSnap;
-  if (snap == null) return false;
-  if (snap.code === "policy_denied") return true;
-  const vote = job.policyResult;
-  return (vote === "block" || vote === "deny") && snap.ok !== true && job.humanApprove !== true;
 }
 
 function isClippedRead(text: string): boolean {
@@ -413,28 +453,6 @@ function containsSpan(file: string, span: string): boolean {
   return file.replaceAll("\r\n", "\n").includes(span.replaceAll("\r\n", "\n"));
 }
 
-function lineOf(file: string | null, span: string): number | undefined {
-  if (file == null || span === "") return undefined;
-  const normalizedFile = file.replaceAll("\r\n", "\n");
-  const normalizedSpan = span.replaceAll("\r\n", "\n");
-  let index = normalizedFile.indexOf(normalizedSpan);
-  if (index === -1) {
-    const first = normalizedSpan.split("\n")[0] ?? "";
-    if (first === "" || first === normalizedSpan) return undefined;
-    index = normalizedFile.indexOf(first);
-  }
-  if (index === -1) return undefined;
-  let line = 1;
-  for (let i = 0; i < index; i++) if (normalizedFile[i] === "\n") line += 1;
-  return line > 1 ? line : undefined;
-}
-
-function replaceSpan(haystack: string, needle: string, replacement: string, all: boolean): string {
-  if (all) return haystack.split(needle).join(replacement);
-  const at = haystack.indexOf(needle);
-  return at === -1 ? haystack : haystack.slice(0, at) + replacement + haystack.slice(at + needle.length);
-}
-
 function resultText(job: ToolCallJob): string {
   const snap = job.outcomeSnap;
   if (snap == null) return "";
@@ -448,17 +466,6 @@ function resultText(job: ToolCallJob): string {
   }
 }
 
-function shellOutput(job: ToolCallJob): string {
-  const value = job.outcomeSnap?.value;
-  if (value !== null && typeof value === "object" && !Array.isArray(value)) {
-    const stdout = "stdout" in value && typeof value.stdout === "string" ? value.stdout : "";
-    const stderr = "stderr" in value && typeof value.stderr === "string" ? value.stderr : "";
-    const parts = [stdout, stderr].filter((part) => part !== "");
-    if (parts.length > 0) return parts.join("\n");
-  }
-  return resultText(job);
-}
-
 /** Not yet settled, settled ok, or settled with `ok: false`. */
 export type ToolOutcome = "live" | "ok" | "failed";
 
@@ -466,9 +473,4 @@ export function outcomeOf(completed: boolean, snap: { readonly ok: boolean } | u
   if (!completed && snap == null) return "live";
   if (snap?.ok === false) return "failed";
   return "ok";
-}
-
-function firstLine(text: string): string {
-  const line = text.split(/\r?\n/).find((item) => item.trim() !== "");
-  return line?.trim() ?? "";
 }

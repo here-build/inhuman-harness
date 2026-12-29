@@ -253,7 +253,13 @@ export function projectUserTurn(turn: SessionTurn, projectPath: string, blobs?: 
         deduped.push(cell);
       } else {
         const prev = deduped[existingIndex] as RevisitCell;
-        deduped[existingIndex] = { ...prev, outcome: mergeRevisitOutcome(prev.outcome, cell.outcome) };
+        const outcome: ToolOutcome =
+          prev.outcome === "failed" || cell.outcome === "failed"
+            ? "failed"
+            : prev.outcome === "live" || cell.outcome === "live"
+              ? "live"
+              : "ok";
+        deduped[existingIndex] = { ...prev, outcome };
       }
     }
     cells.push(...deduped);
@@ -261,7 +267,102 @@ export function projectUserTurn(turn: SessionTurn, projectPath: string, blobs?: 
   };
   for (const chunk of [...turn.doneWork, ...turn.queue]) {
     try {
-      projectChunk(chunk);
+      if (chunk instanceof CompletionJob) {
+        flushRound();
+        roundId = chunk.uuid;
+        roundModel = chunk.expectation.model.trim();
+        roundConnection = chunk.expectation.connectionId;
+        const expectation = chunk.expectation;
+        const report = expectation.isDone ? null : expectation.report;
+        const text = (report?.text ?? expectation.responseText).trim();
+        const thought = (report?.thought ?? expectation.responseThought).trim();
+        if (text !== "" || thought !== "") {
+          roundCells.push({ kind: "speech", id: chunk.uuid, text, thought });
+        }
+        const meta = roundFactsOfCompletion(expectation).metadata;
+        if (meta !== null) {
+          roundCells.push({ kind: "progress", id: `${chunk.uuid}:meta`, ...meta, items: [] });
+        }
+        if (expectation.outcome === "failed") {
+          const interrupted = expectation.endCause === "crash";
+          const defaultBodyFallback = !expectation.endDetail && !expectation.failReason;
+          roundCells.push({
+            kind: "tool",
+            id: `${chunk.uuid}:failure`,
+            summary: interrupted ? "Model request interrupted" : "Model request failed",
+            systemKind: interrupted ? "model-interrupted" : "model-failed",
+            ...(defaultBodyFallback ? { defaultBodyFallback: true } : {}),
+            outcome: "failed",
+            body: {
+              kind: "text",
+              text:
+                expectation.endDetail ||
+                expectation.failReason ||
+                "The model request did not complete. Resume the turn to try again.",
+            },
+          });
+        }
+      } else if (chunk instanceof ToolCallJob) {
+        pushTool(roundCells, chunk, tools, projectPath, blobs, turn);
+      } else if (chunk instanceof ProgrammaticJob) {
+        const nested = schemeProgramCells(chunk, projectPath, tools, blobs, turn);
+        // A program that only signals context_need, suppressed context_recall, or completed schema/model queries has no tape row.
+        if (
+          (chunk.toolCalls.length > 0 || chunk.declaredFacts.length > 0) &&
+          nested.length === 0 &&
+          chunk.toolCalls.every(
+            (tool) => tool.name === CONTEXT_NEED_TOOL_NAME || tool.name === CONTEXT_RECALL_TOOL_NAME,
+          ) &&
+          chunk.declaredFacts.every((fact) => fact.type === "context-need")
+        ) {
+          continue;
+        }
+        if (
+          chunk.completed &&
+          chunk.outcomeSnap?.ok === true &&
+          chunk.toolCalls.length === 0 &&
+          schemeSideChannelOnly(chunk.expr)
+        ) {
+          continue;
+        }
+        if (schemeProgramUnwrap(chunk, nested.length)) {
+          roundCells.push(...nested);
+          continue;
+        }
+        const nestedMark = mergeProgress(nested.filter((cell) => cell.kind === "progress"));
+        if (nestedMark != null) roundCells.push(nestedMark);
+        const nestedMemories = nested.filter((cell) => cell.kind === "memory");
+        if (nestedMemories.length > 0) roundCells.push(...nestedMemories);
+        const outcome = outcomeOf(chunk.completed, chunk.outcomeSnap);
+        // Agents the program spawned follow its row on the tape, not inside its receipt:
+        // the list of sent workers reads directly under the call that sent them.
+        roundCells.push(
+          {
+            kind: "tool",
+            id: chunk.uuid,
+            summary: schemeSummary(chunk),
+            outcome,
+            running: !chunk.completed,
+            call: {
+              name: chunk.toolName.trim() || "scheme_repl",
+              args: chunk.args,
+              completed: chunk.completed,
+              outcome,
+              outcomeSnap: chunk.outcomeSnap,
+              genericBody: false,
+            },
+            body: schemeReceipt(chunk),
+            nested: nested.filter((cell) => cell.kind !== "agent" && cell.kind !== "memory"),
+            ...(chunk.toolCalls.length > 0 ? { program: chunk } : {}),
+          },
+          ...nested.filter((cell) => cell.kind === "agent"),
+        );
+      } else if (chunk instanceof TurnNotificationChunk) {
+        const calls = chunk.notifications
+          .filter((note) => note.result && note.parent instanceof CallJob)
+          .map((note) => (note.parent as CallJob).uuid);
+        if (calls.length > 0) roundCells.push({ kind: "settle", id: chunk.uuid, calls });
+      }
     } catch (error) {
       // One unreadable job is one failed row, not a blank tape.
       roundCells.push({
@@ -288,105 +389,6 @@ export function projectUserTurn(turn: SessionTurn, projectPath: string, blobs?: 
   }
   flushRound();
   return foldReads(reduceSession(cells, projectPath), projectPath);
-
-  function projectChunk(chunk: (typeof turn.doneWork)[number]): void {
-    if (chunk instanceof CompletionJob) {
-      flushRound();
-      roundId = chunk.uuid;
-      roundModel = chunk.expectation.model.trim();
-      roundConnection = chunk.expectation.connectionId;
-      const expectation = chunk.expectation;
-      const report = expectation.isDone ? null : expectation.report;
-      const text = (report?.text ?? expectation.responseText).trim();
-      const thought = (report?.thought ?? expectation.responseThought).trim();
-      if (text !== "" || thought !== "") {
-        roundCells.push({ kind: "speech", id: chunk.uuid, text, thought });
-      }
-      const meta = roundFactsOfCompletion(expectation).metadata;
-      if (meta !== null) {
-        roundCells.push({ kind: "progress", id: `${chunk.uuid}:meta`, ...meta, items: [] });
-      }
-      if (expectation.outcome === "failed") {
-        const interrupted = expectation.endCause === "crash";
-        const defaultBodyFallback = !expectation.endDetail && !expectation.failReason;
-        roundCells.push({
-          kind: "tool",
-          id: `${chunk.uuid}:failure`,
-          summary: interrupted ? "Model request interrupted" : "Model request failed",
-          systemKind: interrupted ? "model-interrupted" : "model-failed",
-          ...(defaultBodyFallback ? { defaultBodyFallback: true } : {}),
-          outcome: "failed",
-          body: {
-            kind: "text",
-            text:
-              expectation.endDetail ||
-              expectation.failReason ||
-              "The model request did not complete. Resume the turn to try again.",
-          },
-        });
-      }
-    } else if (chunk instanceof ToolCallJob) {
-      pushTool(roundCells, chunk, tools, projectPath, blobs, turn);
-    } else if (chunk instanceof ProgrammaticJob) {
-      const nested = schemeProgramCells(chunk, projectPath, tools, blobs, turn);
-      // A program that only signals context_need, suppressed context_recall, or completed schema/model queries has no tape row.
-      if (
-        (chunk.toolCalls.length > 0 || chunk.declaredFacts.length > 0) &&
-        nested.length === 0 &&
-        chunk.toolCalls.every(
-          (tool) => tool.name === CONTEXT_NEED_TOOL_NAME || tool.name === CONTEXT_RECALL_TOOL_NAME,
-        ) &&
-        chunk.declaredFacts.every((fact) => fact.type === "context-need")
-      ) {
-        return;
-      }
-      if (
-        chunk.completed &&
-        chunk.outcomeSnap?.ok === true &&
-        chunk.toolCalls.length === 0 &&
-        schemeSideChannelOnly(chunk.expr)
-      ) {
-        return;
-      }
-      if (schemeProgramUnwrap(chunk, nested.length)) {
-        roundCells.push(...nested);
-        return;
-      }
-      const nestedMark = mergeProgress(nested.filter((cell) => cell.kind === "progress"));
-      if (nestedMark != null) roundCells.push(nestedMark);
-      const nestedMemories = nested.filter((cell) => cell.kind === "memory");
-      if (nestedMemories.length > 0) roundCells.push(...nestedMemories);
-      const outcome = outcomeOf(chunk.completed, chunk.outcomeSnap);
-      // Agents the program spawned follow its row on the tape, not inside its receipt:
-      // the list of sent workers reads directly under the call that sent them.
-      roundCells.push(
-        {
-          kind: "tool",
-          id: chunk.uuid,
-          summary: schemeSummary(chunk),
-          outcome,
-          running: !chunk.completed,
-          call: {
-            name: chunk.toolName.trim() || "scheme_repl",
-            args: chunk.args,
-            completed: chunk.completed,
-            outcome,
-            outcomeSnap: chunk.outcomeSnap,
-            genericBody: false,
-          },
-          body: schemeReceipt(chunk),
-          nested: nested.filter((cell) => cell.kind !== "agent" && cell.kind !== "memory"),
-          ...(chunk.toolCalls.length > 0 ? { program: chunk } : {}),
-        },
-        ...nested.filter((cell) => cell.kind === "agent"),
-      );
-    } else if (chunk instanceof TurnNotificationChunk) {
-      const calls = chunk.notifications
-        .filter((note) => note.result && note.parent instanceof CallJob)
-        .map((note) => (note.parent as CallJob).uuid);
-      if (calls.length > 0) roundCells.push({ kind: "settle", id: chunk.uuid, calls });
-    }
-  }
 }
 
 /** Inner tape cells emitted by a programmatic job's tool invocations (side-channel calls may emit none). */
@@ -534,12 +536,6 @@ function resolveRecallRef(currentTurn: SessionTurn, rawRef: string): ResolvedRec
   return { kind: "unknown" };
 }
 
-function mergeRevisitOutcome(a: ToolOutcome, b: ToolOutcome): ToolOutcome {
-  if (a === "failed" || b === "failed") return "failed";
-  if (a === "live" || b === "live") return "live";
-  return "ok";
-}
-
 /** One note per round. The latest title wins. */
 export function mergeProgress(
   marks: readonly Extract<TapeCell, { kind: "progress" }>[],
@@ -574,7 +570,36 @@ function foldReads(cells: readonly TapeCell[], projectPath: string): TapeCell[] 
   };
   for (const cell of cells) {
     if (cell.kind === "tool" && cell.look != null) {
-      const item = lookItem(cell, cell.look, projectPath);
+      const look = cell.look;
+      const shown = look.target === "" ? "." : displayPath(projectPath, look.target);
+      const dirLabel = !look.dir
+        ? shown
+        : shown === "." || shown === ""
+          ? "./"
+          : shown.endsWith("/")
+            ? shown
+            : `${shown}/`;
+      const scope = look.scope === "" ? "" : displayPath(projectPath, look.scope);
+      // A full read carries its bytes; a partial one opens from disk. A listing, matches, or failure is the result text.
+      const body = cell.body;
+      const result = body.kind === "text" || body.kind === "markdown" || body.kind === "code" ? body.text : "";
+      const text =
+        cell.outcome === "ok" && look.verb === "read" && !look.dir
+          ? cell.file?.kind === "read"
+            ? cell.file.content
+            : undefined
+          : result === ""
+            ? undefined
+            : result;
+      const item: LookItem = {
+        id: cell.id,
+        verb: look.verb,
+        label: look.verb === "read" ? dirLabel : look.target,
+        path: look.verb === "read" ? look.target || "." : "",
+        ...(scope === "" || scope === "." ? {} : { scope }),
+        ...(text === undefined ? {} : { text }),
+        outcome: cell.outcome,
+      };
       receipts.push(cell);
       const key = `${item.verb}\0${item.label}\0${item.scope ?? ""}`;
       if (!seen.has(key)) run.push(item);
@@ -595,32 +620,6 @@ function foldReads(cells: readonly TapeCell[], projectPath: string): TapeCell[] 
   }
   flush();
   return folded;
-}
-
-function lookItem(cell: ToolCell, look: Look, projectPath: string): LookItem {
-  const shown = look.target === "" ? "." : displayPath(projectPath, look.target);
-  const label = !look.dir ? shown : shown === "." || shown === "" ? "./" : shown.endsWith("/") ? shown : `${shown}/`;
-  const scope = look.scope === "" ? "" : displayPath(projectPath, look.scope);
-  // A full read carries its bytes; a partial one opens from disk. A listing, matches, or failure is the result text.
-  const body = cell.body;
-  const result = body.kind === "text" || body.kind === "markdown" || body.kind === "code" ? body.text : "";
-  const text =
-    cell.outcome === "ok" && look.verb === "read" && !look.dir
-      ? cell.file?.kind === "read"
-        ? cell.file.content
-        : undefined
-      : result === ""
-        ? undefined
-        : result;
-  return {
-    id: cell.id,
-    verb: look.verb,
-    label: look.verb === "read" ? label : look.target,
-    path: look.verb === "read" ? look.target || "." : "",
-    ...(scope === "" || scope === "." ? {} : { scope }),
-    ...(text === undefined ? {} : { text }),
-    outcome: cell.outcome,
-  };
 }
 
 function pushTool(
@@ -721,17 +720,17 @@ function pushTool(
 /** The verb and its object, shared by the tape row and the approval cover. */
 export function toolSummary(job: ToolCallJob): string {
   const args = job.args;
-  const object = firstString(args, ["command", "path", "file_path", "pattern", "query", "url"]);
-  return object === "" ? job.name : `${job.name} ${object}`;
-}
-
-function firstString(args: Readonly<Record<string, unknown>> | null, keys: readonly string[]): string {
-  if (args == null) return "";
-  for (const key of keys) {
-    const value = args[key];
-    if (typeof value === "string" && value.trim() !== "") return value.trim();
+  let object = "";
+  if (args != null) {
+    for (const key of ["command", "path", "file_path", "pattern", "query", "url"] as const) {
+      const value = args[key];
+      if (typeof value === "string" && value.trim() !== "") {
+        object = value.trim();
+        break;
+      }
+    }
   }
-  return "";
+  return object === "" ? job.name : `${job.name} ${object}`;
 }
 
 export { type ToolBody } from "./tool-receipt.js";
@@ -739,59 +738,6 @@ export { type ToolBody } from "./tool-receipt.js";
 export function memoryKindOf(job: CallJob): MemoryKind | null {
   if (job.name === "tingle" || job.name === "offload") return job.name;
   return null;
-}
-
-function parseMemoryOutcome(value: unknown): Record<string, unknown> | null {
-  let parsed = value;
-  if (typeof parsed === "string") {
-    const trimmed = parsed.trim();
-    if (trimmed.startsWith("{")) {
-      try {
-        parsed = JSON.parse(trimmed);
-      } catch {
-        return null;
-      }
-    }
-  }
-  return parsed != null && typeof parsed === "object" && !Array.isArray(parsed)
-    ? (parsed as Record<string, unknown>)
-    : null;
-}
-
-function memoryDispositionOf(parsed: Record<string, unknown> | null): MemoryDisposition | undefined {
-  if (parsed == null) return undefined;
-  const kind = parsed.kind;
-  if (kind === "hit" || kind === "miss" || kind === "retained" || kind === "empty") {
-    return kind;
-  }
-  return undefined;
-}
-
-function recalledMemoryText(value: unknown, parsed: Record<string, unknown> | null): string | undefined {
-  if (parsed != null && parsed.kind === "hit" && parsed.pack != null && typeof parsed.pack === "object") {
-    const items = (parsed.pack as { items?: unknown }).items;
-    if (Array.isArray(items)) {
-      const parts: string[] = [];
-      for (const item of items) {
-        if (item == null || typeof item !== "object") continue;
-        const rec = item as { summary?: unknown; snippet?: unknown };
-        const summary = typeof rec.summary === "string" ? rec.summary.trim() : "";
-        const snippet = typeof rec.snippet === "string" ? rec.snippet.trim() : "";
-        if (summary !== "" && snippet !== "" && snippet !== summary) {
-          parts.push(snippet.startsWith(summary) ? snippet : `${summary}\n${snippet}`);
-        } else if (summary !== "" || snippet !== "") {
-          parts.push(summary || snippet);
-        }
-      }
-      const joined = parts.join("\n\n").trim();
-      if (joined !== "") return joined;
-    }
-  }
-  if (parsed == null && typeof value === "string") {
-    const trimmed = value.trim();
-    if (trimmed !== "") return trimmed;
-  }
-  return undefined;
 }
 
 export function memoryCell(job: CallJob, memoryKind: MemoryKind): MemoryCell {
@@ -807,12 +753,57 @@ export function memoryCell(job: CallJob, memoryKind: MemoryKind): MemoryCell {
     memoryKind;
   const failure = job.outcome instanceof FailureOutcome ? job.outcome : null;
   const success = job.outcome instanceof SuccessfulOutcome ? job.outcome : null;
-  const parsed = success == null ? null : parseMemoryOutcome(success.value);
-  const disposition = memoryDispositionOf(parsed);
-  const recalled =
-    memoryKind === "tingle" && success != null && disposition !== "miss"
-      ? recalledMemoryText(success.value, parsed)
+
+  let parsed: Record<string, unknown> | null = null;
+  if (success != null) {
+    let rawParsed: unknown = success.value;
+    let validJson = true;
+    if (typeof rawParsed === "string") {
+      const trimmed = rawParsed.trim();
+      if (trimmed.startsWith("{")) {
+        try {
+          rawParsed = JSON.parse(trimmed);
+        } catch {
+          validJson = false;
+        }
+      }
+    }
+    if (validJson && rawParsed != null && typeof rawParsed === "object" && !Array.isArray(rawParsed)) {
+      parsed = rawParsed as Record<string, unknown>;
+    }
+  }
+
+  const parsedKind = parsed?.kind;
+  const disposition: MemoryDisposition | undefined =
+    parsedKind === "hit" || parsedKind === "miss" || parsedKind === "retained" || parsedKind === "empty"
+      ? parsedKind
       : undefined;
+
+  let recalled: string | undefined;
+  if (memoryKind === "tingle" && success != null && disposition !== "miss") {
+    if (parsed != null && parsed.kind === "hit" && parsed.pack != null && typeof parsed.pack === "object") {
+      const items = (parsed.pack as { items?: unknown }).items;
+      if (Array.isArray(items)) {
+        const parts: string[] = [];
+        for (const item of items) {
+          if (item == null || typeof item !== "object") continue;
+          const rec = item as { summary?: unknown; snippet?: unknown };
+          const summary = typeof rec.summary === "string" ? rec.summary.trim() : "";
+          const snippet = typeof rec.snippet === "string" ? rec.snippet.trim() : "";
+          if (summary !== "" && snippet !== "" && snippet !== summary) {
+            parts.push(snippet.startsWith(summary) ? snippet : `${summary}\n${snippet}`);
+          } else if (summary !== "" || snippet !== "") {
+            parts.push(summary || snippet);
+          }
+        }
+        const joined = parts.join("\n\n").trim();
+        if (joined !== "") recalled = joined;
+      }
+    } else if (parsed == null && typeof success.value === "string") {
+      const trimmed = success.value.trim();
+      if (trimmed !== "") recalled = trimmed;
+    }
+  }
   const detail =
     failure?.message.trim() ||
     (success?.value == null

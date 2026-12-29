@@ -22,29 +22,14 @@ function parseJsonText(raw: string): unknown {
 const MCP_CONTENT_TYPES = new Set(["text", "image", "audio", "resource", "resource_link"]);
 const IMAGE_HREF = /\.(png|jpe?g|gif|webp|svg)(\?[^)]*)?$/i;
 
-function isMcpContentBlock(value: unknown): value is Record<string, unknown> {
-  return isRecord(value) && typeof value.type === "string" && MCP_CONTENT_TYPES.has(value.type);
-}
-
-function isImageHref(href: string): boolean {
-  const trimmed = href.trim();
-  return trimmed.startsWith("data:image/") || IMAGE_HREF.test(trimmed);
-}
-
 function imageHrefsFromMarkdown(text: string): string[] {
   const out: string[] = [];
   const re = /!?\[[^\]]*]\(([^)]+)\)/g;
   for (const match of text.matchAll(re)) {
     const href = match[1]?.trim();
-    if (href !== undefined && isImageHref(href)) out.push(href);
+    if (href !== undefined && (href.startsWith("data:image/") || IMAGE_HREF.test(href))) out.push(href);
   }
   return out;
-}
-
-function dataUrlFromImageBlock(block: Record<string, unknown>): string | undefined {
-  if (typeof block.data !== "string" || block.data === "") return undefined;
-  const mime = typeof block.mimeType === "string" && block.mimeType !== "" ? block.mimeType : "image/png";
-  return `data:${mime};base64,${block.data}`;
 }
 
 function dataUrlFromString(raw: string): string | undefined {
@@ -62,12 +47,6 @@ function stripImageHrefs(text: string, hrefs: readonly string[]): string {
     next = next.replaceAll(new RegExp(String.raw`!?\[[^\]]*\]\(${escaped}\)`, "g"), "");
   }
   return next.replaceAll(/^[ \t]*[-*][ \t]*$/gm, "").trim();
-}
-
-function textPayload(lifted: unknown): string | undefined {
-  if (typeof lifted === "string") return lifted;
-  if (lifted === undefined) return undefined;
-  return JSON.stringify(lifted, null, 2);
 }
 
 function mediaValue(
@@ -91,7 +70,14 @@ export function liftResultView(result: unknown): Record<string, unknown> {
 }
 
 function liftMcpValue(value: unknown): unknown {
-  if (Array.isArray(value) && value.length > 0 && value.every(isMcpContentBlock)) {
+  if (
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.every(
+      (item): item is Record<string, unknown> =>
+        isRecord(item) && typeof item.type === "string" && MCP_CONTENT_TYPES.has(item.type),
+    )
+  ) {
     return liftContentArray(value);
   }
   if (typeof value === "string") {
@@ -110,12 +96,6 @@ function liftMcpValue(value: unknown): unknown {
     return value;
   }
   return value;
-}
-
-function srcFromImageBlock(block: Record<string, unknown>): string | undefined {
-  if (typeof block.url === "string" && block.url !== "") return block.url;
-  if (typeof block.uri === "string" && block.uri !== "") return block.uri;
-  return dataUrlFromImageBlock(block);
 }
 
 function liftTextOnly(rawTexts: readonly string[]): unknown {
@@ -137,14 +117,27 @@ function liftContentArray(blocks: readonly Record<string, unknown>[]): unknown {
   const images: { src: string }[] = [];
   for (const block of imageBlocks) {
     const fromText = unused.shift();
-    const src = fromText ?? srcFromImageBlock(block);
+    let src = fromText;
+    if (src === undefined) {
+      if (typeof block.url === "string" && block.url !== "") src = block.url;
+      else if (typeof block.uri === "string" && block.uri !== "") src = block.uri;
+      else if (typeof block.data === "string" && block.data !== "") {
+        const mime = typeof block.mimeType === "string" && block.mimeType !== "" ? block.mimeType : "image/png";
+        src = `data:${mime};base64,${block.data}`;
+      }
+    }
     if (src !== undefined) images.push({ src });
   }
   for (const src of unused) images.push({ src });
   if (images.length === 0) return liftTextOnly(rawTexts);
   const texts = rawTexts
     .map((raw) => stripImageHrefs(raw, hrefs))
-    .map((raw) => textPayload(parseJsonText(raw)))
+    .map((raw) => {
+      const lifted = parseJsonText(raw);
+      if (typeof lifted === "string") return lifted;
+      if (lifted === undefined) return undefined;
+      return JSON.stringify(lifted, null, 2);
+    })
     .filter((text): text is string => text !== undefined && text !== "");
   return mediaValue(images, texts);
 }

@@ -464,7 +464,14 @@ export function connectionInstall(configuration: { readonly [key: string]: unkno
   if (url !== "") return collapseWhitespace(url);
   const command = readText(configuration.command);
   if (command === "") return "";
-  return collapseWhitespace([command, ...readStringList(configuration.args)].join(" "));
+  const args: string[] = [];
+  if (Array.isArray(configuration.args)) {
+    for (const item of configuration.args) {
+      const line = readText(item);
+      if (line !== "") args.push(line);
+    }
+  }
+  return collapseWhitespace([command, ...args].join(" "));
 }
 
 /**
@@ -482,8 +489,12 @@ export function mcpLoginLine(spec: McpFace, provider = ""): string {
   if (failure?.kind === "auth" || needsAuth) return "Log in";
   if (spec.readyState === "failed") return "Failed";
   if (spec.readyState === "bootstrapping" || spec.readyState === "connecting") return "Connecting";
-  if (!isHttpMcp(spec)) return spec.readyState === "ready" ? "Ready" : "Idle";
-  const who = readPerson(spec);
+  const httpMcp =
+    spec.driver?.name === "mcp-http" ||
+    (spec.driver?.name !== "mcp-stdio" && readText(spec.configuration?.url).startsWith("http"));
+  if (!httpMcp) return spec.readyState === "ready" ? "Ready" : "Idle";
+  const identity = readField(spec.live, "identity");
+  const who = readText(readField(identity, "displayName")) || readText(readField(identity, "email"));
   if (who !== "" && spec.readyState === "ready") return `Signed in as ${who}`;
   if (spec.readyState === "ready") return "Signed in";
   return "Signed out";
@@ -495,9 +506,13 @@ export function mcpCopies(rows: readonly (readonly [string, McpFace])[], install
   if (wanted === "") return [];
   const copies: McpCopy[] = [];
   for (const [id, spec] of rows) {
-    if (id.startsWith("__") || !isMcpConnection(spec)) continue;
+    const driverName = spec.driver?.name ?? "";
+    const isMcp =
+      spec.driver?.abilityClaim?.includes("mcp") === true || driverName === "mcp-http" || driverName === "mcp-stdio";
+    if (id.startsWith("__") || !isMcp) continue;
     if (collapseWhitespace(connectionInstall(spec.configuration)) !== wanted) continue;
-    const name = shownText(spec.name, id);
+    const trimmedName = spec.name?.trim() ?? "";
+    const name = trimmedName === "" ? id : trimmedName;
     copies.push({ id, name, login: mcpLoginLine(spec, name) });
   }
   return copies;
@@ -585,8 +600,7 @@ export function RegistrySearchBlock({
       clearTimeout(timer);
     };
   }, [query]);
-  const status =
-    query.trim() === "" ? "" : pending ? "Searching…" : hits.length === 0 ? "No servers match." : "";
+  const status = query.trim() === "" ? "" : pending ? "Searching…" : hits.length === 0 ? "No servers match." : "";
   return (
     <div className="settings-registry">
       <label className="settings-registry-label">
@@ -642,40 +656,6 @@ export function RegistrySearchBlock({
       )}
     </div>
   );
-}
-
-function isHttpMcp(spec: McpFace): boolean {
-  if (spec.driver?.name === "mcp-http") return true;
-  if (spec.driver?.name === "mcp-stdio") return false;
-  return readText(spec.configuration?.url).startsWith("http");
-}
-
-function isMcpConnection(spec: McpFace): boolean {
-  if (spec.driver?.abilityClaim?.includes("mcp") === true) return true;
-  const name = spec.driver?.name ?? "";
-  return name === "mcp-http" || name === "mcp-stdio";
-}
-
-function readPerson(spec: McpFace): string {
-  const identity = readField(spec.live, "identity");
-  const name = readText(readField(identity, "displayName"));
-  if (name !== "") return name;
-  return readText(readField(identity, "email"));
-}
-
-function shownText(value: string | undefined, fallback: string): string {
-  const trimmed = value?.trim() ?? "";
-  return trimmed === "" ? fallback : trimmed;
-}
-
-function readStringList(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  const items: string[] = [];
-  for (const item of value) {
-    const line = readText(item);
-    if (line !== "") items.push(line);
-  }
-  return items;
 }
 
 function collapseWhitespace(value: string): string {

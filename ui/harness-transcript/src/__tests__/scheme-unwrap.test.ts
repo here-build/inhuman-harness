@@ -12,7 +12,7 @@ import {
 import { autorun } from "mobx";
 import { describe, expect, it } from "vitest";
 
-import { schemeExprReady, schemeExprSettled, schemeHostCallsOnly } from "../scheme-unwrap.js";
+import { schemeExprReady, schemeHostCallsOnly, schemeSideChannelOnly } from "../scheme-unwrap.js";
 import { groupBeats } from "../tape-beats.js";
 import { tapeCells, type TapeCell } from "../tape-read.js";
 import { BeatTimeline } from "../tape.js";
@@ -124,7 +124,7 @@ describe("scheme batch unwrap", () => {
       expect.stringMatching(/^scheme:scheme_repl /),
     ]);
     await schemeExprReady(expr);
-    expect(schemeExprSettled(expr)).toBe(true);
+    expect(schemeSideChannelOnly(expr)).toBe(false);
     expect(facesOf(projectNow(expr, [shellJob("pwd"), readJob("./README")]))).toEqual([
       "round",
       "tool:shell pwd",
@@ -166,7 +166,6 @@ async function faces(expr: string, tools: readonly SystemToolJob[]): Promise<str
 
 async function project(expr: string, tools: readonly SystemToolJob[], toolName = "scheme_repl"): Promise<TapeCell[]> {
   await schemeExprReady(expr);
-  expect(schemeExprSettled(expr)).toBe(true);
   return projectNow(expr, tools, toolName);
 }
 

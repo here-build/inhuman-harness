@@ -2,10 +2,9 @@ import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { invariant } from "@inhuman.tools/harness-commons";
+import { applyFuzzyEdit, invariant } from "@inhuman.tools/harness-commons";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { applyFuzzyEdit } from "../fuzzy-match.js";
 import { DIST_TOOLS, asToolResult } from "../index.js";
 
 async function runTool(name: string, args: Record<string, unknown>, root: string) {

@@ -1,6 +1,7 @@
 import { posix } from "node:path";
 
 import {
+  applyFuzzyEdit,
   defineTool,
   InhumanPlugin,
   type ProjectPluginContext,
@@ -10,10 +11,9 @@ import {
 import { z } from "zod";
 
 import { CONTAINER_RUNTIME_BOTS } from "./bots.js";
-import { applyFuzzyEdit } from "./fuzzy-match.js";
 
 export { CONTAINER_RUNTIME_BOTS } from "./bots.js";
-export { applyFuzzyEdit, type FuzzyEditResult, type FuzzyMatchStage } from "./fuzzy-match.js";
+export { applyFuzzyEdit, type FuzzyEditResult, type FuzzyMatchStage } from "@inhuman.tools/plugin-sdk";
 
 export const CONTAINER_RUNTIME_PLUGIN_NAME = "@inhuman.tools/plugin-container-runtime";
 export const WORKSPACE_ENVIRONMENT_SLOT = "workspace-environment";
@@ -34,12 +34,7 @@ const DEFAULT_GLOB_LIMIT = 500;
 const DEFAULT_GREP_LIMIT = 50;
 
 export type ContainerRunnerErrorCode =
-  | "INVALID_CONFIG"
-  | "INVALID_PATH"
-  | "HTTP_ERROR"
-  | "TIMEOUT"
-  | "NETWORK_ERROR"
-  | "INVALID_RESPONSE";
+  "INVALID_CONFIG" | "INVALID_PATH" | "HTTP_ERROR" | "TIMEOUT" | "NETWORK_ERROR" | "INVALID_RESPONSE";
 
 export class ContainerRunnerError extends Error {
   readonly code: ContainerRunnerErrorCode;
@@ -435,8 +430,8 @@ function formatReadSlice(content: string, offset?: number, limit?: number, lineN
 }
 
 function relativeDepth(basePath: string, entryPath: string): number {
-  const cleanBase = basePath === "." ? "" : basePath.replace(/^\/+|\/+$/g, "");
-  const cleanEntry = entryPath.replace(/^\/+|\/+$/g, "");
+  const cleanBase = basePath === "." ? "" : basePath.replaceAll(/^\/+|\/+$/g, "");
+  const cleanEntry = entryPath.replaceAll(/^\/+|\/+$/g, "");
   const rel =
     cleanBase !== "" && cleanEntry.startsWith(`${cleanBase}/`) ? cleanEntry.slice(cleanBase.length + 1) : cleanEntry;
   if (rel === "" || rel === ".") return 0;
@@ -586,9 +581,8 @@ function createContainerTools(logicalRoot: string, transport: RunnerTransportCon
       const matches: string[] = [];
       for (const entry of result.entries) {
         if (entry.kind === "directory") continue;
-        const candidate = basePrefix !== "" && entry.path.startsWith(basePrefix)
-          ? entry.path.slice(basePrefix.length)
-          : entry.path;
+        const candidate =
+          basePrefix !== "" && entry.path.startsWith(basePrefix) ? entry.path.slice(basePrefix.length) : entry.path;
         if (re.test(candidate)) {
           matches.push(entry.path);
           if (matches.length >= limit) break;

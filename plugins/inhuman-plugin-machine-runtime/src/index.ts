@@ -13,7 +13,7 @@ export { machineRuntimeSchemeCapability } from "./scheme-capability.js";
 export { MACHINE_RUNTIME_BOTS } from "./bots.js";
 export { MAX_FILE_READ_BYTES, MAX_FILE_WRITE_BYTES } from "./bounds.js";
 export { DIST_TOOLS, ToolError, asToolResult, constrainQuery, type ToolResult } from "./dist-tools.js";
-export { captureEnv, createMachineWorkspaceEnv, readWorkspaceModuleFile, withInstructions } from "./env.js";
+export { captureEnv, createMachineWorkspaceEnv, readWorkspaceModuleFile } from "./env.js";
 export {
   FileFinderPool,
   disposeDefaultFinders,
@@ -21,7 +21,7 @@ export {
   releaseDefaultFinder,
   runWithFileFinderPool,
 } from "./finder.js";
-export { applyFuzzyEdit, type FuzzyEditResult, type FuzzyMatchStage } from "./fuzzy-match.js";
+export { applyFuzzyEdit, type FuzzyEditResult, type FuzzyMatchStage } from "@inhuman.tools/harness-commons";
 export { cleanupSessionShellSpills, shellTool } from "./shell-tool.js";
 
 export const MACHINE_RUNTIME_PLUGIN_NAME = "@inhuman.tools/plugin-machine-runtime";

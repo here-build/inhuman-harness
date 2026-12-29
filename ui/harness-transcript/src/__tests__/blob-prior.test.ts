@@ -1,6 +1,7 @@
 import {
   type BlobPeek,
   FileMutateToolJob,
+  ProgrammaticJob,
   SessionDocument,
   SessionRoot,
   SessionSystemPrompt,
@@ -14,7 +15,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { bindBlobCache } from "../blob-cache.js";
 import { turnBeats } from "../tape-live.js";
 import { tapeCells, type TapeCell, turnsOldestFirst } from "../tape-read.js";
-import { fileFact, toolReceipt } from "../tool-receipt.js";
+import { fileFact, schemeReceipt, toolReceipt } from "../tool-receipt.js";
 
 const SHA = "a".repeat(64);
 const file = `${Array.from({ length: 40 }, (_, i) => `line-${String(i).padStart(2, "0")}`).join("\n")}\n`;
@@ -253,5 +254,25 @@ describe("the tape recomputes when the seated cache lands a blob", () => {
       stop();
       doc.destroy();
     }
+  });
+
+  it("classifies hard-truncated and ellipsis Scheme strings as scm code in schemeReceipt", () => {
+    const truncated = new ProgrammaticJob({
+      toolName: "scheme_repl",
+      argsJson: JSON.stringify({ expr: "(display x)" }),
+      outcomeJson: JSON.stringify({
+        ok: true,
+        value: ["hello\n#| … output hard-truncated at 40 chars |#", "prefix…(+12 chars)"],
+      }),
+      completed: true,
+    });
+    expect(schemeReceipt(truncated)).toEqual({
+      kind: "parts",
+      parts: [
+        { kind: "code", lang: "scm", text: "(display x)" },
+        { kind: "code", lang: "scm", text: "hello\n#| … output hard-truncated at 40 chars |#" },
+        { kind: "code", lang: "scm", text: "prefix…(+12 chars)" },
+      ],
+    });
   });
 });

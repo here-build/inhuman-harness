@@ -209,7 +209,31 @@ export function providerRows(
     if (driver?.abilityClaim?.includes("completion") !== true) continue;
     const name = driver.name === undefined || driver.name === "" ? key : driver.name;
     const mine = adopted.filter((spec) => spec.driver?.name === name);
-    const offers = offersOf(driver);
+    let rawOffers: readonly unknown[];
+    try {
+      rawOffers = driver.offers ?? [];
+    } catch {
+      rawOffers = [];
+    }
+    const offers: {
+      readonly name: string;
+      readonly description: string;
+      readonly live: boolean;
+      readonly adoptable: boolean;
+      readonly settings: Readonly<Record<string, unknown>>;
+    }[] = [];
+    for (const item of rawOffers) {
+      if (typeof item !== "object" || item == null) continue;
+      const { name: offerName, description, live, adoptable, settings } = item as Record<string, unknown>;
+      if (typeof offerName !== "string" || offerName === "") continue;
+      offers.push({
+        name: offerName,
+        description: typeof description === "string" ? description : "",
+        live: live === true,
+        adoptable: adoptable === true,
+        settings: typeof settings === "object" && settings != null ? (settings as Record<string, unknown>) : {},
+      });
+    }
     if (offers.length === 0) {
       if (mine.length === 0) {
         rows.push({
@@ -225,13 +249,33 @@ export function providerRows(
       continue;
     }
     for (const offer of offers) {
-      if (mine.some((spec) => adoptedOffer(offer, spec))) continue;
+      const url = baseUrl(offer.settings);
+      if (url !== "" && mine.some((spec) => spec.name === offer.name || baseUrl(spec.configuration ?? {}) === url)) {
+        continue;
+      }
+      let localHost = false;
+      if (url !== "") {
+        try {
+          const host = new URL(url).hostname;
+          localHost = host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host === "::1";
+        } catch {
+          localHost = false;
+        }
+      }
+      const classified: Pick<ProviderRow, "group" | "hint"> =
+        url === ""
+          ? { group: "custom", hint: "Endpoint" }
+          : localHost
+            ? { group: "local", hint: offer.live ? "Local · live" : "Local" }
+            : !offer.live
+              ? { group: "key", hint: "API key" }
+              : { group: /subscription/i.test(offer.description) ? "subscription" : "gateway", hint: "Browser" };
       rows.push({
         key: `${name}:${offer.name}`,
         driver: name,
         name: offer.name,
         description: offer.description,
-        ...classify(offer),
+        ...classified,
         start: offer.adoptable ? { driver: name, name: offer.name, settings: offer.settings } : null,
       });
     }
@@ -242,67 +286,13 @@ export function providerRows(
     .map(({ row }) => row);
 }
 
-function classify(offer: Offer): Pick<ProviderRow, "group" | "hint"> {
-  const url = baseUrl(offer.settings);
-  if (url === "") return { group: "custom", hint: "Endpoint" };
-  if (isLocal(url)) return { group: "local", hint: offer.live ? "Local · live" : "Local" };
-  if (!offer.live) return { group: "key", hint: "API key" };
-  return { group: /subscription/i.test(offer.description) ? "subscription" : "gateway", hint: "Browser" };
-}
-
 function rank(row: ProviderRow): number {
   const first = FIRST.indexOf(row.driver);
   return GROUPS.indexOf(row.group) * (FIRST.length + 1) + (first === -1 ? FIRST.length : first);
 }
 
-interface Offer {
-  readonly name: string;
-  readonly description: string;
-  readonly live: boolean;
-  readonly adoptable: boolean;
-  readonly settings: Readonly<Record<string, unknown>>;
-}
-
-function offersOf(driver: DriverSource): Offer[] {
-  let raw: readonly unknown[];
-  try {
-    raw = driver.offers ?? [];
-  } catch {
-    return [];
-  }
-  const offers: Offer[] = [];
-  for (const item of raw) {
-    if (typeof item !== "object" || item == null) continue;
-    const { name, description, live, adoptable, settings } = item as Record<string, unknown>;
-    if (typeof name !== "string" || name === "") continue;
-    offers.push({
-      name,
-      description: typeof description === "string" ? description : "",
-      live: live === true,
-      adoptable: adoptable === true,
-      settings: typeof settings === "object" && settings != null ? (settings as Record<string, unknown>) : {},
-    });
-  }
-  return offers;
-}
-
-function adoptedOffer(offer: Offer, spec: AdoptedSource): boolean {
-  const url = baseUrl(offer.settings);
-  if (url === "") return false;
-  return spec.name === offer.name || baseUrl(spec.configuration ?? {}) === url;
-}
-
 function baseUrl(settings: { readonly baseUrl?: unknown }): string {
   return typeof settings.baseUrl === "string" ? settings.baseUrl.trim() : "";
-}
-
-function isLocal(url: string): boolean {
-  try {
-    const host = new URL(url).hostname;
-    return host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host === "::1";
-  } catch {
-    return false;
-  }
 }
 
 /** Enough of a connection's live self-report to paint its account state. */
@@ -353,14 +343,47 @@ export function wireAccount(spec: AccountSource, provider = ""): WireAccount {
       : "needs auth — reconnect"
     : ([failure?.summary ?? "", who, mask === "" ? "" : "…", text(identity.plan)].find((part) => part !== "") ?? "");
   const detail = auth ? error : (failure?.detail ?? (mask !== "" && description === "…" ? mask : ""));
+  let balance = "";
+  let windows: QuotaWindow[] = [];
+  if (!failed) {
+    const balanceView = record(account.balance);
+    const currency = record(balanceView.currency);
+    const mark = text(currency.symbol);
+    const code = text(currency.code);
+    const raw = text(balanceView.balance);
+    const n = Number(raw);
+    const body =
+      raw === "" || !Number.isFinite(n)
+        ? raw
+        : n > 0 && Math.round(n * 100) === 0
+          ? `<${mark}0.01`
+          : `${n < 0 ? "-" : ""}${mark}${Math.abs(n).toFixed(2)}`;
+    balance = body === "" || mark !== "" || code === "" ? body : `${body} ${code}`;
+
+    const rawRows = record(account.balanceDetail).windows;
+    if (Array.isArray(rawRows)) {
+      for (const row of rawRows) {
+        const { remainingPercent, label, resetAt } = record(row);
+        const left = numberOf(remainingPercent);
+        if (left === undefined) continue;
+        const at = numberOf(resetAt);
+        const name = text(label);
+        windows.push({
+          remainingPercent: Math.round(Math.min(100, Math.max(0, left))),
+          ...(name === "" ? {} : { label: name }),
+          ...(at === undefined ? {} : { resetAt: at }),
+        });
+      }
+    }
+  }
   return {
     failed,
     needsAuth: auth,
     name: who,
     description,
     detail,
-    balance: failed ? "" : paintBalance(record(account.balance)),
-    windows: failed ? [] : quotaWindows(record(account.balanceDetail).windows),
+    balance,
+    windows,
   };
 }
 
@@ -392,39 +415,6 @@ export function accountLow(account: WireAccount, nowMs: number): boolean {
   return account.windows.some(
     (window) => window.remainingPercent <= QUOTA_LOW_PERCENT && paintWindow(window, nowMs) !== "",
   );
-}
-
-function paintBalance(view: Record<string, unknown>): string {
-  const currency = record(view.currency);
-  const mark = text(currency.symbol);
-  const code = text(currency.code);
-  const raw = text(view.balance);
-  const n = Number(raw);
-  const body =
-    raw === "" || !Number.isFinite(n)
-      ? raw
-      : n > 0 && Math.round(n * 100) === 0
-        ? `<${mark}0.01`
-        : `${n < 0 ? "-" : ""}${mark}${Math.abs(n).toFixed(2)}`;
-  return body === "" || mark !== "" || code === "" ? body : `${body} ${code}`;
-}
-
-function quotaWindows(rows: unknown): QuotaWindow[] {
-  if (!Array.isArray(rows)) return [];
-  const windows: QuotaWindow[] = [];
-  for (const row of rows) {
-    const { remainingPercent, label, resetAt } = record(row);
-    const left = numberOf(remainingPercent);
-    if (left === undefined) continue;
-    const at = numberOf(resetAt);
-    const name = text(label);
-    windows.push({
-      remainingPercent: Math.round(Math.min(100, Math.max(0, left))),
-      ...(name === "" ? {} : { label: name }),
-      ...(at === undefined ? {} : { resetAt: at }),
-    });
-  }
-  return windows;
 }
 
 function paintWindow(window: QuotaWindow, nowMs: number): string {

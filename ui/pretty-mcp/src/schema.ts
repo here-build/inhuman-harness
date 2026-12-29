@@ -7,20 +7,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function propertySchema(arg: ToolArg): JsonSchema {
-  const spec: JsonSchema = {};
-  if (arg.type === "enum") spec.type = "string";
-  else if (arg.type !== "unknown") spec.type = arg.type;
-  if (arg.description !== "") spec.description = arg.description;
-  return spec;
-}
-
 /** Reconstruct a JSON Schema from slimmed args when the wire schema was dropped. */
 export function optsSchemaFromArgs(args: readonly ToolArg[]): JsonSchema {
   const properties: Record<string, JsonSchema> = {};
   const required: string[] = [];
   for (const arg of args) {
-    properties[arg.name] = propertySchema(arg);
+    const spec: JsonSchema = {};
+    if (arg.type === "enum") spec.type = "string";
+    else if (arg.type !== "unknown") spec.type = arg.type;
+    if (arg.description !== "") spec.description = arg.description;
+    properties[arg.name] = spec;
     if (arg.required) required.push(arg.name);
   }
   return {
@@ -37,27 +33,6 @@ export function optsSchemaForTool(inputSchema: JsonSchema | undefined, args: rea
 }
 
 const compiledSchemas = new WeakMap<JsonSchema, z.ZodType>();
-
-function normalizeObjectJsonSchema(schema: JsonSchema): JsonSchema {
-  if (schema.type !== undefined) return schema;
-  if (schema.properties !== undefined || schema.required !== undefined || schema.additionalProperties !== undefined) {
-    return { ...schema, type: "object" };
-  }
-  return schema;
-}
-
-function compileJsonSchema(schema: JsonSchema): z.ZodType | undefined {
-  const cached = compiledSchemas.get(schema);
-  if (cached !== undefined) return cached;
-  try {
-    const normalized = normalizeObjectJsonSchema(schema);
-    const zodSchema = z.fromJSONSchema(normalized as Parameters<typeof z.fromJSONSchema>[0]);
-    compiledSchemas.set(schema, zodSchema);
-    return zodSchema;
-  } catch {
-    return undefined;
-  }
-}
 
 function schemaAllowsNull(spec: unknown): boolean {
   if (!isRecord(spec)) return false;
@@ -103,19 +78,6 @@ function pushUnique(errors: string[], seen: Set<string>, message: string): void 
   }
 }
 
-function formatZodIssue(issue: z.core.$ZodIssue): string {
-  const pathStr = issue.path.map(String).join(".");
-  if (issue.code === "invalid_type") {
-    const expected = issue.expected === "int" ? "integer" : issue.expected;
-    if (pathStr !== "") return `${pathStr} should be ${expected}`;
-  }
-  if (issue.code === "unrecognized_keys") {
-    const list = issue.keys.join(", ");
-    return pathStr === "" ? `unexpected ${list}` : `${pathStr}: unexpected ${list}`;
-  }
-  return pathStr === "" ? issue.message : `${pathStr}: ${issue.message}`;
-}
-
 export function validateOpts(schema: JsonSchema, args: unknown): string[] {
   if (!isRecord(args)) return ["opts must be an object"];
   const errors: string[] = [];
@@ -135,7 +97,20 @@ export function validateOpts(schema: JsonSchema, args: unknown): string[] {
     }
   }
 
-  const zodSchema = compileJsonSchema(schema);
+  let zodSchema = compiledSchemas.get(schema);
+  if (zodSchema === undefined) {
+    try {
+      const normalized =
+        schema.type === undefined &&
+        (schema.properties !== undefined || schema.required !== undefined || schema.additionalProperties !== undefined)
+          ? { ...schema, type: "object" }
+          : schema;
+      zodSchema = z.fromJSONSchema(normalized as Parameters<typeof z.fromJSONSchema>[0]);
+      compiledSchemas.set(schema, zodSchema);
+    } catch {
+      zodSchema = undefined;
+    }
+  }
   if (zodSchema === undefined) {
     return errors;
   }
@@ -150,7 +125,18 @@ export function validateOpts(schema: JsonSchema, args: unknown): string[] {
       if (issue.path.length === 1 && issue.code === "too_small" && missingSet.has(String(issue.path[0]))) {
         continue;
       }
-      pushUnique(errors, seen, formatZodIssue(issue));
+      const pathStr = issue.path.map(String).join(".");
+      let formatted: string;
+      if (issue.code === "invalid_type" && pathStr !== "") {
+        const expected = issue.expected === "int" ? "integer" : issue.expected;
+        formatted = `${pathStr} should be ${expected}`;
+      } else if (issue.code === "unrecognized_keys") {
+        const list = issue.keys.join(", ");
+        formatted = pathStr === "" ? `unexpected ${list}` : `${pathStr}: unexpected ${list}`;
+      } else {
+        formatted = pathStr === "" ? issue.message : `${pathStr}: ${issue.message}`;
+      }
+      pushUnique(errors, seen, formatted);
     }
   }
 
