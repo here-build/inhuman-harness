@@ -2,7 +2,7 @@
  * The kernel folder is itself an npm project: `inhuman install` runs `npm install --save` in it. npm rejects
  * `workspace:` specs, so the seeded dependency ranges must be real semver ranges.
  */
-import { mkdirSync, readFileSync, readlinkSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readlinkSync, symlinkSync, unlinkSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 
@@ -68,34 +68,6 @@ export function readRemovedSeeds(pkg: unknown): Set<string> {
   const raw = (pkg as Record<string, unknown>)[REMOVED_SEEDS_FIELD];
   if (!Array.isArray(raw)) return new Set();
   return new Set(raw.filter((item): item is string => typeof item === "string" && isSeedPackage(item)));
-}
-
-export function adjustKernelRemovedSeed(kernelRoot: string, action: "record" | "clear", npmName: string): void {
-  if (!isSeedPackage(npmName)) return;
-  const manifestPath = join(kernelRoot, "package.json");
-  let raw: Record<string, unknown> = {};
-  try {
-    const parsed = JSON.parse(readFileSync(manifestPath, "utf8").replace(/^\uFEFF/, "")) as unknown;
-    if (parsed != null && typeof parsed === "object" && !Array.isArray(parsed)) {
-      raw = { ...(parsed as Record<string, unknown>) };
-    }
-  } catch {
-    return;
-  }
-  const current = readRemovedSeeds(raw);
-  if (action === "record") {
-    if (current.has(npmName)) return;
-    current.add(npmName);
-  } else {
-    if (!current.has(npmName)) return;
-    current.delete(npmName);
-  }
-  if (current.size === 0) {
-    delete raw[REMOVED_SEEDS_FIELD];
-  } else {
-    raw[REMOVED_SEEDS_FIELD] = [...current].sort();
-  }
-  writeFileSync(manifestPath, `${JSON.stringify(raw, null, 2)}\n`);
 }
 
 /** Add missing seed packages and rewrite any `workspace:` spec to a real range. Returns whether anything changed. */

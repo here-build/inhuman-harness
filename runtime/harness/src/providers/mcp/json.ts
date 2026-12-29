@@ -15,11 +15,6 @@ export function asNonEmpty(value: unknown): string | undefined {
   return typeof value === "string" && value !== "" ? value : undefined;
 }
 
-export function asStringArray(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return value.filter((item): item is string => typeof item === "string" && item !== "");
-}
-
 /** Token `expires_in`. Missing/invalid stays undefined — MCP does not default. */
 export function asExpiresIn(value: unknown): number | undefined {
   if (typeof value === "number" && Number.isFinite(value) && value > 0) return Math.floor(value);

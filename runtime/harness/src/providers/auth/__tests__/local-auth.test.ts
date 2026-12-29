@@ -11,7 +11,6 @@ import {
   accessTokenExpiring,
   DEVICE_CODE_GRANT,
   exchangeOidcCode,
-  fetchOidcUserinfo,
   identityFromClaims,
   jwtPayload,
   mergeOidcIdentity,
@@ -284,14 +283,6 @@ describe("local auth endpoint", () => {
     const refreshed = await refreshOidcToken(server.profile, tokens.refreshToken);
     expect(refreshed.apiKey).not.toBe(tokens.apiKey);
     expect(refreshed.refreshToken).not.toBe(tokens.refreshToken);
-
-    const userinfo = await fetchOidcUserinfo(server.profile, refreshed.apiKey);
-    expect(userinfo).toEqual({
-      accountId: "acct-1",
-      displayName: "Local User",
-      email: "user@local.test",
-      plan: "pro",
-    });
   });
 
   it("rejects a PKCE verifier that does not match the challenge", async () => {

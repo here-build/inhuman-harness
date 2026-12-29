@@ -28,9 +28,7 @@ export const ANTHROPIC_BETA_PROMPT_CACHING = "prompt-caching-2024-07-31";
 export type AnthropicCacheControlMode = "auto" | "on" | "off";
 export type AnthropicCacheControlTtl = "5m" | "1h";
 
-export type AnthropicCacheControl =
-  | { readonly type: "ephemeral" }
-  | { readonly type: "ephemeral"; readonly ttl: "1h" };
+export type AnthropicCacheControl = { readonly type: "ephemeral" } | { readonly type: "ephemeral"; readonly ttl: "1h" };
 
 export type AnthropicTextBlock = {
   readonly type: "text";
@@ -133,9 +131,7 @@ export type AnthropicInputDocumentPart = {
 };
 
 export type AnthropicInputPart =
-  | HistoryUserPart
-  | { readonly type: "text"; readonly text: string }
-  | AnthropicInputDocumentPart;
+  HistoryUserPart | { readonly type: "text"; readonly text: string } | AnthropicInputDocumentPart;
 
 export type AnthropicInputMessage = Omit<HistoryMessage, "content"> & {
   readonly content: string | null | readonly AnthropicInputPart[];
@@ -249,8 +245,7 @@ export function buildAnthropicHeaders(options: {
   const existingBetaKey = Object.keys(out).find((k) => k.toLowerCase() === "anthropic-beta");
   const existingBetas =
     existingBetaKey !== undefined
-      ? out[existingBetaKey]!
-          .split(",")
+      ? out[existingBetaKey]!.split(",")
           .map((item) => item.trim())
           .filter((item) => item !== "")
       : [];
@@ -278,7 +273,9 @@ const THINKING_BUDGETS: Readonly<Record<string, number>> = {
   xhigh: 32_768,
 };
 
-export function anthropicThinkingConfig(reasoningEffort: string | null | undefined): AnthropicThinkingConfig | undefined {
+export function anthropicThinkingConfig(
+  reasoningEffort: string | null | undefined,
+): AnthropicThinkingConfig | undefined {
   if (reasoningEffort == null) return undefined;
   const normalized = reasoningEffort.trim().toLowerCase();
   if (normalized === "" || normalized === "none") return undefined;
@@ -299,9 +296,7 @@ type EncodedThinkingEnvelope = {
  */
 export function encodeAnthropicThinkingState(blocks: readonly AnthropicSignedThinkingBlock[]): string {
   const valid = blocks.filter((block) =>
-    block.type === "redacted_thinking"
-      ? block.data.length > 0
-      : block.signature.length > 0,
+    block.type === "redacted_thinking" ? block.data.length > 0 : block.signature.length > 0,
   );
   if (valid.length === 0) return "";
   const envelope: EncodedThinkingEnvelope = {
@@ -345,20 +340,6 @@ export function decodeAnthropicThinkingState(encoded: string | null | undefined)
 
 // --- Request Translation & 4-Breakpoint Prompt Caching ---------------------------------------
 
-function parseToolInput(argsJson: string): Record<string, unknown> {
-  const trimmed = argsJson.trim();
-  if (trimmed === "") return {};
-  try {
-    const parsed: unknown = JSON.parse(trimmed);
-    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-      return parsed as Record<string, unknown>;
-    }
-    return { value: parsed };
-  } catch {
-    return {};
-  }
-}
-
 function textOfContent(content: AnthropicInputMessage["content"]): string {
   if (typeof content === "string") return content;
   if (content == null) return "";
@@ -369,10 +350,7 @@ function textOfContent(content: AnthropicInputMessage["content"]): string {
   return parts.join("\n");
 }
 
-function userBlocksOf(
-  content: AnthropicInputMessage["content"],
-  betas: Set<string>,
-): AnthropicContentBlock[] {
+function userBlocksOf(content: AnthropicInputMessage["content"], betas: Set<string>): AnthropicContentBlock[] {
   if (typeof content === "string") {
     return content === "" ? [] : [{ type: "text", text: content }];
   }
@@ -457,11 +435,24 @@ function assistantBlocksOf(message: AnthropicInputMessage): AnthropicContentBloc
   // 3. Tool calls.
   if (message.toolCalls != null && message.toolCalls.length > 0) {
     for (const call of message.toolCalls) {
+      let input: Record<string, unknown> = {};
+      const trimmed = call.argsJson.trim();
+      if (trimmed !== "") {
+        try {
+          const parsed: unknown = JSON.parse(trimmed);
+          input =
+            typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+              ? (parsed as Record<string, unknown>)
+              : { value: parsed };
+        } catch {
+          input = {};
+        }
+      }
       blocks.push({
         type: "tool_use",
         id: call.id,
         name: call.name,
-        input: parseToolInput(call.argsJson),
+        input,
       });
     }
   }
@@ -474,17 +465,12 @@ function isCacheableBlock(block: AnthropicContentBlock): block is CacheableConte
   return block.type !== "thinking" && block.type !== "redacted_thinking";
 }
 
-function withBlockCacheControl(block: AnthropicContentBlock, control: AnthropicCacheControl): AnthropicContentBlock {
-  if (!isCacheableBlock(block)) return block;
-  return { ...block, cache_control: control };
-}
-
 function markLastCacheableBlock(message: AnthropicMessage, control: AnthropicCacheControl): AnthropicMessage | null {
   for (let i = message.content.length - 1; i >= 0; i -= 1) {
     const block = message.content[i]!;
     if (!isCacheableBlock(block)) continue;
     const nextContent = [...message.content];
-    nextContent[i] = withBlockCacheControl(block, control);
+    nextContent[i] = { ...block, cache_control: control };
     return { ...message, content: nextContent };
   }
   return null;
@@ -495,14 +481,6 @@ function findCacheableMessageAtOrBefore(messages: readonly AnthropicMessage[], f
     if (messages[i]!.content.some(isCacheableBlock)) return i;
   }
   return -1;
-}
-
-function messagePlainText(message: AnthropicMessage): string {
-  const parts: string[] = [];
-  for (const block of message.content) {
-    if (block.type === "text") parts.push(block.text);
-  }
-  return parts.join("\n").trim();
 }
 
 /**
@@ -620,7 +598,14 @@ export function buildAnthropicMessagesRequest(options: BuildAnthropicRequestOpti
     const msgCandidates: number[] = [];
     const card = (options.cardText ?? "").trim();
     if (card !== "") {
-      const cardIdx = messages.findLastIndex((msg) => msg.role === "user" && messagePlainText(msg) === card);
+      const cardIdx = messages.findLastIndex((msg) => {
+        if (msg.role !== "user") return false;
+        const parts: string[] = [];
+        for (const block of msg.content) {
+          if (block.type === "text") parts.push(block.text);
+        }
+        return parts.join("\n").trim() === card;
+      });
       if (cardIdx !== -1) msgCandidates.push(cardIdx);
     }
     const lastAssistantIdx = messages.findLastIndex((msg) => msg.role === "assistant");
@@ -648,8 +633,7 @@ export function buildAnthropicMessagesRequest(options: BuildAnthropicRequestOpti
   }
 
   const requestedMax = options.maxTokens ?? ANTHROPIC_DEFAULT_MAX_TOKENS;
-  const maxTokens =
-    thinking !== undefined ? Math.max(requestedMax, thinking.budget_tokens + 8_192) : requestedMax;
+  const maxTokens = thinking !== undefined ? Math.max(requestedMax, thinking.budget_tokens + 8_192) : requestedMax;
 
   const body: AnthropicMessagesRequest = {
     model: options.model,
@@ -667,22 +651,6 @@ export function buildAnthropicMessagesRequest(options: BuildAnthropicRequestOpti
 }
 
 // --- Pure SSE Stream Parser ------------------------------------------------------------------
-
-function mapStopReason(stopReason: string): string {
-  switch (stopReason) {
-    case "end_turn":
-    case "stop_sequence":
-      return "stop";
-    case "tool_use":
-      return "tool_calls";
-    case "max_tokens":
-      return "length";
-    case "refusal":
-      return "content_filter";
-    default:
-      return stopReason || "stop";
-  }
-}
 
 function asNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? Math.trunc(value) : undefined;
@@ -745,7 +713,13 @@ type ActiveBlock =
   | { readonly kind: "text" }
   | { readonly kind: "thinking"; thinking: string; signature: string }
   | { readonly kind: "redacted_thinking"; readonly data: string }
-  | { readonly kind: "tool_use"; readonly id: string; readonly name: string; inputJson: string; readonly initialInput?: unknown };
+  | {
+      readonly kind: "tool_use";
+      readonly id: string;
+      readonly name: string;
+      inputJson: string;
+      readonly initialInput?: unknown;
+    };
 
 /**
  * Pure SSE parser for Anthropic `/v1/messages` streams.
@@ -845,9 +819,7 @@ export async function parseAnthropicSseStream(
       let argsJson = block.inputJson.trim();
       if (argsJson === "") {
         argsJson =
-          block.initialInput !== undefined &&
-          typeof block.initialInput === "object" &&
-          block.initialInput !== null
+          block.initialInput !== undefined && typeof block.initialInput === "object" && block.initialInput !== null
             ? JSON.stringify(block.initialInput)
             : "{}";
       }
@@ -904,40 +876,54 @@ export async function parseAnthropicSseStream(
               : undefined;
           if (index === undefined || block === undefined) break;
           const blockType = typeof block.type === "string" ? block.type : "";
-          if (blockType === "text") {
-            activeBlocks.set(index, { kind: "text" });
-            if (typeof block.text === "string" && block.text.length > 0) {
-              text += block.text;
-              callbacks?.onTextDelta?.(block.text, text);
+          switch (blockType) {
+            case "text": {
+              activeBlocks.set(index, { kind: "text" });
+              if (typeof block.text === "string" && block.text.length > 0) {
+                text += block.text;
+                callbacks?.onTextDelta?.(block.text, text);
+              }
+
+              break;
             }
-          } else if (blockType === "thinking") {
-            const initialThinking = typeof block.thinking === "string" ? block.thinking : "";
-            const initialSignature = typeof block.signature === "string" ? block.signature : "";
-            activeBlocks.set(index, {
-              kind: "thinking",
-              thinking: initialThinking,
-              signature: initialSignature,
-            });
-            if (initialThinking.length > 0) {
-              thinking += initialThinking;
-              callbacks?.onThinkingDelta?.(initialThinking, thinking);
+            case "thinking": {
+              const initialThinking = typeof block.thinking === "string" ? block.thinking : "";
+              const initialSignature = typeof block.signature === "string" ? block.signature : "";
+              activeBlocks.set(index, {
+                kind: "thinking",
+                thinking: initialThinking,
+                signature: initialSignature,
+              });
+              if (initialThinking.length > 0) {
+                thinking += initialThinking;
+                callbacks?.onThinkingDelta?.(initialThinking, thinking);
+              }
+
+              break;
             }
-          } else if (blockType === "redacted_thinking") {
-            const data = typeof block.data === "string" ? block.data : "";
-            activeBlocks.set(index, { kind: "redacted_thinking", data });
-          } else if (blockType === "tool_use") {
-            const id = typeof block.id === "string" ? block.id : "";
-            const name = typeof block.name === "string" ? block.name : "";
-            activeBlocks.set(index, {
-              kind: "tool_use",
-              id,
-              name,
-              inputJson: "",
-              initialInput: block.input,
-            });
-            if (id !== "" && name !== "") {
-              callbacks?.onToolUseStart?.({ id, name });
+            case "redacted_thinking": {
+              const data = typeof block.data === "string" ? block.data : "";
+              activeBlocks.set(index, { kind: "redacted_thinking", data });
+
+              break;
             }
+            case "tool_use": {
+              const id = typeof block.id === "string" ? block.id : "";
+              const name = typeof block.name === "string" ? block.name : "";
+              activeBlocks.set(index, {
+                kind: "tool_use",
+                id,
+                name,
+                inputJson: "",
+                initialInput: block.input,
+              });
+              if (id !== "" && name !== "") {
+                callbacks?.onToolUseStart?.({ id, name });
+              }
+
+              break;
+            }
+            // No default
           }
           break;
         }
@@ -1025,6 +1011,26 @@ export async function parseAnthropicSseStream(
   }
 
   const finalUsage = buildUsage(usageState);
+  const effectiveStop = stopReason || (toolCalls.length > 0 ? "tool_use" : "end_turn");
+  let finishReason: string;
+  switch (effectiveStop) {
+    case "end_turn":
+    case "stop_sequence":
+      finishReason = "stop";
+      break;
+    case "tool_use":
+      finishReason = "tool_calls";
+      break;
+    case "max_tokens":
+      finishReason = "length";
+      break;
+    case "refusal":
+      finishReason = "content_filter";
+      break;
+    default:
+      finishReason = effectiveStop || "stop";
+      break;
+  }
   return {
     id: messageId,
     model,
@@ -1033,7 +1039,7 @@ export async function parseAnthropicSseStream(
     thinkingBlocks,
     toolCalls,
     stopReason,
-    finishReason: mapStopReason(stopReason || (toolCalls.length > 0 ? "tool_use" : "end_turn")),
+    finishReason,
     usage: finalUsage,
   };
 }

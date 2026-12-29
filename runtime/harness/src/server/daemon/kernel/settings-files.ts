@@ -8,7 +8,11 @@ import { isAbsolute, join, sep } from "node:path";
 
 import { asSystemPrompt } from "@inhuman.tools/harness-commons";
 import type { ReasoningEffort } from "@inhuman.tools/plugin-sdk";
-import { discoverProjectSkills, splitFrontmatter, type DiscoveredSkill } from "@inhuman.tools/project-instructions/skills";
+import {
+  discoverProjectSkills,
+  splitFrontmatter,
+  type DiscoveredSkill,
+} from "@inhuman.tools/project-instructions/skills";
 import { stringify } from "yaml";
 
 import { botDefinitionSchema, type BotMcpGrant } from "#harness/extensions/schemas/index.js";
@@ -99,20 +103,6 @@ export function writeSkillFile(root: string, name: string, description: string, 
   const file = join(realpathSync(dir), "SKILL.md");
   writeFileSync(file, markdown);
   return file;
-}
-
-export function skillBodyFromSource(source: string): string {
-  const split = splitFrontmatter(source);
-  if (split.status === "missing" || split.status === "unterminated") {
-    return split.body.replace(/\s+$/, "");
-  }
-  return split.body.replace(/^[\r\n]+/, "").replace(/\s+$/, "");
-}
-
-/** Markdown under the frontmatter. The list row does not carry this. */
-export function skillBody(location: string): string {
-  assertLocalFsRoot(location, "skillBody");
-  return skillBodyFromSource(readFileSync(location, "utf8"));
 }
 
 export function removeSkillFile(root: string, name: string): void {

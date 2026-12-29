@@ -153,10 +153,6 @@ export class PrivateOverlaySecretsVault extends DisposableClass implements Secre
     this.#inner.deleteConnectionSecrets(id);
   }
 
-  clearEphemeral(): void {
-    this.#ephemeral.clear();
-  }
-
   protected override dispose(): void {
     this.#ephemeral.clear();
     this.#inner[Symbol.dispose]();

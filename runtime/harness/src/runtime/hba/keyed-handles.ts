@@ -69,7 +69,3 @@ export class KeyedHandles<K, V extends object = object> implements HbaDisposable
     this.dispose();
   }
 }
-
-export function keyedHandles<K, V extends object = object>(factory: (key: K) => V): KeyedHandles<K, V> {
-  return new KeyedHandles(factory);
-}

@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { parseSkillMarkdown } from "@inhuman.tools/project-instructions/skills";
 import { isRpcContractError } from "@inhuman.tools/rpc";
 import { describe, expect, it, onTestFinished } from "vitest";
 
@@ -17,8 +18,6 @@ import {
   readBotAuthoring,
   removeBotFile,
   removeSkillFile,
-  skillBody,
-  skillBodyFromSource,
   writeBotFile,
   writeSkillFile,
 } from "../settings-files.js";
@@ -27,8 +26,9 @@ describe("settings files", () => {
   it("writes a skill under the root and lists it as a project skill", () => {
     const root = mkdtempSync(join(tmpdir(), "harness-skill-"));
     const location = writeSkillFile(root, "review", "Look again", "Read the diff.");
-    expect(readFileSync(location, "utf8")).toContain("name: review");
-    expect(skillBody(location)).toBe("Read the diff.");
+    const source = readFileSync(location, "utf8");
+    expect(source).toContain("name: review");
+    expect(parseSkillMarkdown(source, "review")?.body.trim()).toBe("Read the diff.");
     expect(listSkillFiles(root, null).map((row) => row.name)).toEqual(["review"]);
     removeSkillFile(root, "review");
     expect(listSkillFiles(root, null)).toEqual([]);
@@ -146,8 +146,8 @@ it("skill upsert, listSkillFiles, and session sync agree on the qualified invoca
   expect({
     list: listed?.invoke,
     session: sessionSkill?.invoke,
-    body: listed ? skillBody(listed.location) : null,
-    scmBody: scmRow ? skillBodyFromSource(scmRow.source) : null,
+    body: listed ? parseSkillMarkdown(readFileSync(listed.location, "utf8"), "compact")?.body.trim() : null,
+    scmBody: scmRow ? parseSkillMarkdown(scmRow.source, "compact")?.body.trim() : null,
   }).toEqual({
     list: "skill:compact",
     session: "skill:compact",
@@ -180,7 +180,6 @@ it("refuses URI schemes and relative paths across local FS skill and bot helpers
     expect(() => writeSkillFile(badPath, "review", "desc", "body")).toThrow(/expected an absolute local path/);
     expect(() => removeSkillFile(badPath, "review")).toThrow(/expected an absolute local path/);
     expect(() => listSkillFiles(badPath, null)).toThrow(/expected an absolute local path/);
-    expect(() => skillBody(badPath)).toThrow(/expected an absolute local path/);
     expect(() =>
       writeBotFile(badPath, {
         name: "scribe",

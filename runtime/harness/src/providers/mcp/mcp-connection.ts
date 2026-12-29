@@ -6,7 +6,11 @@
 import { basename, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { ConnectionMiss, type ExpectationActor, ExpectationDriver } from "@inhuman.tools/harness-model/expectations/driver";
+import {
+  ConnectionMiss,
+  type ExpectationActor,
+  ExpectationDriver,
+} from "@inhuman.tools/harness-model/expectations/driver";
 import { fail } from "@inhuman.tools/harness-commons/diagnostics";
 import type { McpToolExpectation, McpToolResult } from "@inhuman.tools/harness-model";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -172,13 +176,6 @@ export abstract class McpDriverConnection<
   }
 
   protected abstract createToolActor(expectation: McpToolExpectation): ExpectationActor<McpToolExpectation>;
-
-  setRoots(roots: readonly McpRootEntry[]): void {
-    this.#roots = roots.map(normalizeRoot);
-    if (this.client !== null) {
-      void this.client.sendRootsListChanged().catch(() => undefined);
-    }
-  }
 
   async refreshTools(): Promise<readonly McpListedTool[]> {
     const client = this.client;

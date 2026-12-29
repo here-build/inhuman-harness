@@ -32,7 +32,6 @@ export {
   accessTokenExpiring as accessTokenExpiring,
   authorizationServerFor as authorizationServerFor,
   exchangeOidcCode as exchangeOidcCode,
-  fetchOidcUserinfo as fetchOidcUserinfo,
   generateCodeVerifier as generateCodeVerifier,
   generateState as generateState,
   identityFromClaims as identityFromClaims,

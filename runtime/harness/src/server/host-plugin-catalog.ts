@@ -134,10 +134,6 @@ export class HostRuntimePluginCatalog {
     return this.#ensureNames().has(name);
   }
 
-  listNames(): string[] {
-    return [...this.#ensureNames()].sort();
-  }
-
   kernelOptions(): {
     readonly bundledPlugins: readonly BundledPluginSpec[];
     readonly runtimePlugins: Readonly<Record<string, InhumanPlugin>>;

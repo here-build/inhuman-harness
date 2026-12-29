@@ -8,26 +8,10 @@
  * silent ask→deny.
  */
 import type { ConnectionSpec } from "@inhuman.tools/harness-model/expectations";
-import {
-  mcpReadFloorAllows,
-  mcpToolListHas,
-  mcpToolRefKey,
-  parseMcpPersistScope,
-  parseMcpToolRefKey,
-} from "@inhuman.tools/harness-model";
+import { mcpReadFloorAllows, mcpToolListHas, mcpToolRefKey, parseMcpPersistScope } from "@inhuman.tools/harness-model";
 
 import { isMcpDriver } from "./config.js";
 import { readField } from "./json.js";
-import { parseMcpToolRules } from "./tool-filter.js";
-
-/** Kernel config slice this package mutates. Product catalog shape stays in composition. */
-export type McpPersistedConnection = {
-  settings: Record<string, unknown>;
-};
-
-export type McpPersistedConfig = {
-  connections: Record<string, McpPersistedConnection | undefined>;
-};
 
 export function alwaysAllowOf(settings: unknown): readonly string[] {
   if (settings == null || typeof settings !== "object") return [];
@@ -69,42 +53,4 @@ export function hydrateMcpAlwaysAllows(
       if ((allowlist[key] ?? "") === "") allowlist[key] = "always";
     }
   }
-}
-
-export function mcpAlwaysRowsFromList(
-  list: Readonly<Record<string, string>>,
-): readonly { connectionKey: string; serverToolName: string }[] {
-  const out: { connectionKey: string; serverToolName: string }[] = [];
-  for (const [key, value] of Object.entries(list)) {
-    if (value !== "always") continue;
-    const row = parseMcpToolRefKey(key);
-    if (row !== undefined) out.push(row);
-  }
-  return out;
-}
-
-export function addConnectionAlwaysAllow(
-  config: McpPersistedConfig,
-  connectionKey: string,
-  serverToolName: string,
-): void {
-  const conn = config.connections[connectionKey];
-  if (conn === undefined) return;
-  const existing = parseAlwaysAllow(conn.settings.alwaysAllow);
-  if (existing.includes(serverToolName)) return;
-  conn.settings.alwaysAllow = [...existing, serverToolName];
-}
-
-/** Append `!serverToolName` to connection `tools`. Only-excludes imply `*`. */
-export function addConnectionToolExclude(
-  config: McpPersistedConfig,
-  connectionKey: string,
-  serverToolName: string,
-): void {
-  const conn = config.connections[connectionKey];
-  if (conn === undefined) return;
-  const existing = parseMcpToolRules(conn.settings.tools) ?? [];
-  const exclude = `!${serverToolName}`;
-  if (existing.some((row) => row.trim() === exclude)) return;
-  conn.settings.tools = [...existing, exclude];
 }

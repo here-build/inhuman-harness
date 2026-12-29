@@ -7,6 +7,7 @@ import type { FlowAnswer, FlowResult, FlowStep } from "@inhuman.tools/rpc/flow";
 import type { PrincipalRole, RpcRequestContext } from "@inhuman.tools/rpc/server";
 import { localContract } from "@inhuman.tools/rpc/local";
 import {
+  adjustKernelRemovedSeeds,
   captureInstallStreams,
   createLocalRouter,
   installLocalPlugin,
@@ -15,7 +16,7 @@ import {
 } from "@inhuman.tools/rpc/local/server";
 import { runtimeContract } from "@inhuman.tools/rpc/runtime";
 
-import { adjustKernelRemovedSeed, resolveSeedPackageRoot, seedRange } from "../daemon/kernel/kernel-package.js";
+import { isSeedPackage, resolveSeedPackageRoot, seedRange } from "../daemon/kernel/kernel-package.js";
 import type { KernelDaemon } from "../daemon/kernel/KernelDaemon.js";
 import { rpcBadRequest, rpcForbidden, rpcNotFound } from "../rpc/errors.js";
 import { createKernelHttpRpc, type ExtraRpcPlanesFactory, type KernelHttpRpc } from "../rpc/handler.js";
@@ -81,7 +82,9 @@ export function createTestExtraRpcPlanes(options: TestLocalPlanesOptions = {}): 
           });
           if (sourceNpm.trim() !== "") {
             removeLocalPluginFiles(kernel.root, sourceNpm);
-            adjustKernelRemovedSeed(kernel.root, "record", sourceNpm);
+            if (isSeedPackage(sourceNpm)) {
+              adjustKernelRemovedSeeds(kernel.root, "record", sourceNpm);
+            }
           }
           await kernel.reloadAfterPluginMutation();
           return { removed: true };

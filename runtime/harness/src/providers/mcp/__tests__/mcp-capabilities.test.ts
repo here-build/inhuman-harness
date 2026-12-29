@@ -155,12 +155,6 @@ describe("McpDriverConnection capabilities", () => {
         { uri: "file:///tmp/workspace-b", name: "ws-b" },
       ],
     });
-
-    // 3. Dynamic update via setRoots()
-    connConfigured.setRoots(["/tmp/workspace-c"]);
-    expect(await serverConfigured.listRoots()).toEqual({
-      roots: [{ uri: pathToFileURL("/tmp/workspace-c").href, name: "workspace-c" }],
-    });
   });
 
   it("refreshes state.tools automatically on notifications/tools/list_changed", async () => {

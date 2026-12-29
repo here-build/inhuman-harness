@@ -1,5 +1,5 @@
 /** `tools/call` payload. `Client.callTool` would drop content on outputSchema throw. */
-import { asRecord, readField } from "./json.js";
+import { readField } from "./json.js";
 
 export type RawMcpToolResult = {
   readonly ok: boolean;
@@ -14,15 +14,6 @@ export function mcpCallResult(res: unknown): RawMcpToolResult {
     return { ok: false, text: diagnosticText(res, value), raw: res, value };
   }
   return { ok: true, raw: res, value };
-}
-
-export function parseMcpArgsJson(argumentsJson: string): Record<string, unknown> | null {
-  try {
-    const parsed: unknown = JSON.parse(argumentsJson.trim() === "" ? "{}" : argumentsJson);
-    return asRecord(parsed);
-  } catch {
-    return null;
-  }
 }
 
 export function withMcpStderr(text: string, tail: string): string {

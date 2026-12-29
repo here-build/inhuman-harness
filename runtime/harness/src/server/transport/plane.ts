@@ -263,10 +263,6 @@ export class PresenceRoom {
     return this.#hub;
   }
 
-  get socketCount(): number {
-    return this.#sockets.size;
-  }
-
   join(socket: PlaneSocket): void {
     this.#sockets.add(socket);
     const owned = new Set<number>();
@@ -319,12 +315,6 @@ export class PresenceRoom {
       if (peer !== from) {
         peer.sendText(frame);
       }
-    }
-  }
-
-  broadcastText(text: string): void {
-    for (const peer of this.#sockets) {
-      peer.sendText(text);
     }
   }
 

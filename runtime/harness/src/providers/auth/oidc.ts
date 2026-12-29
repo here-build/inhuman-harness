@@ -457,39 +457,6 @@ export class OidcGrantError extends Error {
   }
 }
 
-export async function fetchOidcUserinfo(
-  profile: Pick<OidcProfile, "driver" | "userinfoUrl" | "clientId" | "authorizeUrl" | "tokenUrl" | "fetch">,
-  accessToken: string,
-): Promise<OidcIdentity> {
-  if (profile.userinfoUrl.length === 0) return {};
-  const as = authorizationServerFor(profile);
-  const client: oauth.Client = { client_id: profile.clientId };
-  const opts = oauthRequestOptions<"GET", undefined>(
-    [profile.userinfoUrl],
-    `${profile.driver} userinfo`,
-    profile.fetch,
-  );
-  const response = await oauth.userInfoRequest(as, client, accessToken, opts);
-  if (!response.ok) return {};
-  try {
-    const raw = await response.text();
-    const parsed = asRecord(parseJsonUnknown(raw));
-    if (parsed === null) return {};
-    if (typeof parsed.sub === "string" && parsed.sub.length > 0) {
-      const processed = await oauth.processUserInfoResponse(
-        as,
-        client,
-        oauth.skipSubjectCheck,
-        new Response(raw, { status: response.status, headers: { "content-type": "application/json" } }),
-      );
-      return identityFromClaims(processed);
-    }
-    return identityFromClaims(parsed);
-  } catch {
-    return {};
-  }
-}
-
 export function jwtPayload(token: string | undefined): Record<string, unknown> | null {
   if (token === undefined || token.trim() === "") return null;
   const parts = token.split(".");

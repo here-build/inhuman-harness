@@ -170,10 +170,6 @@ export class MultiKernelRegistry extends AsyncDisposableClass {
     return this.#boundTenants.has(kernelId);
   }
 
-  tenantOf(kernelId: string): string | undefined {
-    return this.#boundTenants.get(kernelId);
-  }
-
   @disposableGuard
   async acquire(kernelId: string, options?: { readonly tenantId?: string }): Promise<KernelLease> {
     if (options?.tenantId !== undefined && options.tenantId !== "" && !this.bindTenant(kernelId, options.tenantId)) {

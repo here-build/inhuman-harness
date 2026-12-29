@@ -36,30 +36,19 @@ const EMPTY_BODY: Readonly<Record<string, unknown>> = {};
 
 const EFFORTS: ReadonlySet<string> = new Set(REASONING_EFFORTS);
 
-function isEffort(value: string): value is ReasoningEffort {
-  return EFFORTS.has(value);
-}
-
-function hostOf(baseUrl: string): string {
-  try {
-    return new URL(baseUrl).hostname.toLowerCase();
-  } catch {
-    return "";
-  }
-}
-
 function modelId(model: string): string {
   return model.trim().toLowerCase();
 }
 
-function isLoopback(host: string): boolean {
-  return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
-}
-
 export function reasoningFlavorFromBaseUrl(baseUrl: string): ReasoningFlavor {
-  const host = hostOf(baseUrl);
+  let host = "";
+  try {
+    host = new URL(baseUrl).hostname.toLowerCase();
+  } catch {
+    host = "";
+  }
   if (host === "") return "none";
-  if (isLoopback(host)) return "none";
+  if (host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]") return "none";
   if (
     host === "api.x.ai" ||
     host.endsWith(".x.ai") ||
@@ -140,27 +129,10 @@ function cannotDisable(flavor: ReasoningFlavor, model: string): boolean {
 /** Wire token after clamp. `default` is Groq Qwen's enable-without-tier. */
 type WireEffort = ReasoningEffort | "default";
 
-function mapDeepSeekEffort(effort: ReasoningEffort): ReasoningEffort {
-  if (effort === "none") return "none";
-  if (effort === "max") return "max";
-  if (effort === "low") return "low";
-  return "high";
-}
-
-function mapKimiEffort(effort: ReasoningEffort): "low" | "high" | "max" {
-  if (effort === "none" || effort === "minimal" || effort === "low") return "low";
-  if (effort === "max" || effort === "xhigh") return "max";
-  return "high";
-}
-
-function isQwen38(id: string): boolean {
-  return id.includes("qwen3.8") || id.includes("qwen-3.8") || id.includes("qwen3_8");
-}
-
 function clampEffort(flavor: ReasoningFlavor, model: string, effort: ReasoningEffort): WireEffort {
   const id = modelId(model);
   if (effort === "none" && cannotDisable(flavor, model)) return "low";
-  if (isQwen38(id)) {
+  if (id.includes("qwen3.8") || id.includes("qwen-3.8") || id.includes("qwen3_8")) {
     if (effort === "none") return "none";
     if (effort === "minimal") return "low";
     if (effort === "high" || effort === "max") return "xhigh";
@@ -171,8 +143,17 @@ function clampEffort(flavor: ReasoningFlavor, model: string, effort: ReasoningEf
     if (effort === "max" || effort === "xhigh") return "max";
     return "high";
   }
-  if (flavor === "deepseek") return mapDeepSeekEffort(effort);
-  if (flavor === "kimi") return mapKimiEffort(effort);
+  if (flavor === "deepseek") {
+    if (effort === "none") return "none";
+    if (effort === "max") return "max";
+    if (effort === "low") return "low";
+    return "high";
+  }
+  if (flavor === "kimi") {
+    if (effort === "none" || effort === "minimal" || effort === "low") return "low";
+    if (effort === "max" || effort === "xhigh") return "max";
+    return "high";
+  }
   if (flavor === "grok") {
     if (effort === "minimal") return "low";
     if (effort === "max") return id.includes("4.6") || id.includes("4.20") ? "xhigh" : "high";
@@ -219,52 +200,6 @@ function geminiChatBody(effort: WireEffort | null, model: string): Record<string
   return { extra_body: { google: { thinking_config } } };
 }
 
-function groqChatBody(effort: WireEffort | null): Record<string, unknown> {
-  if (effort === "none") return { reasoning_effort: "none" };
-  return effort == null ? { include_reasoning: true } : { reasoning_effort: effort, include_reasoning: true };
-}
-
-function openrouterChatBody(effort: WireEffort | null): Record<string, unknown> {
-  if (effort === "none") return { reasoning: { effort: "none" } };
-  return {
-    reasoning: { ...(effort == null ? {} : { effort }), exclude: false },
-  };
-}
-
-function deepSeekChatBody(effort: WireEffort): Record<string, unknown> {
-  if (effort === "none") return { thinking: { type: "disabled" } };
-  return { thinking: { type: "enabled" }, reasoning_effort: effort };
-}
-
-function kimiChatBody(model: string, effort: WireEffort): Record<string, unknown> {
-  const id = modelId(model);
-  if (id.includes("k3") || id.includes("kimi-3") || id.includes("glm-5")) {
-    return { reasoning_effort: effort };
-  }
-  if (id.includes("k2.7") || id.includes("k2-7")) return EMPTY_BODY;
-  if (effort === "none") return { thinking: { type: "disabled" } };
-  return { thinking: { type: "enabled" } };
-}
-
-function togetherChatBody(model: string, effort: WireEffort | null): Record<string, unknown> {
-  const id = modelId(model);
-  if (id.includes("gpt-oss")) return effort == null ? EMPTY_BODY : { reasoning_effort: effort };
-  if (effort === "none") return { reasoning: { enabled: false } };
-  return {
-    reasoning: { enabled: true, ...(effort == null ? {} : { effort }) },
-  };
-}
-
-function qwenChatBody(effort: WireEffort): Record<string, unknown> {
-  if (effort === "none") return { enable_thinking: false };
-  return { enable_thinking: true, reasoning_effort: effort };
-}
-
-function chatFieldFor(flavor: ReasoningFlavor): ReasoningChatField {
-  if (flavor === "openrouter" || flavor === "groq" || flavor === "together") return "reasoning";
-  return "reasoning_content";
-}
-
 function echoFor(flavor: ReasoningFlavor, hasTools: boolean, model = ""): ReasoningEcho {
   const id = modelId(model);
   if ((flavor === "deepseek" || id.includes("deepseek")) && hasTools) return "always";
@@ -293,24 +228,39 @@ function chatBody(flavor: ReasoningFlavor, model: string, effort: WireEffort | n
     case "gemini":
       return geminiChatBody(effort, model);
     case "groq":
-      return groqChatBody(effort);
+      if (effort === "none") return { reasoning_effort: "none" };
+      return effort == null ? { include_reasoning: true } : { reasoning_effort: effort, include_reasoning: true };
     case "openrouter":
-      return openrouterChatBody(effort);
+      if (effort === "none") return { reasoning: { effort: "none" } };
+      return {
+        reasoning: { ...(effort == null ? {} : { effort }), exclude: false },
+      };
     case "deepseek":
-      return effort == null ? EMPTY_BODY : deepSeekChatBody(effort);
+      if (effort == null) return EMPTY_BODY;
+      return effort === "none"
+        ? { thinking: { type: "disabled" } }
+        : { thinking: { type: "enabled" }, reasoning_effort: effort };
     case "qwen":
-      return effort == null ? EMPTY_BODY : qwenChatBody(effort);
-    case "kimi":
-      return effort == null ? EMPTY_BODY : kimiChatBody(model, effort);
-    case "together":
-      return togetherChatBody(model, effort);
+      if (effort == null) return EMPTY_BODY;
+      return effort === "none" ? { enable_thinking: false } : { enable_thinking: true, reasoning_effort: effort };
+    case "kimi": {
+      if (effort == null) return EMPTY_BODY;
+      const id = modelId(model);
+      if (id.includes("k3") || id.includes("kimi-3") || id.includes("glm-5")) {
+        return { reasoning_effort: effort };
+      }
+      if (id.includes("k2.7") || id.includes("k2-7")) return EMPTY_BODY;
+      return effort === "none" ? { thinking: { type: "disabled" } } : { thinking: { type: "enabled" } };
+    }
+    case "together": {
+      const id = modelId(model);
+      if (id.includes("gpt-oss")) return effort == null ? EMPTY_BODY : { reasoning_effort: effort };
+      if (effort === "none") return { reasoning: { enabled: false } };
+      return {
+        reasoning: { enabled: true, ...(effort == null ? {} : { effort }) },
+      };
+    }
   }
-}
-
-function responsesBody(effort: WireEffort | null): Record<string, unknown> {
-  const reasoning: Record<string, unknown> = { summary: "auto" };
-  if (effort != null) reasoning.effort = effort;
-  return { reasoning };
 }
 
 export function reasoningDialectFor(
@@ -319,17 +269,25 @@ export function reasoningDialectFor(
   ctx: ReasoningPatchContext,
 ): ReasoningDialect {
   const requested = effort == null ? null : effort.trim();
-  const mapped = requested != null && isEffort(requested) ? clampEffort(flavor, ctx.model, requested) : null;
-  const body =
-    ctx.api === "responses"
-      ? flavor === "none"
-        ? EMPTY_BODY
-        : responsesBody(mapped)
-      : chatBody(flavor, ctx.model, mapped);
+  const mapped =
+    requested != null && EFFORTS.has(requested) ? clampEffort(flavor, ctx.model, requested as ReasoningEffort) : null;
+  let body: Readonly<Record<string, unknown>>;
+  if (ctx.api === "responses") {
+    if (flavor === "none") {
+      body = EMPTY_BODY;
+    } else {
+      const reasoning: Record<string, unknown> = { summary: "auto" };
+      if (mapped != null) reasoning.effort = mapped;
+      body = { reasoning };
+    }
+  } else {
+    body = chatBody(flavor, ctx.model, mapped);
+  }
   return {
     flavor,
     echo: echoFor(flavor, ctx.hasTools, ctx.model),
-    chatField: chatFieldFor(flavor),
+    chatField:
+      flavor === "openrouter" || flavor === "groq" || flavor === "together" ? "reasoning" : "reasoning_content",
     body,
   };
 }

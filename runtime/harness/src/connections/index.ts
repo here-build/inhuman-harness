@@ -9,6 +9,5 @@ export * from "./adopt.js";
 export * from "./adapters.js";
 export * from "./credentials.js";
 export * from "./identity.js";
-export * from "./intern.js";
 export * from "./registry.js";
 export { type ResolveOptions as ResolveOptions, type ResolvePurpose as ResolvePurpose } from "./resolve.js";

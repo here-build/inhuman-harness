@@ -129,21 +129,82 @@ export interface ExecuteCommandOptions {
 }
 
 const BUILTIN_CATALOG: readonly CommandCatalogEntry[] = [
-  { verb: "compact", description: "Compact conversation context", usage: "/compact [focus]", source: "builtin", hasSurface: false },
-  { verb: "rename", description: "Rename this session", usage: "/rename <title>", source: "builtin", hasSurface: false },
+  {
+    verb: "compact",
+    description: "Compact conversation context",
+    usage: "/compact [focus]",
+    source: "builtin",
+    hasSurface: false,
+  },
+  {
+    verb: "rename",
+    description: "Rename this session",
+    usage: "/rename <title>",
+    source: "builtin",
+    hasSurface: false,
+  },
   { verb: "new", description: "Start a new session", usage: "/new [draft]", source: "builtin", hasSurface: false },
   { verb: "quit", description: "Detach or quit the client", usage: "/quit", source: "builtin", hasSurface: false },
-  { verb: "agentic", description: "Toggle agentic mode", usage: "/agentic [on|off]", source: "builtin", hasSurface: false },
-  { verb: "background", description: "Keep session resident in background and detach", usage: "/background", source: "builtin", hasSurface: false },
-  { verb: "rewind", description: "Rewind to an earlier turn", usage: "/rewind", source: "builtin", hasSurface: false, aliases: ["undo"] },
+  {
+    verb: "agentic",
+    description: "Toggle agentic mode",
+    usage: "/agentic [on|off]",
+    source: "builtin",
+    hasSurface: false,
+  },
+  {
+    verb: "background",
+    description: "Keep session resident in background and detach",
+    usage: "/background",
+    source: "builtin",
+    hasSurface: false,
+  },
+  {
+    verb: "rewind",
+    description: "Rewind to an earlier turn",
+    usage: "/rewind",
+    source: "builtin",
+    hasSurface: false,
+    aliases: ["undo"],
+  },
   { verb: "undo", description: "Rewind to an earlier turn", usage: "/undo", source: "builtin", hasSurface: false },
-  { verb: "model", description: "Select model and connection", usage: "/model [model]", source: "builtin", hasSurface: true },
-  { verb: "effort", description: "Set reasoning effort", usage: "/effort [low|medium|high|max]", source: "builtin", hasSurface: true },
-  { verb: "permissions", description: "Inspect or change permission mode", usage: "/permissions [mode <manual|auto|yolo>]", source: "builtin", hasSurface: true },
+  {
+    verb: "model",
+    description: "Select model and connection",
+    usage: "/model [model]",
+    source: "builtin",
+    hasSurface: true,
+  },
+  {
+    verb: "effort",
+    description: "Set reasoning effort",
+    usage: "/effort [low|medium|high|max]",
+    source: "builtin",
+    hasSurface: true,
+  },
+  {
+    verb: "permissions",
+    description: "Inspect or change permission mode",
+    usage: "/permissions [mode <manual|auto|yolo>]",
+    source: "builtin",
+    hasSurface: true,
+  },
   { verb: "plugins", description: "Inspect enabled plugins", usage: "/plugins", source: "builtin", hasSurface: true },
   { verb: "mcp", description: "Inspect or toggle MCP connections", usage: "/mcp", source: "builtin", hasSurface: true },
-  { verb: "connect", description: "Inspect provider connections", usage: "/connect", source: "builtin", hasSurface: true },
-  { verb: "skills", description: "Browse available session skills", usage: "/skills", source: "builtin", hasSurface: true },
+  {
+    verb: "connect",
+    description: "Inspect provider connections",
+    usage: "/connect",
+    source: "builtin",
+    hasSurface: true,
+  },
+  {
+    verb: "skills",
+    description: "Browse available session skills",
+    usage: "/skills",
+    source: "builtin",
+    hasSurface: true,
+  },
   { verb: "bots", description: "Browse available bots", usage: "/bots", source: "builtin", hasSurface: true },
 ];
 
@@ -193,7 +254,11 @@ function collectPluginCommands(session: CommandSession): Map<string, CommandCata
   const result = new Map<string, CommandCatalogEntry>();
   const enabled = enabledPluginSet(session);
 
-  const registerCommand = (verbRaw: string, spec: CommandSessionCommandSpecView | undefined, fallbackPlugin?: string) => {
+  const registerCommand = (
+    verbRaw: string,
+    spec: CommandSessionCommandSpecView | undefined,
+    fallbackPlugin?: string,
+  ) => {
     const verb = normalizeVerb(verbRaw);
     if (verb === "") return;
     const plugin = spec?.plugin ?? fallbackPlugin ?? verb;
@@ -430,9 +495,7 @@ function describeSkillsSurface(session: CommandSession, argument?: string): Comm
   const choices: CommandChoice[] = session.root.skills
     .filter(
       (skill) =>
-        filter === "" ||
-        skill.name.toLowerCase().includes(filter) ||
-        skill.description.toLowerCase().includes(filter),
+        filter === "" || skill.name.toLowerCase().includes(filter) || skill.description.toLowerCase().includes(filter),
     )
     .map((skill) => ({
       id: skill.name,
@@ -461,7 +524,10 @@ function describeBotsSurface(session: CommandSession, argument?: string): Comman
   }
 
   const choices: CommandChoice[] = [...bots.entries()]
-    .filter(([name, info]) => filter === "" || name.toLowerCase().includes(filter) || info.detail.toLowerCase().includes(filter))
+    .filter(
+      ([name, info]) =>
+        filter === "" || name.toLowerCase().includes(filter) || info.detail.toLowerCase().includes(filter),
+    )
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([name, info]) => ({
       id: name,
@@ -576,11 +642,6 @@ export function describeCommands(
   return surface === undefined ? { catalog } : { catalog, surface };
 }
 
-function parsePermissionMode(raw: string): PermissionMode | null {
-  const normalized = raw.trim().toLowerCase();
-  return VALID_PERMISSION_MODES.has(normalized as PermissionMode) ? (normalized as PermissionMode) : null;
-}
-
 export async function executeCommand(
   session: CommandSession,
   input: Omit<CommandsExecuteInput, "sessionId">,
@@ -614,14 +675,31 @@ export async function executeCommand(
     case "agentic": {
       const arg = rawArgs.toLowerCase();
       let nextMode: "agentic" | "assistant";
-      if (arg === "") {
-        nextMode = session.root.kvs.mode === "agentic" ? "assistant" : "agentic";
-      } else if (arg === "on" || arg === "true" || arg === "1" || arg === "agentic") {
-        nextMode = "agentic";
-      } else if (arg === "off" || arg === "false" || arg === "0" || arg === "assistant") {
-        nextMode = "assistant";
-      } else {
-        return { status: "error", message: `Invalid /agentic argument "${rawArgs}". Use "on" or "off".` };
+      switch (arg) {
+        case "": {
+          nextMode = session.root.kvs.mode === "agentic" ? "assistant" : "agentic";
+
+          break;
+        }
+        case "on":
+        case "true":
+        case "1":
+        case "agentic": {
+          nextMode = "agentic";
+
+          break;
+        }
+        case "off":
+        case "false":
+        case "0":
+        case "assistant": {
+          nextMode = "assistant";
+
+          break;
+        }
+        default: {
+          return { status: "error", message: `Invalid /agentic argument "${rawArgs}". Use "on" or "off".` };
+        }
       }
       await session.patchSettings({ mode: nextMode }, options);
       return { status: "done", notice: `Agentic mode ${nextMode === "agentic" ? "enabled" : "disabled"}.` };
@@ -668,7 +746,10 @@ export async function executeCommand(
       if (modeCandidate === null) {
         return { status: "error", message: "Usage: /permissions mode <manual|auto|yolo>" };
       }
-      const mode = parsePermissionMode(modeCandidate);
+      const normalizedMode = modeCandidate.trim().toLowerCase();
+      const mode = VALID_PERMISSION_MODES.has(normalizedMode as PermissionMode)
+        ? (normalizedMode as PermissionMode)
+        : null;
       if (mode === null) {
         return {
           status: "error",
@@ -765,7 +846,7 @@ export async function executeCommand(
       const pluginName =
         typeof payload.plugin === "string" && payload.plugin.trim() !== ""
           ? payload.plugin.trim()
-          : pluginEntry?.plugin ?? (verb === "goal" || verb === "plan" ? verb : undefined);
+          : (pluginEntry?.plugin ?? (verb === "goal" || verb === "plan" ? verb : undefined));
 
       if (pluginName !== undefined) {
         const action = input.actionId ?? (rawArgs === "" ? "status" : "run");
@@ -784,7 +865,10 @@ export async function executeCommand(
         const notice =
           typeof result.value === "string"
             ? result.value
-            : result.value != null && typeof result.value === "object" && "notice" in result.value && typeof result.value.notice === "string"
+            : result.value != null &&
+                typeof result.value === "object" &&
+                "notice" in result.value &&
+                typeof result.value.notice === "string"
               ? result.value.notice
               : `Executed /${verb}.`;
         return { status: "done", notice, refreshVerb: verb };

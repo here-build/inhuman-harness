@@ -4,7 +4,6 @@ import { fail } from "@inhuman.tools/harness-commons/diagnostics";
 
 import {
   applyLambda,
-  deepEqual,
   Dict,
   emptyRegistry,
   makeCtx,
@@ -405,10 +404,6 @@ export async function callMethod(opts: {
 
 export function projectionOf(owner: StateOwner): Promise<Val> {
   return projectionUntil(owner, owner.revision);
-}
-
-export function sameState(left: Val, right: Val): boolean {
-  return deepEqual(left, right);
 }
 
 /**

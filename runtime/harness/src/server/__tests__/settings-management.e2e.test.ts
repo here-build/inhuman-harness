@@ -2,18 +2,20 @@
  * Settings writes go through the kernel HTTP oRPC v2 doors, then the assertion reads
  * the live documents and Electric/SQLite state that the kernel runs on.
  */
+import { readFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { parseSkillMarkdown } from "@inhuman.tools/project-instructions/skills";
 import { when } from "mobx";
 import { describe, expect, it } from "vitest";
 
 import { createKernelTestClients, createTestExtraRpcPlanes } from "./rpc-test-helper.js";
 import { defaultBotsHome } from "../daemon/bots/paths.js";
 import { KernelDaemon } from "../daemon/kernel/KernelDaemon.js";
-import { listSkillFiles, skillBody, writeBotFile } from "../daemon/kernel/settings-files.js";
+import { listSkillFiles, writeBotFile } from "../daemon/kernel/settings-files.js";
 import { ProjectDaemon } from "../daemon/project/ProjectDaemon.js";
 
 const TASKS = fileURLToPath(new URL("../../../../../plugins/inhuman-plugin-tasks", import.meta.url));
@@ -53,7 +55,7 @@ describe("settings management", () => {
         const listed = listSkillFiles(project.path, home);
         const reviewSkill = listed.find((skill) => skill.name === "review-e2e" && skill.scope === "project");
         if (reviewSkill === undefined) throw new Error("missing review-e2e skill");
-        const body = skillBody(reviewSkill.location);
+        const body = parseSkillMarkdown(readFileSync(reviewSkill.location, "utf8"), "review-e2e")?.body.trim() ?? "";
         const first = await project.session("s1");
         const admitted = first.root.skills.map((skill) => skill.name);
 

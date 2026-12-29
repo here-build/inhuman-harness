@@ -7,14 +7,17 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { DriverSpec } from "@inhuman.tools/harness-model/expectations";
+import { DriverSpec, type ConnectionSpec } from "@inhuman.tools/harness-model/expectations";
 import type { DriverConnectionClass } from "@inhuman.tools/harness-model/expectations/driver";
 import { applyDriverDefinition } from "@inhuman.tools/turn/provider-sdk";
 
 import { adoptDriver, type AdoptCallback, type DriverAdoptArgs, type DriverAdoptBags } from "./adopt.js";
-import type { InternKernel } from "./intern.js";
 import type { DriverRegistry } from "./registry.js";
 import type { ResolveOptions } from "./resolve.js";
+
+export type InternKernel = {
+  readonly connections: Record<string, ConnectionSpec | undefined>;
+};
 
 export type DriverInventory = {
   readonly [name: string]: { readonly importPath: string } | undefined;

@@ -14,4 +14,4 @@ export {
   type AsyncIntentStrategy,
   type IntentPhase,
 } from "./async-intent.js";
-export { KeyedHandles, keyedHandles } from "./keyed-handles.js";
+export { KeyedHandles } from "./keyed-handles.js";

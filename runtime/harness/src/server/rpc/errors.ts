@@ -33,10 +33,6 @@ export function rpcInvariant(
   }
 }
 
-export function isBadRequestError(error: unknown): boolean {
-  return error instanceof ORPCError && error.code === "BAD_REQUEST";
-}
-
 export function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError";
 }

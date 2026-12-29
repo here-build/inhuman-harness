@@ -12,14 +12,6 @@ import { PluginSurfaceError } from "./surface-error.js";
 
 const WARM_TEXT_EXTS = new Set([".json", ".scm", ".prompt", ".md", ".hbs", ".yaml", ".yml", ".txt"]);
 
-export function pluginDiskReadCount(): number {
-  return activePluginArtifactCache().diskReadCount;
-}
-
-export function resetPluginDiskReadCount(): void {
-  activePluginArtifactCache().resetDiskReadCount();
-}
-
 export function markImmutablePluginRoot(root: string): void {
   const cache = activePluginArtifactCache();
   const resolved = resolve(root);

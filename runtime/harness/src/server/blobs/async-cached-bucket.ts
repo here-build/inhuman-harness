@@ -124,10 +124,6 @@ export class AsyncCachedBlobBucket extends AsyncDisposableClass implements BlobB
     return this.#cachedBytes;
   }
 
-  get cacheSize(): number {
-    return this.#cache.size;
-  }
-
   get dirtyCount(): number {
     let count = 0;
     for (const entry of this.#cache.values()) {
