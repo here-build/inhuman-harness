@@ -50,6 +50,11 @@ import {
 import { completionCatalogOf, liveToolDescriptionOf } from "#harness/providers/openai-compat/completion-face.js";
 import { REQUEST_TIMEOUT_MS } from "#harness/providers/openai-compat/fetch-failure.js";
 import type { ModelCapabilities, ModelPricing } from "#harness/providers/openai-compat/model-capabilities.js";
+import {
+  bindSessionMediaReaders,
+  getSessionMediaReaders,
+  type SessionMediaReaders,
+} from "#harness/providers/session-media-readers.js";
 import { currentEgressPolicy, publicHttpUrl, runWithEgressPolicy, type EgressPolicy } from "#harness/providers/ssrf.js";
 
 import {
@@ -131,11 +136,7 @@ export const anthropicConfigurationSchema = z.looseObject(
       .min(1, "baseUrl must be a non-empty string")
       .default(ANTHROPIC_DEFAULT_BASE_URL),
     model: z.string({ error: "model must be a string" }).optional(),
-    maxTokens: z
-      .number({ error: "maxTokens must be a positive integer" })
-      .int()
-      .positive()
-      .optional(),
+    maxTokens: z.number({ error: "maxTokens must be a positive integer" }).int().positive().optional(),
     temperature: z
       .number({ error: "temperature must be a finite number in [0, 1]" })
       .refine((n) => Number.isFinite(n) && n >= 0 && n <= 1, "temperature must be a finite number in [0, 1]")
@@ -157,18 +158,10 @@ export const anthropicSecretsSchema = z.looseObject({
   apiKey: z.string({ error: "apiKey must be a string" }).optional(),
 });
 
-export interface AnthropicMediaReaders {
-  readonly readBlob?: (sha256: string) => Uint8Array | null;
-  readonly readVisual?: (id: string) => Uint8Array | null;
-  readonly readAttachment?: (id: string) => Uint8Array | null;
-}
+export type AnthropicMediaReaders = SessionMediaReaders;
 
-const anthropicMediaReaders = new WeakMap<SessionRoot, AnthropicMediaReaders>();
-
-/** Associates custom blob/visual/attachment readers with a session root (primarily for tests/daemons). */
-export function bindAnthropicMediaReaders(root: SessionRoot, readers: AnthropicMediaReaders): void {
-  anthropicMediaReaders.set(root, readers);
-}
+/** Associates custom blob/visual/attachment readers with a session root (unified across provider drivers). */
+export const bindAnthropicMediaReaders = bindSessionMediaReaders;
 
 function asTrimmedString(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
@@ -187,7 +180,11 @@ function isTransientAnthropicError(error: unknown): boolean {
   if (error instanceof ExpectationInvariant) return false;
   if (error instanceof RetryAfterError) return true;
   if (error instanceof AnthropicStreamError) {
-    return error.errorType === "overloaded_error" || error.errorType === "rate_limit_error" || error.errorType === "api_error";
+    return (
+      error.errorType === "overloaded_error" ||
+      error.errorType === "rate_limit_error" ||
+      error.errorType === "api_error"
+    );
   }
   const status =
     error !== null && typeof error === "object" && "status" in error
@@ -627,7 +624,12 @@ function collectTurnPdfDocuments(
     readonly readAttachment: (id: string) => Uint8Array | null;
     readonly readBlob: (sha256: string) => Uint8Array | null;
   },
-): Array<{ readonly type: "document"; readonly mime: "application/pdf"; readonly bytes: Uint8Array; readonly title?: string }> {
+): Array<{
+  readonly type: "document";
+  readonly mime: "application/pdf";
+  readonly bytes: Uint8Array;
+  readonly title?: string;
+}> {
   const turn = owningTurn(expectation);
   if (turn == null || turn.attachments.length === 0) return [];
   const docs: Array<{
@@ -654,7 +656,12 @@ function collectTurnPdfDocuments(
 
 function attachPdfsToLastUserMessage(
   messages: readonly AnthropicInputMessage[],
-  docs: readonly { readonly type: "document"; readonly mime: "application/pdf"; readonly bytes: Uint8Array; readonly title?: string }[],
+  docs: readonly {
+    readonly type: "document";
+    readonly mime: "application/pdf";
+    readonly bytes: Uint8Array;
+    readonly title?: string;
+  }[],
 ): AnthropicInputMessage[] {
   if (docs.length === 0) return [...messages];
   const out = [...messages];
@@ -729,8 +736,7 @@ function parseJsonResponse(payload: unknown): AnthropicParsedResponse {
     }
   }
 
-  const rawUsage =
-    typeof rec.usage === "object" && rec.usage !== null ? (rec.usage as Record<string, unknown>) : {};
+  const rawUsage = typeof rec.usage === "object" && rec.usage !== null ? (rec.usage as Record<string, unknown>) : {};
   const inputTokens = typeof rawUsage.input_tokens === "number" ? Math.trunc(rawUsage.input_tokens) : 0;
   const outputTokens = typeof rawUsage.output_tokens === "number" ? Math.trunc(rawUsage.output_tokens) : 0;
   const cacheReadInputTokens =
@@ -881,8 +887,7 @@ export class AnthropicCompletionActor extends ExpectationActor<CompletionExpecta
             });
           }
 
-          const thoughtKind: "raw" | null =
-            parsed.thinking !== "" || parsed.thinkingBlocks.length > 0 ? "raw" : null;
+          const thoughtKind: "raw" | null = parsed.thinking !== "" || parsed.thinkingBlocks.length > 0 ? "raw" : null;
           const calls = parsed.toolCalls.map(
             (call) =>
               new ResponseCall({
@@ -946,9 +951,10 @@ export class AnthropicCompletionActor extends ExpectationActor<CompletionExpecta
   #buildRequest(model: string) {
     const root = this.expectation.document?.root;
     const sessionId = root instanceof SessionRoot ? root.sessionId : "";
-    const bound = root instanceof SessionRoot ? anthropicMediaReaders.get(root) : undefined;
+    const bound = root instanceof SessionRoot ? getSessionMediaReaders(root) : undefined;
     const blobReader = bound?.readBlob ?? readBlob;
-    const visualReader = bound?.readVisual ?? (sessionId === "" ? undefined : (id: string) => readVisual(sessionId, id));
+    const visualReader =
+      bound?.readVisual ?? (sessionId === "" ? undefined : (id: string) => readVisual(sessionId, id));
     const attachmentReader =
       bound?.readAttachment ?? (sessionId === "" ? undefined : (id: string) => readAttachment(sessionId, id));
 

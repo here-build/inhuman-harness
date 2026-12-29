@@ -56,6 +56,11 @@ import {
   steerMessagesOf as contextSteers,
   type HistoryMessage,
 } from "#harness/context/index.js";
+import {
+  bindSessionMediaReaders,
+  getSessionMediaReaders,
+  type SessionMediaReaders,
+} from "#harness/providers/session-media-readers.js";
 
 import { emitsCacheControl, withCacheBreakpoints } from "./anthropic-cache.js";
 import { ARG_ALIASES, type OpenAiTool } from "./arg-aliases.js";
@@ -325,18 +330,7 @@ function wireTools<T>(tools: readonly T[]): { readonly tools: readonly T[] } | u
 /** Hashes already reported missing: every round projects again, and the head fallback is the same each time. */
 const missingBlobsReported = new Set<string>();
 
-export interface SessionMediaReaders {
-  readonly readBlob: (sha256: string) => Uint8Array | null;
-  readonly readVisual: (id: string) => Uint8Array | null;
-  readonly readAttachment?: (id: string) => Uint8Array | null;
-}
-
-const sessionMediaReaders = new WeakMap<SessionRoot, SessionMediaReaders>();
-
-/** Associates per-kernel blob/visual readers with a session root without retaining references across GC. */
-export function bindSessionMediaReaders(root: SessionRoot, readers: SessionMediaReaders): void {
-  sessionMediaReaders.set(root, readers);
-}
+export { bindSessionMediaReaders, type SessionMediaReaders };
 
 export function* viewWire(
   tip: CompletionExpectation,
@@ -350,7 +344,7 @@ export function* viewWire(
   const catalog = completionCatalogOf(tip.document?.root);
   const root = tip.document?.root;
   const sessionId = root instanceof SessionRoot ? root.sessionId : "";
-  const bound = root instanceof SessionRoot ? sessionMediaReaders.get(root) : undefined;
+  const bound = root instanceof SessionRoot ? getSessionMediaReaders(root) : undefined;
   const blobReader = bound?.readBlob ?? readBlob;
   const visualReader = bound?.readVisual ?? (sessionId === "" ? undefined : (id: string) => readVisual(sessionId, id));
   const attachmentReader =

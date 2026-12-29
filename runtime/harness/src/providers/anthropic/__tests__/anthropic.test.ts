@@ -18,6 +18,7 @@ import {
 import { flattenDrivers } from "@inhuman.tools/turn/provider-sdk";
 import { describe, expect, it } from "vitest";
 
+import { bindSessionMediaReaders } from "#harness/providers/session-media-readers.js";
 import { dedicatedCompatDriver, PRODUCT_PROVIDERS, SERVER_PROVIDERS } from "#harness/server/composition.js";
 
 import {
@@ -27,7 +28,6 @@ import {
   AnthropicDriverConnection,
   AnthropicStreamError,
   anthropicProvider,
-  bindAnthropicMediaReaders,
   buildAnthropicMessagesRequest,
   parseAnthropicSseStream,
   type AnthropicMessagesRequest,
@@ -723,7 +723,7 @@ describe("native Anthropic Messages API provider", () => {
 
     try {
       await connection.ensureBootstrapStarted();
-      bindAnthropicMediaReaders(doc.root, {
+      bindSessionMediaReaders(doc.root, {
         readVisual: (id) => (id === "vis_1" ? pngBytes : null),
         readAttachment: (id) => (id === "att_pdf_1" ? pdfBytes : null),
       });
