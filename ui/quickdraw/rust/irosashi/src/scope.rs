@@ -5,12 +5,6 @@ use std::sync::Arc;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ScopeId(pub(crate) u32);
 
-impl ScopeId {
-    pub fn as_u32(self) -> u32 {
-        self.0
-    }
-}
-
 /// An interned scope stack, outermost scope first.
 ///
 /// Ids are only meaningful within the `ScopeInterner` (and therefore the `Session`)

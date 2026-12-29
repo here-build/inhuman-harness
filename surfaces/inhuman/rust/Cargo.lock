@@ -46,6 +46,7 @@ dependencies = [
 name = "harness-wire-fst"
 version = "0.1.0"
 dependencies = [
+ "harness-wire-fst",
  "serde",
  "serde_json",
 ]

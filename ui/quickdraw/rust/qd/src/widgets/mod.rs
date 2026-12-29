@@ -23,8 +23,8 @@ pub use composer::{
 pub use drawer::{AgentRow, AgentsPeekWidget, AgentsReplicaDrawerWidget};
 pub use pierre_diff::PierreDiffWidget;
 pub use speech::{
-    format_clock_12h, format_duration_compact, markdown_lines, markdown_lines_with_palette,
-    CompactBlock, CompactWidget, FailureBlock, FailureWidget, RecallBlock, ReplicaRecallWidget,
+    format_clock_12h, format_duration_compact, markdown_lines_with_palette, CompactBlock,
+    CompactWidget, FailureBlock, FailureWidget, RecallBlock, ReplicaRecallWidget,
     ReplicaThinkingBlock, ReplicaThinkingWidget, SpeechRole, SpeechWidget, ThinkingBlock,
 };
 pub use statusline::StatuslineReplicaWidget;

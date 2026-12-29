@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use crate::Error;
 use crate::regex::RegexStore;
-use crate::registry::{AssetSource, PLAINTEXT_NAMES, Registry, RegistryBuilder, ThemeColors};
+use crate::registry::{AssetSource, PLAINTEXT_NAMES, Registry, RegistryBuilder};
 use crate::scope::ScopeListId;
 use crate::token::{
     Diagnostic, DiagnosticKind, ScopeTable, ThemeSlot, ThemedLine, ThemedToken, TokenStyle,
@@ -101,6 +101,7 @@ impl HighlighterBuilder {
 
     /// A pooled session that has interned more scope stacks than this is dropped
     /// instead of reused.
+    #[cfg(test)]
     pub fn session_retire_scope_lists(mut self, lists: usize) -> Self {
         self.retire_scope_lists = lists;
         self
@@ -149,11 +150,6 @@ impl Highlighter {
         HighlighterBuilder::embedded().build()
     }
 
-    #[cfg(feature = "embedded-assets")]
-    pub fn builder() -> HighlighterBuilder {
-        HighlighterBuilder::embedded()
-    }
-
     /// The current registry snapshot.
     pub fn registry(&self) -> Arc<Registry> {
         Arc::clone(&self.registry.read().unwrap_or_else(PoisonError::into_inner))
@@ -179,31 +175,22 @@ impl Highlighter {
         self.registry().loaded_themes()
     }
 
+    #[cfg(test)]
     pub fn detect_language(&self, filename: &str) -> Option<String> {
         self.registry()
             .detect_by_filename(filename)
             .map(str::to_owned)
     }
 
-    pub fn detect_language_by_first_line(&self, line: &str) -> Option<String> {
-        self.registry()
-            .detect_by_first_line(line)
-            .map(str::to_owned)
-    }
-
-    /// The theme's colours.
-    pub fn theme_colors(&self, name: &str) -> Result<ThemeColors, Error> {
-        let theme = self.registry().theme(name)?;
-        Ok(ThemeColors::from_theme(&theme))
-    }
-
     /// Parses `json` and registers it as grammar `name`, replacing a grammar of that
     /// name. Pooled sessions are dropped so every later call sees the new registry.
+    #[cfg(test)]
     pub fn load_language(&self, name: &str, json: impl Into<Arc<[u8]>>) -> Result<(), Error> {
         self.update(|r| r.with_grammar(name, json))
     }
 
     /// Parses `json` and registers it as theme `name`, replacing a theme of that name.
+    #[cfg(test)]
     pub fn load_theme(&self, name: &str, json: impl Into<Arc<[u8]>>) -> Result<(), Error> {
         self.update(|r| r.with_theme(name, json))
     }
@@ -218,6 +205,7 @@ impl Highlighter {
     }
 
     /// Maps an exact file name to a grammar name.
+    #[cfg(test)]
     pub fn register_filename(&self, filename: &str, lang: &str) {
         let _ = self.update(|r| Ok(r.with_filename(filename, lang)));
     }
@@ -288,16 +276,6 @@ impl Highlighter {
         ))
     }
 
-    fn tokenize_options(&self, options: &CodeToTokensOptions) -> TokenizeOptions {
-        TokenizeOptions {
-            max_line_length: match options.max_line_length {
-                Some(0) => None,
-                Some(n) => Some(n),
-                None => self.max_line_length,
-            },
-        }
-    }
-
     fn highlight(
         &self,
         registry: &Arc<Registry>,
@@ -315,30 +293,32 @@ impl Highlighter {
         let name = name.to_owned();
         let grammar = registry.grammar(&name)?;
 
-        let mut session = self.checkout(&name).unwrap_or_else(|| {
+        let pooled = self
+            .pool
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_mut(&name)
+            .and_then(Vec::pop);
+        let mut session = pooled.unwrap_or_else(|| {
             Session::with_store(grammar, resolver(registry), Arc::clone(&self.regexes))
         });
-        let result = session.themed(
-            code,
-            self.tokenize_options(options),
-            slots,
-            options.include_scopes,
-        );
-        self.checkin(name, session);
-        Ok(result)
-    }
-
-    fn checkout(&self, name: &str) -> Option<Session> {
-        let mut pool = self.pool.lock().unwrap_or_else(PoisonError::into_inner);
-        pool.get_mut(name).and_then(Vec::pop)
-    }
-
-    fn checkin(&self, name: String, session: Session) {
-        if session.footprint().scope_lists > self.retire_scope_lists {
-            return;
+        let tokenize_options = TokenizeOptions {
+            max_line_length: match options.max_line_length {
+                Some(0) => None,
+                Some(n) => Some(n),
+                None => self.max_line_length,
+            },
+        };
+        let result = session.themed(code, tokenize_options, slots, options.include_scopes);
+        if session.footprint().scope_lists <= self.retire_scope_lists {
+            self.pool
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(name)
+                .or_default()
+                .push(session);
         }
-        let mut pool = self.pool.lock().unwrap_or_else(PoisonError::into_inner);
-        pool.entry(name).or_default().push(session);
+        Ok(result)
     }
 
     #[cfg(test)]

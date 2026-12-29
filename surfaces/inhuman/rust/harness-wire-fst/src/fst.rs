@@ -119,39 +119,60 @@ pub enum StreamEvent {
 }
 
 /// Contiguous, non-overlapping span conservation ledger.
+///
+/// Full `Vec<CommittedSpan>` history is recorded only under `test` or the
+/// `span-ledger` feature (enabled automatically via `[dev-dependencies]`), so
+/// production release builds pay zero heap allocations per transition.
 #[derive(Debug, Default)]
 struct SpanLedger {
+    #[cfg(any(test, feature = "span-ledger"))]
     spans: Vec<CommittedSpan>,
+    #[cfg(any(test, feature = "span-ledger", debug_assertions))]
     committed_end: usize,
 }
 
 impl SpanLedger {
+    #[inline]
     fn commit(&mut self, range: Range<usize>, fate: SpanFate) {
+        #[cfg(not(any(test, feature = "span-ledger")))]
+        let _ = fate;
+
         if range.start == range.end {
             return;
         }
-        debug_assert!(
-            range.start < range.end,
-            "inverted span range: {}..{}",
-            range.start,
-            range.end
-        );
-        debug_assert_eq!(
-            range.start, self.committed_end,
-            "span conservation violation: expected start {}, got {}",
-            self.committed_end, range.start
-        );
-        if let Some(last) = self.spans.last_mut() {
-            if last.range.end == range.start && last.fate == fate {
-                last.range.end = range.end;
-                self.committed_end = range.end;
-                return;
-            }
+        #[cfg(any(test, feature = "span-ledger", debug_assertions))]
+        {
+            debug_assert!(
+                range.start < range.end,
+                "inverted span range: {}..{}",
+                range.start,
+                range.end
+            );
+            debug_assert_eq!(
+                range.start, self.committed_end,
+                "span conservation violation: expected start {}, got {}",
+                self.committed_end, range.start
+            );
         }
-        self.committed_end = range.end;
-        self.spans.push(CommittedSpan { range, fate });
+        #[cfg(any(test, feature = "span-ledger"))]
+        {
+            if let Some(last) = self.spans.last_mut() {
+                if last.range.end == range.start && last.fate == fate {
+                    last.range.end = range.end;
+                    self.committed_end = range.end;
+                    return;
+                }
+            }
+            self.committed_end = range.end;
+            self.spans.push(CommittedSpan { range, fate });
+        }
+        #[cfg(all(not(any(test, feature = "span-ledger")), debug_assertions))]
+        {
+            self.committed_end = range.end;
+        }
     }
 
+    #[cfg(any(test, feature = "span-ledger"))]
     fn verify(&self, total_bytes: usize) -> Result<(), String> {
         let mut expected = 0usize;
         for span in &self.spans {
@@ -240,27 +261,32 @@ impl StreamNormalizer {
     }
 
     /// Current channel state (`Ground`, `InsideThink`, or `InsideCodeFence`).
+    #[cfg(any(test, feature = "span-ledger"))]
     pub fn channel_state(&self) -> ChannelState {
         self.channel
     }
 
     /// Current hold mode (`Ground`, `MaybeOpen`, or `InsideCall`).
+    #[cfg(any(test, feature = "span-ledger"))]
     pub fn hold_mode(&self) -> HoldMode {
         self.hold
     }
 
     /// All committed spans recorded so far in the conservation ledger.
+    #[cfg(any(test, feature = "span-ledger"))]
     pub fn committed_spans(&self) -> &[CommittedSpan] {
         &self.ledger.spans
     }
 
     /// Total UTF-8 bytes ingested so far.
+    #[cfg(any(test, feature = "span-ledger"))]
     pub fn ingested_len(&self) -> usize {
         self.buf.len()
     }
 
     /// Verify that every ingested byte `0..ingested_len()` has been committed
     /// exactly once with zero gaps and zero overlaps.
+    #[cfg(any(test, feature = "span-ledger"))]
     pub fn verify_span_conservation(&self) -> Result<(), String> {
         self.ledger.verify(self.buf.len())
     }

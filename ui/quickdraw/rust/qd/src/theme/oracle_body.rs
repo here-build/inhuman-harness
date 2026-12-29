@@ -336,10 +336,7 @@ fn depth_truecolor_field_shape() {
     assert!(sum_rgb(wash.bg_rgb.expect("wash")) < sum_rgb(solid.bg_rgb.expect("solid")));
     assert_ne!(solid.bg_rgb, wash.bg_rgb);
     assert_eq!(unset.bg_rgb, solid.bg_rgb);
-    assert_eq!(
-        make_style_resolver(ctx).resolve(&role_at(Role::Error, 1.0)),
-        fg
-    );
+    assert_eq!(resolve_style(&role_at(Role::Error, 1.0), &ctx), fg);
 }
 
 #[test]

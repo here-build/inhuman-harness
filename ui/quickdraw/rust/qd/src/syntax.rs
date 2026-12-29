@@ -78,16 +78,16 @@ pub fn warm() -> bool {
 }
 
 pub(crate) fn engine() -> Option<&'static Highlighter> {
-    let engine = ENGINE.get_or_init(load_engine).as_ref()?;
+    let engine = ENGINE
+        .get_or_init(|| {
+            let engine = Highlighter::new().ok()?;
+            engine.register_alias("scheme", "scm");
+            engine.register_alias("arrival", "scm");
+            engine.register_extension("scm", "scm");
+            Some(engine)
+        })
+        .as_ref()?;
     WARM.store(true, Ordering::Release);
-    Some(engine)
-}
-
-fn load_engine() -> Option<Highlighter> {
-    let engine = Highlighter::new().ok()?;
-    engine.register_alias("scheme", "scm");
-    engine.register_alias("arrival", "scm");
-    engine.register_extension("scm", "scm");
     Some(engine)
 }
 
@@ -101,21 +101,12 @@ fn load_engine() -> Option<Highlighter> {
 /// marker can land inside a still-open string. That line is highlighted on
 /// its own, and the grammar paints `#| … |#` as a comment.
 pub fn highlight_scheme(source: &str) -> Vec<Vec<TokenRun>> {
-    let Some((body, marker)) = split_hard_cut(source) else {
-        return highlight(source, "scm");
-    };
-    let mut lines = if body.is_empty() {
-        Vec::new()
-    } else {
-        highlight(body, "scm")
-    };
-    lines.extend(highlight(marker, "scm"));
-    lines
+    highlight(source, "scm")
 }
 
 /// The serializer's last-resort cut. The digits are the budget it applied.
 /// Anything after the closer means this line is data, not the cut.
-fn split_hard_cut(source: &str) -> Option<(&str, &str)> {
+pub(crate) fn split_hard_cut(source: &str) -> Option<(&str, &str)> {
     const MARK: &str = "\n#| … output hard-truncated at ";
     let at = source.rfind(MARK)?;
     let marker = &source[at + 1..];
@@ -128,22 +119,45 @@ fn split_hard_cut(source: &str) -> Option<(&str, &str)> {
 }
 
 pub fn highlight(code: &str, lang: &str) -> Vec<Vec<TokenRun>> {
-    if !can_paint(code, lang) {
+    if ENGINE.get().and_then(Option::as_ref).is_none()
+        || !is_warm()
+        || lang.is_empty()
+        || code.len() > 128 * 1024
+    {
         return plain_lines(code);
     }
-    let key = format!("{}\0{}\0{code}", theme_name(), normalize_lang(lang));
-    if let Some(hit) = cache_get(&key) {
-        return hit;
+    let normalized = normalize_lang(lang);
+    let key = format!("{}\0{normalized}\0{code}", theme_name());
+    if let Ok(mut cache) = cache().lock() {
+        if let Some(hit) = cache.get(&key) {
+            return hit.clone();
+        }
     }
-    let painted = paint(code, lang);
-    let painted = if shell_lang(lang) {
-        crate::embed::splice_shell(painted, code, |slice, slice_lang| {
-            tokenize_embed(slice, slice_lang, code.len())
-        })
+    let painted = if normalized == "scm" {
+        if let Some((body, marker)) = split_hard_cut(code) {
+            let mut lines = if body.is_empty() {
+                Vec::new()
+            } else {
+                paint(body, "scm")
+            };
+            lines.extend(paint(marker, "scm"));
+            lines
+        } else {
+            paint(code, "scm")
+        }
     } else {
-        painted
+        let baseline = paint(code, lang);
+        if shell_lang(lang) {
+            crate::embed::splice_shell(baseline, code, |slice, slice_lang| {
+                tokenize_embed(slice, slice_lang, code.len())
+            })
+        } else {
+            baseline
+        }
     };
-    cache_put(key, painted.clone());
+    if let Ok(mut cache) = cache().lock() {
+        cache.put(key, painted.clone());
+    }
     painted
 }
 
@@ -152,25 +166,6 @@ fn theme_name() -> &'static str {
         Polarity::Dark => DARK,
         Polarity::Light => LIGHT,
     }
-}
-
-fn cache_get(key: &str) -> Option<Vec<Vec<TokenRun>>> {
-    let mut cache = cache().lock().ok()?;
-    cache.get(key).cloned()
-}
-
-fn cache_put(key: String, lines: Vec<Vec<TokenRun>>) {
-    let Ok(mut cache) = cache().lock() else {
-        return;
-    };
-    cache.put(key, lines);
-}
-
-fn can_paint(code: &str, lang: &str) -> bool {
-    ENGINE.get().and_then(Option::as_ref).is_some()
-        && is_warm()
-        && !lang.is_empty()
-        && code.len() <= 128 * 1024
 }
 
 fn shell_lang(lang: &str) -> bool {
@@ -182,23 +177,20 @@ fn shell_lang(lang: &str) -> bool {
 /// colorless lines: its tokens still carry the theme foreground, and splicing
 /// those would trade the bash string color for a flat one.
 fn tokenize_embed(slice: &str, lang: &str, parent_len: usize) -> Vec<Vec<TokenRun>> {
-    if !language_resolves(lang) {
+    let Some(engine) = ENGINE.get().and_then(Option::as_ref) else {
+        return plain_lines(slice);
+    };
+    if engine
+        .registry()
+        .resolve_language(&normalize_lang(lang))
+        .is_none()
+    {
         return plain_lines(slice);
     }
     if shell_lang(lang) && slice.len() < parent_len {
         return highlight(slice, lang);
     }
     paint(slice, lang)
-}
-
-fn language_resolves(lang: &str) -> bool {
-    let Some(engine) = ENGINE.get().and_then(Option::as_ref) else {
-        return false;
-    };
-    engine
-        .registry()
-        .resolve_language(&normalize_lang(lang))
-        .is_some()
 }
 
 fn paint(code: &str, lang: &str) -> Vec<Vec<TokenRun>> {
@@ -428,7 +420,8 @@ mod tests {
         let body = "{:k \"ab";
         let marker = "#| … output hard-truncated at 40 chars |#";
         let cut = format!("{body}\n{marker}");
-        let cut_lines = highlight_scheme(&cut);
+        let cut_lines = highlight(&cut, "scheme");
+        assert_eq!(cut_lines, highlight_scheme(&cut));
         assert_eq!(joined(&cut_lines), cut, "hard cut keeps both lines");
         let marker_color = cut_lines
             .last()

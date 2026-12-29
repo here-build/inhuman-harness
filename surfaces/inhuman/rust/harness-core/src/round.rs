@@ -306,19 +306,6 @@ pub struct JobRecoveryFacts {
 }
 
 impl JobRecoveryFacts {
-    fn has_settlement(self) -> bool {
-        if self.state == JobRecoveryState::Completed {
-            return true;
-        }
-        match self.subject {
-            JobSubject::Receipted { has_receipt, .. } => has_receipt,
-            JobSubject::Completion { attempt_done } => attempt_done,
-            JobSubject::SessionTurn { .. } | JobSubject::Attempt { .. } | JobSubject::Generic => {
-                false
-            }
-        }
-    }
-
     fn has_recorded_intent(self) -> bool {
         if self.orchestrated {
             return true;
@@ -342,7 +329,14 @@ pub fn classify_job_recovery(facts: JobRecoveryFacts) -> JobRecoveryAction {
         (_, JobRecoveryState::Completed, _) => JobRecoveryAction::Settled,
         (_, JobRecoveryState::Cancelled, _) => JobRecoveryAction::Cancel,
         (_, JobRecoveryState::Open, UnknownRecoveryPolicy::UnknownNoReplay) => {
-            if facts.has_settlement() {
+            let settled = match facts.subject {
+                JobSubject::Receipted { has_receipt, .. } => has_receipt,
+                JobSubject::Completion { attempt_done } => attempt_done,
+                JobSubject::SessionTurn { .. }
+                | JobSubject::Attempt { .. }
+                | JobSubject::Generic => false,
+            };
+            if settled {
                 JobRecoveryAction::Settled
             } else if facts.has_recorded_intent() {
                 JobRecoveryAction::Unknown

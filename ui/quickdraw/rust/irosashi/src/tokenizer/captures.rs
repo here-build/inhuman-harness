@@ -72,7 +72,7 @@ pub(crate) fn handle_captures(
         }
 
         if let Some(patterns) = rule.patterns
-            && has_patterns(grammar, patterns)
+            && !matches!(grammar.rule(patterns), Rule::Collection { patterns, .. } if patterns.is_empty())
         {
             let mut retok_scopes = scopes;
             if let Some(name) = &resolved_name {
@@ -102,13 +102,6 @@ pub(crate) fn handle_captures(
     }
     if out.last_end < max_end {
         out.produce(max_end, scopes);
-    }
-}
-
-fn has_patterns(grammar: &Grammar, rule: RuleId) -> bool {
-    match grammar.rule(rule) {
-        Rule::Collection { patterns, .. } => !patterns.is_empty(),
-        _ => true,
     }
 }
 

@@ -72,14 +72,7 @@ impl CompiledSet {
         Self::build(compiled, end, table)
     }
 
-    pub fn from_rules(
-        compiled: Vec<CompiledRule>,
-        table: &mut PatternTable,
-    ) -> Result<Self, Error> {
-        Self::build(compiled, None, table)
-    }
-
-    fn build(
+    pub(crate) fn build(
         compiled: Vec<CompiledRule>,
         end: Option<(&str, bool)>,
         table: &mut PatternTable,
@@ -122,7 +115,7 @@ pub(crate) struct Memo {
     sets: Vec<Result<CompiledSet, Arc<Error>>>,
     index: HashMap<MemoKey, SetId>,
     whiles: HashMap<Arc<str>, Result<PatternId, Arc<Error>>>,
-    table: PatternTable,
+    pub(crate) table: PatternTable,
     stats: MemoStats,
 }
 
@@ -211,24 +204,6 @@ impl Memo {
         Ok(self
             .table
             .find_next_match_single(id, text, generation, pos, options))
-    }
-
-    /// Searches an injection scanner against the same table and caches.
-    pub fn search_scanner(
-        &mut self,
-        scanner: &Scanner,
-        text: &str,
-        generation: u64,
-        pos: usize,
-        options: SearchOptions,
-        captures: &mut CaptureBuf,
-    ) -> Option<usize> {
-        self.table
-            .find_next_match_into(scanner, text, generation, pos, options, captures)
-    }
-
-    pub fn table_mut(&mut self) -> &mut PatternTable {
-        &mut self.table
     }
 
     /// Compiled contexts (including while patterns) and compiled patterns.

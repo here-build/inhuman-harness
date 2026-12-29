@@ -25,7 +25,6 @@ static EMBEDDED_CORPUS: &[u8] = include_bytes!("../../assets/corpus.bin");
 const INDEX_FILE: &str = "index.json";
 #[cfg(not(target_arch = "wasm32"))]
 const INDEX_VERSION: u32 = 1;
-const FIRST_LINE_PROBE_LIMIT: usize = 1024;
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -40,35 +39,11 @@ pub struct GrammarMeta {
     pub first_line_match: Option<String>,
 }
 
-impl ThemeColors {
-    pub fn from_theme(theme: &Theme) -> Self {
-        Self {
-            kind: theme.kind.clone(),
-            foreground: theme.default_foreground().to_owned(),
-            background: theme.default_background().to_owned(),
-            selection_background: theme.colors.get("editor.selectionBackground").cloned(),
-            line_highlight_background: theme.colors.get("editor.lineHighlightBackground").cloned(),
-            colors: theme.colors.clone(),
-        }
-    }
-}
-
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Deserialize)]
 struct Index {
     version: u32,
     grammars: BTreeMap<String, GrammarMeta>,
-}
-
-/// The `colors` a renderer needs from a theme, plus the whole map.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ThemeColors {
-    pub kind: String,
-    pub foreground: String,
-    pub background: String,
-    pub selection_background: Option<String>,
-    pub line_highlight_background: Option<String>,
-    pub colors: BTreeMap<String, String>,
 }
 
 /// Where bundled grammar and theme assets come from.
@@ -135,7 +110,6 @@ pub struct RegistryBuilder {
     aliases: Vec<(String, String)>,
     extensions: Vec<(String, String)>,
     filenames: Vec<(String, String)>,
-    default_tables: bool,
 }
 
 impl RegistryBuilder {
@@ -147,7 +121,6 @@ impl RegistryBuilder {
             aliases: Vec::new(),
             extensions: Vec::new(),
             filenames: Vec::new(),
-            default_tables: true,
         }
     }
 
@@ -201,12 +174,6 @@ impl RegistryBuilder {
     /// Maps an exact file name to a grammar name.
     pub fn filename(mut self, filename: &str, lang: &str) -> Self {
         self.filenames.push((filename.to_owned(), lang.to_owned()));
-        self
-    }
-
-    /// Skips the built-in alias, extension and file name tables.
-    pub fn without_default_tables(mut self) -> Self {
-        self.default_tables = false;
         self
     }
 
@@ -337,22 +304,20 @@ impl RegistryBuilder {
             registry.grammars.insert(name, entry);
         }
 
-        if self.default_tables {
-            for (ext, lang) in DEFAULT_EXTENSIONS {
-                registry
-                    .ext_index
-                    .insert((*ext).to_owned(), (*lang).to_owned());
-            }
-            for (file, lang) in DEFAULT_FILENAMES {
-                registry
-                    .filename_index
-                    .insert((*file).to_owned(), (*lang).to_owned());
-            }
-            for (alias, lang) in DEFAULT_ALIASES {
-                registry
-                    .aliases
-                    .insert((*alias).to_owned(), (*lang).to_owned());
-            }
+        for (ext, lang) in DEFAULT_EXTENSIONS {
+            registry
+                .ext_index
+                .insert((*ext).to_owned(), (*lang).to_owned());
+        }
+        for (file, lang) in DEFAULT_FILENAMES {
+            registry
+                .filename_index
+                .insert((*file).to_owned(), (*lang).to_owned());
+        }
+        for (alias, lang) in DEFAULT_ALIASES {
+            registry
+                .aliases
+                .insert((*alias).to_owned(), (*lang).to_owned());
         }
         for (ext, lang) in self.extensions {
             registry.ext_index.insert(ext, lang);
@@ -471,6 +436,7 @@ impl Registry {
         }
     }
 
+    #[cfg(test)]
     fn unindex_grammar(&mut self, name: &str, meta: &GrammarMeta) {
         if self
             .scope_index
@@ -511,6 +477,7 @@ impl Registry {
 
     /// A copy with `json` parsed and registered as grammar `name`, replacing a grammar
     /// of that name. Its scope, injections and file types win over existing entries.
+    #[cfg(test)]
     pub fn with_grammar(&self, name: &str, json: impl Into<Arc<[u8]>>) -> Result<Self, Error> {
         let bytes: Arc<[u8]> = json.into();
         let meta: GrammarMeta = serde_json::from_slice(&bytes)
@@ -538,6 +505,7 @@ impl Registry {
 
     /// A copy with `json` parsed and registered as theme `name`, replacing a theme of
     /// that name.
+    #[cfg(test)]
     pub fn with_theme(&self, name: &str, json: impl Into<Arc<[u8]>>) -> Result<Self, Error> {
         let bytes: Arc<[u8]> = json.into();
         let theme = Theme::parse(&bytes).map(Arc::new)?;
@@ -569,15 +537,12 @@ impl Registry {
     }
 
     /// Maps an exact file name to a grammar name.
+    #[cfg(test)]
     pub fn with_filename(&self, filename: &str, lang: &str) -> Self {
         let mut next = self.copy();
         next.filename_index
             .insert(filename.to_owned(), lang.to_owned());
         next
-    }
-
-    pub fn grammar_meta(&self, name: &str) -> Option<&GrammarMeta> {
-        self.grammars.get(name).map(|e| &e.meta)
     }
 
     /// The grammar name `name` refers to: itself when it is a grammar, otherwise its
@@ -645,12 +610,8 @@ impl Registry {
             .clone()
     }
 
-    pub fn theme_colors(&self, name: &str) -> Result<ThemeColors, Error> {
-        let theme = self.theme(name)?;
-        Ok(ThemeColors::from_theme(&theme))
-    }
-
     /// Exact file name first, then the lowercased extension.
+    #[cfg(test)]
     pub fn detect_by_filename(&self, filename: &str) -> Option<&str> {
         let path = Path::new(filename);
         let base = path.file_name()?.to_str()?;
@@ -659,20 +620,6 @@ impl Registry {
         }
         let ext = path.extension()?.to_str()?.to_ascii_lowercase();
         self.ext_index.get(&ext).map(String::as_str)
-    }
-
-    /// The first grammar (in name order) whose `firstLineMatch` matches the line.
-    pub fn detect_by_first_line(&self, line: &str) -> Option<&str> {
-        let line = line.lines().next().unwrap_or("");
-        let mut end = line.len().min(FIRST_LINE_PROBE_LIMIT);
-        while !line.is_char_boundary(end) {
-            end -= 1;
-        }
-        let probe = &line[..end];
-        self.first_line
-            .iter()
-            .find(|(_, regex)| regex.is_match(probe))
-            .map(|(name, _)| name.as_str())
     }
 }
 

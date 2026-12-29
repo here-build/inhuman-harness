@@ -148,7 +148,7 @@ pub(crate) fn match_injections(
             stats.injection_set_compiles += 1;
             entry.set = Some(
                 compile_rule_list(&entry.grammar, &entry.rules, base, *resolver)
-                    .and_then(|rules| CompiledSet::from_rules(rules, memo.table_mut()))
+                    .and_then(|rules| CompiledSet::build(rules, None, &mut memo.table))
                     .map_err(Arc::new),
             );
         }
@@ -159,7 +159,7 @@ pub(crate) fn match_injections(
             continue;
         }
         stats.injection_searches += 1;
-        let Some(match_index) = memo.search_scanner(
+        let Some(match_index) = memo.table.find_next_match_into(
             &compiled.scanner,
             text,
             generation,

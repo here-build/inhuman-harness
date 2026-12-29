@@ -23,8 +23,16 @@ impl Set {
     }
 
     fn same_line(&mut self, text: &str, start: usize, options: SearchOptions) -> Option<Match> {
-        self.table
-            .find_next_match(&self.scanner, text, self.generation, start, options)
+        let mut captures = Vec::new();
+        let index = self.table.find_next_match_into(
+            &self.scanner,
+            text,
+            self.generation,
+            start,
+            options,
+            &mut captures,
+        )?;
+        Some(Match { index, captures })
     }
 
     fn len(&self) -> usize {

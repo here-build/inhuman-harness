@@ -49,19 +49,6 @@ pub struct ShellWord {
     pub embedded_scripts: Vec<String>,
 }
 
-impl ShellWord {
-    pub fn literal_word(s: impl Into<String>) -> Self {
-        let s = s.into();
-        Self {
-            raw: s.clone(),
-            value: s,
-            literal: true,
-            inert: true,
-            embedded_scripts: Vec::new(),
-        }
-    }
-}
-
 /// Variable assignment prefix (`VAR=val`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Assignment {
@@ -91,10 +78,6 @@ impl RedirectOp {
             self,
             Self::Write | Self::Append | Self::Clobber | Self::ReadWrite | Self::WriteBoth | Self::AppendBoth
         )
-    }
-
-    pub const fn is_read(self) -> bool {
-        matches!(self, Self::Read | Self::ReadWrite)
     }
 }
 
@@ -1464,7 +1447,7 @@ fn peel_expr_rec(expr: &ShellExpr) -> ShellExpr {
     }
 }
 
-/// Splits a shell script into peeled statement units (mirrors `tirithUnits`).
+/// Splits a shell script into peeled statement units (consumed by `shellChunkDecomposer` / `%shell-chunk%`).
 pub fn split_tirith_units(source: &str) -> Vec<String> {
     let Ok(ast) = parse_shell(source) else {
         return vec![source.to_string()];
@@ -1617,7 +1600,9 @@ fn simple_is_read_only(cmd: &SimpleCmd) -> bool {
         if redir.op.is_write() {
             return false;
         }
-        if redir.op.is_read() && is_sensitive_path(&redir.target.value, false) {
+        if matches!(redir.op, RedirectOp::Read | RedirectOp::ReadWrite)
+            && is_sensitive_path(&redir.target.value, false)
+        {
             return false;
         }
     }

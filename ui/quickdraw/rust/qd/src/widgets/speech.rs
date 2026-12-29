@@ -740,10 +740,6 @@ pub(crate) fn parse_hex_color(hex: &str) -> Option<Color> {
     Some(Color::Rgb(r, g, b))
 }
 
-pub fn markdown_lines(text: &str, base_fg: Color) -> Vec<Line<'static>> {
-    markdown_lines_with_palette(text, Some(base_fg), &WidgetPalette::default())
-}
-
 pub fn markdown_lines_with_palette(
     text: &str,
     base_fg: Option<Color>,

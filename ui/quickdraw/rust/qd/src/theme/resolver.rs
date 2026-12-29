@@ -81,25 +81,6 @@ impl<'a> ResolveCtx<'a> {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct StyleResolver<'a> {
-    ctx: ResolveCtx<'a>,
-}
-
-impl<'a> StyleResolver<'a> {
-    pub fn new(ctx: ResolveCtx<'a>) -> Self {
-        Self { ctx }
-    }
-
-    pub fn resolve(&self, style: &StyleIntent) -> StyleIntent {
-        resolve_style(style, &self.ctx)
-    }
-}
-
-pub fn make_style_resolver(ctx: ResolveCtx<'_>) -> StyleResolver<'_> {
-    StyleResolver::new(ctx)
-}
-
 pub fn resolve_style(style: &StyleIntent, ctx: &ResolveCtx<'_>) -> StyleIntent {
     let depth = ctx.depth;
     let region_p = clamp01(

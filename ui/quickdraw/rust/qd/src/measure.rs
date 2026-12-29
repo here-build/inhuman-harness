@@ -20,39 +20,17 @@ pub fn is_two_column_symbol(cluster: &str) -> bool {
 }
 
 pub fn display_width(text: &str) -> usize {
-    columns(text, false)
-}
-
-/// Column width. `None` and `Some(true)` are the narrow default.
-/// `Some(false)` counts East Asian Ambiguous as wide.
-pub fn display_width_ambiguous(text: &str, ambiguous_is_narrow: Option<bool>) -> usize {
-    columns(text, ambiguous_is_narrow == Some(false))
-}
-
-fn columns(text: &str, ambiguous_wide: bool) -> usize {
     if is_unit_width_run(text) {
         return text.chars().count();
     }
-    let mut width = if ambiguous_wide {
-        UnicodeWidthStr::width_cjk(text)
-    } else {
-        UnicodeWidthStr::width(text)
-    };
+    let mut width = UnicodeWidthStr::width(text);
     for cluster in text.graphemes(true) {
         if is_two_column_symbol(cluster) {
-            let native = if ambiguous_wide {
-                UnicodeWidthStr::width_cjk(cluster)
-            } else {
-                UnicodeWidthStr::width(cluster)
-            };
+            let native = UnicodeWidthStr::width(cluster);
             if native < 2 {
                 width += 2 - native;
             }
         }
     }
     width
-}
-
-pub fn grapheme_width(cluster: &str) -> usize {
-    display_width(cluster)
 }

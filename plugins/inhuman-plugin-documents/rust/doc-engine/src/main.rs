@@ -14,50 +14,6 @@ struct RpcRequest {
     params: Value,
 }
 
-fn dispatch(req: RpcRequest) -> Value {
-    match req.method.as_str() {
-        "ping" => json!({
-            "ok": true,
-            "pdfium": pdf::pdfium_available(),
-            "poppler": pdf::poppler_available(),
-        }),
-        "parse_spreadsheet" => {
-            let params: spreadsheet::ParseSpreadsheetParams = match serde_json::from_value(req.params) {
-                Ok(p) => p,
-                Err(e) => return json!({ "errorCode": "INVALID_PARAMS", "error": e.to_string() }),
-            };
-            let bytes = match base64::engine::general_purpose::STANDARD.decode(&params.bytes_base64) {
-                Ok(b) => b,
-                Err(e) => return json!({ "errorCode": "INVALID_BASE64", "error": e.to_string() }),
-            };
-            spreadsheet::handle_parse_spreadsheet(params, &bytes)
-        }
-        "render_pdf_page" => {
-            let params: pdf::RenderPdfPageParams = match serde_json::from_value(req.params) {
-                Ok(p) => p,
-                Err(e) => return json!({ "errorCode": "INVALID_PARAMS", "error": e.to_string() }),
-            };
-            let bytes = match base64::engine::general_purpose::STANDARD.decode(&params.bytes_base64) {
-                Ok(b) => b,
-                Err(e) => return json!({ "errorCode": "INVALID_BASE64", "error": e.to_string() }),
-            };
-            pdf::handle_render_pdf_page(params, &bytes)
-        }
-        "crop_pdf_regions" => {
-            let params: pdf::CropPdfRegionsParams = match serde_json::from_value(req.params) {
-                Ok(p) => p,
-                Err(e) => return json!({ "errorCode": "INVALID_PARAMS", "error": e.to_string() }),
-            };
-            let bytes = match base64::engine::general_purpose::STANDARD.decode(&params.bytes_base64) {
-                Ok(b) => b,
-                Err(e) => return json!({ "errorCode": "INVALID_BASE64", "error": e.to_string() }),
-            };
-            pdf::handle_crop_pdf_regions(params, &bytes)
-        }
-        other => json!({ "fallback": true, "reason": format!("unknown_method:{other}") }),
-    }
-}
-
 fn main() {
     let stdin = io::stdin();
     let stdout = io::stdout();
@@ -75,7 +31,35 @@ fn main() {
         let response = match serde_json::from_str::<RpcRequest>(trimmed) {
             Ok(req) => {
                 let id = req.id;
-                let result = dispatch(req);
+                let result = match req.method.as_str() {
+                    "ping" => json!({
+                        "ok": true,
+                        "pdfium": pdf::pdfium_available(),
+                        "poppler": pdf::poppler_available(),
+                    }),
+                    "parse_spreadsheet" => match serde_json::from_value::<spreadsheet::ParseSpreadsheetParams>(req.params) {
+                        Ok(params) => match base64::engine::general_purpose::STANDARD.decode(&params.bytes_base64) {
+                            Ok(bytes) => spreadsheet::handle_parse_spreadsheet(params, &bytes),
+                            Err(e) => json!({ "errorCode": "INVALID_BASE64", "error": e.to_string() }),
+                        },
+                        Err(e) => json!({ "errorCode": "INVALID_PARAMS", "error": e.to_string() }),
+                    },
+                    "render_pdf_page" => match serde_json::from_value::<pdf::RenderPdfPageParams>(req.params) {
+                        Ok(params) => match base64::engine::general_purpose::STANDARD.decode(&params.bytes_base64) {
+                            Ok(bytes) => pdf::handle_render_pdf_page(params, &bytes),
+                            Err(e) => json!({ "errorCode": "INVALID_BASE64", "error": e.to_string() }),
+                        },
+                        Err(e) => json!({ "errorCode": "INVALID_PARAMS", "error": e.to_string() }),
+                    },
+                    "crop_pdf_regions" => match serde_json::from_value::<pdf::CropPdfRegionsParams>(req.params) {
+                        Ok(params) => match base64::engine::general_purpose::STANDARD.decode(&params.bytes_base64) {
+                            Ok(bytes) => pdf::handle_crop_pdf_regions(params, &bytes),
+                            Err(e) => json!({ "errorCode": "INVALID_BASE64", "error": e.to_string() }),
+                        },
+                        Err(e) => json!({ "errorCode": "INVALID_PARAMS", "error": e.to_string() }),
+                    },
+                    other => json!({ "fallback": true, "reason": format!("unknown_method:{other}") }),
+                };
                 json!({ "id": id, "result": result })
             }
             Err(e) => json!({ "id": null, "error": format!("invalid_request: {e}") }),

@@ -299,14 +299,6 @@ pub struct CompactZones {
 }
 
 impl CompactZones {
-    pub fn prefix_len(self) -> usize {
-        self.prefix_end
-    }
-
-    pub fn squeeze_len(self) -> usize {
-        self.squeeze_end.saturating_sub(self.prefix_end)
-    }
-
     pub fn keep_len(self) -> usize {
         self.total_rounds.saturating_sub(self.squeeze_end)
     }

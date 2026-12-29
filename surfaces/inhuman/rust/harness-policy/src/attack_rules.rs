@@ -137,11 +137,6 @@ pub fn evaluate_attack_rules(expr: &ShellExpr, raw_source: &str) -> PolicyEvalua
     let mut findings = Vec::new();
     check_raw_patterns(raw_source, &mut findings);
     walk_expr(expr, false, 0, &mut findings);
-    dedup_findings(&mut findings);
-    PolicyEvaluation::from_findings(findings)
-}
-
-fn dedup_findings(findings: &mut Vec<Finding>) {
     let mut seen = Vec::new();
     findings.retain(|f| {
         if seen.contains(&f.rule_id) {
@@ -151,6 +146,7 @@ fn dedup_findings(findings: &mut Vec<Finding>) {
             true
         }
     });
+    PolicyEvaluation::from_findings(findings)
 }
 
 /// Checks raw-level signatures that span syntax boundaries (e.g. PEM private key headers,

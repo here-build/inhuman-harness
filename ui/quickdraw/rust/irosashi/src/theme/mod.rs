@@ -27,14 +27,6 @@ impl FontStyle {
     pub fn is_bold(self) -> bool {
         self.contains(Self::BOLD)
     }
-
-    pub fn is_underline(self) -> bool {
-        self.contains(Self::UNDERLINE)
-    }
-
-    pub fn is_strikethrough(self) -> bool {
-        self.contains(Self::STRIKETHROUGH)
-    }
 }
 
 /// Identity of a theme instance, unique for the life of the process.
@@ -44,12 +36,6 @@ pub struct ThemeId(u64);
 /// Index into a theme's color table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ColorId(pub(crate) u32);
-
-impl ColorId {
-    pub fn as_u32(self) -> u32 {
-        self.0
-    }
-}
 
 /// The settings one theme rule contributes. `None` means the rule does not set that
 /// property, so a lower-scoring rule may still provide it.
@@ -100,10 +86,6 @@ impl Theme {
         self.default_foreground
     }
 
-    pub fn default_background_id(&self) -> ColorId {
-        self.default_background
-    }
-
     pub fn default_foreground(&self) -> &str {
         self.color(self.default_foreground)
     }
@@ -114,10 +96,6 @@ impl Theme {
 
     pub fn colors(&self) -> &BTreeMap<String, String> {
         &self.colors
-    }
-
-    pub fn token_color_count(&self) -> usize {
-        self.token_colors.len()
     }
 
     fn intern_color(&mut self, color: &str) -> ColorId {

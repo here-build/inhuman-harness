@@ -32,12 +32,6 @@ impl Disposition {
     pub fn join_all(iter: impl IntoIterator<Item = Self>) -> Self {
         iter.into_iter().fold(Self::Approve, Self::join)
     }
-
-    /// Returns `true` if this disposition is an unliftable hard block.
-    #[inline]
-    pub const fn is_hard_block(self) -> bool {
-        matches!(self, Self::HardBlock)
-    }
 }
 
 /// Severity classification of a policy rule finding.
@@ -132,10 +126,5 @@ impl PolicyEvaluation {
         self.disposition = self.disposition.join(other.disposition);
         self.findings.append(&mut other.findings);
         self
-    }
-
-    /// Returns `true` if any finding has the given `rule_id`.
-    pub fn has_rule(&self, rule_id: &str) -> bool {
-        self.findings.iter().any(|f| f.rule_id == rule_id)
     }
 }

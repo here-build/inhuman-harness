@@ -210,14 +210,6 @@ pub struct Receipt {
     pub revision: Revision,
 }
 
-impl Receipt {
-    pub fn covers(&self, checkpoint: &Checkpoint) -> bool {
-        self.session_id == checkpoint.session_id
-            && self.incarnation == checkpoint.incarnation
-            && self.revision >= checkpoint.revision
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EffectOutcome {
@@ -669,18 +661,15 @@ fn park_state(state: &mut SessionControlState, reason: ParkReason) -> Vec<CoreCo
 
 /// Pure transition function for the session/turn control plane.
 pub fn step(mut state: SessionControlState, event: CoreEvent) -> (SessionControlState, Vec<CoreCommand>) {
-    let cmds = step_in_place(&mut state, event);
-    (state, cmds)
-}
-
-fn step_in_place(state: &mut SessionControlState, event: CoreEvent) -> Vec<CoreCommand> {
-    match event {
+    let cmds = 'step: {
+        let state = &mut state;
+        match event {
         CoreEvent::Recover { incarnation, policy, interrupt_message } => {
             if let Err(err) = check_owned(state, &incarnation) {
-                return reject(err);
+                break 'step reject(err);
             }
             if state.phase() != SessionPhase::Hydrated {
-                return Vec::new();
+                break 'step Vec::new();
             }
             let mut cmds = Vec::new();
             match policy {
@@ -710,7 +699,7 @@ fn step_in_place(state: &mut SessionControlState, event: CoreEvent) -> Vec<CoreC
 
         CoreEvent::Activate { incarnation } => {
             if let Err(err) = check_owned(state, &incarnation) {
-                return reject(err);
+                break 'step reject(err);
             }
             match state.phase() {
                 SessionPhase::Ready | SessionPhase::Active => {
@@ -726,27 +715,27 @@ fn step_in_place(state: &mut SessionControlState, event: CoreEvent) -> Vec<CoreC
 
         CoreEvent::AdmitCommand { incarnation, command_id, input_digest, command } => {
             if let Err(err) = check_active(state, &incarnation) {
-                return reject(err);
+                break 'step reject(err);
             }
             if let Some(existing) = state.commands.get(&command_id) {
                 if existing.input_digest != input_digest {
-                    return reject(SessionError::CommandIdConflict { command_id });
+                    break 'step reject(SessionError::CommandIdConflict { command_id });
                 }
                 let replay = existing.result_json.clone();
                 if let Some(blocked) = state.blocked_checkpoint.clone() {
-                    return vec![
+                    break 'step vec![
                         CoreCommand::PersistCheckpoint { checkpoint: blocked },
                         CoreCommand::IdempotentReplay { command_id, result_json: replay },
                     ];
                 }
-                return vec![CoreCommand::IdempotentReplay { command_id, result_json: replay }];
+                break 'step vec![CoreCommand::IdempotentReplay { command_id, result_json: replay }];
             }
             if let Some(blocked) = &state.blocked_checkpoint {
-                return reject(SessionError::AdmissionHeld { blocking_revision: blocked.revision });
+                break 'step reject(SessionError::AdmissionHeld { blocking_revision: blocked.revision });
             }
             if let Some(hold) = &state.compaction_hold {
                 let blocking = hold.cancel_revision.unwrap_or(hold.checkpoint_revision);
-                return reject(SessionError::AdmissionHeld { blocking_revision: blocking });
+                break 'step reject(SessionError::AdmissionHeld { blocking_revision: blocking });
             }
 
             let rev = state.advance_revision(None);
@@ -796,11 +785,11 @@ fn step_in_place(state: &mut SessionControlState, event: CoreEvent) -> Vec<CoreC
 
         CoreEvent::BeginCompactionCheckpoint { incarnation, turn_id, revision } => {
             if let Err(err) = check_active(state, &incarnation) {
-                return reject(err);
+                break 'step reject(err);
             }
             if let Some(turn) = state.turns.get(&turn_id) {
                 if !turn.status.is_open() {
-                    return reject(SessionError::TurnNotRevivable {
+                    break 'step reject(SessionError::TurnNotRevivable {
                         turn_id,
                         status: turn.status.clone(),
                     });
@@ -834,15 +823,15 @@ fn step_in_place(state: &mut SessionControlState, event: CoreEvent) -> Vec<CoreC
 
         CoreEvent::RequestCancel { incarnation, turn_id, reason } => {
             if let Err(err) = check_owned(state, &incarnation) {
-                return reject(err);
+                break 'step reject(err);
             }
             // Completion ownership loss must park and preserve open attempts for recovery,
             // never record a caller cancellation.
             if reason == CancelReason::OwnershipLost {
-                return park_state(state, ParkReason::OwnershipLost);
+                break 'step park_state(state, ParkReason::OwnershipLost);
             }
             if state.phase() != SessionPhase::Active {
-                return reject(SessionError::InvalidPhase {
+                break 'step reject(SessionError::InvalidPhase {
                     expected: "active".to_owned(),
                     got: state.phase(),
                 });
@@ -890,7 +879,7 @@ fn step_in_place(state: &mut SessionControlState, event: CoreEvent) -> Vec<CoreC
 
         CoreEvent::Rewind { incarnation, target_turn_id, invalidated_turn_ids } => {
             if let Err(err) = check_active(state, &incarnation) {
-                return reject(err);
+                break 'step reject(err);
             }
             let rev = state.advance_revision(None);
             for tid in invalidated_turn_ids {
@@ -936,13 +925,13 @@ fn step_in_place(state: &mut SessionControlState, event: CoreEvent) -> Vec<CoreC
             turn_id,
         } => {
             if let Err(err) = check_active(state, &incarnation) {
-                return reject(err);
+                break 'step reject(err);
             }
             if let Some(existing) = state.effects.get(&operation_id) {
                 if existing.method != method || existing.input_digest != input_digest {
-                    return reject(SessionError::EffectIdConflict { operation_id });
+                    break 'step reject(SessionError::EffectIdConflict { operation_id });
                 }
-                return match &existing.state {
+                break 'step match &existing.state {
                     IntentState::Pending { intent_revision } => {
                         let cp = state.make_checkpoint(
                             *intent_revision,
@@ -963,7 +952,7 @@ fn step_in_place(state: &mut SessionControlState, event: CoreEvent) -> Vec<CoreC
             if let Some(tid) = &turn_id {
                 if let Some(turn) = state.turns.get(tid) {
                     if turn.status.is_cancelled_or_settled() {
-                        return reject(SessionError::TurnNotRevivable {
+                        break 'step reject(SessionError::TurnNotRevivable {
                             turn_id: tid.clone(),
                             status: turn.status.clone(),
                         });
@@ -971,7 +960,7 @@ fn step_in_place(state: &mut SessionControlState, event: CoreEvent) -> Vec<CoreC
                 }
             }
             if let Some(blocked) = &state.blocked_checkpoint {
-                return reject(SessionError::AdmissionHeld { blocking_revision: blocked.revision });
+                break 'step reject(SessionError::AdmissionHeld { blocking_revision: blocked.revision });
             }
             let rev = state.advance_revision(None);
             state.effects.insert(
@@ -993,16 +982,16 @@ fn step_in_place(state: &mut SessionControlState, event: CoreEvent) -> Vec<CoreC
 
         CoreEvent::RecordEffectOutcome { incarnation, operation_id, outcome } => {
             if let Err(err) = check_active(state, &incarnation) {
-                return reject(err);
+                break 'step reject(err);
             }
             let Some(existing) = state.effects.get(&operation_id) else {
-                return reject(SessionError::EffectNotFound { operation_id });
+                break 'step reject(SessionError::EffectNotFound { operation_id });
             };
             // Recheck cancellation before committing an effect result.
             if let Some(tid) = &existing.turn_id {
                 if let Some(turn) = state.turns.get(tid) {
                     if turn.status.is_cancelled_or_settled() {
-                        return reject(SessionError::TurnNotRevivable {
+                        break 'step reject(SessionError::TurnNotRevivable {
                             turn_id: tid.clone(),
                             status: turn.status.clone(),
                         });
@@ -1011,9 +1000,9 @@ fn step_in_place(state: &mut SessionControlState, event: CoreEvent) -> Vec<CoreC
             }
             match &existing.state {
                 IntentState::Dispatched | IntentState::UnknownNoReplay { .. } => {}
-                IntentState::Settled { .. } => return Vec::new(),
+                IntentState::Settled { .. } => break 'step Vec::new(),
                 IntentState::Pending { .. } => {
-                    return reject(SessionError::EffectNotDispatched {
+                    break 'step reject(SessionError::EffectNotDispatched {
                         operation_id,
                         state: "pending".to_owned(),
                     });
@@ -1031,7 +1020,7 @@ fn step_in_place(state: &mut SessionControlState, event: CoreEvent) -> Vec<CoreC
 
         CoreEvent::ReceiptAck { receipt } => {
             if receipt.incarnation != state.incarnation {
-                return reject(SessionError::IncarnationMismatch {
+                break 'step reject(SessionError::IncarnationMismatch {
                     expected: state.incarnation.clone(),
                     got: receipt.incarnation,
                 });
@@ -1039,12 +1028,15 @@ fn step_in_place(state: &mut SessionControlState, event: CoreEvent) -> Vec<CoreC
             let Some(checkpoint) = state.blocked_checkpoint.clone() else {
                 if receipt.session_id == state.session_id && receipt.revision >= state.last_committed_revision {
                     state.last_committed_revision = state.last_committed_revision.max(receipt.revision);
-                    return Vec::new();
+                    break 'step Vec::new();
                 }
-                return reject(SessionError::NoPendingCheckpoint);
+                break 'step reject(SessionError::NoPendingCheckpoint);
             };
-            if !receipt.covers(&checkpoint) {
-                return reject(SessionError::ReceiptDoesNotCover {
+            if !(receipt.session_id == checkpoint.session_id
+                && receipt.incarnation == checkpoint.incarnation
+                && receipt.revision >= checkpoint.revision)
+            {
+                break 'step reject(SessionError::ReceiptDoesNotCover {
                     expected_session_id: checkpoint.session_id,
                     expected_incarnation: checkpoint.incarnation,
                     expected_revision: checkpoint.revision,
@@ -1163,7 +1155,7 @@ fn step_in_place(state: &mut SessionControlState, event: CoreEvent) -> Vec<CoreC
 
         CoreEvent::StorageFailedBeforeCommit { incarnation, checkpoint_revision, reason } => {
             if let Err(err) = check_owned(state, &incarnation) {
-                return reject(err);
+                break 'step reject(err);
             }
             // Keep blocked checkpoint and all callback/effect obligations intact.
             let mut cmds = vec![CoreCommand::Reject {
@@ -1177,7 +1169,7 @@ fn step_in_place(state: &mut SessionControlState, event: CoreEvent) -> Vec<CoreC
 
         CoreEvent::StorageAckLost { incarnation, checkpoint_revision } => {
             if let Err(err) = check_owned(state, &incarnation) {
-                return reject(err);
+                break 'step reject(err);
             }
             // Lost ack means the write may already exist in storage; reconcile rather
             // than assuming failure or replaying dispatched effects.
@@ -1207,14 +1199,14 @@ fn step_in_place(state: &mut SessionControlState, event: CoreEvent) -> Vec<CoreC
 
         CoreEvent::ReconcileEffect { incarnation, operation_id, observed } => {
             if let Err(err) = check_owned(state, &incarnation) {
-                return reject(err);
+                break 'step reject(err);
             }
             let Some(existing) = state.effects.get(&operation_id) else {
-                return reject(SessionError::EffectNotFound { operation_id });
+                break 'step reject(SessionError::EffectNotFound { operation_id });
             };
             // Never overwrite an already-settled result with a later retry observation.
             if matches!(existing.state, IntentState::Settled { .. }) {
-                return Vec::new();
+                break 'step Vec::new();
             }
             match observed {
                 ReconciledEffect::CommittedResult { outcome } => {
@@ -1261,10 +1253,10 @@ fn step_in_place(state: &mut SessionControlState, event: CoreEvent) -> Vec<CoreC
 
         CoreEvent::RegisterCallback { incarnation, callback_id, parent_turn_id, worker_id } => {
             if let Err(err) = check_active(state, &incarnation) {
-                return reject(err);
+                break 'step reject(err);
             }
             if state.callbacks.contains_key(&callback_id) {
-                return reject(SessionError::CallbackAlreadyRegistered { callback_id });
+                break 'step reject(SessionError::CallbackAlreadyRegistered { callback_id });
             }
             state.callbacks.insert(
                 callback_id.clone(),
@@ -1280,13 +1272,13 @@ fn step_in_place(state: &mut SessionControlState, event: CoreEvent) -> Vec<CoreC
 
         CoreEvent::CallbackDelivered { incarnation, callback_id } => {
             if let Err(err) = check_active(state, &incarnation) {
-                return reject(err);
+                break 'step reject(err);
             }
             let Some(cb) = state.callbacks.get(&callback_id) else {
-                return reject(SessionError::CallbackNotFound { callback_id });
+                break 'step reject(SessionError::CallbackNotFound { callback_id });
             };
             if matches!(cb.state, CallbackState::ParentCommitted { .. }) {
-                return Vec::new();
+                break 'step Vec::new();
             }
             let parent_turn_id = cb.parent_turn_id.clone();
             let rev = state.advance_revision(None);
@@ -1312,13 +1304,13 @@ fn step_in_place(state: &mut SessionControlState, event: CoreEvent) -> Vec<CoreC
 
         CoreEvent::CallbackCleanupRequested { incarnation, callback_id } => {
             if let Err(err) = check_owned(state, &incarnation) {
-                return reject(err);
+                break 'step reject(err);
             }
             let Some(cb) = state.callbacks.get(&callback_id) else {
-                return reject(SessionError::CallbackNotFound { callback_id });
+                break 'step reject(SessionError::CallbackNotFound { callback_id });
             };
             if !matches!(cb.state, CallbackState::ParentCommitted { .. }) {
-                return reject(SessionError::CallbackMissingParentReceipt {
+                break 'step reject(SessionError::CallbackMissingParentReceipt {
                     callback_id,
                     state: cb.state.clone(),
                 });
@@ -1330,7 +1322,7 @@ fn step_in_place(state: &mut SessionControlState, event: CoreEvent) -> Vec<CoreC
 
         CoreEvent::CompletionFinished { incarnation, turn_id, outcome } => {
             if let Err(err) = check_active(state, &incarnation) {
-                return reject(err);
+                break 'step reject(err);
             }
             if matches!(
                 outcome,
@@ -1338,13 +1330,13 @@ fn step_in_place(state: &mut SessionControlState, event: CoreEvent) -> Vec<CoreC
                     reason: CancelReason::OwnershipLost
                 }
             ) {
-                return park_state(state, ParkReason::OwnershipLost);
+                break 'step park_state(state, ParkReason::OwnershipLost);
             }
             let Some(turn) = state.turns.get(&turn_id) else {
-                return reject(SessionError::TurnNotFound { turn_id });
+                break 'step reject(SessionError::TurnNotFound { turn_id });
             };
             if !matches!(turn.status, TurnStatus::Running) {
-                return reject(SessionError::TurnNotRevivable {
+                break 'step reject(SessionError::TurnNotRevivable {
                     turn_id,
                     status: turn.status.clone(),
                 });
@@ -1363,23 +1355,25 @@ fn step_in_place(state: &mut SessionControlState, event: CoreEvent) -> Vec<CoreC
 
         CoreEvent::Park { incarnation, reason } => {
             if let Err(err) = check_owned(state, &incarnation) {
-                return reject(err);
+                break 'step reject(err);
             }
             park_state(state, reason)
         }
 
         CoreEvent::Dispose { incarnation } => {
             if state.incarnation != incarnation {
-                return reject(SessionError::IncarnationMismatch {
+                break 'step reject(SessionError::IncarnationMismatch {
                     expected: state.incarnation.clone(),
                     got: incarnation,
                 });
             }
             if state.lifecycle == SessionLifecycle::Disposed {
-                return Vec::new();
+                break 'step Vec::new();
             }
             state.lifecycle = SessionLifecycle::Disposed;
             vec![CoreCommand::AbortInterpreter { reason: AbortReason::Disposed }]
         }
     }
+    };
+    (state, cmds)
 }

@@ -176,21 +176,6 @@ pub fn lang_from_path(path: &str) -> Option<&'static str> {
     })
 }
 
-pub fn guess_web_lang(code: &str) -> Option<&'static str> {
-    crate::embed::guess_lang(code)
-}
-
-pub fn detect_web_embeds(command: &str) -> Vec<WebEmbedRegion> {
-    crate::embed::detect(command)
-        .into_iter()
-        .map(|region| WebEmbedRegion {
-            start: utf16_offset(command, region.start),
-            end: utf16_offset(command, region.end),
-            lang: region.lang,
-        })
-        .collect()
-}
-
 fn utf16_offset(text: &str, byte_offset: usize) -> usize {
     text.get(..byte_offset)
         .map_or(0, |prefix| prefix.encode_utf16().count())
@@ -288,6 +273,17 @@ fn highlight_dual_cached(code: &str, resolved: &str) -> Option<Vec<Vec<WebDiffRu
 }
 
 fn paint_single_with_embeds(code: &str, resolved: &str, theme: &str) -> Option<Vec<Vec<TokenRun>>> {
+    if resolved == "scm" {
+        if let Some((body, marker)) = crate::syntax::split_hard_cut(code) {
+            let mut lines = if body.is_empty() {
+                Vec::new()
+            } else {
+                paint_single(body, resolved, theme)?
+            };
+            lines.extend(paint_single(marker, resolved, theme)?);
+            return Some(lines);
+        }
+    }
     let baseline = paint_single(code, resolved, theme)?;
     if resolved != "bash" {
         return Some(baseline);
@@ -544,7 +540,7 @@ pub unsafe extern "C" fn qd_highlight_diff(
 #[no_mangle]
 pub unsafe extern "C" fn qd_guess_lang(code_ptr: *const u8, code_len: usize) -> usize {
     let code = slice_str(code_ptr, code_len);
-    match guess_web_lang(code) {
+    match crate::embed::guess_lang(code) {
         Some(lang) => write_result(lang.as_bytes().to_vec()),
         None => write_result(Vec::new()),
     }
@@ -553,7 +549,14 @@ pub unsafe extern "C" fn qd_guess_lang(code_ptr: *const u8, code_len: usize) -> 
 #[no_mangle]
 pub unsafe extern "C" fn qd_detect_embeds(cmd_ptr: *const u8, cmd_len: usize) -> usize {
     let command = slice_str(cmd_ptr, cmd_len);
-    let embeds = detect_web_embeds(command);
+    let embeds: Vec<WebEmbedRegion> = crate::embed::detect(command)
+        .into_iter()
+        .map(|region| WebEmbedRegion {
+            start: utf16_offset(command, region.start),
+            end: utf16_offset(command, region.end),
+            lang: region.lang,
+        })
+        .collect();
     write_json(&embeds)
 }
 
@@ -586,5 +589,17 @@ mod tests {
         assert!(diff.new_lines[0]
             .iter()
             .any(|r| r.color.as_deref().unwrap_or("").contains("--diffs-token-light:")));
+
+        let cut = "{:k \"ab\n#| … output hard-truncated at 40 chars |#";
+        let cut_lines = highlight_web_lines(cut, "scheme", "dark").expect("hard-cut scheme lines");
+        let string_color = cut_lines
+            .first()
+            .and_then(|line| line.iter().find(|r| r.text.contains("ab")))
+            .and_then(|r| r.color.clone());
+        let cut_comment_color = cut_lines
+            .last()
+            .and_then(|line| line.iter().find(|r| r.text.contains("truncated")))
+            .and_then(|r| r.color.clone());
+        assert_ne!(string_color, cut_comment_color, "web hard cut splits open string from comment");
     }
 }

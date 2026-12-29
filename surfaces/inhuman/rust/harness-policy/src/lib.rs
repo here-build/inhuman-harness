@@ -29,13 +29,6 @@ pub struct ShellAnalysis {
     pub parse_error: Option<String>,
 }
 
-impl ShellAnalysis {
-    /// Serializes this analysis to JSON for host/WASM FFI boundaries.
-    pub fn to_json(&self) -> Result<String, serde_json::Error> {
-        serde_json::to_string(self)
-    }
-}
-
 /// Analyzes a shell command string through the POSIX parser, safe tail-filter peeler,
 /// wrapper disassembler, and all 31 native attack-shape rules.
 pub fn analyze_shell_command(cmd: &str) -> ShellAnalysis {

@@ -92,21 +92,6 @@ fn preflight_zip(bytes: &[u8], max_unpacked: u64) -> Result<(), (&'static str, S
     Ok(())
 }
 
-fn escape_html(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            _ => out.push(ch),
-        }
-    }
-    out
-}
-
 fn cell_to_json_and_text(cell: &Data) -> (Value, String) {
     match cell {
         Data::Empty => (Value::Null, String::new()),
@@ -158,27 +143,6 @@ fn sanitize_tsv_cell(s: &str) -> String {
         }
     }
     out
-}
-
-fn render_html_table(rows: &[Vec<String>]) -> String {
-    let limit = rows.len().min(MAX_HTML_ROWS);
-    let mut html = String::from("<table>");
-    for (r_idx, row) in rows.iter().take(limit).enumerate() {
-        html.push_str("<tr>");
-        let tag = if r_idx == 0 { "th" } else { "td" };
-        for cell in row {
-            html.push('<');
-            html.push_str(tag);
-            html.push('>');
-            html.push_str(&escape_html(cell));
-            html.push_str("</");
-            html.push_str(tag);
-            html.push('>');
-        }
-        html.push_str("</tr>");
-    }
-    html.push_str("</table>");
-    html
 }
 
 fn extract_from_reader<RS, R>(
@@ -252,7 +216,31 @@ where
             .unwrap_or_default();
 
         let preview_rows: Vec<Vec<Value>> = json_rows.into_iter().take(MAX_PREVIEW_ROWS).collect();
-        let html = render_html_table(&text_rows);
+        let mut html = String::from("<table>");
+        for (r_idx, row) in text_rows.iter().take(text_rows.len().min(MAX_HTML_ROWS)).enumerate() {
+            html.push_str("<tr>");
+            let tag = if r_idx == 0 { "th" } else { "td" };
+            for cell in row {
+                html.push('<');
+                html.push_str(tag);
+                html.push('>');
+                for ch in cell.chars() {
+                    match ch {
+                        '&' => html.push_str("&amp;"),
+                        '<' => html.push_str("&lt;"),
+                        '>' => html.push_str("&gt;"),
+                        '"' => html.push_str("&quot;"),
+                        '\'' => html.push_str("&#39;"),
+                        _ => html.push(ch),
+                    }
+                }
+                html.push_str("</");
+                html.push_str(tag);
+                html.push('>');
+            }
+            html.push_str("</tr>");
+        }
+        html.push_str("</table>");
         let text = text_rows
             .iter()
             .map(|row| {

@@ -73,14 +73,13 @@ pub(crate) struct Scanner {
     slots: Vec<PatternId>,
 }
 
+#[cfg(test)]
 impl Scanner {
-    #[allow(dead_code)]
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.slots.len()
     }
 
-    #[allow(dead_code)]
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.slots.is_empty()
     }
 }
@@ -224,21 +223,6 @@ impl PatternTable {
         Some(index)
     }
 
-    #[allow(dead_code)]
-    pub fn find_next_match(
-        &mut self,
-        scanner: &Scanner,
-        text: &str,
-        generation: u64,
-        start: usize,
-        options: SearchOptions,
-    ) -> Option<Match> {
-        let mut captures = Vec::new();
-        let index =
-            self.find_next_match_into(scanner, text, generation, start, options, &mut captures)?;
-        Some(Match { index, captures })
-    }
-
     /// `find_next_match` for one pattern (a while pattern); the match index is 0.
     pub fn find_next_match_single(
         &mut self,
@@ -352,13 +336,18 @@ mod tests {
         assert_eq!((b.stats().compiles, b.stats().shared_hits), (0, 2));
         assert!(Arc::ptr_eq(&a.slots[0].regex, &b.slots[0].regex));
 
-        let found = a.find_next_match(&scanner_a, "abbc", 1, 0, SearchOptions::NONE);
-        assert_eq!(found.unwrap().range(), (1, 3));
-        a.find_next_match(&scanner_a, "abbc", 1, 0, SearchOptions::NONE);
+        let mut captures = Vec::new();
+        let found =
+            a.find_next_match_into(&scanner_a, "abbc", 1, 0, SearchOptions::NONE, &mut captures);
+        assert_eq!(found, Some(0));
+        assert_eq!(captures[0], Some((1, 3)));
+        a.find_next_match_into(&scanner_a, "abbc", 1, 0, SearchOptions::NONE, &mut captures);
         assert!(a.stats().cache_hits > 0);
 
-        let found = b.find_next_match(&scanner_b, "xxc", 1, 0, SearchOptions::NONE);
-        assert_eq!(found.unwrap().range(), (2, 3));
+        let found =
+            b.find_next_match_into(&scanner_b, "xxc", 1, 0, SearchOptions::NONE, &mut captures);
+        assert_eq!(found, Some(1));
+        assert_eq!(captures[0], Some((2, 3)));
         assert_eq!(b.stats().cache_hits, 0);
     }
 }

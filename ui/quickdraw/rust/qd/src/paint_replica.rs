@@ -274,11 +274,13 @@ impl PaintReplica {
     }
 
     /// Number of currently cached node renders.
+    #[cfg(test)]
     pub fn render_cache_len(&self) -> usize {
         self.render_cache.borrow().len()
     }
 
     /// Cumulative `(hits, misses)` for the per-node render cache.
+    #[cfg(test)]
     pub fn render_cache_stats(&self) -> (u64, u64) {
         (self.cache_hits.get(), self.cache_misses.get())
     }

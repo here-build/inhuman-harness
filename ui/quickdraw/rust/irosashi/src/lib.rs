@@ -24,12 +24,12 @@ mod error;
 
 pub use error::Error;
 pub use highlighter::{CodeToTokensOptions, Highlighter, HighlighterBuilder};
-pub use registry::{AssetSource, Registry, RegistryBuilder, ThemeColors};
+pub use registry::{AssetSource, Registry, RegistryBuilder};
 pub use scope::{ScopeId, ScopeListId};
 pub use theme::{ColorId, FontStyle, Theme};
 pub use token::{
-    Diagnostic, DiagnosticKind, LineRange, ScopeTable, ThemeSlot, ThemedLine, ThemedToken, Token,
-    TokenStyle, TokensResult, in_ranges,
+    Diagnostic, DiagnosticKind, ScopeTable, ThemeSlot, ThemedLine, ThemedToken, Token, TokenStyle,
+    TokensResult,
 };
 pub use tokenizer::{Session, SessionStats, StateStack, TokenizeOptions, split_lines};
 

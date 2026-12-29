@@ -39,10 +39,7 @@ pub use ground::ground_from_rgb;
 pub use lexicon::{BgP, FgP, Oklch, Polarity, Rgb, Role, Tier};
 #[cfg(not(target_arch = "wasm32"))]
 pub use resolver::resolve_ratatui_style;
-pub use resolver::{
-    make_style_resolver, resolve_style, ResolveCtx, StyleIntent, StyleResolver,
-    BOLD_AL_COMPENSATION,
-};
+pub use resolver::{resolve_style, ResolveCtx, StyleIntent, BOLD_AL_COMPENSATION};
 pub use salience::{
     apparent_lightness, fit_oklch_to_srgb, hex_to_oklch, hex_to_rgb, hk_compensation, hue_factor,
     in_srgb, oklch_to_hex, rgb_to_oklch, solve, solve_lightness, solve_palette, tier_delta,

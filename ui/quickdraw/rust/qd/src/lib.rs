@@ -31,6 +31,4 @@ pub mod ui_slot;
 pub mod widgets;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use measure::{
-    display_width, display_width_ambiguous, grapheme_width, is_two_column_symbol, is_unit_width_run,
-};
+pub use measure::{display_width, is_two_column_symbol, is_unit_width_run};

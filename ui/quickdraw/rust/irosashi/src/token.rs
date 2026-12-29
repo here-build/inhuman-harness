@@ -107,7 +107,7 @@ pub struct TokensResult {
     pub styles: HashMap<ScopeListId, Box<[TokenStyle]>>,
     pub scopes: Option<ScopeTable>,
     pub diagnostics: Vec<Diagnostic>,
-    /// Colours that belong to no theme (ANSI input); see `add_color`.
+    /// Colours that belong to no theme (ANSI input).
     pub extra_colors: Vec<String>,
 }
 
@@ -134,24 +134,12 @@ impl TokensResult {
         }
     }
 
-    /// Registers a colour outside every theme's table and returns an id that resolves
-    /// to it in every slot of this result.
-    pub fn add_color(&mut self, hex: &str) -> ColorId {
-        let index = match self.extra_colors.iter().position(|c| c == hex) {
-            Some(index) => index,
-            None => {
-                self.extra_colors.push(hex.to_owned());
-                self.extra_colors.len() - 1
-            }
-        };
-        ColorId(index as u32 | EXTRA_COLOR)
-    }
-
     /// The default theme (slot 0).
     pub fn theme(&self) -> &Arc<Theme> {
         &self.themes[0].theme
     }
 
+    #[cfg(test)]
     pub fn is_multi(&self) -> bool {
         self.themes.len() > 1
     }
@@ -179,20 +167,9 @@ impl TokensResult {
         }
     }
 
-    pub fn fg_of(&self, slot: usize) -> &str {
-        self.themes[slot].theme.default_foreground()
-    }
-
-    pub fn bg_of(&self, slot: usize) -> &str {
-        self.themes[slot].theme.default_background()
-    }
-
+    #[cfg(test)]
     pub fn fg(&self) -> &str {
-        self.fg_of(0)
-    }
-
-    pub fn bg(&self) -> &str {
-        self.bg_of(0)
+        self.themes[0].theme.default_foreground()
     }
 
     /// Resolves a color id of the default theme.
@@ -201,6 +178,7 @@ impl TokensResult {
     }
 
     /// Scope names of a token, when the result was built with scopes included.
+    #[cfg(test)]
     pub fn scopes_of(&self, token: &ThemedToken) -> Option<&[Arc<str>]> {
         self.scopes.as_ref()?.get(token.scopes)
     }
@@ -235,29 +213,4 @@ impl DiagnosticKind {
 pub struct Diagnostic {
     pub line: usize,
     pub kind: DiagnosticKind,
-}
-
-/// A one-based inclusive line range.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct LineRange {
-    pub start: usize,
-    pub end: usize,
-}
-
-impl LineRange {
-    pub fn new(start: usize, end: usize) -> Self {
-        Self { start, end }
-    }
-
-    pub fn single(line: usize) -> Self {
-        Self::new(line, line)
-    }
-
-    pub fn contains(&self, line: usize) -> bool {
-        line >= self.start && line <= self.end
-    }
-}
-
-pub fn in_ranges(ranges: &[LineRange], line: usize) -> bool {
-    ranges.iter().any(|range| range.contains(line))
 }
