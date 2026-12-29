@@ -76,57 +76,7 @@ describe("Markdown", () => {
     expect(html).toContain("--col-min:24ch");
   });
 
-  it("toggles table scroll-shadow edges with a 1% / 99% scroll threshold", async () => {
-    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-    const host = document.createElement("div");
-    document.body.append(host);
-    const root = createRoot(host);
-    try {
-      await act(async () => {
-        root.render(createElement(Markdown, { text: "| A | B |\n| --- | --- |\n| one | two |" }));
-      });
-      const wrap = host.querySelector<HTMLElement>(".prose-table-wrap")!;
-      const scroller = host.querySelector<HTMLElement>(".prose-table-scroll")!;
-
-      Object.defineProperty(scroller, "clientWidth", { configurable: true, value: 400 });
-      Object.defineProperty(scroller, "scrollWidth", { configurable: true, value: 1400 });
-      Object.defineProperty(scroller, "scrollLeft", { configurable: true, writable: true, value: 0 });
-      scroller.dispatchEvent(new Event("scroll"));
-      expect(wrap.dataset.scrollStart).toBe("false");
-      expect(wrap.dataset.scrollEnd).toBe("true");
-
-      scroller.scrollLeft = 500;
-      scroller.dispatchEvent(new Event("scroll"));
-      expect(wrap.dataset.scrollStart).toBe("true");
-      expect(wrap.dataset.scrollEnd).toBe("true");
-
-      scroller.scrollLeft = 995;
-      scroller.dispatchEvent(new Event("scroll"));
-      expect(wrap.dataset.scrollStart).toBe("true");
-      expect(wrap.dataset.scrollEnd).toBe("false");
-
-      scroller.scrollLeft = 0;
-      scroller.dispatchEvent(new Event("scroll"));
-      expect(wrap.dataset.scrollStart).toBe("false");
-      expect(wrap.dataset.scrollEnd).toBe("true");
-
-      scroller.scrollLeft = -500;
-      scroller.dispatchEvent(new Event("scroll"));
-      expect(wrap.dataset.scrollStart).toBe("true");
-      expect(wrap.dataset.scrollEnd).toBe("true");
-
-      scroller.scrollLeft = -995;
-      scroller.dispatchEvent(new Event("scroll"));
-      expect(wrap.dataset.scrollStart).toBe("true");
-      expect(wrap.dataset.scrollEnd).toBe("false");
-    } finally {
-      await act(async () => root.unmount());
-      host.remove();
-      vi.unstubAllGlobals();
-    }
-  });
-
-  it("does not recreate table ResizeObserver when streaming appends rows", async () => {
+  it("renders table scroll shadows in CSS without attaching ResizeObserver", async () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     let observerCount = 0;
     class SpyResizeObserver {
@@ -146,19 +96,13 @@ describe("Markdown", () => {
       await act(async () => {
         root.render(createElement(Markdown, { text: "| A | B |\n| --- | --- |\n| one | two |" }));
       });
-      expect(observerCount).toBe(1);
+      expect(host.querySelector(".prose-table-wrap > .prose-table-scroll > table")).not.toBeNull();
+      expect(observerCount).toBe(0);
 
       await act(async () => {
         root.render(createElement(Markdown, { text: "| A | B |\n| --- | --- |\n| one | two |\n| three | four |" }));
       });
-      await act(async () => {
-        root.render(
-          createElement(Markdown, {
-            text: "| A | B |\n| --- | --- |\n| one | two |\n| three | four |\n| five | six |",
-          }),
-        );
-      });
-      expect(observerCount).toBe(1);
+      expect(observerCount).toBe(0);
     } finally {
       await act(async () => root.unmount());
       host.remove();

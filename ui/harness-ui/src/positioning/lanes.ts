@@ -189,6 +189,7 @@ export function useLaneLayout({ timelineRef, enabled = true, version }: UseLaneL
 
     const layoutPane = (pane: HTMLElement): void => {
       if (getComputedStyle(pane).display === "contents") {
+        if (timeline.style.minBlockSize !== "") timeline.style.minBlockSize = "";
         layoutFold(pane);
         return;
       }
@@ -232,7 +233,7 @@ export function useLaneLayout({ timelineRef, enabled = true, version }: UseLaneL
           ? Math.max(noteEl.offsetHeight, noteEl.getBoundingClientRect().height)
           : slot.offsetHeight;
 
-        const elastic = slot.hasAttribute("data-elastic");
+        const elastic = Object.hasOwn(slot.dataset, "elastic");
         if (elastic) hasElastic = true;
 
         const id = String(slotIndex);
@@ -278,12 +279,25 @@ export function useLaneLayout({ timelineRef, enabled = true, version }: UseLaneL
       }
 
       const solved = solveLaneSlots(inputs, defaultGap, hasElastic ? footerLimit : paneRect.height);
+      const mainEl = timeline.querySelector<HTMLElement>(".timeline-main");
+      const mainHeight = mainEl ? mainEl.getBoundingClientRect().height : 0;
+      const tailSlack = transcript
+        ? transcript.getBoundingClientRect().bottom - paneRect.bottom + composerHeight - BOTTOM_AIR_PX
+        : composerHeight - (composerHeight > 0 ? BOTTOM_AIR_PX : 0);
+      let maxSlotBottom = 0;
+      for (const item of solved) {
+        const end = item.top + item.height;
+        if (end > maxSlotBottom) maxSlotBottom = end;
+      }
+      const nextMinBlock =
+        maxSlotBottom > mainHeight + Math.max(0, tailSlack)
+          ? `${Math.ceil(maxSlotBottom - Math.max(0, tailSlack))}px`
+          : "";
+      if (timeline.style.minBlockSize !== nextMinBlock) {
+        timeline.style.minBlockSize = nextMinBlock;
+      }
       const scrollportHeight =
-        tape && tape.clientHeight > 0
-          ? tape.clientHeight
-          : window.innerHeight > 0
-            ? window.innerHeight
-            : Infinity;
+        tape && tape.clientHeight > 0 ? tape.clientHeight : window.innerHeight > 0 ? window.innerHeight : Infinity;
 
       for (const item of solved) {
         const slot = slotMap.get(item.id);

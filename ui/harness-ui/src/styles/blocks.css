@@ -300,8 +300,7 @@
   }
 
   .composer {
-    --composer-input-h: 3rem;
-    --composer-fade-h: calc(var(--composer-input-h) * 0.5);
+    --composer-fade-h: 2rem;
     display: grid;
     grid-template-columns: var(--conversation-grid);
     margin-inline-start: var(--lead);
@@ -2489,15 +2488,24 @@
 
   /* A fresh session has no tape: the place and the composer sit together a little
      above center. It is the same mounted composer seat; the first message has a
-     tape to fill, so the seat falls back to the bottom with no remount. */
-  .tape:has(> .transcript > .transcript-fresh) {
-    justify-content: center;
-    padding-bottom: 12dvh;
-  }
-
-  .tape:has(> .transcript > .transcript-fresh) > .transcript {
+     tape to fill, so the seat falls back to the bottom with no remount.
+     Avoid putting padding-bottom or :has() on .tape itself (a scrollport with
+     container-type: inline-size): dynamic scrollport padding can leave sticky
+     composers clamped 12dvh above the bottom after the first message arrives. */
+  .transcript:has(> .transcript-fresh) {
     flex-grow: 0;
     padding-block: 0;
+    margin-block: auto;
+  }
+
+  .transcript:has(> .transcript-fresh):has(~ .composer) {
+    margin-block-end: 0;
+  }
+
+  .transcript:has(> .transcript-fresh) ~ .composer {
+    position: static;
+    margin-block-end: auto;
+    padding-block-end: 12dvh;
   }
 
   .transcript-fresh h2 {
@@ -3733,54 +3741,29 @@
     margin-inline: calc(-1 * var(--prose-table-inset));
   }
 
-  .prose-table-wrap::before,
-  .prose-table-wrap::after {
-    content: "";
-    position: absolute;
-    inset-block: 0;
-    z-index: 2;
-    inline-size: 1.5rem;
-    pointer-events: none;
-    opacity: 0;
-    transition: opacity 150ms var(--ease-out);
-  }
-
-  .prose-table-wrap::before {
-    inset-inline-start: 0;
-    border-inline-start: 1px solid var(--edge);
-    background: linear-gradient(to right, color-mix(in oklab, var(--ink) 12%, transparent), transparent);
-  }
-
-  .prose-table-wrap::after {
-    inset-inline-end: 0;
-    border-inline-end: 1px solid var(--edge);
-    background: linear-gradient(to left, color-mix(in oklab, var(--ink) 12%, transparent), transparent);
-  }
-
-  .prose-table-wrap:dir(rtl)::before {
-    background: linear-gradient(to left, color-mix(in oklab, var(--ink) 12%, transparent), transparent);
-  }
-
-  .prose-table-wrap:dir(rtl)::after {
-    background: linear-gradient(to right, color-mix(in oklab, var(--ink) 12%, transparent), transparent);
-  }
-
-  .prose-table-wrap[data-scroll-start="true"]::before,
-  .prose-table-wrap[data-scroll-end="true"]::after {
-    opacity: 1;
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .prose-table-wrap::before,
-    .prose-table-wrap::after {
-      transition: none;
-    }
-  }
-
   .prose-table-scroll {
     max-inline-size: 100%;
     overflow-x: auto;
     overscroll-behavior-x: contain;
+    /* Pure-CSS horizontal scroll shadows: local canvas covers mask the scroll-fixed
+       edge shadows at the start/end of the table without scroll listeners or ResizeObserver. */
+    background-image:
+      linear-gradient(to right, var(--axis-surface, var(--canvas)), var(--axis-surface, var(--canvas))),
+      linear-gradient(to right, var(--axis-surface, var(--canvas)), var(--axis-surface, var(--canvas))),
+      linear-gradient(to right, color-mix(in oklab, var(--ink) 12%, transparent), transparent),
+      linear-gradient(to left, color-mix(in oklab, var(--ink) 12%, transparent), transparent);
+    background-position:
+      left center,
+      right center,
+      left center,
+      right center;
+    background-repeat: no-repeat;
+    background-size:
+      1.5rem 100%,
+      1.5rem 100%,
+      1.5rem 100%,
+      1.5rem 100%;
+    background-attachment: local, local, scroll, scroll;
   }
 
   .prose table {
@@ -4712,6 +4695,7 @@
   .composer {
     position: sticky;
     inset-block-end: 0;
+    flex: none;
     z-index: 10;
   }
 

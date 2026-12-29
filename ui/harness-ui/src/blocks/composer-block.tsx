@@ -1,6 +1,5 @@
 import {
   useId,
-  useLayoutEffect,
   useRef,
   type ClipboardEvent,
   type ComponentPropsWithoutRef,
@@ -121,28 +120,10 @@ export function ComposerBlock({
   footer,
 }: ComposerBlockProps) {
   const voice = useVoice();
-  const formRef = useRef<HTMLFormElement>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const draftId = useId();
   const noticeId = useId();
   const covered = cover != null;
-
-  useLayoutEffect(() => {
-    const form = formRef.current;
-    const field = pillRef.current;
-    if (form == null || field == null) return;
-    const apply = () => {
-      if (field.closest(".visually-hidden") != null) return;
-      const height = field.offsetHeight;
-      if (height < 8) return;
-      form.style.setProperty("--composer-input-h", `${height}px`);
-    };
-    apply();
-    if (typeof ResizeObserver !== "function") return;
-    const resize = new ResizeObserver(apply);
-    resize.observe(field);
-    return () => resize.disconnect();
-  }, [pillRef]);
 
   const draftSurface = (
     <PictureDropSurface fieldRef={pillRef} enabled={dropEnabled} onDrop={onDropFiles}>
@@ -231,7 +212,6 @@ export function ComposerBlock({
 
   return (
     <form
-      ref={formRef}
       className="composer"
       hidden={hidden}
       onSubmit={(event) => {

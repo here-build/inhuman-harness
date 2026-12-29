@@ -3,8 +3,6 @@ import {
   cloneElement,
   isValidElement,
   memo,
-  useEffect,
-  useRef,
   type CSSProperties,
   type ReactElement,
   type ReactNode,
@@ -143,46 +141,11 @@ function annotateTableColumns(children: ReactNode): ReactNode {
   return applyColumnMins(children, colMins);
 }
 
-const SCROLL_START_THRESHOLD = 0.01;
-const SCROLL_END_THRESHOLD = 0.99;
-
 function MarkdownTable({ children }: TableHTMLAttributes<HTMLTableElement> & { readonly node?: unknown }) {
-  const wrapRef = useRef<HTMLDivElement>(null);
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const tableRef = useRef<HTMLTableElement>(null);
-
-  useEffect(() => {
-    const wrap = wrapRef.current;
-    const scroller = scrollRef.current;
-    if (wrap == null || scroller == null) return;
-
-    const sync = () => {
-      const maxScroll = scroller.scrollWidth - scroller.clientWidth;
-      if (maxScroll <= 1) {
-        wrap.dataset.scrollStart = "false";
-        wrap.dataset.scrollEnd = "false";
-        return;
-      }
-      const progress = Math.min(1, Math.max(0, Math.abs(scroller.scrollLeft) / maxScroll));
-      wrap.dataset.scrollStart = progress > SCROLL_START_THRESHOLD ? "true" : "false";
-      wrap.dataset.scrollEnd = progress < SCROLL_END_THRESHOLD ? "true" : "false";
-    };
-
-    sync();
-    scroller.addEventListener("scroll", sync, { passive: true });
-    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(sync) : null;
-    observer?.observe(scroller);
-    if (tableRef.current != null) observer?.observe(tableRef.current);
-    return () => {
-      scroller.removeEventListener("scroll", sync);
-      observer?.disconnect();
-    };
-  }, []);
-
   return (
-    <div ref={wrapRef} className="prose-table-wrap">
-      <div ref={scrollRef} className="prose-table-scroll">
-        <table ref={tableRef}>{annotateTableColumns(children)}</table>
+    <div className="prose-table-wrap">
+      <div className="prose-table-scroll">
+        <table>{annotateTableColumns(children)}</table>
       </div>
     </div>
   );
