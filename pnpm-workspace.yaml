@@ -8,8 +8,9 @@ packages:
   - "plugins/*"
   - "other-harness-integrations/*/*"
   - "extras/*"
-  # Private config quasi-packages. Not product. Scope is @-internal-/*.
+  # Private config and deployment quasi-packages. Not published to npm. Scope is @-internal-/*.
   - "internal/*"
+  - "deploy/*"
 
 minimumReleaseAge: 10080 # 7 days
 minimumReleaseAgeExclude:

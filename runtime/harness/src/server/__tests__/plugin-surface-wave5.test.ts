@@ -19,7 +19,7 @@ import {
   SessionTurn,
 } from "@inhuman.tools/harness-model";
 import { InhumanAction, InhumanPlugin } from "@inhuman.tools/plugin-sdk";
-import { createSharedPgliteKvStore } from "@inhuman.tools/scope-plane-postgres/pglite";
+import { createSharedPgliteKvStore } from "@inhuman.tools/scope-plane/pglite";
 import { runInAction, when } from "mobx";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { z } from "zod";

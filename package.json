@@ -10,6 +10,7 @@
     "test:visual": "turbo test:visual --continue --concurrency=1",
     "test:boundaries": "node --test scripts/packed-product.test.mjs scripts/release-check.test.mjs",
     "test:reference-server": "node scripts/reference-server-e2e.mjs",
+    "test:hermetic-compose": "node scripts/hermetic-compose-e2e.mjs",
     "test:session-runtime": "turbo build --filter=@inhuman.tools/turn... --output-logs=errors-only && node --test scripts/session-runtime.test.mjs",
     "release:check": "node scripts/release-check.mjs",
     "verify": "pnpm verify:logic && pnpm test:process && pnpm test:visual",

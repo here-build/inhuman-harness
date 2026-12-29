@@ -1,0 +1,31 @@
+{
+  "name": "@-internal-/harness-server-deploy",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Hermetic Docker Compose server entrypoint for @inhuman.tools/harness/server.",
+  "scripts": {
+    "start": "node ./server.mjs",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@inhuman.tools/env-capability-harness-plugin-storage": "workspace:^",
+    "@inhuman.tools/harness": "workspace:^",
+    "@inhuman.tools/plugin-container-runtime": "workspace:^",
+    "@inhuman.tools/plugin-documents": "workspace:^",
+    "@inhuman.tools/plugin-policy-tirith": "workspace:^",
+    "@inhuman.tools/plugin-system-bots": "workspace:^",
+    "@inhuman.tools/scope-plane": "workspace:^",
+    "pg": "^8.23.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@electric-sql/client": "1.5.28",
+    "@inhuman.tools/harness-peer": "workspace:^",
+    "vitest": "^5.1.2",
+    "ws": "^8.23.3"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  }
+}

@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: pgvector/pgvector:pg17
+    image: pgvector/pgvector:pg18
     restart: unless-stopped
     command:
       - postgres
@@ -20,28 +20,84 @@ services:
       timeout: 3s
       retries: 20
     volumes:
-      - pg_data:/var/lib/postgresql/data
+      - pg_data:/var/lib/postgresql
     networks:
-      - harness_internal
+      - harness_backend
+
+  electric:
+    image: electricsql/electric:1.6.6
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: ${HARNESS_DATABASE_URL:-postgres://${POSTGRES_USER:-harness}:${POSTGRES_PASSWORD:-harness}@postgres:5432/${POSTGRES_DB:-harness}?sslmode=disable}
+      ELECTRIC_INSECURE: "true"
+      ELECTRIC_USAGE_REPORTING: "false"
+      ELECTRIC_STORAGE_DIR: /tmp/electric_storage
+    tmpfs:
+      - /tmp:size=128m,mode=1777
+    networks:
+      - harness_backend
+
+  rustfs:
+    image: rustfs/rustfs:latest
+    profiles:
+      - s3
+    restart: unless-stopped
+    environment:
+      RUSTFS_ACCESS_KEY: ${HARNESS_S3_ACCESS_KEY_ID:-harness}
+      RUSTFS_SECRET_KEY: ${HARNESS_S3_SECRET_ACCESS_KEY:-harnesssecret}
+    volumes:
+      - s3_data:/data
+    networks:
+      - harness_backend
 
   harness-server:
     build:
       context: ../..
       dockerfile: deploy/harness-server/Dockerfile
     restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
     depends_on:
       postgres:
         condition: service_healthy
+      electric:
+        condition: service_started
     environment:
       HOST: 0.0.0.0
-      PORT: ${PORT:-8798}
+      PORT: "8798"
       HARNESS_DATABASE_URL: ${HARNESS_DATABASE_URL:-postgres://${POSTGRES_USER:-harness}:${POSTGRES_PASSWORD:-harness}@postgres:5432/${POSTGRES_DB:-harness}}
-      HARNESS_SECRETS_MASTER_KEY: ${HARNESS_SECRETS_MASTER_KEY:?Set HARNESS_SECRETS_MASTER_KEY to a 64-char hex 32-byte key (openssl rand -hex 32)}
-      HARNESS_AUTH_TOKEN: ${HARNESS_AUTH_TOKEN:?Set HARNESS_AUTH_TOKEN to a strong bearer token (openssl rand -hex 24)}
+      HARNESS_SECRETS_MASTER_KEY: ${HARNESS_SECRETS_MASTER_KEY:-}
+      HARNESS_SECRETS_KEYS_JSON: ${HARNESS_SECRETS_KEYS_JSON:-}
+      HARNESS_SECRETS_ACTIVE_KID: ${HARNESS_SECRETS_ACTIVE_KID:-k1}
+      HARNESS_AUTH_URL: ${HARNESS_AUTH_URL:-}
+      HARNESS_AUTH_ENDPOINT_SECRET: ${HARNESS_AUTH_ENDPOINT_SECRET:-}
+      HARNESS_AUTH_TIMEOUT_MS: ${HARNESS_AUTH_TIMEOUT_MS:-5000}
+      HARNESS_AUTH_FORWARD_HEADERS: ${HARNESS_AUTH_FORWARD_HEADERS:-}
+      HARNESS_AUTH_TOKEN: ${HARNESS_AUTH_TOKEN:-}
+      HARNESS_USER_CONFIG_URL: ${HARNESS_USER_CONFIG_URL:-}
+      HARNESS_USER_CONFIG_SECRET: ${HARNESS_USER_CONFIG_SECRET:-}
+      HARNESS_USER_CONFIG_TIMEOUT_MS: ${HARNESS_USER_CONFIG_TIMEOUT_MS:-5000}
+      HARNESS_USER_CONFIG_STALE_MS: ${HARNESS_USER_CONFIG_STALE_MS:-3600000}
+      HARNESS_USAGE_WEBHOOK_URL: ${HARNESS_USAGE_WEBHOOK_URL:-}
+      HARNESS_USAGE_WEBHOOK_SECRET: ${HARNESS_USAGE_WEBHOOK_SECRET:-}
+      HARNESS_USAGE_WEBHOOK_TIMEOUT_MS: ${HARNESS_USAGE_WEBHOOK_TIMEOUT_MS:-5000}
+      HARNESS_CONFIG_NOTIFY_CHANNEL: ${HARNESS_CONFIG_NOTIFY_CHANNEL:-harness_config_invalidate}
+      HARNESS_ELECTRIC_URL: ${HARNESS_ELECTRIC_URL:-http://electric:3000}
+      HARNESS_ELECTRIC_SECRET: ${HARNESS_ELECTRIC_SECRET:-}
       HARNESS_SCHEMA: ${HARNESS_SCHEMA:-harness}
       HARNESS_SECRETS_SCHEMA: ${HARNESS_SECRETS_SCHEMA:-vault}
       HARNESS_AUTO_MIGRATE: ${HARNESS_AUTO_MIGRATE:-1}
       HARNESS_IDLE_EVICT_MS: ${HARNESS_IDLE_EVICT_MS:-600000}
+      HARNESS_MAX_KERNELS: ${HARNESS_MAX_KERNELS:-0}
+      HARNESS_NATIVE_MCP_CONNECTIONS: ${HARNESS_NATIVE_MCP_CONNECTIONS:-}
+      HARNESS_SYSTEM_PROMPT: ${HARNESS_SYSTEM_PROMPT:-}
+      HARNESS_CONFIG_FILE: ${HARNESS_CONFIG_FILE:-}
+      HARNESS_CONFIG_JSON: ${HARNESS_CONFIG_JSON:-}
+      HARNESS_PLUGINS: ${HARNESS_PLUGINS:-}
       HARNESS_ALLOWED_ORIGINS: ${HARNESS_ALLOWED_ORIGINS:-}
       HARNESS_EGRESS_ALLOWLIST: ${HARNESS_EGRESS_ALLOWLIST:-}
       HARNESS_S3_ENDPOINT: ${HARNESS_S3_ENDPOINT:-}
@@ -53,8 +109,6 @@ services:
       HARNESS_RUNNER_TOKEN: ${HARNESS_RUNNER_TOKEN:-}
     ports:
       - "127.0.0.1:${PORT:-8798}:8798"
-    volumes:
-      - harness_blobs:/data/blobs
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -66,12 +120,16 @@ services:
       start_period: 10s
       retries: 3
     networks:
-      - harness_internal
+      - harness_backend
+      - harness_edge
 
 networks:
-  harness_internal:
+  harness_backend:
+    driver: bridge
+    internal: true
+  harness_edge:
     driver: bridge
 
 volumes:
   pg_data:
-  harness_blobs:
+  s3_data:
