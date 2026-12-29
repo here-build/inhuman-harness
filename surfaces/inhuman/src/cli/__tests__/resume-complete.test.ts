@@ -1,7 +1,6 @@
 import type { SessionRow } from "@inhuman.tools/harness-contract";
 import { expect, it } from "vitest";
 
-import { resumeCompletionsFromGlances } from "../completion-command.js";
 import { formatResumeCompletion, listResumeCompletions, resumeCompletionsFromRows } from "../resume-complete.js";
 
 const sessions = {
@@ -46,19 +45,6 @@ it("lists resume rows, omits workers, filters, and formats", () => {
     filterTitle: ["fresh"],
     sanitized: "s1\ta b c · orphaned",
   });
-});
-
-it("forwards recipeScope and oneShot when projecting kernel glances (#16)", () => {
-  const rows = resumeCompletionsFromGlances({
-    glances: {
-      human: { title: "main chat", lastMessageAt: 50, recipeScope: "", oneShot: false },
-      worker: { title: "subagent", lastMessageAt: 90, recipeScope: "session", oneShot: false },
-      oneshot: { title: "quick eval", lastMessageAt: 80, recipeScope: "", oneShot: true },
-      missing: undefined,
-    },
-    occupied: new Set(["human"]),
-  });
-  expect(rows.map((row) => row.id)).toEqual(["human"]);
 });
 
 it("projects Electric recent_sessions rows and skips workers and archived sessions", () => {

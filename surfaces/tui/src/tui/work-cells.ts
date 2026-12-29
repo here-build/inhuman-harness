@@ -7,16 +7,9 @@
  * not merely until `approved`.
  */
 import { type BlobPeek, ProgrammaticJob, ToolCallJob } from "@inhuman.tools/harness-model";
-import {
-  compactOmitsTool,
-  mutateSuggestionReceipt,
-  workCellFace,
-  type ReceiptFace,
-  type WorkCellFace,
-} from "../sdk/text/index.js";
+import { compactOmitsTool, mutateSuggestionReceipt, workCellFace, type WorkCellFace } from "../sdk/text/index.js";
 
 import { asKernelRootForText, type TuiKernelView } from "./lanes.js";
-import type { WorkReceiptKind } from "./paint-types.js";
 
 // The face layer lives in `work-text.ts` of `../sdk/text/index.js` (no quickdraw).
 // One door for paint importers and tests.
@@ -36,49 +29,6 @@ export const SIGIL_SCHEME_WATCH = "⒲";
 export const SIGIL_ASK = "?";
 /** Same seat as `SIGIL_TOOL`, but the classifier is evaluating, not executing. */
 export const SIGIL_JUDGE = "?";
-
-type ReceiptPart = Extract<ReceiptFace, { kind: "parts" }>["parts"][number];
-
-export function receiptFromReplica(
-  kind: WorkReceiptKind,
-  text: string,
-  diff: { readonly old: string; readonly new: string; readonly path: string; readonly lineStart?: number },
-): ReceiptFace {
-  if (kind === "diff") {
-    return {
-      kind: "diff",
-      old: diff.old,
-      new: diff.new,
-      path: diff.path,
-      ...(diff.lineStart === undefined || diff.lineStart <= 1 ? {} : { lineStart: diff.lineStart }),
-    };
-  }
-  if (kind === "none") return { kind: "none" };
-  if (kind === "parts") {
-    let parts: ReceiptPart[] = [];
-    try {
-      const parsed: unknown = JSON.parse(text);
-      if (Array.isArray(parsed)) {
-        parts = parsed.filter((value): value is ReceiptPart => {
-          if (value === null || typeof value !== "object") return false;
-          const rec = value as { kind?: unknown; text?: unknown };
-          return (
-            (rec.kind === "text" ||
-              rec.kind === "markdown" ||
-              rec.kind === "number" ||
-              rec.kind === "boolean" ||
-              rec.kind === "syntax") &&
-            typeof rec.text === "string"
-          );
-        });
-      }
-    } catch {
-      parts = [];
-    }
-    return { kind: "parts", parts };
-  }
-  return { kind, text };
-}
 
 /**
  * Compact omits floor-allow leaves only when `hideFloorTools` is on.

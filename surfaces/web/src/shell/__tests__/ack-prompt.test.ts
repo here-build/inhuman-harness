@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { AckBlock } from "@inhuman.tools/harness-ui";
 import { describe, expect, it } from "vitest";
 
-import { ackCopy, approvalDecisionPayload, choiceByKey, promptKind, storeChoices, ttlText } from "../ack-prompt.js";
+import { ackCopy, approvalDecisionPayload, promptKind, storeChoices } from "../ack-prompt.js";
 
 const SEND = { kind: "mcp", server: "gmail", tool: "send_email" } as const;
 const ANY = { kind: "mcp", server: "gmail" } as const;
@@ -36,17 +36,12 @@ describe("storeChoices", () => {
     expect(choices.map((c) => c.scope)).toEqual(["session", "project", "bot", "global"]);
   });
 
-  it("offers nothing without options and finds a choice by key", () => {
+  it("offers nothing without options and keys choices deterministically", () => {
     expect(storeChoices([], { bot: true })).toEqual([]);
-    const choices = storeChoices(options, { bot: false });
-    expect(choiceByKey(choices, "1:project")?.subject).toEqual(ANY);
-    expect(choiceByKey(choices, "")).toBeNull();
-  });
-
-  it("words ttls", () => {
-    expect(ttlText(null)).toBe("this session");
-    expect(ttlText("1d")).toBe("1 day");
-    expect(ttlText("7d")).toBe("7 days");
+    const choices = storeChoices(options, { bot: true });
+    expect(choices.find((c) => c.key === "0:session")?.ttl).toBe("this session");
+    expect(choices.find((c) => c.key === "1:project")?.subject).toEqual(ANY);
+    expect(choices.find((c) => c.key === "1:project")?.ttl).toBe("7 days");
   });
 });
 

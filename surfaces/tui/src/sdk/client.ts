@@ -853,27 +853,15 @@ export class Client extends AsyncDisposableClass {
     return this.runtime.queue.remove({ sessionId: this.sessionId, itemId });
   }
 
-  /** Local intern. Tests / already-open doc. Does not own destroy. */
-  adoptPeek(doc: SessionDocument): void {
-    this.#adoptView("peek", doc);
-  }
-
-  /** Local intern for the host cover. Tests / already-open doc. */
-  adoptAsk(doc: SessionDocument): void {
-    this.#adoptView("ask", doc);
-  }
-
   /**
    * Open the worker session room without seating. No-op on a local test
-   * Client (`sessionProvider == null`) — those use {@link adoptPeek}.
+   * Client (`sessionProvider == null`).
    */
   watchPeek(sessionId: string): Promise<void> {
     return this.#watchView("peek", sessionId);
   }
 
-  /**
-   * Open the asking worker without seating. Local tests use {@link adoptAsk}.
-   */
+  /** Open the asking worker without seating. */
   watchAsk(sessionId: string): Promise<void> {
     return this.#watchView("ask", sessionId);
   }
@@ -884,11 +872,6 @@ export class Client extends AsyncDisposableClass {
 
   releaseAsk(): void {
     this.#releaseView("ask");
-  }
-
-  #adoptView(slot: SessionViewSlot, doc: SessionDocument): void {
-    this.#releaseView(slot);
-    this.#setView(slot, { sessionId: doc.root.sessionId, doc, stop: null });
   }
 
   #releaseView(slot: SessionViewSlot): void {

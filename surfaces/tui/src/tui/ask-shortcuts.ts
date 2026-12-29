@@ -36,13 +36,6 @@ export function superChord(rest: string, superKey: SuperKey = DEFAULT_SUPER_KEY)
   return `${superKey === "cmd" ? "Cmd" : "Ctrl"}+${rest}`;
 }
 
-export function isPersistMod(
-  event: { readonly ctrl?: boolean; readonly meta?: boolean },
-  superKey: SuperKey = DEFAULT_SUPER_KEY,
-): boolean {
-  return superKey === "cmd" ? event.meta === true : event.ctrl === true;
-}
-
 function hk(key: string, action: string, event: HotkeyEvent): ChromeHotkey {
   return { key, action, event };
 }

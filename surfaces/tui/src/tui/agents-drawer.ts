@@ -86,11 +86,6 @@ export function agentsPaintFace(client: Client, chrome: AgentsDrawerChrome): Age
 /** Left of the top overview row. The arrow is the empty-prompt chord, not a name. */
 export const AGENTS_OVERVIEW_LABEL = "←: overview";
 
-export function agentsPreviewTitle(face: Pick<AgentsReplicaFace, "previewKey" | "rows">): string {
-  if (face.previewKey === "") return "";
-  return face.rows.find((row) => row.key === face.previewKey)?.name ?? "";
-}
-
 function meterLeft(groups: readonly { readonly spec: string; readonly count: number }[]): string {
   if (groups.length === 0) return "";
   return groups

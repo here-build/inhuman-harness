@@ -7,7 +7,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   canUseSyntaxWorker,
   initSyntaxWasm,
-  isSyntaxWasmReady,
   resetSyntaxWasmForTesting,
   wasmGuessLang,
   wasmHighlightDiff,
@@ -24,7 +23,6 @@ describe("syntax-wasm", () => {
 
   it("tracks readiness reactively across cold start and precompiled initialization", async () => {
     resetSyntaxWasmForTesting({ skipNodeSync: true });
-    expect(isSyntaxWasmReady()).toBe(false);
     expect(wasmGuessLang("#!/usr/bin/env python3\nprint(1)\n")).toBeUndefined();
 
     const observed: Array<string | undefined> = [];
@@ -37,7 +35,6 @@ describe("syntax-wasm", () => {
 
       const exports = await initSyntaxWasm(precompiledModule);
       expect(exports).not.toBeNull();
-      expect(isSyntaxWasmReady()).toBe(true);
       expect(observed).toEqual([undefined, "python"]);
     } finally {
       dispose();

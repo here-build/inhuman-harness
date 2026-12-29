@@ -45,30 +45,31 @@ export type StoreChoice = {
   readonly ttl: string;
 };
 
-/** "7d" reads "7 days"; no TTL is the session's own life. */
-export function ttlText(ttl: string | null): string {
-  if (ttl === null) return "this session";
-  const match = /^(\d+)([smhd])$/.exec(ttl);
-  if (match === null) return ttl;
-  const unit = { s: "second", m: "minute", h: "hour", d: "day" }[match[2] as "s" | "m" | "h" | "d"];
-  const count = Number(match[1]);
-  return `${count} ${unit}${count === 1 ? "" : "s"}`;
-}
-
 /** Every offered subject at every scope the session can use. Bot scope is only for a bot's own session. */
 export function storeChoices(options: readonly AckOptionFace[], opts: { readonly bot: boolean }): StoreChoice[] {
   const scopes = SCOPE_ORDER.filter((scope) => scope !== "bot" || opts.bot);
   const out: StoreChoice[] = [];
   for (const [index, option] of options.entries()) {
     for (const scope of scopes) {
-      const ttl = ttlText(DEFAULT_PROMPT_TTL[scope]);
+      const rawTtl = DEFAULT_PROMPT_TTL[scope];
+      let ttl = "this session";
+      if (rawTtl !== null) {
+        const match = /^(\d+)([smhd])$/.exec(rawTtl);
+        if (match === null) {
+          ttl = rawTtl;
+        } else {
+          const unit = { s: "second", m: "minute", h: "hour", d: "day" }[match[2] as "s" | "m" | "h" | "d"];
+          const count = Number(match[1]);
+          ttl = `${count} ${unit}${count === 1 ? "" : "s"}`;
+        }
+      }
       out.push({
         key: `${index}:${scope}`,
         scope,
         subject: option.subject,
         // The session's own life is both scope and expiry: say it once.
         text:
-          DEFAULT_PROMPT_TTL[scope] === null
+          rawTtl === null
             ? `${option.label} · ${SCOPE_WORD[scope]}`
             : `${option.label} · ${SCOPE_WORD[scope]} · ${ttl}`,
         ttl,
@@ -76,10 +77,6 @@ export function storeChoices(options: readonly AckOptionFace[], opts: { readonly
     }
   }
   return out;
-}
-
-export function choiceByKey(choices: readonly StoreChoice[], key: string): StoreChoice | null {
-  return choices.find((choice) => choice.key === key) ?? null;
 }
 
 export type ApprovalDecidePayload = Parameters<HarnessClient["runtime"]["approvals"]["decide"]>[0];

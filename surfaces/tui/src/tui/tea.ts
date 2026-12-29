@@ -11,8 +11,6 @@ import { fail, step, trace } from "@inhuman.tools/harness-commons/diagnostics";
 import {
   type BlobPeek,
   CLASS_IDS,
-  type ClassId,
-  type PermissionMode,
   CallJob,
   AgentMessageJob,
   otherSessionSeatCount,
@@ -145,7 +143,6 @@ import {
   type PaintController,
   type WaitPinChrome,
 } from "./paint-controller.js";
-import type { RootPaintInstance } from "./paint-dom.js";
 import type { PaintDownMessage } from "./paint-transport.js";
 import { parseProbe, permissionsSurface, permissionsView, type PermissionsInput } from "./permissions-view.js";
 import { fileReadWiden, type FileReadWiden } from "./read-widen.js";
@@ -470,11 +467,6 @@ export class Tea extends DisposableClass {
       ),
     );
     this.#paint.attach();
-  }
-
-  /** Write tree. Cadence / visual present read the host replica, not this. */
-  get paintRoot(): RootPaintInstance {
-    return this.#paint.root;
   }
 
   flushPaint(): void {
@@ -1884,7 +1876,10 @@ export class Tea extends DisposableClass {
         const source = parseConnectionCreateSource(params);
         const name = nonempty(stringParam(params.name));
         const settings = isRecord(params.settings) ? params.settings : undefined;
-        const secrets = isStringRecord(params.secrets) ? params.secrets : undefined;
+        const secrets =
+          isRecord(params.secrets) && Object.values(params.secrets).every((entry) => typeof entry === "string")
+            ? (params.secrets as Record<string, string>)
+            : undefined;
         const initial = await this.client.control.connections.create({
           source,
           ...(name === "" ? {} : { name }),
@@ -2176,7 +2171,7 @@ export class Tea extends DisposableClass {
     const modeMatch = /^mode(?:\s+(.*))?$/i.exec(trimmed);
     if (modeMatch !== null) {
       const modeArg = (modeMatch[1] ?? "").trim().toLowerCase();
-      const mode = findPermissionMode(modeArg);
+      const mode = PERMISSION_MODES.find((candidate) => candidate === modeArg) ?? null;
       if (mode === null) {
         await this.#showNotice(`usage: /permissions mode <${PERMISSION_MODES.join("|")}>`);
         return;
@@ -2194,8 +2189,14 @@ export class Tea extends DisposableClass {
     if (classMatch !== null) {
       const tokens = (classMatch[1] ?? "").trim().split(/\s+/).filter(Boolean);
       const [classArg, modeArg, scopeArg, ...extra] = tokens;
-      const classId = classArg === undefined ? null : findClassId(classArg);
-      const parsedMode = parseClassModeArg(modeArg);
+      const classId = classArg === undefined ? null : (CLASS_IDS.find((candidate) => candidate === classArg) ?? null);
+      const normMode = modeArg?.toLowerCase();
+      const parsedMode =
+        normMode === "manual" || normMode === "auto" || normMode === "always"
+          ? normMode
+          : normMode === "clear" || normMode === "null"
+            ? null
+            : undefined;
       const parsedScope = (scopeArg ?? "session").toLowerCase();
       const scope = parsedScope === "session" || parsedScope === "project" ? parsedScope : null;
       if (extra.length > 0 || classId === null || parsedMode === undefined || scope === null) {
@@ -2553,8 +2554,8 @@ export class Tea extends DisposableClass {
     const items: ChromeStatusItem[] = [];
     if (model !== "") items.push(model);
     if (provider !== "") items.push(provider);
-    const chip = policyChip(session);
-    if (chip !== null) items.push(chip);
+    if (session.permissionMode === "yolo") items.push({ text: "always approve", role: "attention" });
+    else if (session.permissionMode === "auto") items.push({ text: "auto", role: "auto" });
     return items.length > 0 ? items : undefined;
   }
 
@@ -3484,11 +3485,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function isStringRecord(value: unknown): value is Record<string, string> {
-  if (!isRecord(value)) return false;
-  return Object.values(value).every((entry) => typeof entry === "string");
-}
-
 function buildSessionSettingsPatch(params: Record<string, unknown>): {
   model?: string | null;
   connectionId?: string | null;
@@ -3808,12 +3804,6 @@ function askStack(
   };
 }
 
-function policyChip(session: { permissionMode: PermissionMode }): ChromeStatusItem | null {
-  if (session.permissionMode === "yolo") return { text: "always approve", role: "attention" };
-  if (session.permissionMode !== "auto") return null;
-  return { text: "auto", role: "auto" };
-}
-
 /**
  * The line over an approval: what kind of question this is and why the floor asked, the judge's
  * reason when it weighed in, what the call is, and the folder question when one is suggested.
@@ -3936,27 +3926,6 @@ function isRetrying(turn: SessionTurn | null, now: number): boolean {
 }
 
 type CatalogScope = "home" | "project";
-
-function findPermissionMode(raw: string): PermissionMode | null {
-  for (const mode of PERMISSION_MODES) {
-    if (mode === raw) return mode;
-  }
-  return null;
-}
-
-function findClassId(raw: string): ClassId | null {
-  for (const id of CLASS_IDS) {
-    if (id === raw) return id;
-  }
-  return null;
-}
-
-function parseClassModeArg(raw: string | undefined): "manual" | "auto" | "always" | null | undefined {
-  const norm = raw?.toLowerCase();
-  if (norm === "manual" || norm === "auto" || norm === "always") return norm;
-  if (norm === "clear" || norm === "null") return null;
-  return undefined;
-}
 
 function splitScopedToken(
   raw: string,

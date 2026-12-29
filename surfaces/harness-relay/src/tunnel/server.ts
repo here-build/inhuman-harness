@@ -78,8 +78,6 @@ function encodeBase64(bytes: Uint8Array): string {
   return parts.join("");
 }
 
-const isSignalAborted = (signal: AbortSignal): boolean => signal.aborted;
-
 export class TunnelServer {
   private readonly pending = new Map<CallId, Pending>();
   private nextId = 1;
@@ -106,7 +104,8 @@ export class TunnelServer {
       } catch (error) {
         return new Response(`tunnel error: ${message(error)}`, { status: 502 });
       }
-      if (isSignalAborted(request.signal)) {
+      // Signal may abort asynchronously while awaiting request.arrayBuffer() above.
+      if ((request.signal as AbortSignal).aborted) {
         return new Response("tunnel error: caller aborted", { status: 502 });
       }
       if (buf.byteLength > 0) {

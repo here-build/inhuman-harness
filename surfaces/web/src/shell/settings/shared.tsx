@@ -11,7 +11,6 @@ import {
   type ConnectInitialFlow,
   type SettingsFactItem,
 } from "@inhuman.tools/harness-ui";
-import { Checkbox } from "@inhuman.tools/harness-ui/primitives/checkbox";
 import { TextField } from "@inhuman.tools/harness-ui/primitives/text-field";
 import type { FlowStep } from "@inhuman.tools/rpc/flow";
 import { observer } from "mobx-react-lite";
@@ -346,22 +345,6 @@ export function Field({
             }
       }
     />
-  );
-}
-
-export function Check({
-  label,
-  checked,
-  onChange,
-}: {
-  readonly label: string;
-  readonly checked: boolean;
-  readonly onChange: (checked: boolean) => void;
-}) {
-  return (
-    <Checkbox isSelected={checked} onChange={onChange}>
-      {label}
-    </Checkbox>
   );
 }
 

@@ -109,20 +109,6 @@ function compareText(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-function projectSlotText(rows: readonly UiSlotRow[], slotId: UiSlotRow["slotId"]): string[] {
-  const matching = rows
-    .filter((row) => row.slotId === slotId)
-    .toSorted((a, b) => compareText(a.ownerId, b.ownerId) || compareText(a.id, b.id));
-  const out: string[] = [];
-  for (const row of matching) {
-    const node = parseUiSlotNode(row);
-    if (node === null) continue;
-    const text = renderUiNodeCompact(node);
-    if (text.trim() !== "") out.push(text);
-  }
-  return out;
-}
-
 export function projectStatuslineLeftSlot(rows: readonly UiSlotRow[]): string | null {
   const matching = rows
     .filter((row) => row.slotId === "statusline_left")
@@ -173,8 +159,4 @@ export function projectBlockUiSlots(rows: readonly UiSlotRow[]): UiSlotRow[] {
       compareText(a.ownerId, b.ownerId) ||
       compareText(a.id, b.id),
   );
-}
-
-export function projectTurnProgressSlot(rows: readonly UiSlotRow[]): string {
-  return projectSlotText(rows, "turn_progress").join(" · ");
 }

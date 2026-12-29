@@ -812,19 +812,6 @@ export function createWorkCell(kind: "tool" | "scheme" | "loop" | "ask" | "wait"
   return WorkCellPaint.create({ kind });
 }
 
-export function isPaintRootChrome(kind: string): boolean {
-  return (
-    kind === "composer" ||
-    kind === "ask" ||
-    kind === "wait" ||
-    kind === "statusline" ||
-    kind === "agents" ||
-    kind === "preview" ||
-    kind === "rewind" ||
-    kind === "ui_slot"
-  );
-}
-
 export function speechOf(node: CompletionPaintInstance): SpeechPaintInstance {
   const child = paintChildrenOf(node).at(0);
   if (child === undefined || child.kind !== "speech") {

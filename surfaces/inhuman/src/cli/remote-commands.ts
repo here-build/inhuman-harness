@@ -127,7 +127,10 @@ export async function runRemote(
       if (args.verb === "login") {
         return await runLogin(rpc, streams, args, deps);
       }
-      return await runLogout(rpc, streams);
+      const local = rpc.createPlaneClient(localContract);
+      const reply = await local.remote.logout({});
+      streams.stdout.write(reply.wasLoggedIn ? "signed out of remote access\n" : "was not signed in\n");
+      return { code: 0 };
     } finally {
       if (owned) await rpc[Symbol.asyncDispose]();
     }
@@ -149,7 +152,15 @@ async function runLogin(
     noBrowser: args.browser === false,
     openBrowser: deps.openBrowser,
     formatOpenUrl: (step) => {
-      const code = step.code ?? userCode(step.url);
+      let parsedCode: string | undefined;
+      if (step.code === undefined) {
+        try {
+          parsedCode = new URL(step.url).searchParams.get("user_code") ?? undefined;
+        } catch {
+          parsedCode = undefined;
+        }
+      }
+      const code = step.code ?? parsedCode;
       streams.stderr.write(`Approve this machine for remote access:\n  ${step.url}\n`);
       if (code !== undefined && code !== "") {
         streams.stderr.write(`Check that the page shows the code ${code}.\n`);
@@ -164,21 +175,6 @@ async function runLogin(
   const reply = completed.result;
   const who = reply.email === "" ? "signed in" : `signed in as ${reply.email}`;
   streams.stdout.write(`${who}; machine ${reply.machineId}\n`);
-  return { code: 0 };
-}
-
-function userCode(url: string): string | undefined {
-  try {
-    return new URL(url).searchParams.get("user_code") ?? undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-async function runLogout(rpc: KernelRpc, streams: Streams): Promise<{ code: number }> {
-  const local = rpc.createPlaneClient(localContract);
-  const reply = await local.remote.logout({});
-  streams.stdout.write(reply.wasLoggedIn ? "signed out of remote access\n" : "was not signed in\n");
   return { code: 0 };
 }
 
@@ -207,8 +203,15 @@ async function withHandle(
   }
 }
 
-function parseRemoteStatus(rawJson: string): StatusReply {
-  const parsed = JSON.parse(rawJson) as Partial<StatusReply>;
+async function runStatus(
+  handle: Pick<KernelHandle, "subscribeLane">,
+  streams: Streams,
+  json: boolean,
+): Promise<{ code: number }> {
+  const rows = await readLaneSnapshot(handle, "kernel_meta", {});
+  const row = rows[0];
+  if (row === undefined) throw new Error("remote status is unavailable (kernel_meta missing)");
+  const parsed = JSON.parse(row.remoteStatusJson) as Partial<StatusReply>;
   if (
     typeof parsed.loggedIn !== "boolean" ||
     typeof parsed.machineId !== "string" ||
@@ -218,18 +221,7 @@ function parseRemoteStatus(rawJson: string): StatusReply {
   ) {
     throw new TypeError("remote status is unavailable");
   }
-  return parsed as StatusReply;
-}
-
-async function runStatus(
-  handle: Pick<KernelHandle, "subscribeLane">,
-  streams: Streams,
-  json: boolean,
-): Promise<{ code: number }> {
-  const rows = await readLaneSnapshot(handle, "kernel_meta", {});
-  const row = rows[0];
-  if (row === undefined) throw new Error("remote status is unavailable (kernel_meta missing)");
-  const status = parseRemoteStatus(row.remoteStatusJson);
+  const status = parsed as StatusReply;
   if (json) {
     streams.stdout.write(`${JSON.stringify(status)}\n`);
     return { code: 0 };

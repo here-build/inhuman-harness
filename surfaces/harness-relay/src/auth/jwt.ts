@@ -3,26 +3,18 @@ import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
 const WORKOS_USERS_API = "https://api.workos.com/user_management/users";
 const jwksByClient = new Map<string, JWTVerifyGetKey>();
 
-function jwksFor(clientId: string): JWTVerifyGetKey {
-  let jwks = jwksByClient.get(clientId);
-  if (!jwks) {
-    jwks = createRemoteJWKSet(new URL(`https://api.workos.com/sso/jwks/${clientId}`));
-    jwksByClient.set(clientId, jwks);
-  }
-  return jwks;
-}
-
 export type TokenResult = { ok: true; sub: string } | { ok: false; expired: boolean };
 
 /** Verifies a WorkOS access token (browser or device flow, same client). `jwks` is injectable for tests. */
-export async function verifyAccessToken(
-  token: string,
-  clientId: string,
-  jwks: JWTVerifyGetKey = jwksFor(clientId),
-): Promise<TokenResult> {
+export async function verifyAccessToken(token: string, clientId: string, jwks?: JWTVerifyGetKey): Promise<TokenResult> {
   if (!clientId) return { ok: false, expired: false };
+  let resolvedJwks = jwks ?? jwksByClient.get(clientId);
+  if (!resolvedJwks) {
+    resolvedJwks = createRemoteJWKSet(new URL(`https://api.workos.com/sso/jwks/${clientId}`));
+    jwksByClient.set(clientId, resolvedJwks);
+  }
   try {
-    const { payload } = await jwtVerify(token, jwks, {
+    const { payload } = await jwtVerify(token, resolvedJwks, {
       issuer: `https://api.workos.com/user_management/${clientId}`,
     });
     return payload.sub ? { ok: true, sub: payload.sub } : { ok: false, expired: false };

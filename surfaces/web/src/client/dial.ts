@@ -6,13 +6,7 @@ import {
   type PlaneClient,
 } from "@inhuman.tools/harness-peer/client";
 import { DisposableClass } from "@inhuman.tools/harness-commons";
-import type {
-  SessionSummaryRow,
-  ShapeDeltaFrame,
-  ShapeSubscribeFrame,
-  UiSlotRow,
-  UpdateLaneName,
-} from "@inhuman.tools/harness-contract";
+import type { ShapeDeltaFrame, ShapeSubscribeFrame, UiSlotRow, UpdateLaneName } from "@inhuman.tools/harness-contract";
 import type { UiActionTarget } from "@inhuman.tools/harness-core";
 import {
   bindRoomAwareness,
@@ -44,7 +38,7 @@ import {
 import { autorun, computed, observable, runInAction } from "mobx";
 
 import type { RouteTarget } from "../shell/path.js";
-import { appLocation, type AppLocation } from "./location.js";
+import type { AppLocation } from "./location.js";
 import { bindRelayFrames, isRefusal, linkForClose, startPing } from "./remote.js";
 import { createBrowserSnapshotStore, type DialCacheSnapshot, type SnapshotStore } from "./snapshot-store.js";
 
@@ -428,11 +422,6 @@ export class Dial extends DisposableClass {
   get attachedSessionId(): string | null {
     if (this.attaching || this.link != null || this.session == null) return null;
     return this.session.root.sessionId || this.session.root.uuid || null;
-  }
-
-  /** Strictly read-only projection of child sessions for a given parent session ID. */
-  childSessionsOf(parentId: string): ReadonlyTableProjection<SessionSummaryRow> {
-    return this.#plane.childSessions(parentId);
   }
 
   /** Declarative plugin UI slot rows for the active session. */
@@ -846,7 +835,13 @@ export class Dial extends DisposableClass {
     const connection = new RoomConnection(this.origin, roomName, doc, {
       params: { ...params },
       ...(subscribeRoomNodes ? {} : { subscribeRoomNodes: false }),
-      ...(remote ? { WebSocketPolyfill: ChunkedWebSocket as unknown as typeof WebSocket, shouldReconnect } : {}),
+      ...(remote
+        ? {
+            WebSocketPolyfill: ChunkedWebSocket as unknown as typeof WebSocket,
+            // Remote mode redials unless the machine refused the room (the default would also stop on 4401 to 4499).
+            shouldReconnect: (event: CloseEvent) => !isRefusal(event.code),
+          }
+        : {}),
     });
     detachLocalPresence(connection);
     let stopPing: (() => void) | undefined;
@@ -1037,13 +1032,4 @@ export class Dial extends DisposableClass {
       if (key.startsWith("session:")) this.#sessions.delete(key.slice("session:".length));
     }
   }
-}
-
-/** Remote mode redials unless the machine refused the room (the default would also stop on 4401 to 4499). */
-function shouldReconnect(event: CloseEvent): boolean {
-  return !isRefusal(event.code);
-}
-
-export function dialOrigin(location: Location): string {
-  return appLocation(location).roomOrigin;
 }

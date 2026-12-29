@@ -1,13 +1,34 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  type BrowserPlaneOutcome,
+  type DaemonPlaneOutcome,
   encodePresenceRemoval,
   readPresenceEntries,
-  routeBrowserPlane,
-  routeDaemonPlane,
+  routeBrowserPlaneRecord,
+  routeDaemonPlaneRecord,
   UPDATE_LANE_NAMES,
 } from "../plane.js";
 import { parseRoom, roomKey, tagKey } from "../room.js";
+
+function parseJsonRecord(text: string): Record<string, unknown> | null {
+  try {
+    const raw: unknown = JSON.parse(text);
+    return typeof raw === "object" && raw !== null && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+function routeBrowserPlane(text: string, clientTag: string): BrowserPlaneOutcome {
+  const raw = parseJsonRecord(text);
+  return raw === null ? { kind: "drop" } : routeBrowserPlaneRecord(raw, text, clientTag);
+}
+
+function routeDaemonPlane(text: string): DaemonPlaneOutcome {
+  const raw = parseJsonRecord(text);
+  return raw === null ? { kind: "drop" } : routeDaemonPlaneRecord(raw, text);
+}
 
 describe("room keys", () => {
   it("sorts the query and keeps the original", () => {

@@ -21,10 +21,6 @@ const SHUTDOWN_GRACE_MS = 1000;
 const require = createRequire(import.meta.url);
 const CARGO_BUILD = "cargo build --release --manifest-path ui/quickdraw/rust/qd/Cargo.toml";
 
-export function qdPackageName(platform: string, arch: string): string {
-  return `@inhuman.tools/qd-${platform}-${arch}`;
-}
-
 function canExecute(file: string): boolean {
   try {
     accessSync(file, constants.X_OK);
@@ -43,7 +39,7 @@ export function resolveQdBinary(opts: {
   executable: (file: string) => boolean;
   ensureExecutable?: (file: string) => void;
 }): string {
-  const pkg = qdPackageName(opts.platform, opts.arch);
+  const pkg = `@inhuman.tools/qd-${opts.platform}-${opts.arch}`;
   try {
     // The name is built at runtime so the boundary checker does not see a static import.
     const manifest = opts.resolvePackageJson(`${pkg}/package.json`);

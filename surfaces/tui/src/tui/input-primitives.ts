@@ -221,10 +221,6 @@ export function rootInnerWidth(cols: number): number {
   return Math.max(8, cols - ROOT_PAD_X * 2);
 }
 
-function chromeFrameTextWidth(outerW: number): number {
-  return Math.max(1, outerW - CHROME_FRAME_BODY_CHROME);
-}
-
 // ── Pure Draft State & Editing Algebra ───────────────────────────────────────
 
 export type DraftState = {
@@ -346,21 +342,13 @@ function applyMotion(draft: string, cursor: number, to: DraftMotion): number {
   }
 }
 
-function motionTowardStart(to: DraftMotion): boolean {
-  return to === "left" || to === "word_left" || to === "home" || to === "line_up";
-}
-
-function collapseOnly(to: DraftMotion): boolean {
-  return to === "left" || to === "right" || to === "word_left" || to === "word_right";
-}
-
 function moveDraft(s: DraftState, to: DraftMotion, select = false): DraftState {
   const n = normalizeDraft(s);
   if (!select) {
     const range = selectionRange(n);
     if (range) {
-      const edge = motionTowardStart(to) ? range.a : range.b;
-      if (collapseOnly(to)) {
+      const edge = to === "left" || to === "word_left" || to === "home" || to === "line_up" ? range.a : range.b;
+      if (to === "left" || to === "right" || to === "word_left" || to === "word_right") {
         return { draft: n.draft, cursor: edge, mark: null };
       }
       return { draft: n.draft, cursor: applyMotion(n.draft, edge, to), mark: null };
@@ -780,7 +768,9 @@ function moveVisualDraft(draft: string, cursor: number, textW: number, motion: V
 export function maybeVisualMotion(op: DraftOp, state: DraftState, composerOuterWidth?: number): DraftOp {
   if (op.type !== "move") return op;
   const textW =
-    typeof composerOuterWidth === "number" && composerOuterWidth > 0 ? chromeFrameTextWidth(composerOuterWidth) : 0;
+    typeof composerOuterWidth === "number" && composerOuterWidth > 0
+      ? Math.max(1, composerOuterWidth - CHROME_FRAME_BODY_CHROME)
+      : 0;
   if (textW <= 0) return op;
 
   let visual: VisualMotion | null = null;
@@ -868,24 +858,18 @@ type ComposerCommandMatch = {
   readonly selectedIndex: number;
 };
 
-function verbToken(inputValue: string): string {
-  const first = (inputValue.split("\n")[0] ?? "").trim();
-  if (!first.startsWith("/")) return "";
-  return (first.split(/\s/)[0] ?? "").slice(1).toLowerCase();
-}
-
-function commandNames(cmd: ComposerCommand): readonly string[] {
-  const names = [cmd.name, ...(cmd.aliases ?? [])];
-  return names.map((n) => n.replace(/^\//, "").toLowerCase());
-}
-
 export function matchComposerCommand(inputValue: string, commands: readonly ComposerCommand[]): ComposerCommandMatch {
-  const token = verbToken(inputValue);
-  if (token.length === 0 && !(inputValue.split("\n")[0] ?? "").trim().startsWith("/")) {
+  const first = (inputValue.split("\n")[0] ?? "").trim();
+  const token = first.startsWith("/") ? (first.split(/\s/)[0] ?? "").slice(1).toLowerCase() : "";
+  if (token.length === 0 && !first.startsWith("/")) {
     return { matches: [], selected: null, selectedIndex: 0 };
   }
   const matches =
-    token.length === 0 ? commands : commands.filter((c) => commandNames(c).some((n) => n.startsWith(token)));
+    token.length === 0
+      ? commands
+      : commands.filter((c) =>
+          [c.name, ...(c.aliases ?? [])].some((n) => n.replace(/^\//, "").toLowerCase().startsWith(token)),
+        );
   const selected = matches[0] ?? null;
   return {
     matches,

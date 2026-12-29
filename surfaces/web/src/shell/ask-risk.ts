@@ -66,7 +66,15 @@ type Seen = { readonly sudo: boolean; readonly phrases: readonly Phrase[] };
 export function askHeading(act: AskAct, toolName: (name: string) => string = (name) => name): string {
   const verb = verbOf(act.name);
   const file = baseName(actPath(act.args));
-  if (verb === "shell") return `Run a command in ${dirName(act.projectPath)}`;
+  if (verb === "shell") {
+    const trimmed = act.projectPath.trim().replace(/[\\/]+$/, "");
+    const cut = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+    const dir =
+      trimmed === "" || trimmed === "." || trimmed === "/" || trimmed === "\\"
+        ? "this project"
+        : (cut === -1 ? trimmed : trimmed.slice(cut + 1)) || "this project";
+    return `Run a command in ${dir}`;
+  }
   if (verb === "edit" || (verb === "write" && act.existed === true)) return `Edit ${file}`;
   if (verb === "write") return `Create ${file}`;
   if (verb === "delete") return `Delete ${file}`;
@@ -88,9 +96,12 @@ export function askRisk(act: AskAct): AskRisk {
     }
   }
   const path = actPath(act.args);
-  if (path !== "" && outsideRoot(act.projectPath, path)) {
-    if (verb === "delete") phrases.push(PHRASE.deleteOut);
-    if (verb === "write" || verb === "edit") phrases.push(PHRASE.writeOut);
+  if (path !== "" && act.projectPath.trim() !== "") {
+    const shown = workspacePath(act.projectPath, path);
+    if (shown.startsWith("/") || shown.split("/").includes("..")) {
+      if (verb === "delete") phrases.push(PHRASE.deleteOut);
+      if (verb === "write" || verb === "edit") phrases.push(PHRASE.writeOut);
+    }
   }
   const phrase = worst(phrases);
   return phrase == null ? { destructive: false, phrase: "" } : { destructive: true, phrase };
@@ -127,26 +138,12 @@ function stringArg(args: Readonly<Record<string, unknown>> | null, key: string):
   return typeof value === "string" ? value.trim() : "";
 }
 
-function outsideRoot(projectPath: string, raw: string): boolean {
-  if (projectPath.trim() === "" || raw.trim() === "") return false;
-  const shown = workspacePath(projectPath, raw);
-  return shown.startsWith("/") || shown.split("/").includes("..");
-}
-
 function baseName(path: string): string {
   const trimmed = path.trim().replace(/[\\/]+$/, "");
   if (trimmed === "") return "a file";
   const cut = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
   const name = cut === -1 ? trimmed : trimmed.slice(cut + 1);
   return name === "" ? "a file" : name;
-}
-
-function dirName(path: string): string {
-  const trimmed = path.trim().replace(/[\\/]+$/, "");
-  if (trimmed === "" || trimmed === "." || trimmed === "/" || trimmed === "\\") return "this project";
-  const cut = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
-  const name = cut === -1 ? trimmed : trimmed.slice(cut + 1);
-  return name === "" ? "this project" : name;
 }
 
 function walkScript(script: string, depth: number): Seen {
@@ -409,7 +406,8 @@ function readCommand(tokens: readonly string[], depth: number): Seen {
   let i = 0;
   while (i < tokens.length) {
     const raw = tokens[i] ?? "";
-    const word = commandName(raw);
+    const cut = Math.max(raw.lastIndexOf("/"), raw.lastIndexOf("\\"));
+    const word = (cut === -1 ? raw : raw.slice(cut + 1)).toLowerCase();
     if (WRAPPERS.has(word)) {
       if (word === "sudo") sudo = true;
       i += 1;
@@ -469,7 +467,8 @@ function skipFlags(tokens: readonly string[], start: number, valued: ReadonlySet
 }
 
 function phrasesFor(word: string, args: readonly string[]): readonly Phrase[] {
-  const flags = flagArgs(args);
+  const end = args.indexOf("--");
+  const flags = end === -1 ? args : args.slice(0, end);
   const found: Phrase[] = [];
   if (word === "rm" && flags.some((arg) => arg === "--recursive" || shortFlag(arg, "r") || shortFlag(arg, "R"))) {
     found.push(PHRASE.rm);
@@ -505,16 +504,6 @@ function gitSub(args: readonly string[]): { readonly name: string; readonly rest
   return { name, rest: args.slice(i + 1) };
 }
 
-function flagArgs(args: readonly string[]): readonly string[] {
-  const end = args.indexOf("--");
-  return end === -1 ? args : args.slice(0, end);
-}
-
 function shortFlag(arg: string, letter: string): boolean {
   return arg.startsWith("-") && !arg.startsWith("--") && arg.includes(letter);
-}
-
-function commandName(token: string): string {
-  const cut = Math.max(token.lastIndexOf("/"), token.lastIndexOf("\\"));
-  return (cut === -1 ? token : token.slice(cut + 1)).toLowerCase();
 }

@@ -15,12 +15,7 @@ import { openTuiLanes } from "../lanes.js";
 import type { StatuslinePaintInstance, UiSlotPaintInstance } from "../paint-dom.js";
 import { createPaintReader } from "../paint-transport.js";
 import { Tea } from "../tea.js";
-import {
-  projectBlockUiSlots,
-  projectStatuslineLeftSlot,
-  projectTurnProgressSlot,
-  renderUiNodeCompact,
-} from "../ui-slot-text.js";
+import { projectBlockUiSlots, projectStatuslineLeftSlot, renderUiNodeCompact } from "../ui-slot-text.js";
 
 function statuslineOf(reader: ReturnType<typeof createPaintReader>): StatuslinePaintInstance {
   const node = reader.root?.children.find((child): child is StatuslinePaintInstance => child.kind === "statusline");
@@ -335,7 +330,9 @@ describe("ui-slot-text compact projection", () => {
       nodeJson: "{invalid",
     });
 
-    expect(projectTurnProgressSlot([tasksRow, malformed, goalRow])).toBe(
+    const projected = projectBlockUiSlots([tasksRow, malformed, goalRow]);
+    expect(projected).toEqual([goalRow, tasksRow]);
+    expect(projected.map((row) => renderUiNodeCompact(JSON.parse(row.nodeJson) as UiNode)).join(" · ")).toBe(
       "◐ Goal · 2 loops left — ship step 6b · ◐ Build feature · Implement UI slots · ✓ t2",
     );
 
@@ -343,7 +340,7 @@ describe("ui-slot-text compact projection", () => {
       slotRow({ slotId: "turn_progress", ownerId: "tasks", nodeJson: JSON.stringify({ type: "empty" }) }),
       slotRow({ slotId: "turn_progress", ownerId: "goal", nodeJson: JSON.stringify({ type: "empty" }) }),
     ];
-    expect(projectTurnProgressSlot(afterRewind)).toBe("");
+    expect(projectBlockUiSlots(afterRewind)).toEqual([]);
   });
 
   it("projects block-level ui slots in deterministic order and drops statusline, empty, and malformed rows", () => {

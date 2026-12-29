@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 
-import { qdPackageName, resolveQdBinary } from "../rust-present.js";
+import { resolveQdBinary } from "../rust-present.js";
 
 const CARGO = "cargo build --release --manifest-path ui/quickdraw/rust/qd/Cargo.toml";
 
@@ -10,31 +10,42 @@ function resolveWith(opts: {
   devExists?: boolean;
   devExecutable?: boolean;
   missingPackage?: boolean;
+  platform?: string;
+  arch?: string;
 }): string {
+  const platform = opts.platform ?? "darwin";
+  const arch = opts.arch ?? "arm64";
+  const dir = `/pkg/qd-${platform}-${arch}`;
   return resolveQdBinary({
-    platform: "darwin",
-    arch: "arm64",
+    platform,
+    arch,
     devBinary: "/repo/target/release/qd",
-    resolvePackageJson: () => {
-      if (opts.missingPackage) throw new Error("MODULE_NOT_FOUND");
-      return "/pkg/qd-darwin-arm64/package.json";
+    resolvePackageJson: (spec) => {
+      if (opts.missingPackage || spec !== `@inhuman.tools/qd-${platform}-${arch}/package.json`) {
+        throw new Error("MODULE_NOT_FOUND");
+      }
+      return `${dir}/package.json`;
     },
     exists: (file) => {
-      if (file === "/pkg/qd-darwin-arm64/qd") return opts.prebuiltExists ?? false;
+      if (file === `${dir}/qd`) return opts.prebuiltExists ?? false;
       if (file === "/repo/target/release/qd") return opts.devExists ?? false;
       return false;
     },
     executable: (file) => {
-      if (file === "/pkg/qd-darwin-arm64/qd") return opts.prebuiltExecutable ?? false;
+      if (file === `${dir}/qd`) return opts.prebuiltExecutable ?? false;
       if (file === "/repo/target/release/qd") return opts.devExecutable ?? false;
       return false;
     },
   });
 }
 
-test("qd package name follows platform and arch", () => {
-  expect(qdPackageName("darwin", "arm64")).toBe("@inhuman.tools/qd-darwin-arm64");
-  expect(qdPackageName("linux", "x64")).toBe("@inhuman.tools/qd-linux-x64");
+test("qd package resolution follows platform and arch", () => {
+  expect(resolveWith({ platform: "darwin", arch: "arm64", prebuiltExists: true, prebuiltExecutable: true })).toBe(
+    "/pkg/qd-darwin-arm64/qd",
+  );
+  expect(resolveWith({ platform: "linux", arch: "x64", prebuiltExists: true, prebuiltExecutable: true })).toBe(
+    "/pkg/qd-linux-x64/qd",
+  );
 });
 
 test("an executable prebuilt wins over the repo build", () => {

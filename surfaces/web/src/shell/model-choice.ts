@@ -94,7 +94,13 @@ export function completionWires(
   const large: ModelWire[] = [];
   if (connections == null) return [];
   for (const [key, spec] of Object.entries(connections)) {
-    if (spec == null || spec.configuration?.enabled === false || !completes(spec)) continue;
+    if (
+      spec == null ||
+      spec.configuration?.enabled === false ||
+      !(spec.driver?.abilityClaim?.includes("completion") ?? false)
+    ) {
+      continue;
+    }
     const connection = spec.id.trim() === "" ? key : spec.id;
     const name = wireName(spec, connection);
     const account = wireAccount(spec, name);
@@ -102,13 +108,31 @@ export function completionWires(
     const modelPricing = parseModelPricing(spec.live?.modelPricing);
     const modelCapabilities = parseModelCapabilities(spec.live?.modelCapabilities);
     const rawBaseUrl = spec.configuration?.baseUrl ?? spec.settings?.baseUrl;
-    const baseUrl =
-      typeof rawBaseUrl === "string" && rawBaseUrl.trim() !== ""
-        ? rawBaseUrl.trim()
-        : undefined;
-    const rawModels = account.needsAuth ? [] : modelIds(spec.live?.models, modelNames);
+    const baseUrl = typeof rawBaseUrl === "string" && rawBaseUrl.trim() !== "" ? rawBaseUrl.trim() : undefined;
+    const rawModels: string[] = [];
+    if (!account.needsAuth && Array.isArray(spec.live?.models)) {
+      const seen = new Set<string>();
+      for (const row of spec.live.models) {
+        if (typeof row !== "string") continue;
+        const id = row.trim();
+        if (id === "" || seen.has(id)) continue;
+        const lower = `${id} ${modelNames?.[id] ?? ""}`.toLowerCase().replaceAll("_", "-");
+        if (
+          NON_CHAT_PHRASES.some((phrase) => lower.includes(phrase)) ||
+          lower.split(/[\s:/.()-]+/).some((token) => token !== "" && NON_CHAT_TOKENS.has(token))
+        ) {
+          continue;
+        }
+        seen.add(id);
+        rawModels.push(id);
+      }
+    }
     if (rawModels.length === 0 && !account.needsAuth) continue;
-    const openrouter = isOpenRouter(spec, connection, name);
+    const openrouter =
+      spec.driver?.name === "openrouter" ||
+      connection.toLowerCase() === "openrouter" ||
+      name.toLowerCase() === "openrouter" ||
+      (typeof rawBaseUrl === "string" && rawBaseUrl.toLowerCase().includes("openrouter.ai"));
     const models = openrouter ? groupOpenRouterModelIds(rawModels) : rawModels;
     const wire: ModelWire = {
       connection,
@@ -147,36 +171,21 @@ export function sessionModel(
   const model = (kv?.model ?? "").trim();
   const connection = (kv?.connection ?? "").trim();
   if (model !== "") return { connection, model };
-  return lastTurnModel(root?.head) ?? { connection: "", model: "" };
-}
-
-function lastTurnModel(head: unknown): ModelChoiceItem | null {
   const seen = new Set<unknown>();
-  let turn: unknown = head;
+  let turn: unknown = root?.head;
   while (turn instanceof SessionTurn && !seen.has(turn)) {
     seen.add(turn);
     const chunks = [...turn.doneWork, ...turn.queue];
     for (let i = chunks.length - 1; i >= 0; i -= 1) {
       const chunk = chunks[i];
       if (!(chunk instanceof CompletionJob)) continue;
-      const model = chunk.expectation.model.trim();
-      if (model === "") continue;
-      return { connection: chunk.expectation.connectionId.trim(), model };
+      const turnModel = chunk.expectation.model.trim();
+      if (turnModel === "") continue;
+      return { connection: chunk.expectation.connectionId.trim(), model: turnModel };
     }
     turn = turn.turnTail;
   }
-  return null;
-}
-
-function completes(spec: ModelCatalogSource): boolean {
-  return spec.driver?.abilityClaim?.includes("completion") ?? false;
-}
-
-function isOpenRouter(spec: ModelCatalogSource, connection: string, name: string): boolean {
-  if (spec.driver?.name === "openrouter") return true;
-  if (connection.toLowerCase() === "openrouter" || name.toLowerCase() === "openrouter") return true;
-  const baseUrl = spec.configuration?.baseUrl ?? spec.settings?.baseUrl;
-  return typeof baseUrl === "string" && baseUrl.toLowerCase().includes("openrouter.ai");
+  return { connection: "", model: "" };
 }
 
 function groupOpenRouterModelIds(models: readonly string[]): string[] {
@@ -249,29 +258,4 @@ function parseModelCapabilities(raw: unknown): Readonly<Record<string, ModelCapa
     count += 1;
   }
   return count > 0 ? out : undefined;
-}
-
-function modelIds(raw: unknown, modelNames?: Readonly<Record<string, string>>): string[] {
-  if (!Array.isArray(raw)) return [];
-  const ids: string[] = [];
-  const seen = new Set<string>();
-  for (const row of raw) {
-    if (typeof row !== "string") continue;
-    const id = row.trim();
-    if (id === "" || seen.has(id) || isNonChatModel(id, modelNames?.[id])) continue;
-    seen.add(id);
-    ids.push(id);
-  }
-  return ids;
-}
-
-function isNonChatModel(id: string, apiName = ""): boolean {
-  const lower = `${id} ${apiName}`.toLowerCase().replaceAll("_", "-");
-  for (const phrase of NON_CHAT_PHRASES) {
-    if (lower.includes(phrase)) return true;
-  }
-  for (const token of lower.split(/[\s:/.()-]+/)) {
-    if (token !== "" && NON_CHAT_TOKENS.has(token)) return true;
-  }
-  return false;
 }

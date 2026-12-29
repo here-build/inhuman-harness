@@ -17,8 +17,3 @@ export function rewindNeighborSlots(
     behind: Math.min(2, Math.max(0, behindCount)),
   };
 }
-
-export function compactPinDraft(prompt: string): string {
-  const first = (prompt.split("\n")[0] ?? "").replaceAll(/\s+/g, " ").trim();
-  return prompt.includes("\n") ? `${first}…` : first;
-}

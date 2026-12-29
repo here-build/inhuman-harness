@@ -183,19 +183,6 @@ export function routeBrowserPlaneRecord(
   }
 }
 
-export function routeBrowserPlane(text: string, clientTag: string): BrowserPlaneOutcome {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(text);
-  } catch {
-    return { kind: "drop" };
-  }
-  if (!isRecord(raw)) {
-    return { kind: "drop" };
-  }
-  return routeBrowserPlaneRecord(raw, text, clientTag);
-}
-
 export function routeDaemonPlaneRecord(raw: Record<string, unknown>, text: string): DaemonPlaneOutcome {
   if (typeof raw.kind !== "string") {
     return { kind: "drop" };
@@ -245,17 +232,4 @@ export function routeDaemonPlaneRecord(raw: Record<string, unknown>, text: strin
     default:
       return { kind: "drop" };
   }
-}
-
-export function routeDaemonPlane(text: string): DaemonPlaneOutcome {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(text);
-  } catch {
-    return { kind: "drop" };
-  }
-  if (!isRecord(raw)) {
-    return { kind: "drop" };
-  }
-  return routeDaemonPlaneRecord(raw, text);
 }

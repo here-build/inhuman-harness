@@ -15,7 +15,7 @@ import {
 import { observer } from "mobx-react-lite";
 
 import { useDial } from "../client/context.js";
-import { ackCopy, approvalDecisionPayload, choiceByKey, promptKind, storeChoices } from "./ack-prompt.js";
+import { ackCopy, approvalDecisionPayload, promptKind, storeChoices } from "./ack-prompt.js";
 import { askHeading, askRisk, type AskAct } from "./ask-risk.js";
 import { createModelPickerPort } from "./connect-step.js";
 import { armCover, confirmCover, seatForAsk, throttleMs, type CoverSeat } from "./cover.js";
@@ -393,7 +393,7 @@ const SessionComposer = observer(function SessionComposerView({
         approvalId: leafId,
         yes: allow,
         comment: note,
-        remember: remember.leafId === leafId ? choiceByKey(choices, remember.key) : null,
+        remember: remember.leafId === leafId ? (choices.find((choice) => choice.key === remember.key) ?? null) : null,
       });
       const result = await dial.runtime.approvals.decide(payload);
       if (!result.settled) {

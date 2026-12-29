@@ -382,16 +382,6 @@ function modelsOf(c: UiConnectionLike, row?: ConnectionRow): readonly string[] {
   return asList(liveOf(c).models).filter((item): item is string => typeof item === "string");
 }
 
-function modelCapabilitiesOf(c: UiConnectionLike, row?: ConnectionRow): Record<string, unknown> {
-  if (row !== undefined) {
-    const parsed = parseJsonValue(row.modelCapabilitiesJson);
-    if (parsed !== undefined && typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-      return parsed as Record<string, unknown>;
-    }
-  }
-  return asDict(liveOf(c).modelCapabilities);
-}
-
 function extractVersion(s: string): string {
   return /\d+(?:\.\d+)*/.exec(s)?.[0] ?? "";
 }
@@ -542,35 +532,10 @@ function paintReset(sec: unknown): string {
   return h === 0 ? countWord(d, "day") : `${countWord(d, "day")} and ${countWord(h, "hour")}`;
 }
 
-function paintWindow(w: Record<string, unknown>): string {
-  const left = remainingPercent(w.remainingPercent);
-  const until = paintReset(w.resetInSec);
-  if (left === "") return "";
-  return until === "" ? left : `${left} left for ${until}`;
-}
-
-function paintWindows(detail: unknown): string {
-  return asList(asDict(detail).windows)
-    .map((row) => paintWindow(asDict(row)))
-    .filter((s) => s !== "")
-    .join(" · ");
-}
-
-function paintAccountAnnotation(account: unknown): string {
-  if (!account || typeof account !== "object") return "";
-  const acc = asDict(account);
-  return [paintBalance(acc.balance), paintWindows(acc.balanceDetail)].filter((s) => s !== "").join(" · ");
-}
-
 function oidcWho(live: Record<string, unknown>): string {
   const id = asDict(live.identity);
   const who = text(id.displayName);
   return who === "" ? text(id.email) : who;
-}
-
-function identityPresent(live: Record<string, unknown>): boolean {
-  const id = asDict(live.identity);
-  return text(id.displayName) !== "" || text(id.email) !== "" || text(id.plan) !== "";
 }
 
 function connectionUrl(c: UiConnectionLike): string {
@@ -600,17 +565,6 @@ function connectionError(c: UiConnectionLike, row?: ConnectionRow): string {
   return text(c.error);
 }
 
-function authLine(s: string): boolean {
-  return /(?<!\d)(?:401|403)(?!\d)/.test(s);
-}
-
-function lastUsedModel(c: UiConnectionLike, kernel: UiKernelLike, session?: SessionRoot): string {
-  if (session?.lastUsedConnectionModel[c.id] !== undefined) {
-    return session.lastUsedConnectionModel[c.id]!;
-  }
-  return kernel.lastUsedConnectionModel[c.id] ?? "";
-}
-
 export function connectChoices(
   kernel: UiKernelLike,
   session?: SessionRoot,
@@ -626,10 +580,11 @@ export function connectChoices(
     const row = rowsById.get(c.id);
     const err = connectionError(c, row);
     const live = liveOf(c);
+    const identity = asDict(live.identity);
     const isFailed = connectionFailed(c, row) && err !== "";
     const authNeeded = needsAuth(c, row);
     const description =
-      isFailed && authLine(err)
+      isFailed && /(?<!\d)(?:401|403)(?!\d)/.test(err)
         ? "The key was refused. Reconnect."
         : isFailed
           ? err
@@ -639,13 +594,26 @@ export function connectChoices(
               ? oidcWho(live)
               : text(live.keyMask) !== ""
                 ? text(live.keyMask)
-                : identityPresent(live)
-                  ? planCaption(connectionTitle(c), asDict(live.identity))
+                : text(identity.displayName) !== "" || text(identity.email) !== "" || text(identity.plan) !== ""
+                  ? planCaption(connectionTitle(c), identity)
                   : "";
-    const annotation =
-      connectionFailed(c, row) || authNeeded ? "" : live.account ? paintAccountAnnotation(live.account) : "";
+    let annotation = "";
+    if (!connectionFailed(c, row) && !authNeeded && live.account && typeof live.account === "object") {
+      const acc = asDict(live.account);
+      const windows = asList(asDict(acc.balanceDetail).windows)
+        .map((item) => {
+          const w = asDict(item);
+          const left = remainingPercent(w.remainingPercent);
+          if (left === "") return "";
+          const until = paintReset(w.resetInSec);
+          return until === "" ? left : `${left} left for ${until}`;
+        })
+        .filter((s) => s !== "")
+        .join(" · ");
+      annotation = [paintBalance(acc.balance), windows].filter((s) => s !== "").join(" · ");
+    }
     const health: UiHealth = connectionFailed(c, row) ? "failed" : authNeeded ? "degraded" : "ok";
-    const last = lastUsedModel(c, kernel, session);
+    const last = session?.lastUsedConnectionModel[c.id] ?? kernel.lastUsedConnectionModel[c.id] ?? "";
     const pick = last === "" ? bestModel(modelsOf(c, row)) : last;
     const action: UiNode[] = [
       uiAction("sessions.patchSettings", {
@@ -672,24 +640,17 @@ export function connectChoices(
     });
   };
 
-  const offerAdoptable = (o: Record<string, unknown>): boolean => o.adoptable === true || o.adoptable === "true";
-
-  const offerUrl = (o: Record<string, unknown>): string => text(asDict(o.settings).baseUrl);
-
   const offerMatchesConnection = (o: Record<string, unknown>, c: UiConnectionLike): boolean => {
     const oname = text(o.name);
-    const ourl = offerUrl(o);
+    const ourl = text(asDict(o.settings).baseUrl);
     if (ourl === "") return false;
     return (oname !== "" && oname === c.name) || ourl === connectionUrl(c);
   };
 
-  const offerAdopted = (d: UiDriverLike, o: Record<string, unknown>, wires: readonly UiConnectionLike[]): boolean =>
-    wires.some((c) => c.driver?.name === d.name && offerMatchesConnection(o, c));
-
   const offerNode = (d: UiDriverLike, o: Record<string, unknown>): UiNode => {
     const name = text(o.name);
     const description = text(o.description);
-    if (offerAdoptable(o)) {
+    if (o.adoptable === true || o.adoptable === "true") {
       return uiChoice({
         name,
         description,
@@ -711,7 +672,7 @@ export function connectChoices(
 
   const offerRows = promptDrivers.flatMap((d) =>
     driverOffers(d)
-      .filter((o) => !offerAdopted(d, o, connections))
+      .filter((o) => !connections.some((c) => c.driver?.name === d.name && offerMatchesConnection(o, c)))
       .map((o) => offerNode(d, o)),
   );
 
@@ -737,48 +698,6 @@ export function connectChoices(
   return [...usedConnections.map(connectionNode), ...offerRows, ...unusedDrivers.map(unusedDriverNode)];
 }
 
-export function buildConnectSurface(
-  kernel: UiKernelLike,
-  session?: SessionRoot,
-  connectionRows?: readonly ConnectionRow[],
-): UiNode {
-  return uiChoice({ choices: connectChoices(kernel, session, connectionRows) });
-}
-
-export function modelChoices(
-  kernel: UiKernelLike,
-  session?: SessionRoot,
-  connectionRows?: readonly ConnectionRow[],
-): readonly UiNode[] {
-  const rowsById = rowMapOf(connectionRows);
-  const connections = Object.values(kernel.connections).filter((c) => driverCan(c.driver).includes("completion"));
-  const ordered = [
-    ...connections.filter((c) => modelsOf(c, rowsById.get(c.id)).length < 20),
-    ...connections.filter((c) => modelsOf(c, rowsById.get(c.id)).length >= 20),
-  ];
-  const activeModel = session?.kvs.model ?? "";
-  return ordered.flatMap((c) =>
-    modelsOf(c, rowsById.get(c.id)).map((mid) =>
-      uiChoice({
-        name: mid,
-        description: mid === activeModel ? `${c.id} · current` : c.id,
-        action: [uiAction("sessions.patchSettings", { params: { connectionId: c.id, model: mid } })],
-      }),
-    ),
-  );
-}
-
-export function buildModelSurface(
-  kernel: UiKernelLike,
-  session?: SessionRoot,
-  connectionRows?: readonly ConnectionRow[],
-): UiNode {
-  return uiChoice({
-    action: [uiAction("sessions.patchSettings", { name: "Set model", params: { model: "" } })],
-    choices: modelChoices(kernel, session, connectionRows),
-  });
-}
-
 export function effortChoices(
   kernel: UiKernelLike,
   session?: SessionRoot,
@@ -790,7 +709,15 @@ export function effortChoices(
   const conn = connectionId === "" ? undefined : kernel.connections[connectionId];
   const row = connectionId === "" ? undefined : rowsById.get(connectionId);
   const baseUrl = conn ? connectionUrl(conn) : "";
-  const capRaw = conn && model !== "" ? modelCapabilitiesOf(conn, row)[model] : undefined;
+  let capabilities: Record<string, unknown> = {};
+  if (conn) {
+    const parsedCaps = row !== undefined ? parseJsonValue(row.modelCapabilitiesJson) : undefined;
+    capabilities =
+      parsedCaps !== undefined && typeof parsedCaps === "object" && parsedCaps !== null && !Array.isArray(parsedCaps)
+        ? (parsedCaps as Record<string, unknown>)
+        : asDict(liveOf(conn).modelCapabilities);
+  }
+  const capRaw = conn && model !== "" ? capabilities[model] : undefined;
   const cap = asDict(capRaw);
   const rawEfforts = Array.isArray(cap.reasoningEfforts)
     ? cap.reasoningEfforts
@@ -919,29 +846,6 @@ export function mcpConnectionChoices(
   });
 }
 
-export function buildMcpSurface(
-  kernel: UiKernelLike,
-  session?: SessionRoot,
-  connectionRows?: readonly ConnectionRow[],
-): UiNode {
-  const addRow = uiChoice({
-    name: "Add MCP",
-    description: "Paste an https:// URL or a stdio command",
-    action: [uiAction("connections.create", { name: "Add MCP", params: { source: { kind: "mcp" } } })],
-  });
-  return uiChoice({
-    action: [uiAction("connections.create", { name: "Add MCP", params: { source: { kind: "mcp", input: "" } } })],
-    alternateActions: [
-      uiAction("connections.create", {
-        name: "Add MCP",
-        hotkey: "control-n",
-        params: { source: { kind: "mcp", input: "" } },
-      }),
-    ],
-    choices: [...mcpConnectionChoices(kernel, session, connectionRows), addRow],
-  });
-}
-
 export const DEFAULT_PLUGIN_CATALOG = [
   {
     pluginName: "tasks",
@@ -1035,27 +939,6 @@ export function pluginChoices(kernel: UiKernelLike): readonly UiNode[] {
     );
   }
   return rows;
-}
-
-export function buildPluginsSurface(kernel: UiKernelLike): UiNode {
-  const installRow = uiChoice({
-    name: "Install plugin",
-    description: "Install an npm package, path, or file: URL",
-    action: [uiAction("plugins.install", { name: "Install plugin" })],
-  });
-  return uiChoice({
-    action: [uiAction("plugins.install", { name: "Install plugin", params: { spec: "" } })],
-    alternateActions: [
-      uiAction("plugins.install", { name: "Install plugin", hotkey: "control-n", params: { spec: "" } }),
-    ],
-    choices: [...pluginChoices(kernel), installRow],
-  });
-}
-
-export function buildCompactSurface(): UiNode {
-  return uiChoice({
-    action: [uiAction("sessions.compact", { params: { focus: "" } })],
-  });
 }
 
 function goalStatusLine(reply: unknown): string {
@@ -1276,9 +1159,28 @@ export function evalUiDef(def: UiCommandDef, config: UiEvalConfig = {}): UiNode 
       if (context === "connect" && config.kernel !== undefined) {
         choices = [...connectChoices(config.kernel, config.session, config.connectionRows), ...choices];
       } else if (context === "model" && config.kernel !== undefined) {
-        const surface = buildModelSurface(config.kernel, config.session, config.connectionRows);
-        choices = [...surface.choices, ...choices];
-        if (action.length === 0) action = surface.action;
+        const rowsById = rowMapOf(config.connectionRows);
+        const connections = Object.values(config.kernel.connections).filter((c) =>
+          driverCan(c.driver).includes("completion"),
+        );
+        const ordered = [
+          ...connections.filter((c) => modelsOf(c, rowsById.get(c.id)).length < 20),
+          ...connections.filter((c) => modelsOf(c, rowsById.get(c.id)).length >= 20),
+        ];
+        const activeModel = config.session?.kvs.model ?? "";
+        const modelRows = ordered.flatMap((c) =>
+          modelsOf(c, rowsById.get(c.id)).map((mid) =>
+            uiChoice({
+              name: mid,
+              description: mid === activeModel ? `${c.id} · current` : c.id,
+              action: [uiAction("sessions.patchSettings", { params: { connectionId: c.id, model: mid } })],
+            }),
+          ),
+        );
+        choices = [...modelRows, ...choices];
+        if (action.length === 0) {
+          action = [uiAction("sessions.patchSettings", { name: "Set model", params: { model: "" } })];
+        }
       } else if (context === "effort" && config.kernel !== undefined) {
         const surface = buildEffortSurface(config.kernel, config.session, config.connectionRows);
         choices = [...surface.choices, ...choices];
@@ -1316,23 +1218,5 @@ export function evalUiDef(def: UiCommandDef, config: UiEvalConfig = {}): UiNode 
 export function evalUiSurface(source: string, config: UiEvalConfig = {}): UiNode | undefined {
   const def = parseUiCommandDef(source);
   if (def === null) return undefined;
-  return evalUiDef(def, config);
-}
-
-export async function evalUiSurfaceAsync(source: string, config: UiEvalConfig = {}): Promise<UiNode | undefined> {
-  const def = parseUiCommandDef(source);
-  if (def === null) return undefined;
-  if (
-    config.invokePlugin !== undefined &&
-    def.kind === "choice" &&
-    (def.context === "goal" || def.context === "plan")
-  ) {
-    const plugin = def.context === "goal" ? "goal" : "fusion";
-    const reply = await config.invokePlugin(plugin, "get", {});
-    return evalUiDef(def, {
-      ...config,
-      invokePlugin: () => reply,
-    });
-  }
   return evalUiDef(def, config);
 }

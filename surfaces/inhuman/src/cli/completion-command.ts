@@ -11,12 +11,7 @@ import { isEnum } from "typanion";
 
 import { KernelCommand, type ShellContext } from "./context.js";
 import { readLaneSnapshot } from "./lanes.js";
-import {
-  formatResumeCompletion,
-  listResumeCompletions,
-  resumeCompletionsFromRows,
-  type ResumeOverview,
-} from "./resume-complete.js";
+import { formatResumeCompletion, resumeCompletionsFromRows } from "./resume-complete.js";
 
 /** Tab-complete must not wait sdk defaults or hang the shell. */
 const COMPLETE_SYNC_MS = 400;
@@ -41,32 +36,6 @@ export class CompletionCommand extends Command<ShellContext> {
     this.context.stdout.write(scriptFor(this.shell));
     return 0;
   }
-}
-
-type KernelSessionGlance = Omit<ResumeOverview, "lastMessageAt"> & {
-  readonly lastMessageAt?: number | null;
-};
-
-export function resumeCompletionsFromGlances(args: {
-  readonly glances: Record<string, KernelSessionGlance | null | undefined>;
-  readonly occupied: ReadonlySet<string>;
-  readonly prefix?: string;
-}) {
-  const sessions: Record<string, ResumeOverview> = {};
-  for (const [id, glance] of Object.entries(args.glances)) {
-    if (glance == null) continue;
-    sessions[id] = {
-      title: glance.title,
-      lastMessageAt: glance.lastMessageAt ?? 0,
-      recipeScope: glance.recipeScope,
-      oneShot: glance.oneShot,
-    };
-  }
-  return listResumeCompletions({
-    sessions,
-    occupied: args.occupied,
-    prefix: args.prefix,
-  });
 }
 
 export class CompleteCommand extends KernelCommand {

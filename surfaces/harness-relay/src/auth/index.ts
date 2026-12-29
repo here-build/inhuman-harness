@@ -50,12 +50,8 @@ const authInstanceCache = new WeakMap<Env, Map<string, ReturnType<typeof createR
 const syncedProfileCache = new Map<string, string>();
 const SYNCED_PROFILE_CACHE_MAX = 2048;
 
-function hasCustomDeps(deps: AuthDeps): boolean {
-  return deps.fetch !== undefined || deps.jwks !== undefined;
-}
-
 function getRelayAuth(env: Env, origin: string, deps: AuthDeps): ReturnType<typeof createRelayAuth> {
-  if (hasCustomDeps(deps)) return createRelayAuth(env, origin, deps);
+  if (deps.fetch !== undefined || deps.jwks !== undefined) return createRelayAuth(env, origin, deps);
   let byOrigin = authInstanceCache.get(env);
   if (byOrigin === undefined) {
     byOrigin = new Map();
@@ -97,14 +93,6 @@ export async function checkAllowed(env: Env, sub: string, email?: string, deps: 
   return allowed;
 }
 
-function isJwtShape(token: string): boolean {
-  const first = token.indexOf(".");
-  if (first <= 0) return false;
-  const second = token.indexOf(".", first + 1);
-  if (second <= first + 1 || second === token.length - 1) return false;
-  return token.indexOf(".", second + 1) === -1;
-}
-
 /** Authenticates a daemon WebSocket via dev bearer, local WorkOS JWKS fast path, or Better Auth bearer() token. */
 export async function authenticateDaemon(req: Request, env: Env, deps: AuthDeps = {}): Promise<AuthResult> {
   const match = /^Bearer (.+)$/i.exec(req.headers.get("authorization") ?? "");
@@ -118,7 +106,10 @@ export async function authenticateDaemon(req: Request, env: Env, deps: AuthDeps 
       : { ok: false, status: 403 };
   }
 
-  if (env.WORKOS_CLIENT_ID && isJwtShape(token)) {
+  const firstDot = token.indexOf(".");
+  const secondDot = firstDot > 0 ? token.indexOf(".", firstDot + 1) : -1;
+  const jwtShaped = secondDot > firstDot + 1 && secondDot < token.length - 1 && !token.includes(".", secondDot + 1);
+  if (env.WORKOS_CLIENT_ID && jwtShaped) {
     const verified = await verifyAccessToken(token, env.WORKOS_CLIENT_ID, deps.jwks);
     if (verified.ok) {
       return (await checkAllowed(env, verified.sub, undefined, deps))

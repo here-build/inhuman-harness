@@ -89,12 +89,7 @@ function isBrowserRuntime(): boolean {
 }
 
 export function canUseSyntaxWorker(): boolean {
-  return (
-    !workerDisabled &&
-    typeof Worker === "function" &&
-    typeof window !== "undefined" &&
-    isBrowserRuntime()
-  );
+  return !workerDisabled && typeof Worker === "function" && typeof window !== "undefined" && isBrowserRuntime();
 }
 
 function failSyntaxWorker(): void {
@@ -169,10 +164,6 @@ function activateExports(exports: SyntaxWasmExports): SyntaxWasmExports {
     });
   }
   return exports;
-}
-
-export function isSyntaxWasmReady(): boolean {
-  return syntaxWasmReady.get();
 }
 
 export function resetSyntaxWasmForTesting(options?: { readonly skipNodeSync?: boolean }): void {
