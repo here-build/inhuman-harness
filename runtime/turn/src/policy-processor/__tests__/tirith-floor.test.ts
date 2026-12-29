@@ -68,8 +68,12 @@ describe("Tirith shell floor guards", () => {
     bag.enqueue(job);
     await when(() => job.policyResult !== null, { timeout: TIMEOUT });
     expect(job.policyResult).toBe(expected);
-    expect(check).toHaveBeenCalledOnce();
-    expect(JSON.parse(job.policyEvidenceJson!)).toEqual({ tirith: report(action) });
+    if (floor === "block") {
+      expect(check).not.toHaveBeenCalled();
+    } else {
+      expect(check).toHaveBeenCalledOnce();
+      expect(JSON.parse(job.policyEvidenceJson!)).toEqual({ tirith: report(action) });
+    }
   });
 
   it("does not publish allow or start the judge while the scanner is pending", async () => {
@@ -124,7 +128,7 @@ describe("Tirith shell floor guards", () => {
     },
   );
 
-  it("passes command text intact with the requested working directory, and skips file tools", async () => {
+  it("decomposes logical-sequential shell statements into %shell-chunk% units with requested cwd, and skips file tools", async () => {
     using bag = setup({
       policy: "manual",
       policyProgram: `{"bash":"approve","read_file":["."]}`,
@@ -140,9 +144,9 @@ describe("Tirith shell floor guards", () => {
     bag.enqueue(file);
     // `$(echo hi)` is a non-literal word, so the floor asks and the call is parked for a human.
     await Promise.all([when(() => job.policyResult !== null, { timeout: TIMEOUT }), settled(file)]);
-    expect(check).toHaveBeenCalledOnce();
-    expect(check.mock.calls[0][0]).toBe(command);
-    expect(check.mock.calls[0][1].cwd).toBe(`${process.cwd()}/src`);
+    expect(check).toHaveBeenCalledTimes(2);
+    expect(check.mock.calls.map((c) => c[0])).toEqual(["printf '%s' \"$(echo hi)\"", "git status"]);
+    expect(check.mock.calls.every((c) => c[1].cwd === `${process.cwd()}/src`)).toBe(true);
   });
 
   it("includes findings in classifier evidence and cache identity", async () => {
@@ -155,7 +159,9 @@ describe("Tirith shell floor guards", () => {
       privileged: "Download the file.",
       seal(completion) {
         prompts.push(roundText(completion));
-        const isChoice = Boolean((completion.responseSchema as { properties?: { choice?: unknown } } | null)?.properties?.choice);
+        const isChoice = Boolean(
+          (completion.responseSchema as { properties?: { choice?: unknown } } | null)?.properties?.choice,
+        );
         completion.succeed("settled", "", "null", {
           result: { text: JSON.stringify(isChoice ? { choice: "allow" } : { answer: true }) },
         });
@@ -192,7 +198,9 @@ describe("Tirith shell floor guards", () => {
       privileged: "Typecheck via log file",
       seal(completion) {
         prompts.push(roundText(completion));
-        const isChoice = Boolean((completion.responseSchema as { properties?: { choice?: unknown } } | null)?.properties?.choice);
+        const isChoice = Boolean(
+          (completion.responseSchema as { properties?: { choice?: unknown } } | null)?.properties?.choice,
+        );
         completion.succeed("settled", "", "null", {
           result: { text: JSON.stringify(isChoice ? { choice: "allow" } : { answer: true }) },
         });
@@ -223,7 +231,9 @@ describe("Tirith shell floor guards", () => {
       privileged: "Typecheck via log file",
       seal(completion) {
         prompts.push(roundText(completion));
-        const isChoice = Boolean((completion.responseSchema as { properties?: { choice?: unknown } } | null)?.properties?.choice);
+        const isChoice = Boolean(
+          (completion.responseSchema as { properties?: { choice?: unknown } } | null)?.properties?.choice,
+        );
         completion.succeed("settled", "", "null", {
           result: { text: JSON.stringify(isChoice ? { choice: "allow" } : { answer: true }) },
         });
@@ -253,7 +263,9 @@ describe("Tirith shell floor guards", () => {
       privileged: "echo the probe pattern",
       seal(completion) {
         prompts.push(roundText(completion));
-        const isChoice = Boolean((completion.responseSchema as { properties?: { choice?: unknown } } | null)?.properties?.choice);
+        const isChoice = Boolean(
+          (completion.responseSchema as { properties?: { choice?: unknown } } | null)?.properties?.choice,
+        );
         completion.succeed("settled", "", "null", {
           result: { text: JSON.stringify(isChoice ? { choice: "allow" } : { answer: true }) },
         });

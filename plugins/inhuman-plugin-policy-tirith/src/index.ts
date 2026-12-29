@@ -3,9 +3,12 @@ import { execFile } from "node:child_process";
 import {
   InhumanPlugin,
   joinTightenOnlyTier,
+  SHELL_CHUNK_TOOL_NAME,
+  type PolicyCallInput,
   type PolicyEnrichFinding,
   type PolicyEnrichInput,
   type PolicyEnrichResult,
+  type PolicyProcessorResult,
   type PolicyTier,
   type TightenOnlyPolicyTier,
 } from "@inhuman.tools/plugin-sdk";
@@ -158,49 +161,74 @@ function runTirithBinary(bin: string, command: string, timeoutMs: number, cwd?: 
   });
 }
 
+async function inspectShellWithTirith(
+  call: PolicyEnrichInput,
+  options: TirithPolicyPluginOptions,
+  timeoutMs: number,
+): Promise<PolicyEnrichResult> {
+  if (call.tool !== SHELL_CHUNK_TOOL_NAME && call.tool !== "shell" && call.cluster !== "exec") {
+    return {};
+  }
+  const command = extractShellCommand(call.input);
+  if (command === null || command.trim() === "") {
+    return {};
+  }
+
+  const bin = options.bin ?? process.env.TIRITH_BIN ?? "tirith";
+  const outcome = await runTirithBinary(bin, command, timeoutMs, call.cwd);
+
+  if (outcome.kind === "missing") {
+    return {};
+  }
+  if (outcome.kind === "error") {
+    return {
+      tier: "ask",
+      reason: `tirith check failed: ${outcome.message}`,
+    };
+  }
+  if (outcome.stdout.trim() === "") {
+    return {};
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(outcome.stdout);
+    if (parsed == null || typeof parsed !== "object") {
+      return {};
+    }
+    return mapTirithOutput(parsed as RawTirithOutput);
+  } catch {
+    return {
+      tier: "ask",
+      reason: "tirith returned invalid JSON output",
+    };
+  }
+}
+
 export function createTirithPolicyPlugin(options: TirithPolicyPluginOptions = {}): InhumanPlugin {
   const timeoutMs = options.timeoutMs ?? 5_000;
 
   return new InhumanPlugin({
     permissions: { subprocess: true },
-    enrichPolicy: async (call: PolicyEnrichInput): Promise<PolicyEnrichResult> => {
-      if (call.tool !== "shell" && call.cluster !== "exec") {
-        return {};
-      }
-      const command = extractShellCommand(call.input);
-      if (command === null || command.trim() === "") {
-        return {};
-      }
-
-      const bin = options.bin ?? process.env.TIRITH_BIN ?? "tirith";
-      const outcome = await runTirithBinary(bin, command, timeoutMs, call.cwd);
-
-      if (outcome.kind === "missing") {
-        return {};
-      }
-      if (outcome.kind === "error") {
-        return {
-          tier: "ask",
-          reason: `tirith check failed: ${outcome.message}`,
-        };
-      }
-      if (outcome.stdout.trim() === "") {
-        return {};
-      }
-
-      try {
-        const parsed: unknown = JSON.parse(outcome.stdout);
-        if (parsed == null || typeof parsed !== "object") {
-          return {};
-        }
-        return mapTirithOutput(parsed as RawTirithOutput);
-      } catch {
-        return {
-          tier: "ask",
-          reason: "tirith returned invalid JSON output",
-        };
-      }
-    },
+    policyProcessors: [
+      {
+        name: "policy-tirith",
+        tools: [SHELL_CHUNK_TOOL_NAME],
+        process: async (call: PolicyCallInput): Promise<PolicyProcessorResult> => {
+          const enriched = await inspectShellWithTirith(call, options, timeoutMs);
+          if (enriched.tier === undefined) return { decision: "abstain" };
+          const decision =
+            enriched.tier === "block" ? "hard-block" : enriched.tier === "soft-deny" ? "soft-block" : "ask";
+          return {
+            decision,
+            classes: ["attack-shape"],
+            ...(enriched.reason === undefined ? {} : { reason: enriched.reason }),
+            ...(enriched.findings === undefined ? {} : { findings: enriched.findings }),
+          };
+        },
+      },
+    ],
+    enrichPolicy: (call: PolicyEnrichInput): Promise<PolicyEnrichResult> =>
+      inspectShellWithTirith(call, options, timeoutMs),
   });
 }
 

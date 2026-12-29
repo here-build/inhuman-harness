@@ -2,8 +2,6 @@
  * "What would happen to this call right now?" The same floor, grant and resolution code as a real
  * call, with no judge and no effect, so the answer cannot drift from the real path.
  */
-import nodePath from "node:path";
-
 import {
   activeAcks,
   clampPermissionMode,
@@ -24,10 +22,9 @@ import {
   type CallSubject,
   type PermissionMode,
 } from "@inhuman.tools/harness-model";
-import { CLASSES, classesOf, join, cast, type ClassId, type FloorVerdict } from "@inhuman.tools/policy/floor";
-import { tirithClass, tirithDisposition, tirithFailure } from "@inhuman.tools/policy/tirith";
+import { CLASSES, classesOf, cast, type ClassId, type FloorVerdict } from "@inhuman.tools/policy/floor";
 
-import { applyToolCallEnrichment, floorVerdict, withRealRoots, type LicenseScope } from "./scope.js";
+import { decideFloor, withRealRoots, type LicenseScope } from "./scope.js";
 import { workspaceEnvOf } from "../tool-runtime/workspace-env.js";
 
 export type ExplainProbe =
@@ -106,13 +103,11 @@ export async function explainCall(
   const cluster = clusterOf(name);
   const rule =
     cluster === "mcp" ? ruleStampFor(layers, { tool: name, ...(ruleMcp === undefined ? {} : { mcp: ruleMcp }) }) : {};
+  let env: ReturnType<typeof workspaceEnvOf>;
+  let policy: Awaited<ReturnType<LicenseScope["compiledPolicy"]>>;
   try {
-    const env = workspaceEnvOf(root);
-    const policy = await scope.compiledPolicy(
-      source,
-      await withRealRoots(readRootList(root.readRoots).toSorted(), env),
-    );
-    verdict = await floorVerdict(policy, name, args, root.path, mcpName, rule, env);
+    env = workspaceEnvOf(root);
+    policy = await scope.compiledPolicy(source, await withRealRoots(readRootList(root.readRoots).toSorted(), env));
   } catch (error) {
     verdict = cast("block", "policy-fault", "host:policy-invalid");
     return finish(
@@ -123,47 +118,40 @@ export async function explainCall(
       `the policy is invalid, so every call is blocked: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
-  if (scope.describeToolCall !== undefined) {
-    try {
-      const enrichment = await scope.describeToolCall({
-        sessionId: root.sessionId,
-        ...(scope.kernelId === undefined ? {} : { kernelId: scope.kernelId }),
-        projectPath: root.path,
-        cluster,
-        toolName: name,
-        ...(ruleMcp === undefined ? {} : { mcp: ruleMcp }),
+  try {
+    const outcome = await decideFloor(
+      {
+        tool: name,
         args,
+        mcpName,
+        ...(ruleMcp === undefined ? {} : { mcp: ruleMcp }),
+        rule,
+      },
+      {
+        policy,
+        sessionId: root.sessionId,
+        ...(scope.projectId === undefined ? {} : { projectId: scope.projectId }),
+        ...(scope.kernelId === undefined ? {} : { kernelId: scope.kernelId }),
+        rootPath: root.path,
+        env,
         signal: AbortSignal.timeout(5_000),
-      });
-      verdict = applyToolCallEnrichment(verdict, mcpName, enrichment).verdict;
-    } catch (error) {
-      verdict = cast("block", "policy-fault", "host:check-threw");
-      return finish(
-        verdict,
-        null,
-        null,
-        [],
-        `policy check failed: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
-  }
-  if (cluster === "bash" && typeof args.command === "string") {
-    try {
-      const report = await scope.checkShell(args.command, {
-        cwd: nodePath.resolve(root.path, typeof args.cwd === "string" ? args.cwd : "."),
-      });
-      verdict = join([
-        verdict,
-        cast(
-          tirithDisposition(report),
-          tirithClass(report),
-          `tirith:${report.findings.map((f) => f.rule_id).join("+")}`,
-        ),
-      ]);
-    } catch (error) {
-      const report = tirithFailure(error);
-      verdict = join([verdict, cast(tirithDisposition(report), tirithClass(report), "tirith:error")]);
-    }
+        checkShell: scope.checkShell,
+        describeToolCall: scope.describeToolCall,
+        decomposers: scope.policyDecomposers?.() ?? [],
+        processors: scope.policyProcessors?.() ?? [],
+        onPluginProcessorError: scope.onPluginProcessorError,
+      },
+    );
+    verdict = outcome.verdict;
+  } catch (error) {
+    verdict = cast("block", "policy-fault", "host:check-threw");
+    return finish(
+      verdict,
+      null,
+      null,
+      [],
+      `policy check failed: ${error instanceof Error ? error.message : String(error)}`,
+    );
   }
   const tierVotes = verdict.votes.filter((vote) => vote.disposition === verdict.disposition);
   const classes = classesOf(verdict);

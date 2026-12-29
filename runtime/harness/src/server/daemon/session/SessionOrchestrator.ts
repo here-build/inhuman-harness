@@ -11,8 +11,18 @@ import {
   type CreateNoteInput,
 } from "@inhuman.tools/env-capability-harness-plugin-storage";
 import { invariant } from "@inhuman.tools/harness-commons";
-import { type DriverSpec, Job, walkWork, WorkContainer, WorkExpectation } from "@inhuman.tools/harness-model/expectations";
-import { ConnectionMiss, type DriverConnectionClass, type ExpectationDriver } from "@inhuman.tools/harness-model/expectations/driver";
+import {
+  type DriverSpec,
+  Job,
+  walkWork,
+  WorkContainer,
+  WorkExpectation,
+} from "@inhuman.tools/harness-model/expectations";
+import {
+  ConnectionMiss,
+  type DriverConnectionClass,
+  type ExpectationDriver,
+} from "@inhuman.tools/harness-model/expectations/driver";
 import { dropConnection, Orchestrator } from "@inhuman.tools/harness-model/expectations/executor";
 import { docTag, fail, step, trace } from "@inhuman.tools/harness-commons/diagnostics";
 import {
@@ -244,7 +254,13 @@ export class SessionOrchestrator extends Orchestrator implements Disposable {
     scope.judgeFallbackKvs = this.kernel.root.kvs;
     scope.judgeConfiguredModel = (connectionId: string) => this.#configuredModel(connectionId);
     scope.kernelId = this.sessionDaemon.kernel.kernelId;
+    scope.projectId = this.sessionDaemon.project.projectId;
     scope.describeToolCall = this.sessionDaemon.kernel.describeToolCall;
+    scope.policyDecomposers = () =>
+      this.sessionDaemon.kernel.activePolicyDecomposers(this.sessionDaemon.project.activePluginNames());
+    scope.policyProcessors = () =>
+      this.sessionDaemon.kernel.activePolicyProcessors(this.sessionDaemon.project.activePluginNames());
+    scope.onPluginProcessorError = (name, error) => fail(`policy processor ${name}`, error);
     scope.onPolicyError = (text) => publishPolicyError(this.session, text);
     scope.mcpPersistAllows = (job) => {
       if (!(job instanceof MCPToolJob)) return false;

@@ -74,6 +74,19 @@ export type ToolTraits = {
 export type PolicyTier = "allow" | "ask" | "soft-deny" | "block";
 export type TightenOnlyPolicyTier = "ask" | "soft-deny" | "block";
 
+/** Virtual tool name emitted by the shell policy decomposer for each logical-sequential shell unit. */
+export const SHELL_CHUNK_TOOL_NAME = "%shell-chunk%" as const;
+
+/**
+ * Outcome of a `PolicyProcessor`:
+ * - `"abstain"`: guard pass / no opinion (neither authorizes on its own nor blocks another processor's `"allow"`).
+ * - `"allow"`: positively authorizes the call (when 1+ active processors vote and all vote `"allow"`, skips the LLM judge).
+ * - `"ask"`: flags ambiguity / warning requiring human or Step 6a judge review.
+ * - `"soft-block"`: raises `softBlock` (requires Step 6b 2-phase explicit user-intent confirmation; never grantable).
+ * - `"hard-block"`: unconditionally blocks the call in every mode (including `yolo`).
+ */
+export type PolicyProcessorDecision = "allow" | "abstain" | "ask" | "soft-block" | "hard-block";
+
 export type PolicyEnrichFinding = {
   readonly ruleId: string;
   readonly severity: TightenOnlyPolicyTier;
@@ -81,7 +94,7 @@ export type PolicyEnrichFinding = {
   readonly subject?: string;
 };
 
-export type PolicyEnrichInput = {
+export type PolicyCallInput = {
   readonly tool: string;
   readonly cluster?: ToolPolicyCluster;
   readonly input: unknown;
@@ -89,7 +102,12 @@ export type PolicyEnrichInput = {
   readonly cwd?: string;
   readonly sessionId?: string;
   readonly projectId?: string;
+  readonly kernelId?: string;
+  readonly mcp?: { readonly server: string; readonly account: string; readonly tool: string };
+  readonly signal?: AbortSignal;
 };
+
+export type PolicyEnrichInput = PolicyCallInput;
 
 export type PolicyEnrichResult = {
   readonly tier?: TightenOnlyPolicyTier;
@@ -98,6 +116,63 @@ export type PolicyEnrichResult = {
 };
 
 export type EnrichPolicyFn = (call: PolicyEnrichInput) => PolicyEnrichResult | Promise<PolicyEnrichResult>;
+
+export type DecomposedPolicyCall = {
+  readonly tool: string;
+  readonly cluster?: ToolPolicyCluster;
+  readonly input: unknown;
+  readonly subjects?: readonly string[];
+  readonly cwd?: string;
+};
+
+export type PolicyDecomposer = {
+  readonly name?: string;
+  /** Tool names (or `"*"` / `"prefix*"`) this decomposer unpacks (e.g. `["shell"]`). */
+  readonly tools: readonly string[];
+  readonly decompose: (
+    call: PolicyCallInput,
+  ) => readonly DecomposedPolicyCall[] | null | undefined | Promise<readonly DecomposedPolicyCall[] | null | undefined>;
+};
+
+export type PolicyProcessorResult = {
+  readonly decision?: PolicyProcessorDecision;
+  readonly reason?: string;
+  readonly findings?: readonly PolicyEnrichFinding[];
+  readonly classes?: readonly string[];
+  /** Trusted description for judges (never treated as permission). */
+  readonly describe?: string;
+  /** Trusted target names / localized stems accepted by 2-phase user-intent verification. */
+  readonly identityTokens?: readonly string[];
+};
+
+export type PolicyProcessor = {
+  readonly name?: string;
+  /** Tool names (or `"*"` / `"prefix*"`) this processor inspects (e.g. `["%shell-chunk%"]`). */
+  readonly tools: readonly string[];
+  readonly process: (
+    call: PolicyCallInput,
+  ) => PolicyProcessorResult | null | undefined | Promise<PolicyProcessorResult | null | undefined>;
+};
+
+const policyToolMatchersDef = z
+  .array(z.string().trim().min(1, "policy tool matcher must be non-empty"))
+  .min(1, "at least one tool matcher is required");
+
+export const policyDecomposerDef: z.ZodType<PolicyDecomposer> = z.object({
+  name: z.string().trim().min(1).optional(),
+  tools: policyToolMatchersDef,
+  decompose: z.custom<PolicyDecomposer["decompose"]>((value) => typeof value === "function", {
+    message: "expected function",
+  }),
+});
+
+export const policyProcessorDef: z.ZodType<PolicyProcessor> = z.object({
+  name: z.string().trim().min(1).optional(),
+  tools: policyToolMatchersDef,
+  process: z.custom<PolicyProcessor["process"]>((value) => typeof value === "function", {
+    message: "expected function",
+  }),
+});
 
 export const pluginPermissionsDef = z.object({
   fs: z.boolean().optional(),
@@ -366,6 +441,8 @@ export const pluginDef = z
     projection: pluginProjectionDef.optional(),
     projectConfigSchema: zodType.optional(),
     activateProject: fn.optional(),
+    policyDecomposers: z.array(policyDecomposerDef).default([]),
+    policyProcessors: z.array(policyProcessorDef).default([]),
     enrichPolicy: fn.optional(),
     permissions: pluginPermissionsDef.optional(),
   })
@@ -425,6 +502,8 @@ export const inhumanShape = {
   toolPolicyCluster,
   toolTraitsSchema,
   pluginPermissionsDef,
+  policyDecomposerDef,
+  policyProcessorDef,
 } as const;
 
 export { REASONING_EFFORTS } from "@inhuman.tools/harness-commons";

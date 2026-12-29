@@ -24,9 +24,11 @@ afterEach(() => {
 });
 
 describe("@inhuman.tools/plugin-policy-tirith", () => {
-  it("declares subprocess permission and exports a default plugin", () => {
+  it("declares subprocess permission, %shell-chunk% policyProcessor, and exports a default plugin", () => {
     expect(defaultPlugin.permissions).toEqual({ subprocess: true });
     expect(typeof defaultPlugin.enrichPolicy).toBe("function");
+    expect(defaultPlugin.policyProcessors).toHaveLength(1);
+    expect(defaultPlugin.policyProcessors[0]?.tools).toEqual(["%shell-chunk%"]);
   });
 
   it("passes through non-shell / non-exec tool calls without invoking tirith", async () => {

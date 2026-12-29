@@ -28,6 +28,9 @@ import {
   NormalizedActionDefinition,
   type EnrichPolicyFn,
   type PluginPermissions,
+  type PolicyDecomposer,
+  type PolicyProcessor,
+  type PolicyProcessorDecision,
   type PolicyTier,
   type TightenOnlyPolicyTier,
   type ToolRepresentation,
@@ -54,8 +57,55 @@ export function joinTightenOnlyTier(base: PolicyTier, next: TightenOnlyPolicyTie
   return nextRank > baseRank ? next : base;
 }
 
+const PROCESSOR_DECISION_RANK: Readonly<Record<Exclude<PolicyProcessorDecision, "abstain">, number>> = {
+  allow: 0,
+  ask: 1,
+  "soft-block": 2,
+  "hard-block": 3,
+};
+
+/**
+ * Strictest-verdict reducer across 1+ `PolicyProcessor` decisions.
+ * `"abstain"` (or `undefined`) is neutral; when no processor casts a non-abstain vote, returns `undefined`.
+ * When 1+ non-abstain votes exist, ordering is `"allow" < "ask" < "soft-block" < "hard-block"`,
+ * so `"allow"` wins if and only if at least one processor voted `"allow"` and none voted stricter.
+ */
+export function strictestProcessorDecision(
+  decisions: readonly (PolicyProcessorDecision | undefined)[],
+): Exclude<PolicyProcessorDecision, "abstain"> | undefined {
+  let strictest: Exclude<PolicyProcessorDecision, "abstain"> | undefined;
+  let strictestRank = -1;
+  for (const decision of decisions) {
+    if (decision === undefined || decision === "abstain") continue;
+    if (!Object.hasOwn(PROCESSOR_DECISION_RANK, decision)) continue;
+    const rank = PROCESSOR_DECISION_RANK[decision];
+    if (rank > strictestRank) {
+      strictest = decision;
+      strictestRank = rank;
+    }
+  }
+  return strictest;
+}
+
+/** Match a tool name (including virtual tools like `%shell-chunk%`) against a decomposer/processor pattern. */
+export function matchesPolicyTool(pattern: string, toolName: string): boolean {
+  const trimmed = pattern.trim();
+  if (trimmed === "") return false;
+  if (trimmed === "*") return !toolName.startsWith("%");
+  if (trimmed.endsWith("*")) return toolName.startsWith(trimmed.slice(0, -1));
+  return trimmed === toolName;
+}
+
 export * from "./schemas/index.js";
-export { asSystemPrompt, prompt, type SystemPrompt, type ToolContinuation } from "@inhuman.tools/harness-commons";
+export {
+  applyFuzzyEdit,
+  asSystemPrompt,
+  prompt,
+  type FuzzyEditResult,
+  type FuzzyMatchStage,
+  type SystemPrompt,
+  type ToolContinuation,
+} from "@inhuman.tools/harness-commons";
 export {
   normalizeDefinitions as normalizeDefinitions,
   resolveReferences as resolveReferences,
@@ -351,7 +401,11 @@ export type InhumanPluginDef<TConfig = any> = {
   readonly projectConfigSchema?: z.ZodType<TConfig>;
   /** Optional per-project activation hook returning dynamic tools, bots, or a WorkspaceEnvPort. */
   readonly activateProject?: ActivateProjectFn<TConfig>;
-  /** Optional tighten-only policy enrichment hook (can only raise tier: ask / soft-deny / block). */
+  /** Optional call decomposers splitting composite tool calls into virtual sub-calls (e.g. `shell` -> `%shell-chunk%`). */
+  readonly policyDecomposers?: readonly PolicyDecomposer[];
+  /** Optional policy processors run in parallel on matching tool or virtual sub-calls. */
+  readonly policyProcessors?: readonly PolicyProcessor[];
+  /** Optional legacy tighten-only policy enrichment hook (bridged when `policyProcessors` is empty). */
   readonly enrichPolicy?: EnrichPolicyFn;
   /** Optional capability declarations required by this plugin. */
   readonly permissions?: PluginPermissions;
@@ -372,6 +426,8 @@ export class InhumanPlugin<TConfig = any> {
   readonly projection?: PluginProjection<any, any>;
   readonly projectConfigSchema?: z.ZodType<TConfig>;
   readonly activateProject?: ActivateProjectFn<TConfig>;
+  readonly policyDecomposers: readonly PolicyDecomposer[];
+  readonly policyProcessors: readonly PolicyProcessor[];
   readonly enrichPolicy?: EnrichPolicyFn;
   readonly permissions?: PluginPermissions;
   readonly definition: NormalizedPluginDefinition<TConfig>;
@@ -395,6 +451,8 @@ export class InhumanPlugin<TConfig = any> {
     this.projection = this.definition.projection;
     this.projectConfigSchema = this.definition.projectConfigSchema;
     this.activateProject = this.definition.activateProject;
+    this.policyDecomposers = Object.freeze([...this.definition.policyDecomposers]);
+    this.policyProcessors = Object.freeze([...this.definition.policyProcessors]);
     this.enrichPolicy = this.definition.enrichPolicy;
     this.permissions =
       this.definition.permissions === undefined ? undefined : Object.freeze({ ...this.definition.permissions });

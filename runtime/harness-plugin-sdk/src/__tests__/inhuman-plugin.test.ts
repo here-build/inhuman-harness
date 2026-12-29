@@ -226,3 +226,39 @@ describe("joinTightenOnlyTier", () => {
     expect(joinTightenOnlyTier("ask", "bogus" as unknown as TightenOnlyPolicyTier)).toBe("ask");
   });
 });
+
+describe("policyDecomposers, policyProcessors, and strictestProcessorDecision", () => {
+  it("normalizes decomposers and processors, matches %shell-chunk%, and computes strictest verdict", async () => {
+    const { SHELL_CHUNK_TOOL_NAME, matchesPolicyTool, strictestProcessorDecision } = await import("../index.js");
+
+    const plugin = new InhumanPlugin({
+      policyDecomposers: [
+        {
+          name: "batch-split",
+          tools: ["batch_exec"],
+          decompose: (call) => [{ tool: SHELL_CHUNK_TOOL_NAME, input: call.input }],
+        },
+      ],
+      policyProcessors: [
+        {
+          name: "chunk-guard",
+          tools: [SHELL_CHUNK_TOOL_NAME, "mcp__sql__*"],
+          process: () => ({ decision: "allow" }),
+        },
+      ],
+    });
+
+    expect(plugin.policyDecomposers).toHaveLength(1);
+    expect(plugin.policyProcessors).toHaveLength(1);
+    expect(matchesPolicyTool(SHELL_CHUNK_TOOL_NAME, "%shell-chunk%")).toBe(true);
+    expect(matchesPolicyTool("*", "shell")).toBe(true);
+    expect(matchesPolicyTool("*", "%shell-chunk%")).toBe(false);
+    expect(matchesPolicyTool("mcp__sql__*", "mcp__sql__query")).toBe(true);
+
+    expect(strictestProcessorDecision([undefined, "abstain"])).toBeUndefined();
+    expect(strictestProcessorDecision(["allow", "abstain", "allow"])).toBe("allow");
+    expect(strictestProcessorDecision(["allow", "ask"])).toBe("ask");
+    expect(strictestProcessorDecision(["allow", "soft-block"])).toBe("soft-block");
+    expect(strictestProcessorDecision(["soft-block", "hard-block"])).toBe("hard-block");
+  });
+});

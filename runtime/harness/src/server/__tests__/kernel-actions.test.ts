@@ -362,6 +362,41 @@ describe("kernel actions", () => {
     // an expired row is swept and removed from Electric grants lane
     expect(daemon.sweepGrants(Date.now() + 10_000)).toBe(1);
     await when(() => grantsShape.rows.size === 0, { timeout: TIMEOUT });
+
+    // writing grants.json with an already-expired row is automatically swept on kernel boot
+    const { writeFileSync } = await import("node:fs");
+    const bootRoot = await mkdtemp(join(tmpdir(), "harness-grant-boot-sweep-"));
+    writeFileSync(
+      join(bootRoot, "grants.json"),
+      JSON.stringify([
+        {
+          id: "expired_on_boot",
+          scope: "global",
+          scopeKey: "",
+          subject,
+          createdAtMs: 1_000,
+          expiresAtMs: 2_000,
+          source: "prompt",
+          label: "`make deploy` (any other arguments)",
+        },
+        {
+          id: "live_on_boot",
+          scope: "global",
+          scopeKey: "",
+          subject,
+          createdAtMs: 1_000,
+          expiresAtMs: null,
+          source: "settings",
+          label: "`make deploy` (any other arguments)",
+        },
+      ]),
+    );
+    const bootDaemon = new KernelDaemon({ root: bootRoot });
+    onTestFinished(async () => {
+      await bootDaemon[Symbol.asyncDispose]();
+    });
+    await bootDaemon.ready;
+    expect(bootDaemon.persistentGrants().map((row) => row.id)).toEqual(["live_on_boot"]);
   });
 
   it("projects, skills, bots, plugins, MCP registry, and local plane RPCs update Electric lanes cleanly without UI confirm parks", async () => {

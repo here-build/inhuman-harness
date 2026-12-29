@@ -33,6 +33,7 @@ import {
   isJsonSchemaUnsupported,
   JUDGE_FAILS_FINAL,
   MCPToolJob,
+  resolveCall,
   type ToolCallJob,
   clusterOf,
   ruleStampFor,
@@ -50,6 +51,7 @@ import { evidenceCuts, evidenceIdentity } from "./evidence.js";
 import type { LicenseScope } from "./scope.js";
 import {
   buildSoftDenySections,
+  canSatisfySoftDenyCheck,
   identityTokens,
   isAscii,
   parseSoftDenyVote,
@@ -102,6 +104,10 @@ function voteOf(value: unknown): ClassifierVote {
         case "allow":
         case "deny":
           return { decision: value };
+        case "soft-deny":
+        case "soft-block":
+        case "unsafe":
+          return { decision: "deny" };
         case "empty privileged context":
           return { abstain: value, modelResponded: false };
         case "not enough evidence":
@@ -118,6 +124,10 @@ function voteOf(value: unknown): ClassifierVote {
         case "allow":
         case "deny":
           return { decision };
+        case "soft-deny":
+        case "soft-block":
+        case "unsafe":
+          return { decision: "deny" };
         case "abstain": {
           const rawReason = rec.reason ?? rec[":reason"];
           const reason = typeof rawReason === "string" && rawReason.trim() !== "" ? rawReason : "classifier abstains";
@@ -220,8 +230,14 @@ type ClassifierPlan =
       readonly quarantined: string;
       readonly policy: string;
       readonly margin: number;
-      /** Set for the soft-deny judge: the host drives its rounds and verifies the vote. */
+      /** Set when Steps 1–5 already raised `softBlock`: enter Step 6b directly. */
       readonly soft?: SoftDenyPlan;
+      /**
+       * Prepared Step 6b plan used when Step 6a flags the action as unsafe (`softBlock` escalation).
+       * `undefined` when the `deny` tier's authorization rule does not resolve via a `judge`
+       * (e.g. `"soft-deny": "human"` or `"soft-deny": "deny"`).
+       */
+      readonly escalatedSoft?: SoftDenyPlan;
     };
 
 type SoftDenyPlan = {
@@ -249,7 +265,64 @@ function startProgramRead(source: string): void {
   );
 }
 
-/** The owner's `describe` and host-supplied context for a call (a project file's words are never included). */
+function buildJobSoftDenyPlan(
+  job: ToolCallJob,
+  cuts: ReturnType<typeof evidenceCuts>,
+  params: { readonly rounds?: number; readonly requireQuote?: boolean; readonly margin?: number },
+  layer: string | undefined = job.resolution?.layer,
+): SoftDenyPlan {
+  const rounds = (params.rounds ?? 2) as 1 | 2;
+  const unattended = job.unattended;
+  const userMessages = cuts.userMessages ?? [];
+  const agentAnswer = cuts.agentAnswer ?? "";
+  const votes = job.policyVotes as unknown as Parameters<typeof identityTokens>[0]["votes"];
+  const cluster = clusterOf(job.name);
+  const sections = buildSoftDenySections({
+    classes: job.policyClasses as Parameters<typeof buildSoftDenySections>[0]["classes"],
+    votes,
+    userMessages,
+    agentAnswer,
+    allowAgentAnswer: rounds === 2 && !unattended,
+    tool: job.name,
+    cluster,
+    args: job.args,
+    describe: ownerDescription(job),
+  });
+  const ruleTokens =
+    job.authCluster === "mcp" ? (ruleStampFor(job.authorizationLayers, job.callSubject).identityTokens ?? []) : [];
+  const extraTokens = [...ruleTokens, ...job.hostIdentityTokens];
+  const tokens = identityTokens({
+    cluster,
+    tool: job.name,
+    args: job.args as Readonly<Record<string, unknown>> | null,
+    votes,
+    serverToolName: job instanceof MCPToolJob ? job.serverToolName : undefined,
+    extraTokens,
+  });
+  return {
+    sections,
+    rounds,
+    unattended,
+    hasAgentAnswer: sections.agentAnswerJson !== "",
+    callTier: "soft-deny",
+    callClasses: job.policyClasses.join(","),
+    callRules: votes.map((vote) => vote.ruleId).join(","),
+    check: {
+      userMessages,
+      agentAnswer,
+      identityTokens: tokens,
+      hasAgentAnswer: sections.agentAnswerJson !== "",
+      toolNameOnlyTokens:
+        job.authCluster === "mcp" && extraTokens.length === 0 && tokens.every((token) => isAscii(token)),
+      // Only a layer the human wrote may turn the quote check off.
+      requireQuote: !(
+        params.requireQuote === false &&
+        (layer === "user" || layer === "session" || layer === "managed")
+      ),
+      margin: params.margin ?? 0,
+    },
+  };
+}
 function ownerDescription(job: ToolCallJob): string | undefined {
   const ruleDesc =
     job.authCluster === "mcp" ? ruleStampFor(job.authorizationLayers, job.callSubject).describe : undefined;
@@ -292,6 +365,21 @@ function remainderPlan(scope: LicenseScope, job: ToolCallJob, attempt: number): 
   if (scope.schemaHaltKeys.has(route.key)) return { kind: "halt", attempt };
   if (route.connection === "" || route.model === "") return { kind: "noconnect", attempt };
   if (source.trim() === "") return { kind: "empty", attempt };
+  const softPlan = soft ? buildJobSoftDenyPlan(job, cuts, params) : undefined;
+  let escalatedSoft: SoftDenyPlan | undefined;
+  if (!soft) {
+    const softDenyResolution = resolveCall(job.authorizationLayers, {
+      mode: job.permissionMode,
+      cluster: job.authCluster,
+      tier: "deny",
+      classes: job.policyClasses,
+      unattended: job.unattended,
+      subject: job.callSubject,
+    });
+    if (softDenyResolution.resolver.kind === "judge") {
+      escalatedSoft = buildJobSoftDenyPlan(job, cuts, softDenyResolution.resolver.params, softDenyResolution.layer);
+    }
+  }
   const base = {
     kind: "run" as const,
     source,
@@ -304,62 +392,12 @@ function remainderPlan(scope: LicenseScope, job: ToolCallJob, attempt: number): 
     quarantined: cuts.quarantined,
     policy: cuts.policy ?? "",
     margin: params.margin ?? 0,
+    escalatedSoft,
   };
-  if (!soft) return base;
-  const layer = job.resolution?.layer;
-  const rounds = (params.rounds ?? 2) as 1 | 2;
-  const unattended = job.unattended;
-  const userMessages = cuts.userMessages ?? [];
-  const agentAnswer = cuts.agentAnswer ?? "";
-  const votes = job.policyVotes as unknown as Parameters<typeof identityTokens>[0]["votes"];
-  const cluster = clusterOf(job.name);
-  const sections = buildSoftDenySections({
-    classes: job.policyClasses as Parameters<typeof buildSoftDenySections>[0]["classes"],
-    votes,
-    userMessages,
-    agentAnswer,
-    allowAgentAnswer: rounds === 2 && !unattended,
-    tool: job.name,
-    cluster,
-    args: job.args,
-    describe: ownerDescription(job),
-  });
-  const ruleTokens =
-    job.authCluster === "mcp" ? (ruleStampFor(job.authorizationLayers, job.callSubject).identityTokens ?? []) : [];
-  const extraTokens = [...ruleTokens, ...job.hostIdentityTokens];
-  const tokens = identityTokens({
-    cluster,
-    tool: job.name,
-    args: job.args as Readonly<Record<string, unknown>> | null,
-    votes,
-    serverToolName: job instanceof MCPToolJob ? job.serverToolName : undefined,
-    extraTokens,
-  });
+  if (softPlan === undefined) return base;
   return {
     ...base,
-    soft: {
-      sections,
-      rounds,
-      unattended,
-      hasAgentAnswer: sections.agentAnswerJson !== "",
-      callTier: "soft-deny",
-      callClasses: job.policyClasses.join(","),
-      callRules: votes.map((vote) => vote.ruleId).join(","),
-      check: {
-        userMessages,
-        agentAnswer,
-        identityTokens: tokens,
-        hasAgentAnswer: sections.agentAnswerJson !== "",
-        toolNameOnlyTokens:
-          job.authCluster === "mcp" && extraTokens.length === 0 && tokens.every((token) => isAscii(token)),
-        // Only a layer the human wrote may turn the quote check off.
-        requireQuote: !(
-          params.requireQuote === false &&
-          (layer === "user" || layer === "session" || layer === "managed")
-        ),
-        margin: params.margin ?? 0,
-      },
-    },
+    soft: softPlan,
   };
 }
 
@@ -569,6 +607,7 @@ export class ClassifierHandle {
         deadline.unref();
         try {
           let vote: ClassifierVote = { fail: "classifier did not vote" };
+          let escalatedSoftBlock = false;
           let state;
           try {
             state = await execState(plan.source, {
@@ -606,12 +645,15 @@ export class ClassifierHandle {
             vote = { fail: error instanceof Error ? error.message : String(error) };
           }
           if (state !== undefined) {
+            let hasSoftDenySink = false;
             try {
               const cluster = clusterOf(this.job.name);
+              const resources = classifierResources(state.runCtx);
+              hasSoftDenySink = resources.softDeny[cluster] !== undefined;
               if (plan.soft !== undefined) {
                 vote = await this.#softDeny(state.runCtx, cluster, plan.soft);
               } else {
-                const fn = classifierResources(state.runCtx)[cluster];
+                const fn = resources[cluster];
                 if (fn === undefined) {
                   vote = { fail: `no classifier/${cluster}` };
                 } else {
@@ -624,6 +666,67 @@ export class ClassifierHandle {
               }
             } finally {
               await disposeRunContext(state.runCtx);
+            }
+
+            // Step 6a -> Step 6b cascade: if Step 6a judged the action unsafe ("deny"), raise
+            // `softBlock` and (when the `deny` tier allows a judge and evidence can satisfy the
+            // check) run the 2-phase explicit user-intent judge (`soft-deny/<cluster>`).
+            // Only escalate to `policyResult = "deny"` (which routes `onDeny: "human"` in
+            // interactive auto mode) when the 6b soft-deny judge actually ran, so plain 6a-only
+            // denials with no matching user-request evidence preserve `ask` tier `onDeny` behavior.
+            if (
+              plan.soft === undefined &&
+              "decision" in vote &&
+              vote.decision === "deny" &&
+              hasSoftDenySink &&
+              plan.escalatedSoft !== undefined &&
+              canSatisfySoftDenyCheck(plan.escalatedSoft.check, {
+                rounds: plan.escalatedSoft.rounds,
+                unattended: plan.escalatedSoft.unattended,
+              })
+            ) {
+              escalatedSoftBlock = true;
+              const escalated = plan.escalatedSoft;
+              const cluster = clusterOf(this.job.name);
+              let softState;
+              try {
+                softState = await execState(plan.source, {
+                  capabilities: [policyEnvCapability, promptIsolatedCapability, policyDecisionCapability],
+                  signal: attemptAbort.signal,
+                  config: {
+                    privileged: plan.privileged,
+                    priorTurn: plan.priorTurn,
+                    quarantined: plan.quarantined,
+                    policy: plan.policy,
+                    riskMargin: escalated.check.margin,
+                    floorJson: escalated.sections.floorJson,
+                    userJson: escalated.sections.userJson,
+                    callJson: escalated.sections.callJson,
+                    agentAnswerJson: escalated.sections.agentAnswerJson,
+                    callTier: escalated.callTier,
+                    callClasses: escalated.callClasses,
+                    callRules: escalated.callRules,
+                    loader: classifierFiles,
+                    job: this.job,
+                    connectionId: plan.connection,
+                    completionModel: plan.model,
+                    purpose: "policy-soft-deny",
+                    signal: attemptAbort.signal,
+                    complete: this.scope.complete,
+                    decideChoice: this.scope.decideChoice,
+                    decideYesno: this.scope.decideYesno,
+                  },
+                });
+              } catch (error) {
+                vote = { fail: error instanceof Error ? error.message : String(error) };
+              }
+              if (softState !== undefined) {
+                try {
+                  vote = await this.#softDeny(softState.runCtx, cluster, escalated);
+                } finally {
+                  await disposeRunContext(softState.runCtx);
+                }
+              }
             }
           }
           if (seq !== this.#seq) {
@@ -650,10 +753,17 @@ export class ClassifierHandle {
             trace("harness:judge", `vote ${vote.decision} job=${jobId} ms=${Date.now() - started}`);
             delete this.scope.root.autoModeProblems[`${plan.connection}\n${plan.model}`];
             this.job.classifierAbstain = null;
+            if (escalatedSoftBlock && vote.decision === "deny" && this.job.policyResult === "ask") {
+              this.job.policyResult = "deny";
+              this.job.grantedBy = null;
+            }
             this.job.classifierResult = vote.decision;
             if (vote.reason !== undefined) this.job.judgeReason = vote.reason;
             if (vote.round !== undefined) this.job.softDenyRound = vote.round;
-            this.scope.remainderStore(this.job, plan.identity, vote.decision);
+            // A license obtained only via 6b explicit user confirmation (`escalatedSoftBlock`) is single-call.
+            if (!(escalatedSoftBlock && vote.decision === "allow")) {
+              this.scope.remainderStore(this.job, plan.identity, vote.decision);
+            }
           });
         } catch (error) {
           if (seq !== this.#seq) return;

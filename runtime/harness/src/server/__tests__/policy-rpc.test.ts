@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { prompt } from "@inhuman.tools/harness-commons";
 import type { PendingApprovalRow, ProjectRow, StoredGrantRow } from "@inhuman.tools/harness-contract/schema";
 import { parseGrantRows, SessionSystemPrompt, SessionTurn, SystemToolJob } from "@inhuman.tools/harness-model";
+import { InhumanPlugin, SHELL_CHUNK_TOOL_NAME } from "@inhuman.tools/plugin-sdk";
 import { createLocalShapeTransport, LiveShape } from "@inhuman.tools/scope-plane";
 import { runInAction, when } from "mobx";
 import { describe, expect, it, onTestFinished } from "vitest";
@@ -362,5 +363,66 @@ describe("policy v2 over the daemon", () => {
     expect(botPermissionMode({ defaultPermissionMode: "manual", authorizationJson: "{ nope" }, "helper")).toBe(
       "manual",
     );
+  });
+
+  it("wires runtimePlugins policyProcessors onto %shell-chunk% decomposition and policy.explain RPC end-to-end", async () => {
+    const seenChunks: string[] = [];
+    const customPolicyPlugin = new InhumanPlugin({
+      policyProcessors: [
+        {
+          name: "chunk-policy",
+          tools: [SHELL_CHUNK_TOOL_NAME],
+          process: (call) => {
+            const cmd = String((call.input as { command?: string })?.command ?? "");
+            seenChunks.push(cmd);
+            if (cmd.startsWith("deployctl --safe")) return { decision: "allow" };
+            if (cmd.includes("prod-wipe")) return { decision: "hard-block", reason: "prod-wipe blocked by plugin" };
+            if (cmd.includes("staging-reset"))
+              return { decision: "soft-block", reason: "staging-reset requires intent" };
+            return { decision: "abstain" };
+          },
+        },
+      ],
+    });
+
+    const kernel = new KernelDaemon({
+      root: await realpath(await mkdtemp(join(tmpdir(), "harness-pol-plug-k-"))),
+      runtimePlugins: { "custom-policy": customPolicyPlugin },
+    });
+    await kernel.ready;
+    const path = await realpath(await mkdtemp(join(tmpdir(), "harness-pol-plug-p-")));
+    const project = new ProjectDaemon(kernel, path);
+    await project.ready;
+    const session = await project.session("s-plug");
+    const clients = createKernelTestClients(kernel);
+    onTestFinished(() => {
+      clients.dispose();
+      session[Symbol.dispose]();
+      project[Symbol.dispose]();
+      return kernel[Symbol.asyncDispose]();
+    });
+
+    // 1. Compound command splits along && into %shell-chunk% units; prod-wipe triggers hard-block even in yolo!
+    const blockedExplain = await clients.runtime.policy.explain({
+      sessionId: "s-plug",
+      probe: { kind: "shell", command: "ls && prod-wipe --all" },
+      mode: "yolo",
+    });
+    expect(blockedExplain).toMatchObject({ tier: "block", outcome: "blocked" });
+    expect(seenChunks).toEqual(["ls", "prod-wipe --all"]);
+
+    // 2. All chunks positively authorized ("allow") by %shell-chunk% processor -> runs without asking or judge!
+    const allowedExplain = await clients.runtime.policy.explain({
+      sessionId: "s-plug",
+      probe: { kind: "shell", command: "deployctl --safe && deployctl --safe --check" },
+      mode: "manual",
+    });
+    expect(allowedExplain).toMatchObject({ tier: "allow", outcome: "runs" });
+
+    // 3. Soft-block on one chunk lifts the compound shell call to soft-deny ("deny") on live session leaf!
+    const softJob = ask(session, "ls && staging-reset", "c-soft");
+    await when(() => softJob.policyResult !== null, { timeout: TIMEOUT });
+    expect(softJob.policyResult).toBe("deny");
+    expect(softJob.policyMessage).toContain("staging-reset requires intent");
   });
 });

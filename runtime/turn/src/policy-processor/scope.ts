@@ -9,8 +9,6 @@
  * clock and the floor votes. A grant never covers a soft-deny, a block, a hatch or a lifted ask.
  */
 
-import nodePath from "node:path";
-
 import { DefaultedMap, DefaultedWeakMap } from "@here.build/collections";
 import type { PromptComplete } from "@inhuman.tools/env-capability-module-prompt";
 import type {
@@ -23,14 +21,9 @@ import {
   type AckCall,
   type AckState,
   activeAcks,
-  type AuthCluster,
-  classifyMcpToolName,
-  clusterOf,
   collectAckFlags,
   coveringGrants,
-  fileQuestion,
   type GrantRow,
-  JOB_STOP_TOOL_NAME,
   MCPToolJob,
   matchAckFlags,
   owningTurnId,
@@ -45,56 +38,49 @@ import {
   type ToolCallJob,
   userEpoch,
   visibleRows,
-  workspacePath,
 } from "@inhuman.tools/harness-model";
-import type { WorkspaceEnvPort } from "@inhuman.tools/plugin-sdk";
+import type { PolicyDecomposer, PolicyProcessor, WorkspaceEnvPort } from "@inhuman.tools/plugin-sdk";
 import {
-  APPROVE,
   bindPolicy,
   cast,
   classesOf,
-  join,
   reasonableDefaultsSource,
   whichOnPath,
-  type ClassId,
   type FloorVerdict,
   type Policy,
   type Which,
 } from "@inhuman.tools/policy/floor";
-import {
-  checkTirith,
-  tirithClass,
-  tirithDisposition,
-  tirithFailure,
-  tirithMessage,
-  type ShellChecker,
-  type TirithReport,
-} from "@inhuman.tools/policy/tirith";
+import { checkTirith, type ShellChecker } from "@inhuman.tools/policy/tirith";
 import { action, comparer, computed, type IReactionDisposer, observable, reaction, runInAction } from "mobx";
 
 import type { RunLedger } from "./bypass.js";
 import { FIRST_ATTEMPT_MS, ClassifierHandle, RETRY_ATTEMPT_MS } from "./classifier.js";
+import {
+  applyToolCallEnrichment,
+  decideFloor,
+  floorVerdict,
+  SHELL_CHUNK_TOOL_NAME,
+  shellChunkDecomposer,
+  type DescribeToolCallHook,
+  type ToolCallEnrichment,
+  type ToolCallEnrichmentInput,
+} from "./decide.js";
 import { evidencePayloadKey } from "./evidence.js";
-import { realpathDeepest, resolvedWorkspacePath } from "./real-path.js";
+import { realpathDeepest } from "./real-path.js";
 import { withReadRoots, withSelfProtection } from "./self-protect.js";
 import type { RunStop } from "./unattended-guard.js";
-import { CONTEXT_RECALL_TOOL_NAME } from "../tool-runtime/recall.js";
 import { workspaceEnvOf } from "../tool-runtime/workspace-env.js";
 
-/**
- * Lexical verdict joined with the verdict for where the path really leads (symlinks), stricter wins:
- * a link inside the root to a blocked file is judged as the blocked file.
- */
-async function fileVerdict(
-  judge: Policy["explainRead"],
-  rootPath: string,
-  raw: string,
-  env?: WorkspaceEnvPort,
-): Promise<FloorVerdict> {
-  const lexical = judge(workspacePath(rootPath, raw));
-  const resolved = await resolvedWorkspacePath(rootPath, raw, env).catch(() => undefined);
-  return resolved === undefined ? lexical : join([lexical, judge(resolved)]);
-}
+export {
+  applyToolCallEnrichment,
+  decideFloor,
+  floorVerdict,
+  SHELL_CHUNK_TOOL_NAME,
+  shellChunkDecomposer,
+  type DescribeToolCallHook,
+  type ToolCallEnrichment,
+  type ToolCallEnrichmentInput,
+};
 
 /**
  * A root the human named, and the folder it really is: the floor judges both spellings of a path
@@ -113,133 +99,8 @@ export async function withRealRoots(roots: readonly string[], env?: WorkspaceEnv
   return [...out].toSorted();
 }
 
-/** The class of a verdict the host stamps itself (no rule voted): MCP and unknown tools, by name. */
-function hostClass(toolName: string): ClassId {
-  return classifyMcpToolName(toolName).verdict === "stem" ? "mcp-lookup" : "mcp-action";
-}
-
 function mcpNameOf(job: ToolCallJob): string {
   return job instanceof MCPToolJob ? job.serverToolName : job.name;
-}
-
-export type ToolCallEnrichmentInput = {
-  readonly sessionId: string;
-  readonly kernelId?: string;
-  readonly projectPath: string;
-  readonly cluster: AuthCluster;
-  readonly toolName: string;
-  readonly mcp?: { readonly server: string; readonly account: string; readonly tool: string };
-  readonly args: Readonly<Record<string, unknown>> | null;
-  readonly signal: AbortSignal;
-};
-
-export type ToolCallEnrichment = {
-  /** Optional floor tightening (`"ask" | "soft-deny" | "block"`). Joined via `join()` — strictly tighten-only. */
-  readonly tier?: "ask" | "soft-deny" | "block";
-  readonly classes?: readonly ClassId[];
-  /** Trusted host description (e.g. resolved entity names for opaque IDs). Sent to judges, never permission. */
-  readonly describe?: string;
-  /** Trusted target names / localized stems accepted by `soft-deny` quote & proposal identity checks. */
-  readonly identityTokens?: readonly string[];
-};
-
-export type DescribeToolCallHook = (
-  input: ToolCallEnrichmentInput,
-) => Promise<ToolCallEnrichment | null | undefined> | ToolCallEnrichment | null | undefined;
-
-export function applyToolCallEnrichment(
-  verdict: FloorVerdict,
-  mcpName: string,
-  enrichment: ToolCallEnrichment | null | undefined,
-): {
-  readonly verdict: FloorVerdict;
-  readonly hostDescription: string | null;
-  readonly hostIdentityTokensJson: string | null;
-} {
-  if (enrichment == null) {
-    return { verdict, hostDescription: null, hostIdentityTokensJson: null };
-  }
-  let nextVerdict = verdict;
-  if (enrichment.tier !== undefined) {
-    const disp: FloorVerdict["disposition"] = enrichment.tier === "soft-deny" ? "deny" : enrichment.tier;
-    const classes =
-      enrichment.classes !== undefined && enrichment.classes.length > 0 ? enrichment.classes : [hostClass(mcpName)];
-    const votes = classes.map((cls) => cast(disp, cls, "host:describe-tool-call"));
-    nextVerdict = join([verdict, ...votes]);
-  }
-  const trimmedDesc = enrichment.describe?.trim() ?? "";
-  const cleanedTokens = (enrichment.identityTokens ?? []).map((token) => token.trim()).filter((token) => token !== "");
-  return {
-    verdict: nextVerdict,
-    hostDescription: trimmedDesc === "" ? null : trimmedDesc,
-    hostIdentityTokensJson: cleanedTokens.length > 0 ? JSON.stringify([...new Set(cleanedTokens)]) : null,
-  };
-}
-
-/**
- * The floor's verdict for one call: the compiled policy for shell and file tools, the host's own
- * stamps for the rest (web_search approves, web_extract asks as network egress, MCP and unknown
- * tools ask as a look-up or an action by name). The same function answers `policy/explain`.
- */
-export async function floorVerdict(
-  policy: Policy,
-  name: string,
-  args: Readonly<Record<string, unknown>> | null,
-  rootPath: string,
-  mcpName: string,
-  rule?: RuleStamp,
-  env?: WorkspaceEnvPort,
-  readonly?: boolean,
-): Promise<FloorVerdict> {
-  // System read-only session utilities never require judge or human approval.
-  if (name === CONTEXT_RECALL_TOOL_NAME || name === JOB_STOP_TOOL_NAME) return APPROVE;
-  if (
-    readonly === true &&
-    (clusterOf(name) === "write" ||
-      clusterOf(name) === "bash" ||
-      name === "write_file" ||
-      name === "edit_file" ||
-      name === "shell")
-  ) {
-    return cast("block", "policy-fault", "host:readonly");
-  }
-  let verdict: FloorVerdict | undefined;
-  if (args != null) {
-    switch (clusterOf(name)) {
-      case "read":
-        verdict = await fileVerdict(policy.explainRead, rootPath, fileQuestion(name, args) ?? ".", env);
-        break;
-      case "write": {
-        const question = fileQuestion(name, args);
-        if (question != null) verdict = await fileVerdict(policy.explainWrite, rootPath, question, env);
-        break;
-      }
-      case "bash":
-        if (typeof args.command === "string" && args.command !== "") {
-          const cwd = typeof args.cwd === "string" && args.cwd !== "" ? workspacePath(rootPath, args.cwd) : undefined;
-          verdict = policy.explainBash(args.command, cwd);
-        }
-        // Extra-root cwd is remainder (read miss).
-        if (typeof args.cwd === "string" && args.cwd !== "" && args.cwd !== ".") {
-          verdict = join([
-            verdict ?? cast("ask", "unmodelled", "host:no-command"),
-            await fileVerdict(policy.explainRead, rootPath, args.cwd, env),
-          ]);
-        }
-        break;
-      case "mcp":
-        // web_search sends a query; web_extract fetches an arbitrary URL, which is an exfiltration channel.
-        if (name === "web_search") verdict = APPROVE;
-        else if (name === "web_extract") verdict = cast("ask", "network-egress", "host:web_extract");
-        break;
-    }
-  }
-  if (verdict !== undefined) return verdict;
-  if (clusterOf(name) !== "mcp") return cast("ask", "unmodelled", "host:no-question");
-  if (rule?.tier === "allow") return APPROVE;
-  if (rule?.tier === "soft-deny") return cast("deny", hostClass(mcpName), `host:mcp-rule:${rule.tier}`);
-  if (rule?.tier === "block") return cast("block", hostClass(mcpName), `host:mcp-rule:${rule.tier}`);
-  return cast("ask", hostClass(mcpName), `host:mcp-name:${classifyMcpToolName(mcpName).verdict}`);
 }
 
 class FloorHandle {
@@ -349,71 +210,37 @@ class FloorHandle {
       }
       if (!current()) return;
       const args = this.job.args;
-      let verdict = await floorVerdict(
-        policy,
-        input.name,
-        args,
-        input.rootPath,
-        mcpNameOf(this.job),
-        input.rule,
-        env,
-        input.readonly,
-      );
-      let hostDescription: string | null = null;
-      let hostIdentityTokensJson: string | null = null;
-      if (this.scope.describeToolCall !== undefined) {
-        const mcp = this.job.grantMcp;
-        const enrichment = await this.scope.describeToolCall({
-          sessionId: this.scope.root.sessionId,
-          ...(this.scope.kernelId === undefined ? {} : { kernelId: this.scope.kernelId }),
-          projectPath: input.rootPath,
-          cluster: clusterOf(input.name),
-          toolName: input.name,
-          ...(mcp === undefined ? {} : { mcp }),
+      const outcome = await decideFloor(
+        {
+          tool: input.name,
           args,
+          mcpName: mcpNameOf(this.job),
+          ...(this.job.grantMcp === undefined ? {} : { mcp: this.job.grantMcp }),
+          rule: input.rule,
+          mcpPersistDenies: this.scope.mcpPersistDenies?.(this.job) === true,
+          mcpPersistAllows: this.scope.mcpPersistAllows?.(this.job) === true,
+        },
+        {
+          policy,
+          sessionId: this.scope.root.sessionId,
+          ...(this.scope.projectId === undefined ? {} : { projectId: this.scope.projectId }),
+          ...(this.scope.kernelId === undefined ? {} : { kernelId: this.scope.kernelId }),
+          rootPath: input.rootPath,
+          env,
+          readonly: input.readonly,
           signal,
-        });
-        if (!current()) return;
-        const applied = applyToolCallEnrichment(verdict, mcpNameOf(this.job), enrichment);
-        verdict = applied.verdict;
-        hostDescription = applied.hostDescription;
-        hostIdentityTokensJson = applied.hostIdentityTokensJson;
-      }
-      let tirith: TirithReport | undefined;
-      if (this.scope.mcpPersistDenies?.(this.job) === true) {
-        verdict = join([
-          verdict,
-          cast(
-            "deny",
-            clusterOf(input.name) === "mcp" ? hostClass(mcpNameOf(this.job)) : "mcp-action",
-            "host:tool-blocklist",
-          ),
-        ]);
-      } else if (verdict.disposition === "ask" && this.scope.mcpPersistAllows?.(this.job) === true) {
-        verdict = APPROVE;
-      }
-      if (clusterOf(input.name) === "bash" && typeof args?.command === "string" && args.command !== "") {
-        try {
-          tirith = await this.scope.checkShell(args.command, {
-            cwd: nodePath.resolve(input.rootPath, typeof args.cwd === "string" ? args.cwd : "."),
-            signal,
-          });
-        } catch (error_) {
-          tirith = tirithFailure(error_);
-        }
-        const rules = tirith.findings.map((finding) => finding.rule_id).join("+");
-        verdict = join([
-          verdict,
-          cast(tirithDisposition(tirith), tirithClass(tirith), `tirith:${tirith.action === "error" ? "error" : rules}`),
-        ]);
-      }
-      if (!current() || this.job.policyResult !== null) return;
-      this.#stamp(
-        verdict,
-        tirith === undefined ? null : tirithMessage(tirith),
-        tirith === undefined ? null : JSON.stringify({ tirith }),
-        { hostDescription, hostIdentityTokensJson },
+          checkShell: this.scope.checkShell,
+          describeToolCall: this.scope.describeToolCall,
+          decomposers: this.scope.policyDecomposers?.() ?? [],
+          processors: this.scope.policyProcessors?.() ?? [],
+          onPluginProcessorError: this.scope.onPluginProcessorError,
+        },
       );
+      if (!current() || this.job.policyResult !== null) return;
+      this.#stamp(outcome.verdict, outcome.message, outcome.evidenceJson, {
+        hostDescription: outcome.hostDescription,
+        hostIdentityTokensJson: outcome.hostIdentityTokensJson,
+      });
       this.#report(null);
     } catch (error) {
       if (current()) {
@@ -472,10 +299,17 @@ export class LicenseScope {
   judgeFallbackKvs: Readonly<Record<string, string>> = {};
   /** Connection `settings.model` for a named judge wire. */
   judgeConfiguredModel: ((connectionId: string) => string) | undefined;
-  /** Kernel id forwarded to `describeToolCall`. */
+  /** Kernel & project ids forwarded to policy decomposers, processors, and `describeToolCall`. */
   kernelId: string | undefined;
+  projectId: string | undefined;
   /** Optional host hook to tighten floor tier or supply trusted `describe`/`identityTokens`. */
   describeToolCall: DescribeToolCallHook | undefined;
+  /** Registered call decomposers (e.g. from enabled plugins). Built-in `shell` -> `%shell-chunk%` is always active. */
+  policyDecomposers: (() => readonly PolicyDecomposer[]) | undefined;
+  /** Registered special policy processors run in parallel on matching calls / virtual sub-calls. */
+  policyProcessors: (() => readonly PolicyProcessor[]) | undefined;
+  /** Optional diagnostic sink when a plugin policy processor throws. */
+  onPluginProcessorError: ((name: string, error: unknown) => void) | undefined;
   /** Host persist hit. May turn MCP `ask` into allow; never lifts deny/block. */
   mcpPersistAllows: ((job: ToolCallJob) => boolean) | undefined;
   /** Host hide hit. Turns MCP remainder into deny. Does not lift deny/block. */

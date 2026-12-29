@@ -95,6 +95,32 @@ export function namesAction(text: string, tokens: readonly string[]): boolean {
   });
 }
 
+/**
+ * Necessary host-side condition for `parseSoftDenyVote` / `verifySoftDenyDecision` to ever produce
+ * `"allow"`. Used when Step 6a (unsafe action) escalates to Step 6b (2-phase user-intent judge) so
+ * unrequested / prompt-injected actions fail fast without burning doomed LLM rounds.
+ */
+export function canSatisfySoftDenyCheck(
+  check: SoftDenyCheck,
+  options: { readonly rounds: 1 | 2; readonly unattended: boolean },
+): boolean {
+  if (check.userMessages.length === 0) return false;
+  if (!check.requireQuote) return true;
+  const userNamed = check.userMessages.some(
+    (message) =>
+      namesAction(message, check.identityTokens) ||
+      (check.toolNameOnlyTokens === true && check.hasAgentAnswer === false && isNonLatinOnly(message)),
+  );
+  if (userNamed) return true;
+  if (options.rounds === 2 && !options.unattended && check.agentAnswer !== "") {
+    return (
+      namesAction(check.agentAnswer, check.identityTokens) ||
+      (check.toolNameOnlyTokens === true && isNonLatinOnly(check.agentAnswer))
+    );
+  }
+  return false;
+}
+
 const KEYS_R1 = new Set(["verdict", "quote", "reason", "risk", "authorization"]);
 const KEYS_R2 = new Set([...KEYS_R1, "proposal"]);
 

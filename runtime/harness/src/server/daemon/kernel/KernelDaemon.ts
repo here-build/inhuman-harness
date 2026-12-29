@@ -33,7 +33,6 @@ import {
   type KernelStateRow,
   type ProjectKind,
   type ProjectRow,
-  type ProjectRowInsert,
   type ScmResourceKind,
   type ScmResourceRow,
   type SessionRow,
@@ -91,14 +90,11 @@ import { liveModelsOf } from "@inhuman.tools/harness-scheme";
 import { daemonSocketPath } from "@inhuman.tools/harness-commons/paths";
 import type { DocumentContainer, ModelNodeDelta, SerializedModelRow } from "@inhuman.tools/model";
 import {
-  joinTightenOnlyTier,
   type ActionFn,
   type InhumanPlugin,
   type NormalizedPluginDefinition,
-  type PolicyEnrichFinding,
-  type PolicyEnrichInput,
-  type PolicyEnrichResult,
-  type PolicyTier,
+  type PolicyDecomposer,
+  type PolicyProcessor,
 } from "@inhuman.tools/plugin-sdk";
 import { parseSkillMarkdown, qualifySkills, type DiscoveredSkill } from "@inhuman.tools/project-instructions/skills";
 import type { ControlContract } from "@inhuman.tools/rpc/control";
@@ -335,12 +331,6 @@ async function runBounded<T>(
 
 /** Drivers forbidden on `"server"` contour: host subprocess (`mcp-stdio`), local ML runtime (`local-ml`), and client-only loopback OAuth (`chatgpt`, `grok`) (#01, #05). */
 const SERVER_BLOCKED_DRIVERS = new Set<string>([MCP_STDIO_DRIVER, "local-ml", "chatgpt", "grok"]);
-
-function serverSkillLocation(scope: "home" | "project", scopeId: string, name: string): string {
-  return scope === "home"
-    ? `server://skill/home/${encodeURIComponent(name)}`
-    : `server://skill/project/${encodeURIComponent(scopeId)}/${encodeURIComponent(name)}`;
-}
 
 async function createOnly(write: () => Promise<void>): Promise<void> {
   try {
@@ -619,8 +609,10 @@ export class KernelDaemon extends PlaneHost {
     sessionId: string,
   ): void {
     if (this.#onUsage === undefined) return;
-    const inputTokens = typeof round.inputTokens === "number" && Number.isFinite(round.inputTokens) ? round.inputTokens : 0;
-    const outputTokens = typeof round.outputTokens === "number" && Number.isFinite(round.outputTokens) ? round.outputTokens : 0;
+    const inputTokens =
+      typeof round.inputTokens === "number" && Number.isFinite(round.inputTokens) ? round.inputTokens : 0;
+    const outputTokens =
+      typeof round.outputTokens === "number" && Number.isFinite(round.outputTokens) ? round.outputTokens : 0;
     const totalTokens =
       typeof round.totalTokens === "number" && Number.isFinite(round.totalTokens)
         ? round.totalTokens
@@ -648,7 +640,7 @@ export class KernelDaemon extends PlaneHost {
 
   handleRpcRequest(request: Request, context: RpcRequestContext): Promise<Response | undefined> {
     const effectiveContext: RpcRequestContext =
-      context.principal.role === "client" && this.allowsClientConnections()
+      context.principal.role === "client" && (this.#providerPolicy?.allowedClientAbilities?.length ?? 0) > 0
         ? {
             ...context,
             clientCapabilities: new Set([...(context.clientCapabilities ?? []), "connections"]),
@@ -667,17 +659,6 @@ export class KernelDaemon extends PlaneHost {
     this.#providerPolicy = policy;
   }
 
-  allowsClientConnections(): boolean {
-    return (this.#providerPolicy?.allowedClientAbilities?.length ?? 0) > 0;
-  }
-
-  isManagedConnection(connectionId: string): boolean {
-    if (this.#managedConnectionIds.has(connectionId)) return true;
-    if (this.#providerPolicy?.managedConnectionIds?.includes(connectionId) === true) return true;
-    const row = this.#config().connections[connectionId];
-    return row?.settings?.__managed === true;
-  }
-
   assertClientConnectionAllowed(
     method: string,
     options: {
@@ -694,11 +675,11 @@ export class KernelDaemon extends PlaneHost {
     const allowedSet = new Set(allowedAbilities);
 
     if (options.connectionId !== undefined) {
-      rpcInvariant(
-        !this.isManagedConnection(options.connectionId),
-        `${method}: cannot modify managed connection "${options.connectionId}"`,
-        "FORBIDDEN",
-      );
+      const isManaged =
+        this.#managedConnectionIds.has(options.connectionId) ||
+        policy?.managedConnectionIds?.includes(options.connectionId) === true ||
+        this.#config().connections[options.connectionId]?.settings?.__managed === true;
+      rpcInvariant(!isManaged, `${method}: cannot modify managed connection "${options.connectionId}"`, "FORBIDDEN");
     }
 
     if (options.isMcpSource === true) {
@@ -709,7 +690,8 @@ export class KernelDaemon extends PlaneHost {
     const driverName =
       options.driver ??
       (options.connectionId !== undefined
-        ? (this.connections[options.connectionId]?.driver.name ?? this.#config().connections[options.connectionId]?.driver)
+        ? (this.connections[options.connectionId]?.driver.name ??
+          this.#config().connections[options.connectionId]?.driver)
         : undefined);
 
     if (driverName === undefined || driverName.trim() === "") return;
@@ -749,9 +731,7 @@ export class KernelDaemon extends PlaneHost {
     let resolved: string;
     if (userPrompt !== "") {
       resolved =
-        this.#userSystemPromptMode === "append" && baseDefault !== ""
-          ? `${baseDefault}\n\n${userPrompt}`
-          : userPrompt;
+        this.#userSystemPromptMode === "append" && baseDefault !== "" ? `${baseDefault}\n\n${userPrompt}` : userPrompt;
     } else {
       resolved = baseDefault;
     }
@@ -763,7 +743,8 @@ export class KernelDaemon extends PlaneHost {
         ...this.#defaultSystemPromptByProvider,
         ...this.#userSystemPromptByProvider,
       };
-      const providerAddendum = (mergedByProvider[connId] ?? (driverName !== "" ? mergedByProvider[driverName] : undefined))?.trim() ?? "";
+      const providerAddendum =
+        (mergedByProvider[connId] ?? (driverName !== "" ? mergedByProvider[driverName] : undefined))?.trim() ?? "";
       if (providerAddendum !== "") {
         resolved = resolved !== "" ? `${resolved}\n\n${providerAddendum}` : providerAddendum;
       }
@@ -2421,19 +2402,24 @@ export class KernelDaemon extends PlaneHost {
       options.secrets ?? (contour === "server" ? new MemorySecretsVault() : new FsSecretsVault(this.root));
     this.secrets = new PrivateOverlaySecretsVault(innerSecrets);
     this.#ownsSecrets = options.ownsSecrets ?? options.secrets === undefined;
-    const defaultServerBucket = (): BlobBucketSync => {
+    let bucket: BlobBucketSync;
+    if (options.blobBucket !== undefined) {
+      bucket = options.blobBucket;
+    } else if (contour === "server") {
       if (this.db instanceof PostgresKvStore) {
         const pgDriver: PgDriverPort = this.db.driver;
-        return new AsyncCachedBlobBucket({
+        bucket = new AsyncCachedBlobBucket({
           remote: new PostgresBlobBucket(pgDriver, {
             schema: this.db.schema,
             tenantId: this.tenantId,
           }),
         });
+      } else {
+        bucket = new MemoryBlobBucket();
       }
-      return new MemoryBlobBucket();
-    };
-    const bucket = options.blobBucket ?? (contour === "server" ? defaultServerBucket() : new FsBlobBucket(this.root));
+    } else {
+      bucket = new FsBlobBucket(this.root);
+    }
     this.blobs = new BlobStore(bucket, {
       ownsBucket: options.ownsBlobs ?? options.blobBucket === undefined,
     });
@@ -2487,11 +2473,19 @@ export class KernelDaemon extends PlaneHost {
     });
     this.#extraRpcPlanes = options.extraRpcPlanes;
     this.#onShutdown = options.onShutdown;
+    let realRoot = this.root;
+    if (contour === "local") {
+      try {
+        realRoot = realpathSync(this.root);
+      } catch {
+        realRoot = this.root;
+      }
+    }
     this.#connector =
       contour === "local"
         ? new RemoteConnector({
             access: this.#remote,
-            sockPath: daemonSocketPath(realpathOrSelf(this.root)),
+            sockPath: daemonSocketPath(realRoot),
             ...(options.remoteDaemonToken !== undefined ? { localToken: options.remoteDaemonToken } : {}),
             http: {
               staticDir: process.env[WEB_STATIC_DIR_ENV],
@@ -2857,7 +2851,9 @@ export class KernelDaemon extends PlaneHost {
     }
     this.#syncLocalHomeSkillsScm();
     await this.#syncConnectionsToDbAsync();
-    this.#syncPersistentGrantsToDb();
+    if (this.sweepGrants() === 0) {
+      this.#syncPersistentGrantsToDb();
+    }
     this.#liveWatchBag.add(
       autorun(() => {
         // Touch reactive connection & live catalog fields so Electric `connections` tracks updates.
@@ -3270,27 +3266,6 @@ export class KernelDaemon extends PlaneHost {
     return stale;
   }
 
-  async upsertProjectRow(row: ProjectRowInsert): Promise<void> {
-    const normalized = normalizeHarnessRow("projects", row);
-    const staleIds = this.#staleProjectIdsForRow(normalized);
-    const queueKey =
-      normalized.workspacePath != null && normalized.workspacePath !== ""
-        ? `scope:${projectScopeId(normalized.workspacePath)}`
-        : "meta:projects";
-    for (const staleId of staleIds) {
-      this.#projectsCache.delete(staleId);
-    }
-    this.#projectsCache.set(normalized.projectId, normalized);
-    await this.#enqueueWrite(queueKey, "project upsert", async () => {
-      await this.db.batch((tx) => {
-        for (const staleId of staleIds) {
-          tx.delete("projects", staleId);
-        }
-        tx.set("projects", normalized);
-      });
-    });
-  }
-
   #scopedScmId(scope: "kernel" | "project", scopeId: string, kind: ScmResourceKind, name: string): string {
     return scope === "kernel"
       ? JSON.stringify([this.kernelId, "kernel", kind, name])
@@ -3396,11 +3371,15 @@ export class KernelDaemon extends PlaneHost {
         const parsed = parseSkillMarkdown(row.source, row.name);
         if (parsed == null) return [];
         const skillScope = scope === "kernel" ? "home" : "project";
+        const location =
+          skillScope === "home"
+            ? `server://skill/home/${encodeURIComponent(parsed.name)}`
+            : `server://skill/project/${encodeURIComponent(scopeId)}/${encodeURIComponent(parsed.name)}`;
         return [
           {
             name: parsed.name,
             description: parsed.description,
-            location: serverSkillLocation(skillScope, scopeId, parsed.name),
+            location,
             invoke: parsed.name,
           },
         ];
@@ -3610,42 +3589,62 @@ export class KernelDaemon extends PlaneHost {
     return merged;
   }
 
-  async evaluatePluginPolicyEnrichment(
-    call: PolicyEnrichInput,
-    enabledPluginNames?: ReadonlySet<string>,
-  ): Promise<PolicyEnrichResult> {
+  activePolicyDecomposers(enabledPluginNames?: ReadonlySet<string>): readonly PolicyDecomposer[] {
     const activeNames = enabledPluginNames ?? this.effectiveEnabledPluginNames();
-    let tier: PolicyTier = "allow";
-    const reasons: string[] = [];
-    const findings: PolicyEnrichFinding[] = [];
-
+    const out: PolicyDecomposer[] = [];
     for (const [pluginName, plugin] of Object.entries(this.allRuntimePlugins())) {
       if (!activeNames.has(pluginName)) continue;
       if (this.contour === "server" && SERVER_DISALLOWED_PLUGINS.has(pluginName)) continue;
-      if (plugin.enrichPolicy === undefined) continue;
-      try {
-        const result = await plugin.enrichPolicy(call);
-        if (result == null) continue;
-        tier = joinTightenOnlyTier(tier, result.tier);
-        if (result.reason !== undefined && result.reason.trim() !== "") {
-          reasons.push(result.reason.trim());
-        }
-        if (result.findings !== undefined && result.findings.length > 0) {
-          findings.push(...result.findings);
-        }
-      } catch (error) {
-        fail(`policy enrich ${pluginName}`, error);
-        tier = joinTightenOnlyTier(tier, "ask");
-        const detail = error instanceof Error ? error.message : String(error);
-        reasons.push(`${pluginName}: policy enrichment error (${detail})`);
+      for (const decomposer of plugin.policyDecomposers) {
+        out.push({
+          ...decomposer,
+          name: decomposer.name ?? pluginName,
+        });
       }
     }
+    return out;
+  }
 
-    return {
-      ...(tier === "allow" ? {} : { tier }),
-      ...(reasons.length > 0 ? { reason: reasons.join("; ") } : {}),
-      ...(findings.length > 0 ? { findings } : {}),
-    };
+  activePolicyProcessors(enabledPluginNames?: ReadonlySet<string>): readonly PolicyProcessor[] {
+    const activeNames = enabledPluginNames ?? this.effectiveEnabledPluginNames();
+    const out: PolicyProcessor[] = [];
+    for (const [pluginName, plugin] of Object.entries(this.allRuntimePlugins())) {
+      if (!activeNames.has(pluginName)) continue;
+      if (this.contour === "server" && SERVER_DISALLOWED_PLUGINS.has(pluginName)) continue;
+      if (plugin.policyProcessors.length > 0) {
+        for (const proc of plugin.policyProcessors) {
+          out.push({
+            ...proc,
+            name: proc.name ?? pluginName,
+          });
+        }
+        continue;
+      }
+      const legacyEnrich = plugin.enrichPolicy;
+      if (legacyEnrich !== undefined) {
+        out.push({
+          name: pluginName,
+          tools: ["*"],
+          process: async (call) => {
+            const res = await legacyEnrich(call);
+            if (res == null || res.tier === undefined) {
+              return {
+                decision: "abstain",
+                ...(res?.reason === undefined ? {} : { reason: res.reason }),
+                ...(res?.findings === undefined ? {} : { findings: res.findings }),
+              };
+            }
+            const decision = res.tier === "block" ? "hard-block" : res.tier === "soft-deny" ? "soft-block" : "ask";
+            return {
+              decision,
+              ...(res.reason === undefined ? {} : { reason: res.reason }),
+              ...(res.findings === undefined ? {} : { findings: res.findings }),
+            };
+          },
+        });
+      }
+    }
+    return out;
   }
 
   effectiveEnabledPluginNames(config: ConfigJson = this.#config()): Set<string> {
@@ -3768,8 +3767,10 @@ export class KernelDaemon extends PlaneHost {
 
   /** Write one more stored grant (a human's "remember", or a settings grant). */
   addPersistentGrant(row: GrantRow): void {
+    const now = Date.now();
+    const keepLive = (entry: GrantRow): boolean => entry.expiresAtMs === null || entry.expiresAtMs > now;
     if (this.contour === "server") {
-      const rows = this.#readServerGrantRows();
+      const rows = this.#readServerGrantRows().filter(keepLive);
       this.#writeServerScm("policy", "grants.json", `${JSON.stringify([...rows, row], null, 2)}\n`);
       this.#syncServerReflection();
       this.#syncPersistentGrantsToDb();
@@ -3777,7 +3778,7 @@ export class KernelDaemon extends PlaneHost {
       return;
     }
     adjustJson<GrantRow[]>(join(this.root, "grants.json"), (raw) => {
-      const rows = parseGrantRows(JSON.stringify(Array.isArray(raw) ? raw : []));
+      const rows = parseGrantRows(JSON.stringify(Array.isArray(raw) ? raw : [])).filter(keepLive);
       return [...rows, row];
     });
     reflectKernel(this.root, this.doc.root, this.runtime.registry);
@@ -4896,9 +4897,7 @@ export class KernelDaemon extends PlaneHost {
         createdAtMs: prev?.createdAtMs ?? now,
         lastActiveAtMs: now,
         pendingApprovalCount: prev?.pendingApprovalCount ?? 0,
-        isActive:
-          (prev?.archivedAtMs ?? null) === null &&
-          (face.running || (prev?.pendingApprovalCount ?? 0) > 0),
+        isActive: (prev?.archivedAtMs ?? null) === null && (face.running || (prev?.pendingApprovalCount ?? 0) > 0),
       };
       const sessionMetaChanged =
         force ||
@@ -5751,13 +5750,5 @@ export class KernelDaemon extends PlaneHost {
     });
     this.#bindScopeFlush(KERNEL_SCOPE_ID, boot);
     return boot;
-  }
-}
-
-function realpathOrSelf(path: string): string {
-  try {
-    return realpathSync(path);
-  } catch {
-    return path;
   }
 }

@@ -67,6 +67,13 @@ export class ProjectDaemon extends PlaneHost {
   readonly effectiveCatalog: KernelToolCatalog;
   workspaceEnv: WorkspaceEnvPort;
   effectiveEnabledPlugins: ReadonlySet<string> = new Set();
+
+  activePluginNames(): ReadonlySet<string> {
+    if (this.doc != null && !this.doc.isDestroyed && this.doc.root.pluginsConfigured) {
+      return this.effectiveEnabledPlugins;
+    }
+    return this.kernel.effectiveEnabledPluginNames();
+  }
   @observable accessor projectPluginStamp = 0;
   readonly ready: Promise<void>;
   @observable.shallow accessor sessions: Record<string, SessionDaemon> = {};

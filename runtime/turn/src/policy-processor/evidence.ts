@@ -152,9 +152,31 @@ export function evidenceCuts(job: ToolCallJob, opts?: EvidenceCutOptions): Evide
 
 function policyPipCut(json: string | null): string {
   if (json == null || json === "") return "";
+  const parts: string[] = [];
   const report = parseTirithEvidence(json);
-  if (report != null) return tirithPolicyCut(report);
-  return json;
+  if (report != null) {
+    const cut = tirithPolicyCut(report);
+    if (cut !== "") parts.push(cut);
+  }
+  try {
+    const parsed: unknown = JSON.parse(json);
+    if (parsed !== null && typeof parsed === "object" && "findings" in parsed && Array.isArray(parsed.findings)) {
+      for (const item of parsed.findings) {
+        if (item !== null && typeof item === "object") {
+          const rec = item as { ruleId?: unknown; message?: unknown };
+          const ruleId = typeof rec.ruleId === "string" ? rec.ruleId.trim() : "";
+          const message = typeof rec.message === "string" ? rec.message.trim() : "";
+          if (message !== "") {
+            parts.push(ruleId !== "" ? `[${ruleId}] ${message}` : message);
+          }
+        }
+      }
+    }
+  } catch {
+    if (report == null) return json;
+  }
+  if (parts.length > 0) return parts.join("\n");
+  return report != null ? "" : json;
 }
 
 /** Oldest-first user prompts on `turn` then tails. Expr only when none exist. */

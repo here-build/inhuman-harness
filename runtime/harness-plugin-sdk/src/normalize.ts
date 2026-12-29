@@ -19,6 +19,8 @@ import {
   REASONING_EFFORTS,
   type EnrichPolicyFn,
   type PluginPermissions,
+  type PolicyDecomposer,
+  type PolicyProcessor,
   type ProjectPluginContext,
   type ToolRepresentation,
   type ToolTraits,
@@ -167,6 +169,8 @@ export type NormalizedPluginDefinition<TConfig = any> = {
   readonly projection?: PluginProjection<any, any>;
   readonly projectConfigSchema?: ZodType<TConfig>;
   readonly activateProject?: ActivateProjectFn<TConfig>;
+  readonly policyDecomposers: readonly PolicyDecomposer[];
+  readonly policyProcessors: readonly PolicyProcessor[];
   readonly enrichPolicy?: EnrichPolicyFn;
   readonly permissions?: PluginPermissions;
 };
@@ -209,6 +213,8 @@ function pluginBag(value: unknown): Record<string, unknown> | null {
       projection?: unknown;
       projectConfigSchema?: ZodType;
       activateProject?: unknown;
+      policyDecomposers?: readonly unknown[];
+      policyProcessors?: readonly unknown[];
       enrichPolicy?: unknown;
       permissions?: unknown;
       apiVersion?: unknown;
@@ -224,6 +230,8 @@ function pluginBag(value: unknown): Record<string, unknown> | null {
       projection: plugin.projection,
       projectConfigSchema: plugin.projectConfigSchema,
       activateProject: plugin.activateProject,
+      policyDecomposers: plugin.policyDecomposers,
+      policyProcessors: plugin.policyProcessors,
       enrichPolicy: plugin.enrichPolicy,
       permissions: plugin.permissions,
     };
@@ -375,6 +383,22 @@ export function normalizeDefinitions(exported: unknown, pluginName = ""): Normal
           bag.activateProject,
           `${pluginName}: activateProject`,
         ) as ActivateProjectFn<any>);
+  const policyDecomposers: readonly PolicyDecomposer[] =
+    bag.policyDecomposers === undefined
+      ? []
+      : parseNamed(
+          inhumanShape.pluginDef.shape.policyDecomposers,
+          bag.policyDecomposers,
+          `${pluginName}: policyDecomposers`,
+        );
+  const policyProcessors: readonly PolicyProcessor[] =
+    bag.policyProcessors === undefined
+      ? []
+      : parseNamed(
+          inhumanShape.pluginDef.shape.policyProcessors,
+          bag.policyProcessors,
+          `${pluginName}: policyProcessors`,
+        );
   const enrichPolicy =
     bag.enrichPolicy === undefined
       ? undefined
@@ -400,6 +424,8 @@ export function normalizeDefinitions(exported: unknown, pluginName = ""): Normal
     envCapabilities,
     exclusiveSlots: parseExclusiveSlots(pluginName, bag),
     projection,
+    policyDecomposers,
+    policyProcessors,
     ...(projectConfigSchema === undefined ? {} : { projectConfigSchema }),
     ...(activateProject === undefined ? {} : { activateProject }),
     ...(enrichPolicy === undefined ? {} : { enrichPolicy }),
